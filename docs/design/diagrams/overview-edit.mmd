@@ -19,7 +19,7 @@ sequenceDiagram
         C->>P: withdraw
         P-->>A: which had already applied
       end
-      P->>P: at the beginning of that control step: running nodes keep their state, gains and delays fade over
+      P->>P: from that control step on: running nodes keep their state, and what changes fades over when the sound of that time arrives
       P-->>C: old schedule and removed nodes, once faded, and the actual time
       C->>C: free the memory
       C-->>A: the time at which it took effect
