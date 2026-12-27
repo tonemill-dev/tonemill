@@ -25,7 +25,7 @@ impl Flicks {
 
     /// The first flick of a sample, counted from 0. `None` if it is too far away.
     #[must_use]
-    pub fn of_sample(sample: u64, rate: SampleRate) -> Option<Self> {
+    pub fn from_sample(sample: u64, rate: SampleRate) -> Option<Self> {
         let flicks = u128::from(sample) * u128::from(Self::PER_SECOND);
         u64::try_from(flicks.div_ceil(rate.hz().into()))
             .ok()
@@ -33,6 +33,8 @@ impl Flicks {
     }
 
     /// The sample that sounds at this moment, counted from 0.
+    ///
+    /// A moment inside a sample gives that sample, which began a little earlier.
     #[must_use]
     pub fn sample(self, rate: SampleRate) -> u64 {
         // The whole seconds and the rest apart, so that the products stay within 64 bits.

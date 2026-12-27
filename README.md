@@ -6,7 +6,7 @@ It is at a very early stage. So far it keeps time: moments in exact units, sampl
 
 | Crate | What it holds |
 |---|---|
-| [`tonemill`](crates/tonemill) | What applications use. It passes on the crates below |
+| [`tonemill`](crates/tonemill) | What applications use. It re-exports the crates below |
 | [`tonemill-core`](crates/tonemill-core) | The core, without effects or instruments |
 
 ## Build and test

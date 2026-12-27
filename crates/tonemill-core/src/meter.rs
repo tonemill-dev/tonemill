@@ -6,7 +6,7 @@ use crate::Position;
 
 /// A time signature, such as 4/4, 3/4 or 7/8.
 ///
-/// Any numerator goes with any denominator, also with those that are no powers of two.
+/// Any numerator goes with any denominator, including those that are not powers of two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Meter {
     numerator: NonZeroU8,
@@ -17,11 +17,14 @@ impl Meter {
     /// So many beats in a bar, each as long as this fraction of a whole note. `None` if either
     /// is 0.
     #[must_use]
-    pub fn new(numerator: u8, denominator: u8) -> Option<Self> {
-        Some(Self {
-            numerator: NonZeroU8::new(numerator)?,
-            denominator: NonZeroU8::new(denominator)?,
-        })
+    pub const fn new(numerator: u8, denominator: u8) -> Option<Self> {
+        match (NonZeroU8::new(numerator), NonZeroU8::new(denominator)) {
+            (Some(numerator), Some(denominator)) => Some(Self {
+                numerator,
+                denominator,
+            }),
+            _ => None,
+        }
     }
 
     /// Beats in a bar.
@@ -51,9 +54,10 @@ const WHOLE: u128 = 4 * Position::QUARTER;
 
 impl Position {
     /// The start of a beat, if the music has kept this meter since the start. A beat that the
-    /// meter does not have counts into the next bars. `None` if it is too far away.
+    /// meter does not have counts into the next bars. A start between two of the
+    /// smallest steps is rounded up, by far less than a flick, and this never adds up. `None` if it is too far away.
     #[must_use]
-    pub fn of_beat(beat: Beat, meter: Meter) -> Option<Self> {
+    pub fn from_beat(beat: Beat, meter: Meter) -> Option<Self> {
         let beats = u128::from(beat.bar) * u128::from(meter.numerator()) + u128::from(beat.beat);
         Self::from_steps((beats * WHOLE).div_ceil(meter.denominator().into()))
     }
