@@ -10,6 +10,6 @@
 | 6 | The third thing that changes in a note is called timbre | design | MIDI has several names for it |
 | 7 | The channel for low effects is left out in stereo | design | The usual practice of BS.775 |
 | 8 | Notes are designed here and not with the instruments | design | The graph carries them before there are instruments |
-| 9 | Pressure starts at 0 and timbre at 0.5 | design | Timbre has a neutral middle, as in MIDI. VST 3 and CLAP use the same range |
+| 9 | Pressure starts at 0 and timbre at 0.5 | design | Timbre has a neutral middle, as in MIDI. CLAP has the same range |
 | 10 | Shares of 0.7071 for all other channels | design | One rule that people expect. A full 7.1.4 mix gets louder in stereo and may have to be turned down |
 | 11 | A bar can have a negative number | design | A count-in lies before bar 0 |
