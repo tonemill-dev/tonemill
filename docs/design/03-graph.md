@@ -15,7 +15,7 @@ The graph is what an application builds and changes while sound plays, and what 
 - Random graphs with random edits, notes and loops give the same samples at every block size, and whether or not silent nodes are skipped.
 - The audio side allocates and frees nothing in any of them.
 - An instrument that is added together with its first note plays that note as if it had always been there.
-- The core adds at most 70 ns to each call of a node on a current desktop computer, also in a browser. 1,000 nodes that all sound then take a tenth of one processor core at 48 kHz.
+- The core adds at most 70 ns to each call of a node on a current desktop computer, and 100 ns in a browser. 1,000 nodes that all sound then take a tenth of one processor core at 48 kHz.
 - An edit costs the audio side time for what it changes, and not for the size of the graph.
 
 ## Approach
@@ -58,7 +58,7 @@ In `crates/tonemill-core/src`:
 
 ### The graph as data
 
-**A node** has an id, a type, settings, first values and a text. **An edge** has an id, an output, an input, a first gain and a text. For CV it also says how it acts on its parameter. An input that repeats is addressed by its name and a number that the application chooses. Sums add in the order of these numbers, and gaps are allowed.
+**A node** has an id, a type, settings, first values and a text. **An edge** has an id, an output, an input, a first gain and a text. For CV it also says how it acts on its parameter. The gain has a unit, so a gain of -6 dB cannot be taken for a factor of -6. CV without a unit needs a gain that says how far it moves the parameter. An input that repeats is addressed by its name and a number that the application chooses. Sums add in the order of these numbers, and gaps are allowed.
 
 **A group** holds nodes, edges and other groups, and gives names to some of their inputs, outputs and parameters. For the audio side it does not exist: the control side works with the nodes in it. All ids are unique in the whole graph, so a node in a group can be addressed directly. An application that uses a preset twice gives the second copy other ids. One knob for several parameters is a constant node in the group, with an edge to each.
 
@@ -104,6 +104,8 @@ Notes reach a node in the order of their times, each exactly once, also when an 
 
 ### What a node does
 
+**At the start** the core takes the graph, the node types and the data, and gives its two sides. If it refuses the graph, it gives everything back with the reasons.
+
 **On the control side** a node type is a value, which may hold what its nodes share, such as tables. It lists its settings, for which it needs to know nothing. It turns the plain values from a graph into settings of its author's own type, or refuses them with reasons. From those it describes itself, for a given rate, layout, control step and profile, and makes a node. Only making a node depends on the sample type. It can fail, with a reason, and the edit is then refused. All memory is taken here.
 
 Inputs and outputs are declared with typed keys, as parameters are. When a node is made, it exchanges its keys for places, and a key that was not declared is refused. So nothing can be missing on the audio side.
@@ -117,7 +119,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 | What | Contract |
 |---|---|
 | Audio inputs | Samples in the layout that it declared, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
-| CV inputs | The value at the end of the control step and the one before |
+| CV inputs | The value at the end of the control step and the one before, in the unit that the key names. Decibels become factors in the same way as for parameters, and a line from or to silence is a fade |
 | Chance | Numbers that follow from the seed, the id of the node and what the node names, such as a note or a sample |
 | Notes, and changes of the transport | A list with the sample of each, in the order of time, and where it came from: the application, or an input, with its number if it repeats. The same id from two places means two notes. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
 | Parameters | As in [Parameters and CV](04-parameters-and-cv.md) |
@@ -134,7 +136,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 
 ### Silence and rest
 
-A node may declare after each control step that it rests. It promises that it stays silent without input, and that its state does not move meanwhile. In *render* that means exact zeros. In another profile a node may stop below the level of the profile, and then clears its state.
+A node may declare after each control step that it rests. This speaks of the time after the step: what the node wrote is heard, so a note can end within it. The node promises that it stays silent without input, and that its state does not move meanwhile. Its CV stays where it is, so a node whose CV still moves does not rest. In *render* that means exact zeros. In another profile a node may stop below the level of the profile, and then clears its state.
 
 The core wakes it for the step in which an input begins to sound, or a note or a change of the transport for which its type asks arrives. Parameters can move while a node rests: when it wakes it finds them where they are by then.
 
@@ -158,7 +160,9 @@ The application collects them from the control side. Each names what it concerns
 
 The core reads no clock of the computer. To hear about calls that took too long, the application gives it a function that tells the time.
 
-**Values that are not numbers** are replaced by zero, each sample for itself. If the fault stays, the node has to be cleared, which the application decides.
+**Now.** The control side knows the time up to which sound is computed, and a note or a value can also be sent for "now", which is never late. A curve is late only when its first target has passed, because a movement starts where the value stands.
+
+**Values that are not numbers** are replaced by zero, each sample for itself, also where a high gain makes them on the way into a node. If the fault stays, the node has to be cleared, which the application decides.
 
 ### Source and sink
 
