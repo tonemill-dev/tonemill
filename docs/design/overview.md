@@ -5,7 +5,7 @@
 
 ## Problem
 
-An application that makes or mixes sound needs the same things underneath: a clock with tempo and meter, instruments, effects, routing, automation, and changes to all of them while sound plays. In Rust, libraries offer parts of it. None of them lets a graph be edited without a click, continues exactly from a saved state and runs in a browser as well as in a native program.
+An application that makes or mixes sound needs the same things underneath: a clock with tempo and meter, instruments, effects, routing, automation, and changes to all of them while sound plays. Libraries offer parts of it, but none that was compared for this design continues exactly from a saved state (see Decisions).
 
 **Goals.** An audio engine in which everything is a node in a graph, complete enough to build a digital audio workstation on. It suits generative music and synthesizers just as well, and is shaped for no single application.
 
