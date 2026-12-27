@@ -75,7 +75,7 @@ An edit has one moment, the beginning of the control step in which its time lies
 
 - It applies before everything else in that step, and notes keep their exact sample. One that comes too late applies at the first step that is not computed yet.
 - What is timed before that moment goes to the graph as it was, and everything from then on to the graph as it is afterwards, whenever it was sent. So notes sent ahead for the next bars play on the new instrument.
-- Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment arrives at its place through the new paths. By then new delays have filled, and until then the old parts play on.
+- Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment has come through the new parts at its place. By then new delays, and nodes that look ahead, have filled, and until then the old parts play on.
 - No edit waits for another. Fades in progress go on from where they stand, and the next edit takes them along. The control side keeps each edit as data until the audio side reports the end of its fade, and a snapshot uses the same data.
 - Preparing takes about 6 ms for 3,000 nodes. If another edit was sent since, sending checks and sorts again. Nodes are not created a second time.
 - When an edge for notes goes, or the node that sends through it is replaced or cleared, its reader ends the notes of that input at that moment. Notes that sound in a replaced node end with its fade.
@@ -99,7 +99,7 @@ Where CV or a curve arrives between two control steps, the core reads its straig
 
 When an edit changes a delay, the old and the new one fade over like everything else, and the taps of a bounce all together. Where latency rises, a short part is heard twice, and where it falls, one is left out. In a fade between two delays some tones can become quieter for a few milliseconds.
 
-Notes reach a node in the order of their times, each exactly once, also when an edit changes a delay. Those that a shorter delay would leave behind come together when the fade begins. Values and curves of a node whose latency changes fade from one time to the other.
+Notes reach a node in the order of their times, each exactly once, also when an edit changes a delay. Those that a shorter delay would leave behind come together when the fade begins, as do messages. Values and curves of a node whose latency changes fade from one time to the other.
 
 ### What a node does
 
@@ -154,7 +154,7 @@ The core reads no clock of the computer. To hear about calls that took too long,
 
 A source and a sink have a layout as their setting. With each call the application hands over samples for the sources and memory for the sinks, by their ids. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink without memory is computed all the same, so that nothing depends on who listens.
 
-A sink fades in when the core starts from a graph or when an edit adds it, and fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
+A sink always fades in, when the core starts from a graph or when an edit adds it, also together with new instruments. An application sends its first note slightly later. A sink fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
 
 ## Critical procedures
 
@@ -174,7 +174,7 @@ So a node runs in stretches only as short as the loops that it is part of.
 
 1. The control side prepares two schedules: one with old and new parts together, and one without the old parts for afterwards.
 2. At the beginning of its step the audio side takes over the first. It exchanges only what changed.
-3. Nodes that stay go on. A new part is heard at once if it hears notes or other such new parts, and from what was there before at most CV and sound that it only listens to. All others fade when the sound of the edit's moment arrives.
+3. Nodes that stay go on. A new part is heard at once if it hears notes or other such new parts, and from what was there before at most CV and sound that it only listens to. All others, and every sink, fade when the sound of the edit's moment arrives.
 4. Old and new together can form a loop that neither has alone, as when two effects change places. Only then the old edge is cut, and its last value fades out.
 5. After the last fade the audio side takes over the second schedule, and sends everything old back to be freed. If another edit applied before that, its schedules have taken along what still fades, and the unused second schedule goes back.
 

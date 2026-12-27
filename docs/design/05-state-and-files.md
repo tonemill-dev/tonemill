@@ -101,7 +101,7 @@ The head can be read without starting a core. It gives the clock time, the trans
 **Taking a snapshot** (protects exact state).
 
 1. The control side writes the graph into prepared memory and sends it through the queue: the graph as it was before the oldest edit that the audio side has not finished, and that edit and all sent after it. Everything sent before the memory is in the queue of the audio side.
-2. Between two blocks the audio side writes the state of all nodes and its own, with everything that still waits in its hands. It also writes how far each of these edits is: waiting, fading, finished or withdrawn.
+2. Between two blocks the audio side writes the state of all nodes and its own, with everything that still waits in its hands. It also writes how far each of these edits is: waiting, applied but not yet heard, fading, finished or withdrawn.
 3. It returns the memory. What was sent after step 1 is not in the snapshot, and the application knows it, because it sent it later.
 
 So the snapshot has one place in the order of all messages.
