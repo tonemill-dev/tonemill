@@ -36,6 +36,7 @@ A node has numbers that somebody turns: a cutoff in hertz, a level in decibels, 
 |---|---|
 | `crates/tonemill-core/src/unit.rs` | Units, and which can be moved by which |
 | `crates/tonemill-core/src/parameter.rs` | Descriptions of parameters and settings, and how a node reads a value |
+| `crates/tonemill-core/src/data.rs` | Data that nodes share, and when it is freed |
 | `crates/tonemill-core/src/curve.rs` | Curves and their shapes |
 | `crates/tonemill-core/src/value.rs` | Base, CV and range make one value for each control step |
 | `crates/tonemill-nodes/src/control/` | Nodes for CV: constant, slow oscillator, envelope, follower, mix, conversion between units, audio into CV and back |
@@ -44,7 +45,7 @@ A node has numbers that somebody turns: a cutoff in hertz, a level in decibels, 
 
 ### What a node type declares
 
-For each **parameter**: a permanent name, a text for people, the kind, and its default. A **setting** is described in the same way.
+For each **parameter**: a permanent name, a text for people, the kind, and its default. Where a parameter repeats, each place can have its own default, as the bands of an equalizer begin at different frequencies. A **setting** is described in the same way.
 
 What parameters there are, their units and how far they reach can depend on the settings. So an application asks a type for its description with given settings, before there is a node. A parameter can repeat, such as the frequency for each band, and is then addressed by its name and its place.
 
@@ -91,7 +92,7 @@ A **value** has a parameter, a clock time and a number in the unit of the parame
 - A curve that comes too late keeps the times of its points: it skips those that have passed and arrives at the next one in time. If all have passed, it goes to its last value.
 - What was sent can be withdrawn from a time on, for one parameter, one gain, one node or everything (see [Time and signals](02-time-and-signals.md)). Whatever waits is gone, a curve in progress stops at that time, and the base stays where it stands. That is what a hand needs that takes hold of an automated knob.
 - A curve has any number of points. Its memory comes with it through the queue and goes back to the control side.
-- An exponential way needs two values other than zero with the same sign.
+- An exponential way needs two values other than zero with the same sign. In decibels it is refused, because a linear way there already changes the gain by equal ratios.
 - The gain of an edge takes values and curves in the same way. It is a ratio, except where it is the depth of a signal without a unit (see *CV on a parameter*), and may be negative.
 
 A curve that contradicts itself cannot be made: points that go back in time, or an exponential way between two points through zero. **Refused** when sent, with the reason: unknown parameters, another unit, numbers outside the range. If the base stands at zero, or on the other side of it, when an exponential way begins, the way is linear and a condition says so.
@@ -114,6 +115,8 @@ A value that leaves the range stays at its end. This gives no condition, because
 ### What a node gets
 
 For each control step the value at its end and the value before, already within the range. For a parameter that stands still the node can ask whether it does, and skip the work of following it. Values never arrive between control steps: a time inside a step shows in the value at the end of that step. So a curve that ends within a step has its last value there, and a whole number, a choice or a switch has its new one. If a step is cut into stretches, the straight line goes on through them. What needs audio rate is an audio input.
+
+A node that joins the graph starts at the value that its base and its CV give together, not at the base alone. Decibels can be silent, and no straight line leads there. So a node turns the value before and the present one into ratios first and moves between those.
 
 ### Nodes for CV
 
