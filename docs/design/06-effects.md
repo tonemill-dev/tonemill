@@ -31,7 +31,7 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 | Profile | Factor for saturation | Delay in samples | Cost in stereo, per second of sound | False tones from sines at full scale |
 |---|---|---|---|---|
 | Render | 32 | 89 | 4.6 ms | -106 dB at worst, driven 16 times |
-| Draft | 4 | 69 | 1.2 ms | -88 dB at worst, driven once |
+| Draft | 4 | 69 | 1.2 ms | -93 dB at worst, driven once |
 
 The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines up to 20 kHz. Uses that need less take a lower factor.
 
@@ -58,6 +58,7 @@ In `crates/tonemill-nodes/src`:
 |---|---|
 | `tools/oversampler.rs` | Raising and lowering the rate, for both profiles |
 | `tools/filter.rs` | Filters with two states, and their curves matched to analog ones |
+| `tools/saturation.rs` | The default curve, with its mean between two samples |
 | `tools/line.rs` | Lines that delay, read at whole places or between them |
 | `tools/level.rs` | Mean level, peaks, true peaks |
 | `basic/` | Gain, mix, pan, width, multiply, meter, pure delay |
@@ -110,7 +111,7 @@ The loop reads earlier by the delay of the oversampler, so that repeats come at 
 
 Times are seconds or quarter notes, by a setting. With quarter notes the length follows the tempo.
 
-When a time changes, the parameter *change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. One fade runs at a time, and the next one goes to the latest time. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first.
+When a time changes, the parameter *change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. One fade runs at a time, and the next one goes to the latest time. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first, so sound above 0.8 of Nyquist gets quieter then.
 
 A time that goes beyond the longest one is held there.
 
@@ -120,7 +121,7 @@ Parameters: size, the time in which lows, mids and highs decay, damping of what 
 
 ### Equalizer
 
-The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
+The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. Low and high cuts follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q up to 2. Above that, bells miss by up to 1.7 dB and cuts by up to 2.1 dB near 20 kHz at 44.1 kHz. *Draft* uses the best known formula, which misses by more. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
 
 ### Compressor
 
