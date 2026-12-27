@@ -37,18 +37,18 @@ Two instruments with channel strips, a shared reverb and a compressor that holds
 
 ## Structure
 
-One Cargo workspace, whose crates are published on crates.io.
+One Cargo workspace. Its crates are in `crates` and are published on crates.io.
 
-| Location | Responsibility |
+| Crate or folder | Responsibility |
 |---|---|
-| `tonemill` | What applications depend on. It passes on the core, and the nodes and files as features |
+| `tonemill` | What applications depend on. It re-exports the core, and the nodes and files as features |
 | `tonemill-core` | Time, signals, graph, parameters, state. No effects, no instruments, no file formats |
 | `tonemill-nodes` | Built-in effects and instruments, and the tools they are made of, such as filters and the oversampler |
 | `tonemill-files` | Audio and MIDI files, written from what is bounced |
 | `tonemill-conformance` | The tests for built-in nodes and those of others |
-| `examples` | The example application, for the browser and the command line |
-| `docs` | Designs and glossary |
-| `.claude/agents` | Reviewers with one narrow subject each |
+| Folder `examples` | The example application, for the browser and the command line |
+| Folder `docs` | Designs and glossary |
+| Folder `.claude/agents` | Reviewers with one narrow subject each |
 
 `tonemill-core` depends on none of the other crates.
 
@@ -96,7 +96,7 @@ The README of each folder says what they mean there and names the check behind e
 
 **Curves.** A parameter or the gain of an edge changes at once or along a curve: hold, linear, exponential, S-shaped or Bézier segments, sent once. Curves follow the control steps.
 
-**Meter.** The numerator and the denominator are free, and a new meter begins on a bar line. A tempo counts quarter notes in every meter, and has no upper limit.
+**Meter.** The numerator and the denominator are free, and a new meter begins on a bar line. A tempo counts quarter notes in every meter, and has no limit that music could reach.
 
 **Output.** There can be any number of sinks. A live sink fades in when it starts and out when it stops, so that it never clicks. Every output of every node can also be read or bounced: audio in its own layout, CV as mono, notes as MIDI. A bounce does not fade in, so that a first attack stays whole. The application decides where the end of a bounce is quiet enough to stop. Sound comes later by a latency that the core reports and that an edit can change.
 
@@ -139,7 +139,7 @@ Preparing an edit and sending it are two calls, so that preparation can run on a
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
-| A general graph | Fixed channels, sends and master, as designed on 2026-12-26 | Other applications need other shapes, and routing, sends and sidechains become one concept |
+| A general graph | Fixed channels, sends and master | Other applications need other shapes, and routing, sends and sidechains become one concept |
 | One edge per input, and inputs that repeat | Inputs that add up all their edges; mixes of a fixed size | What is summed stays visible, and a channel can be added to a running mix |
 | The gain of an edge takes values and curves, and no CV | Only edits, or CV as well | A send is an edge. For CV there are gain nodes |
 | One queue for everything that is sent | Notes past the edits | A note cannot overtake the edit that it needs |

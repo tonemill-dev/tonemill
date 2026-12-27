@@ -8,14 +8,14 @@ Where the owner decided, the row says so.
 | 2 | A block is a whole number of control steps, and nodes compute step by step | design | The samples are then the same at every block size |
 | 3 | The control step is 32 samples at 44.1 and 48 kHz by default, and grows with the rate, and an application may choose another | design | 1,378 and 1,500 values a second. Powers of two fit common blocks and vectors. In an earlier engine, 64 instead of 128 samples cost 14% more |
 | 4 | Audio, CV and notes never mix on an edge; conversion takes a node, also between units | design, owner | A mistake is refused, not heard |
-| 5 | Between layouts, an edge converts by one fixed rule | design | Mono into stereo is needed everywhere, and a node for each would clutter graphs. The rule comes with sub-design 1 |
+| 5 | Between layouts, an edge converts by one fixed rule | design | Mono into stereo is needed everywhere, and a node for each would clutter graphs. The rule comes with sub-design 2 |
 | 6 | An input without an edge gives no condition | design | It is common while a graph is being edited |
 | 7 | A value that is not a number is replaced by silence and reported | design | One faulty node would otherwise silence the whole mix until the next start |
 | 8 | Whatever is late applies at the next block, and the actual time is reported | design, owner | Refusing it would make live playing unreliable |
 | 9 | Chance follows from the seed and the id of the node | design | Adding a node changes no other |
 | 10 | Notes and chords share an edge | design | Every instrument that follows the harmony also gets notes. An instrument that does not ignores them |
 | 11 | The unit of time is the flick, 1/705,600,000 s | design | Exact at 44.1, 48, 88.2, 96, 176.4 and 192 kHz. |
-| 12 | Rates from 8 to 192 kHz are tested. The core refuses none above that | design | Lows need `f64` state above 192 kHz |
+| 12 | Rates from 8 to 192 kHz are tested. Higher ones are not refused | design | Lows need `f64` state above 192 kHz |
 | 13 | The graph of the early slice may cost 10% more than the same nodes without it. The total speed is reported beside it | design, review, owner | It measures the graph and not the effects |
 | 14 | Ids are random 64-bit numbers, written with 13 characters. The application supplies the random number, or derives ids from fixed names, as generative music needs. An id may return once its node is gone | design, review, owner | A million of them have a chance of about one in 40 million to clash, and a clash is refused. Chance follows from the id, so the same seed needs the same ids, and an undone deletion sounds as before. Random numbers need a different source in each browser and system |
 | 15 | Fades at the start and the end last about 5 ms | design | A few samples can still click |
