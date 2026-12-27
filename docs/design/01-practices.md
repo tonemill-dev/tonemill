@@ -77,7 +77,7 @@ It checks: the same samples at every block size and however a control step is di
 
 **What an author states** is part of the description of a node type, and empty unless there is something to say: test tones with their levels and a stricter limit, the neutral values, and exemptions with their reason. So applications can show an exemption or refuse the node.
 
-**False tones** must stay below -90 dB under 0.9 of Nyquist, in the profile *render*. Where the author names no tones, sines at full scale are used, with all parameters at their defaults.
+**False tones** must stay below -90 dB under 0.9 of Nyquist, in the profile *render*. Where the author names no tones, sines at full scale are used, with all parameters at their defaults. For nodes that move a gain, bursts are tested as well. There, what lies within 1 kHz of the tone does not count, because it belongs to the movement.
 
 **Exemptions** are possible for the range of rates and for false tones, as for a node that crushes sound on purpose. Nothing else can be exempted. Built-in nodes have no exemptions and exist for both sample types. Allocations are counted only if the test program allows it, because that replaces its allocator. The report says when they were not.
 
