@@ -2,7 +2,7 @@ flowchart LR
   Sent["Value or curve from the application"] --> Base["Base: moves from where it stands"]
   Base --> Choice{"Edge with CV?"}
   Choice -- "none" --> Range
-  Choice -- "moves around" --> Sum["Base and CV times depth"] --> Range["Kept within the range"]
+  Choice -- "moves around" --> Sum["Base plus CV times depth, in the unit of movement"] --> Range["Kept within the range"]
   Choice -- "replaces" --> Only["CV alone"] --> Range
   CV["CV"] -- "edge, its gain is the depth" --> Sum
   CV --> Only

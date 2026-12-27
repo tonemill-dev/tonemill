@@ -26,9 +26,11 @@ Everything in the core happens at a time and passes along edges as one of three 
 
 **What is sent has clock time.** An application that thinks in bars converts them with the same code as the core. So the core needs no map of the whole piece, and nothing that waits in the queue changes its meaning when somebody turns the tempo.
 
-**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, and its meter. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump that the application sends in time.
+**What was sent can be taken back.** An application sends notes, curves and jumps ahead, so that they are in time. When somebody presses stop or turns the tempo, it withdraws what still waits and sends it anew.
 
-**Blocks and control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call.
+**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump that the application sends in time.
+
+**Blocks, control steps and stretches.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. Where the transport changes inside a step, the core cuts the step into stretches, and nodes compute one stretch after the other.
 
 **Signals.** An audio buffer holds the samples of each channel next to each other. A CV buffer holds one value for each control step, and the last one before it. A note signal is a list of events in the order of their time.
 
@@ -54,19 +56,25 @@ In `crates/tonemill-core/src`:
 
 **Rounding.** What has a time applies at the first sample that does not begin before it. A node that watches the position finds a beat at the same sample.
 
+**The present.** Each sample that the application asks for moves the clock on by one sample. So it knows the clock time of every buffer, and can place a key that was pressed.
+
 **Positions** are whole numbers and may be negative, for a count-in. A position says how many quarter notes the music has moved, and the meter says which bar and beat that is. No rounding adds up, also not while the tempo moves.
 
-**The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. The answer to the second question is "never" when the transport stands still or jumps before.
+**The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. A value holds from one change to the next, and an application that plans several changes keeps their values in order. The answer to the second question is "never" when the transport stands still or begins after that position.
 
-**The transport as a node sees it.** At each control step a node learns the time, the position, the tempo, the meter, whether the transport runs, and whether it has jumped. Tempo and meter stay known while it stands still, so that an echo in time with the music keeps its length.
+**The transport as a node sees it.** For each stretch a node gets the same value and can ask it the same questions. It also learns whether the stretch begins with a jump. Tempo and meter stay known while the transport stands still, so that an echo in time with the music keeps its length.
 
-**Meter.** A new meter begins a bar and says which number that bar has.
+**Bars.** A meter comes with the position and the number of one bar line. So a start, a jump or a change of tempo in the middle of a bar leaves the bars where they are.
+
+**Late changes.** A change of the transport that comes too late counts as if it had been on time: the music is already further on. So the application's own value stays right. An application that wants to hear the first beat whole sends the start slightly ahead.
+
+**Withdrawing.** An application can take back all notes, values, curves and changes of the transport from a time on, or only those for one node or one parameter. A curve in progress stops at that time, and the value stays there. Notes that sound go on, and need their end sent again. Edits of the graph have their own rule, as others may build on them.
 
 ### Rates and steps
 
 **Control step.** The default is the longest power of two, in samples, that still gives 1,000 values a second: 8 samples at 8 kHz, 32 at 44.1 and 48 kHz, 128 at 192 kHz. An application may choose another power of two.
 
-**Blocks.** The block size of the session is the most the core computes at once. An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms.
+**Blocks.** The block size of the session is the most the core computes at once. An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms. Sound that comes in from the application waits for a whole step as well, so it is delayed by one control step when the calls are not whole steps.
 
 ### Signals
 
@@ -84,7 +92,7 @@ In `crates/tonemill-core/src`:
 | Project | Stereo | Each channel by its shares |
 | Project | Mono | As into stereo, then into mono |
 
-Mono into stereo and back gives the same samples. For the built-in layouts the shares are those of ITU-R BS.775, which leaves out the channel for low effects.
+Mono into stereo and back gives the same samples. The shares of the centre and of the surrounds in 5.1 are those of ITU-R BS.775: 0.7071, and nothing from the channel for low effects. Every other side, rear or height channel goes to its own side with 0.7071 as well.
 
 **CV** has one channel. The value of a control step holds at its end, and the signal reaches it in a straight line from the value before.
 
@@ -93,12 +101,14 @@ Mono into stereo and back gives the same samples. For the built-in layouts the s
 | Event | Carries |
 |---|---|
 | Start | Id, pitch, velocity |
-| Change | Id, and a new pitch, pressure or timbre |
+| Change | Id, a new pitch, pressure or timbre, and how long it takes to get there |
 | End | Id, release velocity |
 | Chord | The present chord, the next one, and when it comes, if known |
 | All end | Nothing: every note ends as if released |
 
-A pitch counts semitones with 69 at 440 Hz, as MIDI does, with a fraction. So any tuning can be played, and the sender decides it. A chord is a root and a set of pitches without octave. Between two events a changed pitch, pressure or timbre moves in a straight line within one control step.
+A pitch counts semitones with 69 at 440 Hz, as MIDI does, with a fraction. So any tuning can be played, and the sender decides it. A chord is a root and a set of pitches without octave.
+
+Velocity, release velocity, pressure and timbre go from 0 to 1, also behind the gain of an edge. A note starts with pressure 0 and timbre 0.5. A change moves in a straight line and takes at least one control step, except that a change at the time of the start holds from the first sample.
 
 An end or a change for a note that does not sound has no effect. A second start with the same id ends the first note.
 
@@ -113,6 +123,8 @@ An end or a change for a note that does not sound has no effect. A second start 
 | A clock and a transport | One time for both | Tails, live playing and changes of the graph go on while the music stands still or jumps |
 | Messages have clock time | Bars and beats as times | A message would move when the tempo does, and the queue could not be kept in order |
 | The core knows the present transport only | A map of all tempos and meters in the core | The map belongs to the piece, which the application owns |
+| Steps are cut where the transport changes | Changes that wait for the next step | A loop would be up to a step too long, and nodes would disagree with the application about a beat |
+| Withdrawing by time | Applications that send only a little ahead; changes that erase what waits | How far ahead to send depends on the application. Erasing everything would also take what should stay |
 | Tempo moves in a straight line over time | Over beats, or in any curve | One exact formula. Other curves are made of several lines |
 | Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |
 | Changes of single notes | Only start and end | Expressive keyboards need them, and so do glides. MIDI calls it MPE |
@@ -128,12 +140,12 @@ Smaller choices: [decisions file](02-time-and-signals.decisions.md).
 |---|---|---|
 | `time.rs` | Exact times at common rates; samples and back, for random rates | 100% |
 | `tempo.rs`, `meter.rs` | Known bars and beats; random ones there and back; negative positions; refusals | 100% |
-| `transport.rs` | Standing, running, jumping, moving tempo; time of a position and back, for random transports | 95% |
+| `transport.rs` | Standing, running, moving tempo; bars after a jump into a bar; late changes; time of a position and back, for random transports | 95% |
 | `steps.rs` | Default step at every rate; random buffer lengths give the same samples as one long buffer | 95% |
 | `sample.rs` | None: the conformance tests use both types everywhere | |
 | `layout.rs` | Each row of the table; a layout of 35 channels; mono there and back | 95% |
 | `signal.rs` | The straight line of CV ends on its value | 95% |
-| `note.rs` | Order of events; an end without a start; a second start | 95% |
+| `note.rs` | Order of events; an end without a start; a second start; ranges | 95% |
 
 **Integration tests**
 
@@ -142,6 +154,7 @@ Smaller choices: [decisions file](02-time-and-signals.decisions.md).
 | A node that clicks on every beat and clicks that the application sends for the same beats cancel each other, under random tempos, meters and jumps | Rounding, transport on both sides |
 | The same music at block sizes from one control step to 4,096 samples, and in random buffer lengths | Blocks, one result |
 | A tone with a tail while the transport stops, jumps back and runs again | Clock and transport apart |
+| Notes, a curve and a loop sent a bar ahead, then stopped in the middle | Withdrawing |
 | Four hours of music with moving tempos end on the beat that exact fractions give | No rounding adds up |
 
 Nothing is faked. All of them run in `f32` and `f64`.
