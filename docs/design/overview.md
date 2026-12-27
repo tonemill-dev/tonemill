@@ -1,6 +1,6 @@
 # Tonemill: overview
 
-- **Status:** Draft
+- **Status:** Approved
 - **Date:** 2026-12-27
 
 ## Problem
