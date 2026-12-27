@@ -12,7 +12,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 **Done when**
 
-- A saw at any pitch from 20 Hz to 10 kHz has no false tone above -100 dB, and all its harmonics up to 0.9 of Nyquist within 1 dB.
+- With the profile *render*, a saw at any pitch from 20 Hz to 10 kHz has no false tone above -120 dB, and all its harmonics up to 0.9 of Nyquist within 0.1 dB.
 - A note starts at the exact sample at every block size, and its attack is the same every time.
 - Taking a voice never clicks.
 - Each note can bend, press and change its timbre on its own.
@@ -25,7 +25,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 **Voices.** A shared tool takes the notes of a node and hands them to voices. The instrument says what a voice does with a start, a change and an end, and computes many of them side by side. The tool decides which voice plays which note, and which gives way.
 
-**Tones from tables.** A periodic wave is read from tables that hold exactly the harmonics that fit below Nyquist, six for each octave. The control side computes them once and all voices of all instruments share them. Where a tone is modulated at audio rate, the voice reads them at twice the rate.
+**Tones from tables.** A periodic wave is read from tables that hold a fixed number of harmonics, one table for each octave. The voices of the synthesizer compute at twice the rate, so harmonics that come and go do so above Nyquist, where the oversampler removes them. The sum of all voices comes down once. The control side computes the tables, and all instruments share them.
 
 **Three instruments.**
 
@@ -60,20 +60,33 @@ In `crates/tonemill-nodes/src`:
 
 **Glide** has a time, either for each step or for each octave, and applies to notes that overlap, or to all.
 
-**Changes of a note** reach the voice of that note in the control step in which they apply. Every instrument says what pressure and timbre do in it, and pitch always bends.
+**Changes of a note** reach the voice of that note in the control step in which they apply. Pitch always bends. Pressure and timbre act on these, each with a depth as a parameter:
 
-**Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node and the id of the note.
+| Instrument | Pressure | Timbre |
+|---|---|---|
+| Synthesizer | Raises level and cutoff | Moves cutoff and the width of the pulse |
+| Struck | Damps the note | Changes its brightness |
+| Drum kit | Chokes the sound | Moves its tone |
+
+**Chords** in the note signal are ignored by these three instruments. They are there for nodes that follow the harmony.
+
+**Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note and the time at which it starts, so a key can be the id of its notes.
+
+**Settings** are only what fixes memory or is a list: the number of voices, own waves, own partials, the map of the drums. All else is a parameter. Where a change cannot be heard cleanly in a note that sounds, such as another wave or material, it holds for the notes that start afterwards.
 
 ### Tones
 
-- The highest harmonic lies below Nyquist at the highest pitch that the voice reaches in the control step.
-- Harmonics that leave or enter while the pitch moves do so by a fade.
-- Tables depend on the wave and not on the rate or the node, are not part of a snapshot, and are computed again when a core starts.
+- No harmonic below 0.9 of Nyquist changes its level while the pitch moves.
+- A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
+- Those of the built-in waves are ready when a node is made. All cores of a program share them, and they are freed with the last node that uses them.
 - Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
+- The latency is that of the oversampler, 1.9 ms at 48 kHz in *render*. The core lines up the other instruments with it.
 
 ### Synthesizer
 
-Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive in the oversampler; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. An audio input modulates the frequency of all voices.
+Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive in the oversampler; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. An audio input modulates the frequency of all voices. Because of it, the synthesizer asks for whole control steps.
+
+While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. False tones then stay below -100 dB for a saw and a depth up to twice its frequency. Deeper modulation of high notes reached -78 dB. In *draft* it is twice the rate, and -65 dB.
 
 Unison spreads voices between left and right so that the sum in mono keeps its level within 1.5 dB.
 
@@ -92,16 +105,18 @@ The sounds and the pitches that play them are settings, with a standard kit in t
 1. The voice that gives way is moved to a spare place, with its state.
 2. There it fades to silence within 5 ms. Its note is over and hears nothing more.
 3. The new note starts in the free place at its own sample, not after the fade.
-4. If all spare places are busy, the quietest of the fading voices ends at once.
+4. A voice that is taken at the sample at which it started has made no sound, and needs no place.
+5. There are as many spare places as voices, and at least four. If all are busy, the quietest fading voice is computed to its end at once, into a short tail that is added to the sum. So also a flood of notes does not click.
 
-**Choosing a table** (protects against false tones). The table is chosen by the highest pitch within the stretch, bends and modulation included, before the stretch is computed. Two neighbouring tables fade into each other, so a moving pitch never jumps from one to the next.
+**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it follows the highest pitch of this control step and the 16 before, in a straight line through the step. If it followed every swing of the pitch, the change of tables would itself be a false tone: -40 dB for high notes.
 
 ## Decisions
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
-| Six tables for each octave | One for each octave; steps repaired by short curves | One table loses the harmonics above a third of Nyquist. Repair with few points leaves false tones at -23 to -60 dB, and the longer kind may be covered by a patent |
-| Tables at twice the rate for modulation | Four times; the shared oversampler for the whole voice | Below -107 dB in every case that was measured, and more brings nothing |
+| Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | More tables still miss harmonics near 0.9 of Nyquist, by up to 4.9 dB, and take 2 to 15 times the memory. A voice costs twice as much, 0.3 ms for a second of sound. Repair with few points leaves false tones at -23 to -60 dB |
+| Eight times the rate while modulated | Twice | -41 dB at twice the rate, below -110 dB at eight times |
+| Pressure and timbre with usual targets | None, or fixed ones | An expressive keyboard works at once, and a depth of zero turns it off |
 | Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
 | Three instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
 | Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
@@ -128,7 +143,7 @@ Smaller choices: [decisions file](07-instruments.decisions.md).
 | The conformance tests on every instrument, with random notes and changes | All shared rules |
 | False tones and missing harmonics over the whole range, with bends, unison and modulation | Clean tones |
 | The same notes at five block sizes and with a snapshot in the middle of a taken voice | Exact attacks, exact state |
-| A thousand notes at once | Giving way, cost stays bounded |
+| A thousand notes at once | Giving way without a click, cost stays bounded |
 | Eight sounds in mono against stereo | Unison |
 
 Nothing is faked.
@@ -141,7 +156,7 @@ Nothing is faked.
 2. The whole synthesizer.
 3. The struck instrument.
 4. The drum kit.
-5. Eight sounds, which the example uses.
+5. Eight sounds, as parameter values in `examples/piece`. They are not part of the public interface.
 
 ## Out of scope
 

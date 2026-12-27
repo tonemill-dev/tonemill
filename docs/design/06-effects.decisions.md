@@ -4,10 +4,15 @@ Measured on one computer in steps of 32 samples. The numbers serve to compare.
 
 | # | Decision | By | Why |
 |---|----------|----|-----|
-| 1 | Filters of the oversampler: 127, 23 and 15 points for *render*, 47 for *draft* | design | Flat to 0.907 and 0.83 of Nyquist. A longer first filter reaches 0.95 with twice the delay |
+| 1 | Filters of the oversampler: 159, 27, 15, 11 and 7 points for *render*, 127 and 23 for *draft* | design | Flat to 0.0001 dB up to 20 kHz at 44.1 kHz. With 127 points in front, *render* stops at -102 dB |
 | 2 | The reverb takes over a method that is proven in another engine, with line lengths in seconds | design | At 48 kHz it takes 2.2 ms for a second of sound in stereo and 437 KB |
-| 3 | The equalizer is matched to analog curves near the top | design | Without it a bell of 6 dB at 15 kHz has 1.2 dB at 20 kHz when the rate is 48 kHz, and 4.3 dB at 192 kHz |
-| 4 | The compressor smooths its level over 5 ms | design | The false tones of a mean level at that length are below -85 dB |
-| 5 | Fades of the delay take 50 ms unless told otherwise | design | Short enough to follow a hand, long enough not to click |
-| 6 | Feedback goes to 1.1 | design | Echoes that grow until they saturate are a common way to play a delay |
-| 7 | Curves computed with their integral come later | design | They gain about as much as doubling the rate, for hard drive only |
+| 3 | A curve is fitted to the analog one at 24 places when a value moves | design | 4.6 µs for one band. For 5% of shelves the fit finds no solution and a formula takes over; the promise includes them |
+| 4 | Low and high cuts get the same fit, and their limit is stated once it is measured | design | With a known formula they miss by up to 1.7 and 5.6 dB near 20 kHz at 44.1 kHz |
+| 5 | The compressor smooths its level over 5 ms. In *draft* it does so in two stages, without the turned copy | design | -114 dB in *draft* for half the time |
+| 6 | Fades of the delay take 50 ms unless told otherwise | design | Short enough to follow a hand, long enough not to click |
+| 7 | Feedback goes to 1.1 | design | Echoes that grow until they saturate are a common way to play a delay |
+| 8 | The default curve is `u / sqrt(1 + u²)` | design | Close to `tanh`, and its mean has a formula that is safe in `f32` |
+| 9 | Filters keep their state in `f64`, and never use the direct form | design | A bell at 20 Hz in the direct form leaves noise at -72 dB, and at -50 dB at 192 kHz. `f64` costs nothing measurable |
+| 10 | Gains move in straight lines from step to step | design | A tremolo of 10 Hz leaves -91 dB. A smoother line does not help at corners |
+| 11 | The limits for false tones, the factor 32 with 1.9 ms of delay, *listens to* as a setting, the pan law, gain reduction without make-up gain, feedback above 1 that always saturates, one fade at a time, the node that multiplies | design, owner to confirm | They came out of the reviews and measurements |
+| 12 | Not measured: two tones at once into the saturation, hard curves, the reverb, a browser | design | The tests of the build order do it before a promise is published |

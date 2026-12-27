@@ -13,9 +13,10 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 **Done when**
 
 - Each effect passes the conformance tests at rates from 8 to 192 kHz, in mono, stereo and 5.1.
-- With the profile *render*, false tones below 0.9 of Nyquist stay below -90 dB at the levels given here.
-- A peak that a limiter lets through is at most 0.1 dB above its ceiling, also between samples.
-- The equalizer has the same curve at every rate, to 0.5 dB up to 0.9 of the Nyquist frequency of 44.1 kHz.
+- An effect at its neutral values gives back exactly the samples that it received.
+- With the profile *render*, false tones stay below the limits given here.
+- A peak that a limiter lets through is at most 0.05 dB above its ceiling, also between samples, for sound below 0.9 of Nyquist.
+- Bells and shelves have the curves of their analog models at every rate, to 0.5 dB up to 20 kHz, for a Q up to 2.
 - The owner has listened to each of them.
 
 ## Approach
@@ -23,16 +24,18 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 ![Tools and effects](diagrams/06-effects-parts.svg)
 (source: diagrams/06-effects-parts.mmd)
 
-**Tools** are ordinary Rust types without knowledge of graphs: the oversampler, filters, a line that delays, a meter for levels, a crossfade. Effects and instruments are made of them, and authors of other nodes can use them.
+**Tools** are ordinary Rust types without knowledge of graphs: the oversampler, filters, a line that delays, and a meter for levels. Effects and instruments are made of them, and authors of other nodes can use them.
 
 **The oversampler** raises the rate, lets the node compute, and lowers it again. Its filters delay every frequency by the same whole number of samples, because a path beside it can only be lined up with a delay that is the same for all.
 
-| Profile | Factor | Delay in samples | Cost in stereo, per second of sound | False tones from a sine at full scale into `tanh` |
+| Profile | Factor for saturation | Delay in samples | Cost in stereo, per second of sound | False tones from sines at full scale |
 |---|---|---|---|---|
-| Render | 8 | 71 | 1.6 ms | Below -110 dB, driven once; -86 dB at worst, driven four times |
-| Draft | 2 | 23 | 0.35 ms | -67 dB at worst, driven once |
+| Render | 32 | 89 | 4.6 ms | -106 dB at worst, driven 16 times |
+| Draft | 4 | 69 | 1.2 ms | -88 dB at worst, driven once |
 
-The numbers are measured at 48 kHz with sines from 1 to 15 kHz. No factor makes strong distortion of high tones perfectly clean, so every effect names the level at which its promise is tested.
+The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines up to 20 kHz. Uses that need less take a lower factor.
+
+**Only the change is oversampled.** A saturation sends the difference between the bent and the straight sound through the filters, and adds it to the original, which is only delayed. So what is not bent passes untouched, also above the range of the filters.
 
 **Six effects.**
 
@@ -41,11 +44,11 @@ The numbers are measured at 48 kHz with sines from 1 to 15 kHz. No factor makes 
 | Delay | Echoes: taps with their own time, level and place, feedback through filters, in seconds or in time with the music | One line with taps | None |
 | Reverb | Rooms and halls | A network of 32 lines that turn slowly into each other | None |
 | Equalizer | Bells, shelves and cuts, each of which can also react to level | One filter with two states for each band | None |
-| Compressor | Evens out levels, makes room for another sound, holds a mix together | Mean level, or peaks | None, or a look ahead |
+| Compressor | Evens out levels, makes room for another sound, holds a mix together | Mean level, or peaks | None, or its look ahead; with peaks also the delay of finding them |
 | Saturation | Warmth and distortion | A choice of curves in the oversampler | That of the oversampler |
-| Limiter | Keeps peaks below a ceiling | Looks ahead at true peaks | 5 ms |
+| Limiter | Keeps peaks below a ceiling | Looks ahead at true peaks | Its look ahead, 5 ms by default, and the delay of finding the peaks |
 
-Beside them are the simple nodes that a graph needs: gain, mix, pan, width, meter, and a pure delay.
+Beside them are the simple nodes that a graph needs: gain, mix, pan, width, multiply, meter, and a pure delay.
 
 ## Structure
 
@@ -57,7 +60,7 @@ In `crates/tonemill-nodes/src`:
 | `tools/filter.rs` | Filters with two states, and their curves matched to analog ones |
 | `tools/line.rs` | Lines that delay, read at whole places or between them |
 | `tools/level.rs` | Mean level, peaks, true peaks |
-| `basic/` | Gain, mix, pan, width, meter, pure delay |
+| `basic/` | Gain, mix, pan, width, multiply, meter, pure delay |
 | `delay.rs`, `reverb.rs`, `equalizer.rs`, `compressor.rs`, `saturation.rs`, `limiter.rs` | One effect each |
 
 ## Boundaries and contracts
@@ -65,18 +68,47 @@ In `crates/tonemill-nodes/src`:
 ### What all effects share
 
 - **Layouts.** An effect works in one layout, a setting. Every channel goes through the same treatment, and what depends on level listens to all channels together, so that the image does not move.
+- **Neutral.** At its neutral values an effect gives exactly the samples that it received, delayed by its latency. Neutral are: a mix of only the original, bands at 0 dB, a compressor without reduction and make-up gain, a limiter below its ceiling, a saturation without drive, offset and tone control, a gain of 0 dB, a pan in the centre.
+- **State** is *exact* in every effect and every simple node.
+- **Bands and taps** have parameters of their own, addressed by name and place, as many as the setting for their number says.
 - **Mix.** Effects that keep the original sound beside the changed one have a parameter for the share of each. The original is delayed by the latency of the effect, so nothing cancels.
 - **Movement.** Every parameter can move while sound plays without a click or a step that can be heard.
 - **Rest.** An effect says how long it rings, and rests once it has.
 - **Stretches.** An effect computes any number of samples up to a control step, and the number does not change its result.
 
+**False tones** in *render*, below 0.9 of Nyquist:
+
+| Effect | Tested with | Limit |
+|---|---|---|
+| Saturation, its default curve | Sines at full scale up to 20 kHz, driven up to 16 times | -100 dB |
+| Compressor | The same sines, steady and in bursts, ratio 4, attack from 1 ms | -100 dB |
+| Limiter | The same, while it limits | -90 dB for steady tones; in bursts -100 dB more than 1 kHz away from the tone |
+| Delay | A sine of 10 kHz while the time bends | -90 dB |
+| Reverb, equalizer | The same sines | -100 dB |
+
+Harder curves of the saturation promise no limit. Their measured figures stand in the documentation.
+
+### Simple nodes
+
+| Node | Promise |
+|---|---|
+| Gain | In decibels, down to silence |
+| Mix | Adds its inputs, each with a level |
+| Pan | Mono sound keeps its power and is unchanged in the centre, so it gains 3 dB at a side. Other laws, with 3, 4.5 or 6 dB less in the centre, are a setting. Stereo sound gets a balance. In larger layouts only left and right change |
+| Width | From mono, through unchanged, to twice the difference between left and right |
+| Multiply | One sound by another, in the oversampler: for modulation that is too fast for CV |
+| Meter | Passes sound on unchanged, and gives peak and mean level as CV in decibels |
+| Pure delay | Its time is meant, so it is not reported as latency |
+
 ### Delay
 
-The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The feedback leads through a low cut, a high cut and a saturation that may be zero. A feedback above 1 is allowed up to 1.1, where the saturation keeps it from growing without end.
+The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The feedback leads through a low cut, a high cut and a saturation that may be zero. A feedback above 1 is allowed up to 1.1. There the loop always saturates enough to stay bounded, even if the parameter for it stands at zero. This sets in without a jump.
+
+The loop reads earlier by the delay of the oversampler, so that repeats come at their exact time. While it saturates, a repeat cannot be shorter than that delay, 1.9 ms at 48 kHz in *render*. Without saturation the oversampler is not in the loop, and repeats lose nothing.
 
 Times are seconds or quarter notes, by a setting. With quarter notes the length follows the tempo.
 
-When a time changes, the parameter *change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first.
+When a time changes, the parameter *change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. One fade runs at a time, and the next one goes to the latest time. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first.
 
 A time that goes beyond the longest one is held there.
 
@@ -86,11 +118,11 @@ Parameters: size, the time in which lows, mids and highs decay, damping of what 
 
 ### Equalizer
 
-The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. A sum of the original and an equalized sound does not cancel more than with an analog one.
+The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
 
 ### Compressor
 
-Threshold, ratio, knee, attack, release, make-up gain, look ahead and mix. It listens to its own sound or to a second input, with a low cut in front of the ear only. The parameter *listens to* chooses the mean level, which stays clean without oversampling, or peaks, which it finds in the oversampler. A second, slower stage can be added, which holds a whole mix together. The gain has a value for every sample, and is also given out as CV for meters or for other nodes.
+Threshold, ratio, knee, attack, release, make-up gain and mix, and the look ahead as a setting. It listens to its own sound or to a second input, with a low cut in front of the ear only. The setting *listens to* chooses the mean level, or peaks, which it finds at twice the rate. A second, slower stage can be added, which holds a whole mix together. The gain has a value for every sample. Its value at the end of each control step is also given out as CV, in decibels and without the make-up gain, as a meter for gain reduction shows it.
 
 ### Saturation
 
@@ -98,11 +130,15 @@ Drive, a choice of curves, an offset for even harmonics, a tone control before a
 
 ### Limiter
 
-Ceiling, release, and the look ahead as a setting. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain, so nothing is lost while it does nothing.
+Ceiling, release, and the look ahead as a setting. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain. Sound above 0.9 of Nyquist can pass the ceiling: noise clipped up to Nyquist by 1.5 dB. In *draft* the promise is 0.1 dB.
 
 ## Critical procedures
 
-**A true-peak limiter** (protects the ceiling). The gain that each sample needs is found at four times the rate. The lowest gain within the look ahead is held, and then smoothed over the same time, so the gain is always down before the peak arrives. Only then is it applied, at the rate of the session.
+**A true-peak limiter** (protects the ceiling). The gain that each sample needs is found at eight times the rate, in *draft* at four times, and a parabola through three points finds the crest between them. The lowest gain within the look ahead is held, and then smoothed over the same time, so the gain is always down before the peak arrives. Only then is it applied, at the rate of the session.
+
+**A level without ripple** (protects against false tones, and the bass). The square of a tone swings at twice its frequency, and a gain that follows it bends the tone. So the sound and a copy turned by a quarter of a cycle are squared and added: a steady tone then has a steady level. The turned copy is only listened to. It brings the third harmonic of a bass at 50 Hz from -54 to -94 dB, which no oversampling does.
+
+**A saturation without steps** (protects against false tones). Each sample gets the mean of the curve between the sample before and the present one, which has an exact formula for the default curve. That gains 26 to 32 dB at the highest drive, for a fifth more time.
 
 **Reading a line between two places** (protects highs in feedback). Every repeat loses again what the reading loses. So taps that stand still read at whole places, and moving ones with 32 points. Reading with two or four points lost 2.5 to 5 dB at 15 kHz for each repeat and is not used.
 
@@ -111,8 +147,11 @@ Ceiling, release, and the look ahead as a setting. It finds peaks between the sa
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
 | Filters with constant delay in the oversampler | Filters that feed back, with 4 to 22 samples of delay | They were no faster in stereo, and a path beside them cancelled only to -26 dB |
-| 8 times for *render* | 4 or 16 times | At 4 times strong drive leaves -46 dB. 16 times doubles the cost for sound that few will notice |
-| A mean level by default in the compressor | Peaks | False tones at -85 dB without any oversampling, and closer to how loud something seems |
+| 32 times for *render*, with the mean of the curve | 8 or 16 times, without it | Sines up to 20 kHz driven 16 times leave -28 dB at 8 times and -44 dB at 16 |
+| Only the change is oversampled | The whole sound | The filters take away what lies above their range, also where nothing is bent |
+| A level from the sound and its turned copy | The mean of the squares alone; a gain in the oversampler | -117 dB instead of -85, and no latency. An oversampler would leave the distortion of the bass |
+| A mean level by default in the compressor | Peaks | Closer to how loud something seems, and without latency |
+| Equalizer curves fitted to the analog ones | Known formulas | The usual one misses by 12 dB near 20 kHz at 44.1 kHz, the best one found by 1.9 dB, the fit by 0.4 dB |
 | A network of lines for the reverb | Convolution with recorded rooms | Its parameters can move, and it needs no files. A convolution can be added |
 | One delay for echoes, long and short | Several, by length | The memory follows from the longest time |
 | Six effects | More from the start | Chorus, flanger, phaser, gate and de-esser can largely be built from these with CV, and prove nothing more about the core |

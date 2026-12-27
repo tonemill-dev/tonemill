@@ -11,6 +11,6 @@ flowchart LR
   Noise --> Drums
   Partials["Decaying partials"] --> Struck
   Partials --> Drums
-  Filter["Filters and oversampler, from the effects"] --> Synth
+  Filter["Filters and oversampler, shared with the effects"] --> Synth
   Filter --> Drums
   Modulation["Audio input"] -- "modulates frequency" --> Synth

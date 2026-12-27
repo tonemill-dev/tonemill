@@ -118,7 +118,7 @@ Notes reach a node in the order of their times, each exactly once, also when an 
 
 - A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does at the beginning of the step, and remembers.
 - For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. So the author writes one loop for sound without changes, and pays nothing for it.
-- A node that gives CV is always called with whole steps. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
+- A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
 - A node can be moved between threads and is never used by two at once: `Send`, and not `Sync`. Shared data is both.
 - A node never sees ids of others, and cannot find out what it is connected to.
 
