@@ -63,18 +63,20 @@ In `crates/tonemill-nodes/src`:
 | `tools/level.rs` | Mean level, peaks, true peaks |
 | `basic/` | Gain, mix, pan, width, multiply, meter, pure delay |
 | `delay.rs`, `reverb.rs`, `equalizer.rs`, `compressor.rs`, `saturation.rs`, `limiter.rs` | One effect each |
+| `dynamics.rs` | What the compressor and a reacting band share: threshold, ratio, knee, attack and release |
+| `common.rs` | What the nodes share: names, layouts, the delayed original |
 
 ## Boundaries and contracts
 
 ### What all effects share
 
-- **Layouts.** An effect works in one layout, a setting. Every channel goes through the same treatment, and what depends on level listens to all channels together, so that the image does not move.
-- **Neutral.** At its neutral values an effect gives exactly the samples that it received, delayed by its latency. Neutral are: a mix of only the original, bands at 0 dB, a compressor without reduction and make-up gain, a limiter below its ceiling, a saturation without drive, offset and tone control, a gain of 0 dB, an unchanged width, a pan in the centre with its default law.
+- **Layouts.** An effect works in one layout, a setting. Every channel goes through the same treatment, and what depends on level follows the loudest channel, so that the image does not move and the same sound reads the same in mono and in stereo.
+- **Neutral.** At its neutral values an effect gives exactly the samples that it received, delayed by its latency. Neutral are: a mix of only the original, bands at 0 dB, a compressor without reduction and make-up gain, a limiter below its ceiling, a saturation without drive, bias and tilt (with the curve that cuts hard, for sound below full scale), a gain of 0 dB, an unchanged width, a pan in the centre with its default law.
 - **State** is *exact* in every effect and every simple node.
 - **Bands and taps** have parameters of their own, addressed by name and place, as many as the setting for their number says.
 - **Mix.** Effects that keep the original sound beside the changed one have a parameter for the share of each. The original is delayed by the latency of the effect, so nothing cancels.
 - **Movement.** Every parameter can move while sound plays without a click or a step that can be heard.
-- **Rest.** An effect says how long it rings, and rests once it has. All tools with memory share one interface: at the end of each control step they set to zero what is below -300 dB or no number, and say whether they are silent. So one bad sample cannot spoil an effect for good.
+- **Rest.** An effect says how long it rings, and rests once it has. All tools with memory share one interface: at the end of each control step they set to zero what is below -300 dB or no number, and say whether they are silent. So one bad sample cannot spoil an effect for good. Whatever numbers come in, numbers come out: a result beyond the largest one is held there.
 - **Stretches.** An effect computes any number of samples up to a control step, and the number does not change its result.
 
 **False tones** in *render*, below 0.9 of Nyquist:
@@ -98,7 +100,7 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 |---|---|
 | Gain | In decibels, down to silence |
 | Mix | Adds its inputs. The level of each is the gain of its edge |
-| Pan | Mono sound keeps its power and is unchanged in the centre, so it gains 3 dB at a side. Other laws, with 3, 4.5 or 6 dB less in the centre, are a setting. Stereo sound gets a balance. In larger layouts only left and right change |
+| Pan | Mono sound keeps its power and is unchanged in the centre, so it gains 3 dB at a side. This default law is called *-3 dB compensated*. Others, with 3, 4.5 or 6 dB less in the centre, are a setting. Stereo sound gets a balance. In larger layouts only left and right change |
 | Width | From mono, through unchanged, to twice the difference between left and right |
 | Multiply | One sound by another, for modulation that is too fast for CV. It has the latency of the oversampler |
 | Meter | Passes sound on unchanged, and gives peak and mean level as CV in decibels |
@@ -122,25 +124,25 @@ Parameters: size, the time in which lows, mids and highs decay, damping of what 
 
 ### Equalizer
 
-The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. All follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q from 0.3 to 2. At a Q of 10, bells miss by up to 1.2 dB and low cuts by up to 3 dB. Up to Nyquist no curve rises more than 0.5 dB above the highest point of its model, for a Q up to 2. Both profiles use the same curves. While a band moves, its curve stays between those of the two ends of the step. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
+The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. All follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q from 0.3 to 2. At a Q of 10, bells miss by up to 1.2 dB and low cuts by up to 3 dB. Up to Nyquist no curve rises more than 0.5 dB above the highest point of its model, for a Q up to 2. Both profiles use the same curves. While a band moves, its curve stays between those of the two ends of the step. When its frequency, Q or kind leaps, the band gets there within 50 ms, or 200 ms at a Q of 10, and the leap adds no more than -50 dBFS above 4 kHz to a pad or a bass. A changed kind fades in beside the one before. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound, and by no more than the *range* of the band. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
 
 ### Compressor
 
-Threshold, ratio, knee, attack, release, make-up gain and mix, and the look ahead as a setting. It listens to its own sound or to a second input, with a low cut in front of the ear only. The setting *listens to* chooses the mean level, or peaks, which it finds at twice the rate and without ripple as well. A second, slower stage can be added, which holds a whole mix together. The gain has a value for every sample. Its value at the end of each control step is also given out as CV, in decibels and without the make-up gain, as a meter for gain reduction shows it.
+Threshold, ratio, knee, attack, release, make-up gain and mix, and the look ahead as a setting. It listens to its own sound or to a second input, with a low cut in front of the ear only. The setting *detector* chooses the mean level, or peaks, which it finds at twice the rate and without ripple as well. A second, slower stage can be added, which holds a whole mix together. The gain has a value for every sample. Its value at the end of each control step is also given out as CV, in decibels and without the make-up gain, as a meter for gain reduction shows it.
 
 ### Saturation
 
-Drive, a choice of curves, an offset for even harmonics, a tone control before and after, and a level that is kept as the drive rises, if wanted.
+Drive, a choice of curves, a bias for even harmonics, a tilt of the tone before and after, a mix with the original, and a level that is kept as the drive rises, if wanted. One of the curves cuts hard, exactly at full scale when the level is not kept.
 
 ### Limiter
 
-Ceiling, release, and the look ahead as a setting. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain. Sound above 0.9 of Nyquist can pass the ceiling: noise clipped up to Nyquist by 1.5 dB. In *draft* the promise is 0.1 dB.
+Ceiling, release, and the look ahead as a setting. It gives out its gain as CV like the compressor. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain. Sound above 0.9 of Nyquist can pass the ceiling: noise clipped up to Nyquist by 1.5 dB. In *draft* the promise is 0.1 dB.
 
 ## Critical procedures
 
 **A true-peak limiter** (protects the ceiling). The gain that each sample needs is found at eight times the rate, in *draft* at four times, and a parabola through three points finds the crest between them. The lowest gain within the look ahead is held, and then smoothed over the same time, so the gain is always down before the peak arrives. Only then is it applied, at the rate of the session.
 
-**A level without ripple** (protects against false tones, and the bass). The square of a tone swings at twice its frequency, and a gain that follows it bends the tone. So in *render* the sound and a copy turned by a quarter of a cycle are squared and added: a steady tone then has a steady level. The turned copy is only listened to. It brings the third harmonic of a bass between 50 and 100 Hz from -54 to -117 dB, which no oversampling does. But the copy of a low tone comes late. So the plain square counts too where it is higher, at 0.65 of its size. The level of a tone of 30, 60 or 100 Hz then reaches 63% after 8, 7 and 9 ms, and that of 1 kHz after 5 ms. It stands still from 30 Hz up. *Draft* smooths the level twice instead, and hears those tones after 7, 5 and 4 ms.
+**A level without ripple** (protects against false tones, and the bass). The square of a tone swings at twice its frequency, and a gain that follows it bends the tone. So the sound and a copy turned by a quarter of a cycle are squared and added: a steady tone then has a steady level. The turned copy is only listened to. It brings the third harmonic of a bass between 50 and 100 Hz from -54 to -117 dB, which no oversampling does. But the copy of a low tone comes late. So the plain square counts too where it is higher, at 0.65 of its size. The level of a tone of 30, 60 or 100 Hz then reaches 63% after 8, 7 and 9 ms, and that of 1 kHz after 5 ms. It stands still from 30 Hz up. *Draft* does the same, because people set a compressor by ear while they listen in *draft*.
 
 **A saturation without steps** (protects against false tones). Each sample gets the mean of the curve between the sample before and the present one, which has an exact formula for the default curve. Two such means are averaged, so that their delay is a whole raised sample, and the straight sound is delayed to match. Half a sample of difference would let loud highs through, by 1.2 dB at 20 kHz. That gains about 30 dB at the highest drive and takes no more time than the plain curve.
 
