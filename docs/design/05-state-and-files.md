@@ -13,7 +13,7 @@ An application wants to go back to a moment and play on from there, write a mix 
 **Done when**
 
 - A snapshot taken during playback, at any moment, continues with the same samples in a second core of the same build.
-- Taking it stops the sound for no block, up to 8 MB of state at blocks of 128 samples at 48 kHz.
+- Taking it stops the sound for no block, up to 8 MB of state at blocks of 128 samples at 48 kHz. A larger one never comes as a surprise.
 - The parts of a mix, bounced one by one, add up to the mix where nothing after them changes their sound.
 - An audio editor and a digital audio workstation open the files, and everything starts at the right place.
 
@@ -44,13 +44,13 @@ An application wants to go back to a moment and play on from there, write a mix 
 
 ### Snapshots
 
-**What is in it:** the graph, the state of every node, base values and curves in progress, the clock and the transport, what is being compensated or faded, what waits in the queue, and the seed. Not in it: texts of the application other than those in the graph, taps, and the state of nodes of the type *settings only*.
+**What is in it:** the graph, the state of every node, base values and curves in progress, the clock and the transport, what is being compensated or faded, what waits in the queue, and the seed. Not in it: texts of the application other than those in the graph, taps, data that nodes only read, which the application hands over again, and the state of nodes of the type *settings only*.
 
 **What a node owes.** Its state is a type of its own that can be written and read with `serde`. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again.
 
 **Which cores accept it.** The same build with the same start: sample type, rate, layout, control step, profile and node types. Any other is refused, with the reason. The block size may differ. A snapshot is not a file format: a program that has to open old work keeps its graph and starts from that.
 
-**During playback** it takes about 0.2 ms for 8 MB on a current computer. The application learns the size and the time it took. If the prepared memory turns out too small, nothing is taken, playback goes on, and the control side prepares more and tries again.
+**During playback** it takes about 0.2 ms for 8 MB on a fast computer. Long echoes make it large: ten seconds in stereo hold 4 MB at 48 kHz, and 31 MB in `f64` at 192 kHz. So the core says how large a snapshot would be before one is taken, and the application gives a limit for playback, above which none is. It can always take one while no device waits. If the prepared memory turns out too small, nothing is taken, playback goes on, and the control side prepares more and tries again.
 
 **Untrusted bytes** cannot make the core do anything but refuse or play. They may come from storage that something else wrote to.
 
@@ -65,7 +65,8 @@ An application wants to go back to a moment and play on from there, write a mix 
 
 - **Beginning.** A bounce begins at a clock time. The first sample of the result belongs to that time: the latency up to the tapped output is already taken off. So files from different outputs lie exactly over each other.
 - **End.** The application gives an end, or a length after which the sound may ring out until it stays below a level, and a longest time for that. The end fades out if it was not silent.
-- **From the middle.** A bounce that does not begin at the start of the music needs a snapshot or has to compute from the start. The application decides.
+- **From the middle.** A bounce that does not begin at the start of the music needs a snapshot of the same profile or has to compute from the start. The application decides.
+- **Sound from outside.** What sources need is given for each block, as during playback.
 - **Progress.** It returns after each block, so the application can show progress, and stop.
 
 ### Files
@@ -77,6 +78,8 @@ An application wants to go back to a moment and play on from there, write a mix 
 | Notes | MIDI file with the tempos and meters of the transport |
 
 **Loudness.** Nothing is changed. In a file with whole numbers, samples beyond full scale are cut off, and the writer says how many there were and how far the highest went.
+
+**Rounding.** Files with 16 bits get dither, noise of the size of the last bit that keeps rounding from distorting quiet sounds. It is the same each time, and can be left out. 24 bits need none, as their rounding lies at -144 dB.
 
 **Fine pitches.** MIDI has whole semitones and bends for a channel. Notes with fractions or changes are spread over channels as MPE prescribes, up to 15 at once. When more sound at the same time, further ones share a channel with the note whose bend is nearest, and the writer counts them. Chords are not written.
 
@@ -114,7 +117,7 @@ Smaller choices: [decisions file](05-state-and-files.decisions.md).
 | `snapshot.rs` | Refusals for each difference; too little memory; damaged bytes, by random changes | 95% |
 | `tap.rs` | Order and times; loss is counted; all three kinds | 95% |
 | `bounce.rs` | Beginning, end, ringing out, fade, stop | 95% |
-| `wav.rs` | Files read back by another library, for each format, rate and layout; the head of a file above 4 GB; an unfinished file | 90% |
+| `wav.rs` | Files read back by another library, for each format, rate and layout; a quiet tone in 16 bits has no overtones; the head of a file above 4 GB; an unfinished file | 90% |
 | `midi.rs` | Files read back; tempos, meters, fine pitches, more than 15 notes | 90% |
 
 **Integration tests**

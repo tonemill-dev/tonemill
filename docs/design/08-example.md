@@ -14,7 +14,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 - The page plays the piece without a gap for ten minutes, in Chromium, Firefox and WebKit, also in a hidden tab.
 - The command line plays the piece live, and bounces the mix, each channel strip and the notes.
-- Both give the same music, and each gives the same samples every time.
+- Both give the same samples, every time.
 - Somebody who knows Rust and not Tonemill can add a ninth instrument by reading the example alone.
 - The owner has listened to it.
 
