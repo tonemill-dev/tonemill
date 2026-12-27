@@ -46,19 +46,22 @@ In `crates/tonemill-nodes/src`:
 | `tools/voices.rs` | Notes to voices: polyphony, mono, legato, glide, giving way |
 | `tools/tables.rs` | Tables for waves, and reading them |
 | `tools/envelope.rs` | Envelopes |
-| `tools/noise.rs` | Noise that has the same strength in each octave at every rate |
+| `tools/noise.rs` | Pink noise, which has the same strength in each octave, and white noise. Both sound equally loud at every rate |
 | `tools/partials.rs` | Many decaying sines at once |
+| `tools/tail.rs` | The ends of voices that lost their place |
 | `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each |
 
 ## Boundaries and contracts
 
 ### Voices
 
-**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held.
+**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held. All events of one sample are heard together, so a chord can end at once in any order.
 
-**Giving way.** The number of voices is a setting. When all are busy, the note that gives way is, in this order: the quietest of those that were released, then the oldest that is held, but never the lowest one that is held as long as another can go. It fades within 5 ms on a spare voice while the new one starts at its exact sample.
+**Giving way.** The number of voices is a setting. When all are busy, the note that gives way is, in this order: the quietest of those that were released, then the oldest that is held, but never the lowest one that is held as long as another can go. It fades within 5 ms on a spare voice while the new one starts at its exact sample. An instrument can choose that loudness alone decides, as drums need it.
 
-**Glide** has a time, either for each step or for each octave, and applies to notes that overlap, or to all.
+**Glide** has a time, either for each step or for each octave, and applies to notes that overlap, or to all. Notes that start at the same sample do not glide from each other.
+
+**Envelopes.** A note that is held stays alive when its sustain reaches zero, and comes back with it. Decay and release take at least 1 ms. An attack can take no time, which drums want, and suits tones that start at phase zero.
 
 **Changes of a note** reach the voice of that note in the control step in which they apply. Pitch always bends. Pressure and timbre act on these, each with a depth as a parameter:
 
@@ -86,7 +89,15 @@ In `crates/tonemill-nodes/src`:
 
 Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive in the oversampler; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. An audio input modulates the frequency of all voices. Because of it, the synthesizer asks for whole control steps.
 
-While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. False tones then stay below -100 dB for a saw and a depth up to twice its frequency, and the highs lose up to 0.2 dB. Modulating high notes by four times their frequency left -78 dB. In *draft* it is twice the rate: at a depth of 0.8 that left -65 dB, and up to 3 dB less highs. This was measured at 48 kHz.
+While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose up to 0.3 dB. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
+
+| Pitch up to | Depth of once its frequency | Twice |
+|---|---|---|
+| 2.5 kHz | -110 dB | -97 dB |
+| 5 kHz | -98 dB | -88 dB |
+| 10 kHz | -90 dB | -80 dB |
+
+In *draft* it is twice the rate, which left -52 dB at a depth of 0.8. The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate, and by 0.5 at four times. Beyond that the highs get duller, so the synthesizer raises the rate when the width moves faster.
 
 Unison spreads voices between left and right so that the sum in mono keeps its level within 1.5 dB.
 
@@ -108,7 +119,7 @@ The sounds and the pitches that play them are settings, with a standard kit in t
 4. A voice that is taken at the sample at which it started has made no sound, and needs no place.
 5. There are as many spare places as voices, and at least four. If all are busy, the quietest fading voice is computed to its end at once, with its parameters and modulation held where they stand, into a short tail that is added to the sum. So also a flood of notes does not click.
 
-**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it follows the highest pitch of this control step and the 16 before, in a straight line through the step. If it followed every swing of the pitch, the change of tables would itself be a false tone, up to -55 dB for high notes at eight times the rate.
+**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it holds for the highest pitch of the last 0.2 s and then sinks slowly, whatever the length of a control step. If it followed every swing of the pitch, the change of tables would itself be a false tone, up to -55 dB for high notes at eight times the rate.
 
 ## Decisions
 

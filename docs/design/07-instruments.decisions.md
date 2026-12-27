@@ -10,4 +10,6 @@
 | 6 | Kits follow General MIDI | design | Every keyboard and drum pad sends it |
 | 7 | The filter of a voice also computes at twice the rate, and its drive as the saturation does | design | One way down for all voices, and curves that are closer to analog ones |
 | 8 | Voices at twice the rate and the latency that follows, eight times under modulation with a held pitch, whole control steps for the synthesizer, tables held by the node type, the tail for a flood of notes, targets of pressure and timbre, what is a setting, chance that follows from the time of a note, spare places for all voices, the limits for modulation | design, owner to confirm | They came out of the reviews and measurements |
-| 9 | Not measured: modulation at 44.1 and 96 kHz and of waves other than the saw, the time a modulated voice takes with the held pitch | design | The tests of the build order do it before a promise is published |
+| 9 | Not measured: drive and ring modulation behind the tables at twice the rate, modulation of waves other than the saw beyond single cases | design | The tests of the build order do it before a promise is published |
+| 10 | A held note stays alive at a sustain of zero, decay and release take at least 1 ms, an attack can take no time, the instrument chooses who gives way | design, owner to confirm | A slow oscillator that touches zero ended every held note. Shorter releases click |
+| 11 | Pink noise ends its slope near 10 Hz | design | Almost half of its power lay below 20 Hz. Its peaks still come close to 2 |
