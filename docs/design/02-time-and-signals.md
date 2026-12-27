@@ -54,7 +54,7 @@ In `crates/tonemill-core/src`:
 
 ### Time
 
-**Rounding.** What has a time applies at the first sample that does not begin before it. A node that watches the position finds a beat at the same sample.
+**Rounding.** What has a time applies at the first sample that does not begin before it. A node that watches the position finds a beat at the same sample. One case is left out: a beat that the music reaches less than a sample before it jumps or stops has no sample of its own any more. A node does not find it, and the application leaves it out as well. The same holds for a meter that changes within a sample after a beat, unless it changes at a bar line.
 
 **The present.** Each sample that the application asks for moves the clock on by one sample. So it knows the clock time of every buffer, and can place a key that was pressed.
 
