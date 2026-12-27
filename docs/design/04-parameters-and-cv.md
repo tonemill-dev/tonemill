@@ -38,7 +38,7 @@ A node has numbers that somebody turns: a cutoff in hertz, a level in decibels, 
 | `crates/tonemill-core/src/parameter.rs` | Descriptions of parameters and settings, and how a node reads a value |
 | `crates/tonemill-core/src/data.rs` | Data that nodes share, and when it is freed |
 | `crates/tonemill-core/src/curve.rs` | Curves and their shapes |
-| `crates/tonemill-core/src/value.rs` | Base, CV and range make one value for each control step |
+| `crates/tonemill-core/src/live.rs` | Base, CV and range make one value for each control step |
 | `crates/tonemill-nodes/src/control/` | Nodes for CV: constant, slow oscillator, envelope, follower, mix, conversion between units, audio into CV and back |
 
 ## Boundaries and contracts
@@ -155,7 +155,7 @@ Smaller choices: [decisions file](04-parameters-and-cv.decisions.md).
 | `unit.rs` | Which units fit; a wrong unit in a node does not compile | 95% |
 | `parameter.rs` | Descriptions of all kinds; what is refused | 95% |
 | `curve.rs` | Each shape against its formula and at both ends; random curves are the same however they are cut; refusals | 95% |
-| `value.rs` | Base, both ways of CV, range, all together; a value that stands still says so | 95% |
+| `live.rs` | Base, both ways of CV, range, all together; a value that stands still says so | 95% |
 | `control/` | Each node against its known output, and the conformance tests | 90% |
 
 **Integration tests**
