@@ -109,7 +109,7 @@ The README of each folder says what they mean there and names the check behind e
 
 **Output.** There can be any number of sinks. A live sink fades in when it starts and out when it stops, so that it never clicks. Only a core that continues from a snapshot goes on at once. Every output of every node can also be read or bounced: audio in its own layout, CV as mono, notes as MIDI. A bounce does not fade in, so that a first attack stays whole. The application decides where the end of a bounce is quiet enough to stop. Sound comes later by a latency that the core reports and that an edit can change.
 
-**Quality profiles** group what trades fidelity for speed: oversampling, the shortest loop delay, the level below which a node may rest. *Render* is the reference and *draft* is faster. Applications can define others.
+**Quality profiles** group what trades fidelity for speed: oversampling, the shortest loop delay, the level below which a node may rest, and whether nodes take their better or their faster way. *Render* is the reference and *draft* is faster. Applications can define others.
 
 **Conditions** are data: loops that cost speed or that a profile changed, high latency, blocks that took too long, notes and values that found no node, nodes that started again from silence, values that are not numbers. They never stop playback. The core also logs through `tracing`.
 
