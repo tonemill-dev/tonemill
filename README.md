@@ -2,7 +2,7 @@
 
 An audio engine in Rust, for applications that make or process sound: synthesizers, generative music, a digital audio workstation. It is meant to run in native programs and, as WebAssembly, in the browser.
 
-It is at a very early stage. So far it keeps time: moments in exact units, sample positions at any rate, tempo, and bars and beats in any meter. A graph of nodes for audio, control signals and notes is being designed. Until version 0.1.0, any release may change anything.
+It is at a very early stage. So far it keeps time: moments in exact units, sample positions at any rate, tempo, and bars and beats in any meter. A graph of nodes for audio, control signals and notes is [being designed](docs/design/overview.md). Until version 0.1.0, any release may change anything.
 
 | Crate | What it holds |
 |---|---|
