@@ -5,7 +5,7 @@ stateDiagram-v2
   Prepared --> Waiting: sent
   Waiting --> Withdrawn: taken back, with all after it
   Waiting --> Running: its control step begins
-  Running --> Fading: new delays have filled
+  Running --> Fading: the sound of its moment has arrived
   Running --> Finished: nothing to fade
   Fading --> Finished: last fade over, old parts sent back
   Finished --> [*]

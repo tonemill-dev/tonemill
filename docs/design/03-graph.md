@@ -27,11 +27,11 @@ The graph is what an application builds and changes while sound plays, and what 
 
 **Step by step.** The audio side runs the whole schedule for one control step, then for the next. So a node is always called in the same way, whatever the block. That costs about a fifth more than longer runs would, and removes a whole class of mistakes: everything a node decides once per call would otherwise depend on the block.
 
-**Loops** run in shorter stretches, and only for the nodes on the short path. A loop delay of one sample makes its loop run sample by sample. From the length of a control step on, a loop costs nothing extra.
+**Loops** run in shorter stretches, and only for the nodes on the short path. A loop delay of one sample makes its loop run sample by sample. A loop with one loop delay of at least a control step costs nothing extra.
 
 **An edit is a fade.** Old and new parts run side by side for about 5 ms while one fades into the other. What stays keeps its state and never notices.
 
-**What is wholly new does not fade in.** An instrument that starts with its first note would lose its attack. So a new part fades in only if it takes over a sound that was already there.
+**What is wholly new does not fade in.** An instrument that starts with its first note would lose its attack. So a new part fades in only if sound that was already there goes through it, or if it sounds without notes. An instrument that replaces another is heard at once, while the old one fades out.
 
 **Silent nodes are skipped.** A node says that it is silent, and the core wakes it when something reaches it.
 
@@ -62,17 +62,23 @@ In `crates/tonemill-core/src`:
 
 **A group** holds nodes, edges and other groups, and gives names to some of their inputs, outputs and parameters. For the audio side it does not exist: the control side works with the nodes in it. All ids are unique in the whole graph, so a node in a group can be addressed directly. An application that uses a preset twice gives the second copy other ids. One knob for several parameters is a constant node in the group, with an edge to each.
 
-**An edit** is a list of changes: add, remove or replace a node, an edge or a group. A node with an id that exists replaces that one. While the old node fades, everything that is sent goes to the new one.
+**An edit** is a list of changes: add, remove or replace a node, an edge or a group, change the settings of a node, or clear nodes. Adding something under an id that is in use is refused, and so is replacing something that is not there.
 
-**Clearing** is an edit as well. It replaces nodes by fresh ones with the same settings, which keep their base values and curves. So it needs nothing from the author of a node.
+- A replacement begins with the first values that it brings, and defaults for the rest. A node whose settings change keeps its base values and curves, as [Parameters and CV](04-parameters-and-cv.md) says.
+- Clearing exchanges a node for a fresh one with the same settings, and keeps values as well. So it needs nothing from the author of a node.
+- Removing a node or a group removes the edges that lead to it or from it. Any other edge without an end is a reason for refusal.
+- An application can apply an edit to its own copy of the graph with the same function that the core uses.
 
 ### Applying an edit
 
-- An edit applies at the beginning of the control step in which its time lies. So it is there before every note that is sent with it, and notes keep their exact sample. One that comes too late applies at the next step.
-- It need not wait until the one before has faded out. Fades in progress go on from where they stand.
-- What was sent before the edit reaches the graph as it was before.
+An edit has one moment, the beginning of the control step in which its time lies.
+
+- It applies before everything else in that step, and notes keep their exact sample. One that comes too late applies at the first step that is not computed yet.
+- What is timed before that moment goes to the graph as it was, and everything from then on to the graph as it is afterwards, whenever it was sent. So notes sent ahead for the next bars play on the new instrument.
+- Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment arrives at its place through the new paths. By then new delays have filled, and until then the old parts play on.
+- No edit waits for another. Fades in progress go on from where they stand, and the next edit takes them along. The control side keeps each edit as data until the audio side reports the end of its fade, and a snapshot uses the same data.
 - Preparing takes about 6 ms for 3,000 nodes. If another edit was sent since, sending checks and sorts again. Nodes are not created a second time.
-- When an edge for notes goes, its reader ends the notes of that input.
+- When an edge for notes goes, or the node that sends through it is replaced or cleared, its reader ends the notes of that input at that moment. Notes that sound in a replaced node end with its fade.
 - The application learns when an edit took effect and when its fade is over.
 
 **Withdrawing** takes back waiting edits from one of them on. The audio side answers with the last edit that has applied, and until then the control side refuses edits. So the application has to keep calling the audio side, or say that no device is running.
@@ -82,20 +88,22 @@ In `crates/tonemill-core/src`:
 - A loop needs a loop delay, for audio or for CV. Its length is a setting: from one sample for audio, from one control step for CV.
 - The quality profile can demand a longer one. Then the loop is lengthened, and a condition says so.
 - Notes cannot loop. A node that gave two notes for each would never stop. A node that repeats notes does it inside.
-- Latency in a loop is not compensated and makes the loop longer. A condition says by how much, so that the application can shorten the loop delay.
+- Latency in a loop is not compensated and makes the loop longer. A condition says by how much, so that the application can shorten the loop delay. For everything outside, the longest way forward through the loop counts like any other latency, without the time of the loop delays.
 - A loop rests as a whole, when all its nodes are silent and the loop delay holds silence.
 
 ### Latency
 
-Each node declares its latency for given settings and profile. It cannot change while the node exists. The core delays every path that arrives early, for audio, notes and CV. All sinks are lined up with each other, so the core has one latency to report.
+Each node declares its latency for given settings and profile. It cannot change while the node exists. The core delays every path that arrives early, for audio, notes and CV. All sinks are lined up with each other, so the core has one latency to report. It also knows the latency up to every output. In a bounce, taps are delayed to the highest of them, outside the graph.
 
-When an edit changes delays, all its fades start together, once the longest new delay has filled. Until then the old paths play. In a fade between two delays some tones can become quieter for a few milliseconds.
+Where CV or a curve arrives between two control steps, the core reads its straight line at the end of each step. So every value is exact, and only a corner of the line is rounded within a step.
 
-Notes that wait in a delay are given exactly once, also when an edit changes it. Values and curves of a node whose latency changes fade from one time to the other.
+When an edit changes a delay, the old and the new one fade over like everything else, and the taps of a bounce all together. Where latency rises, a short part is heard twice, and where it falls, one is left out. In a fade between two delays some tones can become quieter for a few milliseconds.
+
+Notes reach a node in the order of their times, each exactly once, also when an edit changes a delay. Those that a shorter delay would leave behind come together when the fade begins. Values and curves of a node whose latency changes fade from one time to the other.
 
 ### What a node does
 
-**On the control side** a type describes itself for given settings, and makes a node from settings, first values, data, rate, layout, control step, profile and seed. Making one can fail, with a reason, and the edit is then refused. All memory is taken here.
+**On the control side** a type describes itself for given settings, and makes a node from settings, first values, data, rate, layout, control step, profile and seed. Making one can fail, with a reason, and the edit is then refused. All memory is taken here. For each audio input the type can say that the node only *listens* to it, as a compressor does to a sidechain: sound at this input alone leaves the node silent. How a node gives its state for a snapshot is described in [State and files](05-state-and-files.md), and what its author states for the tests in [Practices](01-practices.md).
 
 **On the audio side** a node has one job: compute a stretch. It gets:
 
@@ -110,7 +118,7 @@ Notes that wait in a delay are given exactly once, also when an edit changes it.
 
 - A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does at the beginning of the step, and remembers.
 - For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. So the author writes one loop for sound without changes, and pays nothing for it.
-- A node that gives CV is always called with whole steps. One in a loop shorter than a step is refused.
+- A node that gives CV is always called with whole steps. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
 - A node can be moved between threads and is never used by two at once: `Send`, and not `Sync`. Shared data is both.
 - A node never sees ids of others, and cannot find out what it is connected to.
 
@@ -144,7 +152,9 @@ The core reads no clock of the computer. To hear about calls that took too long,
 
 ### Source and sink
 
-A source and a sink have a layout as their setting. With each call the application hands over samples for the sources and memory for the sinks, by their ids. A source without samples is silent. A sink without memory is computed all the same, so that nothing depends on who listens.
+A source and a sink have a layout as their setting. With each call the application hands over samples for the sources and memory for the sinks, by their ids. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink without memory is computed all the same, so that nothing depends on who listens.
+
+A sink fades in when the core starts from a graph or when an edit adds it, and fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
 
 ## Critical procedures
 
@@ -164,15 +174,17 @@ So a node runs in stretches only as short as the loops that it is part of.
 
 1. The control side prepares two schedules: one with old and new parts together, and one without the old parts for afterwards.
 2. At the beginning of its step the audio side takes over the first. It exchanges only what changed.
-3. Nodes that stay go on. New parts that hear only notes, or other such new parts, are heard at once. All others fade once their delays have filled.
+3. Nodes that stay go on. A new part is heard at once if it hears notes or other such new parts, and from what was there before at most CV and sound that it only listens to. All others fade when the sound of the edit's moment arrives.
 4. Old and new together can form a loop that neither has alone, as when two effects change places. Only then the old edge is cut, and its last value fades out.
-5. After the last fade the audio side takes over the second schedule, and sends everything old back to be freed.
+5. After the last fade the audio side takes over the second schedule, and sends everything old back to be freed. If another edit applied before that, its schedules have taken along what still fades, and the unused second schedule goes back.
 
 ## Decisions
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
 | Always one control step at a time | Whole blocks where there is no loop | A fifth more time for simple nodes. In return no node can depend on the block |
+| Time decides which graph a message reaches | The order of sending | Notes are sent ahead. Nothing has to be sent again when an instrument is exchanged |
+| Edits move with the latency | One clock time everywhere | An exchanged effect on the master lands on the bar line, together with its automation |
 | Edits apply at control steps | At their exact sample | CV that follows a sound needs its whole step. An edit fades for 5 ms anyway |
 | Nodes get notes and transport changes with their sample | The core cuts the step for every node | Same speed and same sound. CV keeps whole steps, and an author can choose |
 | Old and new run side by side | Fade out, exchange, fade in | No dip in the sound |
@@ -207,9 +219,10 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 |---|---|
 | Random graphs, edits, notes, loops and layouts, at several block sizes, with and without skipping silent nodes, every call checked for allocations | One result, loops, rest, real time |
 | Six pairs of loops, nested and overlapping, against a program that computes sample by sample | Order with loops |
-| A sound cancels its copy on paths of audio, notes and CV with different latency, while an edit changes one | Latency, notes given once |
-| A steady tone while effects around it are added, removed, exchanged and swapped; what is heard above 6 kHz stays at least 50 dB below the tone | Fades |
-| An instrument is added with its first note, and compared with a graph that always had it | Wholly new parts |
+| A sound cancels its copy on paths of audio, notes and CV with different latency, while an edit makes one longer or shorter. CV in a straight line cancels at every latency, CV with corners at whole steps | Latency, notes given once and in order |
+| An effect behind 100 ms of latency is exchanged on a beat, and a second one 20 ms later | Edits move with the sound, and none waits |
+| A steady tone while effects around it and sinks are added, removed, exchanged and swapped; what is heard above 6 kHz stays at least 50 dB below the tone | Fades |
+| An instrument is added with its first note, with a sidechain and CV from nodes that were there, or replaces another for which notes were sent ahead. It is compared with a graph that always had it | Wholly new parts, time of messages |
 | Notes, values and edits are withdrawn and sent again, and compared with sending once | Withdrawing |
 | Two threads, one of them slow, with a queue that fills | Queue, order |
 | 1,000 silent channel strips beside a playing graph; 60 filters in and out of a graph | Rest, cost |
@@ -217,7 +230,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 
 Nothing is faked. All run in `f32`, the random graphs also in `f64`.
 
-**Conformance tests** of nodes come from this contract: random cuts of a step, silence, memory filled completely, and the promise to rest.
+**Conformance tests** of nodes come from this contract: random cuts of a step, silence, memory filled completely, the promise to rest, and inputs that a node only listens to.
 
 ## Build order
 
