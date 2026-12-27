@@ -87,7 +87,7 @@ The README of each folder says what they mean there and names the check behind e
 
 ### Application and core
 
-**Start.** The application gives the node types that graphs may name, the sample rate, the channel layout of the project, such as stereo or 5.1, the control step, the block size, a quality profile and whether nodes must be exact. Changing one means starting again. The sample type, `f32` or `f64`, is a type parameter. The control step is a power of two in samples, and a block a whole number of control steps.
+**Start.** The application gives the node types that graphs may name, the sample rate, the channel layout of the project, such as stereo or 5.1, the control step, a quality profile and whether nodes must be exact. Changing one means starting again. The sample type, `f32` or `f64`, is a type parameter. The control step is a power of two in samples, and a block a whole number of control steps.
 
 **Graph and edits** are plain data. Nodes, edges and groups have ids, which are never sequential and unique among what is in the graph, and can carry a text in Markdown, which the core keeps and does not interpret. Edits that belong together are accepted or refused together, and count as accepted once they are sent. A refusal gives its reasons and leaves playback alone. Refused are unknown types, ids that are in use, changes to what is not there, edges without an end, edges between different kinds or units, second edges into an input, loops without a loop delay, nodes that need whole control steps, as those for CV do, in a loop without a loop delay of that length, edits timed before one that was already sent and, on request, nodes that are not exact. An input without an edge hears nothing.
 
