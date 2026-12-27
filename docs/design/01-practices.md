@@ -1,0 +1,185 @@
+# Practices
+
+- **Status:** Draft
+- **Date:** 2026-12-27
+- **Overview:** [overview.md](overview.md)
+
+## Problem
+
+The overview lists ten principles. A principle that nobody checks is forgotten by the third contributor, and some of them, such as never allocating while sound plays, are broken by code that looks harmless. This design says how each one is checked, by whom, and when. It also says how a change becomes a release.
+
+**Goals.** What a machine can check, it checks on every pull request. What needs judgment goes to reviewers with one narrow subject each. A release needs no person. Someone who opens a folder finds out in a minute what holds there.
+
+**Done when**
+
+- Every principle of the overview has a check that fails when somebody breaks it on purpose.
+- The checks of a pull request take less than five minutes.
+- A node type of somebody else goes through the same tests as the built-in ones, with one line of code.
+- A merged change reaches crates.io within a week without anyone doing anything.
+
+## Approach
+
+![A change on its way](diagrams/01-practices-change.svg)
+(source: diagrams/01-practices-change.mmd)
+
+**Four kinds of checks,** the cheapest first.
+
+1. **The compiler and lints.** `unsafe` code is forbidden. A list of forbidden functions and types keeps clocks, threads, sources of chance, hash maps and the mathematics of the platform out of nodes.
+2. **Tests.** Unit tests, and conformance tests that put any node through the promises of the overview.
+3. **Reviewers.** Agents that each look for one kind of fault that machines miss.
+4. **Measurements.** Coverage, speed, and tests of the tests.
+
+**The same samples everywhere.** Rust leaves open how exact `sin` or `exp` are, and on some systems takes them from the operating system. So an update of the system could change the sound of the same program. All mathematics beyond basic arithmetic and roots therefore goes through one module of the core, which computes it itself. In a trial with 4.3 million inputs, that gave the same bits on ARM, on x86 and in WebAssembly.
+
+**Logging.** The control side writes to `tracing`. The audio side hands over small records that need no memory, and the control side writes them out.
+
+**Releases.** All crates share one version. A workflow looks once a week, and whenever somebody starts it, whether the crates have changed, and publishes them. crates.io accepts them from this workflow only.
+
+## Structure
+
+| Location | Responsibility |
+|---|---|
+| `Cargo.toml`, `clippy.toml` in each crate | Lints, and what is forbidden there |
+| `crates/tonemill-core/src/math.rs` | Mathematics that gives the same bits everywhere |
+| `crates/tonemill-core/src/log.rs` | Records from the audio side |
+| `crates/tonemill-conformance` | The tests for nodes, and nodes that break each rule |
+| `.claude/agents/` | One file for each reviewer |
+| `.claude/agents-trial/` | Planted faults, and the script that tries reviewers on them |
+| `.github/workflows/ci.yml` | Checks of each pull request |
+| `.github/workflows/weekly.yml` | Checks that take long |
+| `.github/workflows/release.yml` | Releases |
+| `xtask` | What CI runs, as one command on a computer: `cargo xtask check` |
+| `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | What holds for the whole repository |
+
+## Boundaries and contracts
+
+### Which check guards which principle
+
+| Principle | Machine | Reviewer |
+|---|---|---|
+| One result | Forbidden functions; every node at several block sizes; a digest of samples compared between ARM, x86 and WASM | `sound` |
+| Real time | Allocations and frees counted; random graphs and messages; once a week the real-time sanitizer of the compiler | `real-time` |
+| Every rate | Every node at 8, 44.1, 48, 96 and 192 kHz | `sound` |
+| Nyquist | False tones of every node with test tones that its author names | `sound` |
+| Typed | Units in the compiler and at the check of a graph | |
+| Open | Crates only use what others offer publicly | |
+| Idiomatic Rust | `clippy` with the group *pedantic* | `rust` |
+| Fast | Speed against the version before | `speed` |
+| Tests with intent | Coverage for each file; once a week code is changed on purpose, and a test has to notice | `tests` |
+| Inspectable | Lost records are counted | `logging` |
+
+### Conformance tests
+
+A crate with nodes calls one function with its list of node types from one of its tests. The function finds out from the descriptions what each node has, and reports for each node which promise it broke, with the smallest case that shows it.
+
+It checks: the same samples at every block size and however a control step is divided; no allocation and no free; every rate, every layout and both sample types; every parameter at its ends and under random movement; resting and waking; a snapshot at a random moment; false tones; the reported latency; and that nothing leads to a panic or to a value that is not a number.
+
+An author can exempt a node from a check only with a reason, which appears in the documentation of the node. Every check has a node that breaks its rule, and a test that it is caught.
+
+### Reviewers
+
+| Agent | Looks only for |
+|---|---|
+| `real-time` | Whatever could allocate, free, wait, log or panic on the audio side, or take much longer sometimes |
+| `sound` | False tones, fixed rates, results that depend on block or platform, clicks |
+| `rust` | What an experienced Rust author would write differently, in designs as well as in code |
+| `speed` | Work that could be avoided, data laid out against the processor, claims without a measurement |
+| `tests` | Tests that check how and not what, tests that cannot fail, branches without intent, too many tests |
+| `logging` | Decisions that leave no trace, and messages that help nobody |
+
+Each reads the changes and what it needs around them, changes nothing, and reports at most ten findings with place, consequence and evidence. "Nothing found" is a good answer. The person who made the change decides what to do.
+
+They run on Sonnet. An agent moves to Opus when Sonnet misses planted faults that Opus finds. The trial has for each agent at least eight planted faults, some of them across files, and four correct pieces of code that look suspicious. It is repeated when an agent or a model changes.
+
+### Checks of a pull request
+
+Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io; licenses and known weaknesses of dependencies; coverage; and whether a change breaks users although its title does not say so.
+
+**Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there?
+
+**Weekly:** changed code that no test notices, the sanitizer, the lowest versions of dependencies, known weaknesses, and long random tests.
+
+### Versions and releases
+
+- Until 1.0, the middle number rises when something breaks for users, and the last one with every other release. The manifest on `main` holds the first two; the workflow counts the last one.
+- A change that breaks something raises the middle number in the same pull request, and has a `!` in its title. CI refuses it otherwise.
+- The notes of a release are the titles of its pull requests.
+- The lowest supported version of Rust rises only with the middle number.
+- A new crate needs a first version by hand, once.
+
+### READMEs
+
+Every folder with code of its own has a README of at most a page: what is here, what is not, which principles need care here and which check guards them, and where to begin. The README of a crate is also the first page of its documentation, and its examples are tested.
+
+### Logging
+
+| Level | For |
+|---|---|
+| Error | The core could not do what was asked, and says so to the application too |
+| Warning | It did something else than asked, such as playing a late edit later |
+| Info | Start, stop, and graphs that were accepted |
+| Debug | Why something was decided: refusals, order of nodes, latencies, memory |
+| Trace | Single messages |
+
+No message appears for each block. A condition that lasts is logged when it begins and when it ends. Nothing that a user wrote, such as texts in a graph, is logged.
+
+## Critical procedures
+
+**A release** (protects against half a release, and against publishing what was not checked).
+
+1. All checks of a pull request run on the commit that is to be released.
+2. If an earlier release was interrupted, its missing crates are published first, from its tag.
+3. If nothing in the crates has changed since the last tag, it ends here.
+4. The version is written in a commit that carries the tag and is not on `main`.
+5. The packages are built and tried without any right to publish.
+6. crates.io gives the workflow a right that lasts for minutes. The crates that miss this version are uploaded, in the order of their dependencies.
+7. The release appears on GitHub.
+
+## Decisions
+
+| Decision | Alternatives rejected | Reason |
+|---|---|---|
+| Our own module for mathematics, on the crate `libm` | Functions of the platform | "One result" fails without it. `sin` takes 3.3 ns instead of 1.8, and inner loops use polynomials anyway |
+| One version for all crates | One for each | Users never have to find versions that fit. This changes once crates of others depend on the core |
+| Releases straight from `main` | Pull requests that prepare a release | No clicks and no long-lived key. The cost: `main` does not show the last number |
+| Six narrow reviewers | One general one | A narrow question gets a deeper answer, and can be tried on planted faults |
+| A forbidden list for nodes | Lints against every index and every sum | 822 hits in an engine of this kind, and no fault among them. Random input tests the same promise |
+| Coverage for each file | One number for all | A total hides the file without tests |
+
+Smaller choices: [decisions file](01-practices.decisions.md).
+
+## Test plan
+
+**Unit tests**
+
+| File | Behaviours | Coverage |
+|---|---|---|
+| `math.rs` | Error against exact values; the digest is the same on all platforms | 100% |
+| `log.rs` | Every record is written with its level; lost ones are counted | 95% |
+| `tonemill-conformance` | Each check catches the node that breaks it, and passes a correct node that looks suspicious | 90% |
+| `xtask` | The next version, for every case of tag, manifest and crates.io | 90% |
+
+**Integration tests**
+
+| Scenario | Proves |
+|---|---|
+| One planted fault for each machine check, in a copy of the repository | Every check can fail |
+| The trial of the reviewers | They find planted faults and leave good code alone |
+| A release against a registry that runs in the test, also one that is interrupted half way and one that breaks something | The release procedure |
+| A trial run of the release workflow that gets its right from crates.io and uploads nothing | The settings there |
+
+**Manual.** The first release from the workflow is 0.0.2, and somebody looks at it.
+
+## Build order
+
+1. Lints, forbidden functions, the checks of a pull request, `CLAUDE.md`, agents.
+2. Mathematics and logging.
+3. The trial of the agents.
+4. The release workflow.
+5. Conformance tests, together with the first nodes.
+6. The weekly checks.
+
+## Out of scope
+
+- Formal proofs, and certification for safety.
+- A site for documentation beyond docs.rs.
