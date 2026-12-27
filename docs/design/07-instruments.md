@@ -76,17 +76,17 @@ In `crates/tonemill-nodes/src`:
 
 ### Tones
 
-- No harmonic below 0.9 of Nyquist changes its level while the pitch moves.
+- No harmonic below 0.9 of Nyquist changes its level while the pitch bends or glides.
 - A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
 - Those of the built-in waves are ready when a node is made. All cores of a program share them, and they are freed with the last node that uses them.
 - Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
-- The latency is that of the oversampler, 1.9 ms at 48 kHz in *render*. The core lines up the other instruments with it.
+- The latency is that of the oversampler with the drive included, about 1.9 ms at 48 kHz in *render*. The core lines up the other instruments with it.
 
 ### Synthesizer
 
 Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive in the oversampler; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. An audio input modulates the frequency of all voices. Because of it, the synthesizer asks for whole control steps.
 
-While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. False tones then stay below -100 dB for a saw and a depth up to twice its frequency. Deeper modulation of high notes reached -78 dB. In *draft* it is twice the rate, and -65 dB.
+While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. False tones then stay below -100 dB for a saw and a depth up to twice its frequency, and the highs lose up to 0.2 dB. Modulating high notes by four times their frequency left -78 dB. In *draft* it is twice the rate: at a depth of 0.8 that left -65 dB, and up to 3 dB less highs. This was measured at 48 kHz.
 
 Unison spreads voices between left and right so that the sum in mono keeps its level within 1.5 dB.
 
@@ -106,16 +106,16 @@ The sounds and the pitches that play them are settings, with a standard kit in t
 2. There it fades to silence within 5 ms. Its note is over and hears nothing more.
 3. The new note starts in the free place at its own sample, not after the fade.
 4. A voice that is taken at the sample at which it started has made no sound, and needs no place.
-5. There are as many spare places as voices, and at least four. If all are busy, the quietest fading voice is computed to its end at once, into a short tail that is added to the sum. So also a flood of notes does not click.
+5. There are as many spare places as voices, and at least four. If all are busy, the quietest fading voice is computed to its end at once, with its parameters and modulation held where they stand, into a short tail that is added to the sum. So also a flood of notes does not click.
 
-**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it follows the highest pitch of this control step and the 16 before, in a straight line through the step. If it followed every swing of the pitch, the change of tables would itself be a false tone: -40 dB for high notes.
+**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it follows the highest pitch of this control step and the 16 before, in a straight line through the step. If it followed every swing of the pitch, the change of tables would itself be a false tone, up to -55 dB for high notes at eight times the rate.
 
 ## Decisions
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
-| Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | More tables still miss harmonics near 0.9 of Nyquist, by up to 4.9 dB, and take 2 to 15 times the memory. A voice costs twice as much, 0.3 ms for a second of sound. Repair with few points leaves false tones at -23 to -60 dB |
-| Eight times the rate while modulated | Twice | -41 dB at twice the rate, below -110 dB at eight times |
+| Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | Even 24 tables miss harmonics near 0.9 of Nyquist by up to 4.9 dB, and any such set takes 2 to 15 times the memory. A voice costs twice as much, 0.3 ms for a second of sound. Repair with few points left false tones of up to -23 dB |
+| Eight times the rate while modulated, and a held pitch | Twice; a table for every step or every sample | At a depth of 0.8, -126 dB instead of -65 at twice the rate |
 | Pressure and timbre with usual targets | None, or fixed ones | An expressive keyboard works at once, and a depth of zero turns it off |
 | Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
 | Three instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
