@@ -73,7 +73,7 @@ The README of each folder says what they mean there and names the check behind e
 |---|---|---|
 | Sound first | Quality goes before speed, memory and convenience. Whatever a node adds or takes away is meant and documented. Where it has nothing to do, it gives its input back bit for bit | Neutral nodes compared with their input; tests for false tones and response; agent; listening |
 | One result | The same build, graph, settings and input give the same samples, whatever the block size and the number of threads | Nodes get no clock, thread or random source; conformance tests |
-| Real time | The audio side never allocates, frees, waits or logs, and nothing it is sent can make it panic | Allocation tests; random input; agent |
+| Real time | The audio side never allocates, frees, waits or logs, and no message can make it panic | Allocation tests; random input; agent |
 | Every rate | A node computes for the rate of the session. None has a fixed inner rate | Conformance tests from 8 to 192 kHz |
 | Nyquist | Nodes that can produce sound up to Nyquist do, except for a narrow margin. What folds back stays below a stated level that cannot be heard. Whatever creates new frequencies uses the shared oversampler, or passes the same test without it | Conformance test for false tones; agent |
 | Typed | Parameters and CV have a unit, such as hertz, decibels or seconds | Compiler; refused edges |
@@ -91,7 +91,7 @@ The README of each folder says what they mean there and names the check behind e
 
 **Graph and edits** are plain data. Nodes, edges and groups have ids, which are never sequential and unique among what is in the graph, and can carry a text in Markdown, which the core keeps and does not interpret. Edits that belong together are accepted or refused together, and count as accepted once they are sent. A refusal gives its reasons and leaves playback alone. Refused are unknown types, edges between different kinds or units, second edges into an input, loops without a loop delay, CV in a loop shorter than a control step, edits timed before one that was already sent and, on request, nodes that are not exact. An input without an edge hears nothing.
 
-**Time.** Notes, values, curves, changes of the transport and edits have a time and go through one queue. At the same time, they apply in the order in which they were sent. Notes and edits are exact to the sample. What comes too late applies at the next block, and the application learns the actual time. What is addressed to a node that is not there is dropped and reported.
+**Time.** Notes, values, curves, changes of the transport and edits have a time and go through one queue. At the same time, they apply in the order in which they were sent. Notes are exact to the sample. An edit applies at the beginning of its control step, so that it is there before every note sent with it. What comes too late applies at the next block, and the application learns the actual time. What is addressed to a node that is not there is dropped and reported.
 
 **Time behind latency.** A node that hears its input later, because of the latency before it, gets its messages and its place in the music later by the same amount. So a curve drawn for a beat meets the sound of that beat, wherever the node stands.
 
@@ -107,7 +107,7 @@ The README of each folder says what they mean there and names the check behind e
 
 **Data** that nodes only read, such as a recorded sound, the room of a reverb or a list of partials, is handed over once under an id. The graph names the id, and nodes share the data without copying it.
 
-**Output.** There can be any number of sinks. A live sink fades in when it starts and out when it stops, so that it never clicks. Every output of every node can also be read or bounced: audio in its own layout, CV as mono, notes as MIDI. A bounce does not fade in, so that a first attack stays whole. The application decides where the end of a bounce is quiet enough to stop. Sound comes later by a latency that the core reports and that an edit can change.
+**Output.** There can be any number of sinks. A live sink fades in when it starts and out when it stops, so that it never clicks. Only a core that continues from a snapshot goes on at once. Every output of every node can also be read or bounced: audio in its own layout, CV as mono, notes as MIDI. A bounce does not fade in, so that a first attack stays whole. The application decides where the end of a bounce is quiet enough to stop. Sound comes later by a latency that the core reports and that an edit can change.
 
 **Quality profiles** group what trades fidelity for speed: oversampling, the shortest loop delay, the level below which a node may rest. *Render* is the reference and *draft* is faster. Applications can define others.
 
@@ -131,7 +131,7 @@ The README of each folder says what they mean there and names the check behind e
 
 ### Exact state
 
-A snapshot holds the whole state of the core, with everything that was sent and still waits. The same build continues from it with the same samples. It can be taken during playback: the audio side copies its state between two blocks into memory that the control side prepared. Taking and restoring snapshots is a Cargo feature, which applications can leave out. Node types are written the same way with and without it. A node of the type *settings only* starts from silence, and a condition says so. An application that seeks by going back to a snapshot asks for exact nodes only.
+A snapshot holds the whole state of the core, with everything that was sent and still waits. The same build continues from it with the same samples. Damaged ones are refused. One that somebody forged can make a core panic, so an application takes none from strangers. It can be taken during playback: the audio side copies its state between two blocks into memory that the control side prepared. Taking and restoring snapshots is a Cargo feature, which applications can leave out. Node types are written the same way with and without it. A node of the type *settings only* starts from silence, and a condition says so. An application that seeks by going back to a snapshot asks for exact nodes only.
 
 ## Critical procedures
 
@@ -189,7 +189,7 @@ Unit tests belong to the sub-designs. Nothing is faked in these scenarios.
 0. The agents and the checks.
 1. Signals, graph, state and a few simple nodes in `tonemill-core`, beside the time that is there, and `tonemill-conformance`.
 2. Parameters, CV and curves.
-3. An early slice: two instruments, a reverb and a glue, in the browser. The graph may take at most 10% longer than the same nodes called one after the other. Otherwise it is changed first.
+3. An early slice: two instruments, a reverb and a glue, in the browser. It may take at most 10% longer than its nodes called one after the other, one control step at a time. Otherwise the graph is changed first.
 4. The oversampler and the effects.
 5. The instruments.
 6. Bouncing and `tonemill-files`.
