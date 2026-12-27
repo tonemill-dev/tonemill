@@ -118,7 +118,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 |---|---|
 | Audio inputs | Samples in the layout that it declared, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
 | CV inputs | The value at the end of the control step and the one before |
-| Notes, and changes of the transport | A list with the sample of each, in the order of time, and the input through which it came, or that the application sent it. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
+| Notes, and changes of the transport | A list with the sample of each, in the order of time, and where it came from: the application, or an input, with its number if it repeats. The same id from two places means two notes. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
 | Parameters | As in [Parameters and CV](04-parameters-and-cv.md) |
 | Outputs | Memory to fill completely. One that the node does not ask for is silent |
 | Place | The clock, the transport, where the stretch lies in the control step |
