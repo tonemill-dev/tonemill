@@ -1,0 +1,13 @@
+# Graph: smaller decisions
+
+| # | Decision | By | Why |
+|---|----------|----|-----|
+| 1 | Edits apply at the beginning of their control step, transport changes come with their sample, all sinks are lined up, notes cannot loop, clearing is an edit, 64 note events for each output and step | design, owner to confirm | They came out of the prototype |
+| 2 | Fades last 5 ms and follow a line whose gains add up to one | design | Old and new are mostly the same sound. Measured at -58 dB above 6 kHz for 40 exchanges in a row |
+| 3 | The audio side keeps nodes in fixed places, and an edit names the places that change | design | Handing over all of 3,066 nodes took 367 µs, naming what changes 4 µs |
+| 4 | An edge with gain 1 between equal layouts is read without copying | design | Most edges are like that |
+| 5 | The core marks where sound begins, and does not ask resting nodes | design | Asking 3,000 resting nodes each step doubled the time |
+| 6 | Curves and parameters are computed from the clock, not from the last value | design | A node that rested would otherwise begin at an old value |
+| 7 | An edit that was prepared without knowing of a fade that still runs waits for it | design | Rare, and shorter than 5 ms |
+| 8 | Values that are not numbers are looked for in every output | design | Took 4 of 44 µs for 60 filters. One such value would silence a whole mix |
+| 9 | Resting is decided at the end of a control step | design | Decided at the end of a call, it changed the sound with the block |

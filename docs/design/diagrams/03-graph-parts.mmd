@@ -1,0 +1,22 @@
+flowchart LR
+  App["Application"]
+  subgraph Control["Control side"]
+    Graph["Graph as data: nodes, edges, groups"]
+    Check["Check, with the node types"]
+    Schedule["Schedule: order, loops, latency, buffers"]
+    Graph --> Check --> Schedule
+  end
+  subgraph Audio["Audio side"]
+    Waiting["What was sent, in order"]
+    Run["Runs the schedule for one control step"]
+    Nodes["Nodes"]
+    Waiting --> Run
+    Run -- "a stretch" --> Nodes
+  end
+  App -- "edits" --> Graph
+  App -- "notes, values, curves, transport" --> Queue["Queue"]
+  Schedule -- "schedules and nodes" --> Queue
+  Queue --> Waiting
+  Run -- "old parts, conditions" --> Control
+  Control -- "refusals, conditions" --> App
+  App -- "asks for samples: sources in, sinks out" --> Run
