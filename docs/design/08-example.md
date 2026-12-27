@@ -12,9 +12,9 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **Done when**
 
-- The page plays the piece without a gap for ten minutes, in Chromium, Firefox and WebKit, also in a hidden tab.
+- The page plays the piece to its end without a gap, in Chromium, Firefox and WebKit, also in a hidden tab.
 - The command line plays the piece live, and bounces the mix, each channel strip and the notes.
-- Both give the same samples, every time.
+- Both play and bounce in the profile *render*, and give the same samples at the same sample rate, every time.
 - Somebody who knows Rust and not Tonemill can add a ninth instrument by reading the example alone.
 - The owner has listened to it.
 
@@ -31,6 +31,8 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **In the browser** both sides run on one thread. Compiled Rust can share memory between threads there only with an unfinished part of the compiler. So the core runs in a worker, computes ahead and passes sound to the audio thread of the browser. That hides slow moments, also in a hidden tab, and delays what a hand does by the time computed ahead.
 
+**Rate.** Both applications take the rate of the device, so that nothing outside Tonemill converts the sound. At the end of the piece they let it ring out and stop.
+
 ## Structure
 
 | Folder | Responsibility |
@@ -43,11 +45,11 @@ None of them is published on crates.io. They depend on `tonemill` like any other
 
 ## Boundaries and contracts
 
-**The piece and its player.** The piece gives the graph for the start, and for any stretch of time everything that has to be sent for it, in the order of time. The same call twice gives the same. So the player decides how far ahead it sends, and a jump sends again from another place.
+**The piece and its player.** The piece gives the graph for the start, and for any stretch of time everything that has to be sent for it, in the order of time. The same call twice gives the same. The player, the part of `examples/piece` that sends both to a core, can therefore be told how far ahead to send.
 
-**Jumping.** On the page a click on a position starts a second core from the nearest snapshot before it, computes up to the position, and fades over. The page keeps a snapshot for every ten seconds of the piece.
+**Jumping.** On the page a click on a position withdraws what still waits, ends the notes that sound, and sends a jump of the transport, the values that hold there, and the piece from there on. The graph stays as the listener left it, and tails ring out. A note that began before the position stays silent.
 
-**Ahead.** The page computes 100 ms ahead while somebody plays with the keys, and one second otherwise. In a hidden tab it computes further ahead, because browsers slow such tabs down.
+**Ahead.** The page computes 100 ms ahead. In a hidden tab it computes further ahead, because browsers slow such tabs down. What is computed is always played, so every action is heard after the time computed ahead.
 
 **Errors.** What the core refuses is shown as text, with the reason. Losing the audio device stops playback, and the button starts it again.
 
@@ -61,6 +63,8 @@ None beyond those of the core.
 |---|---|---|
 | A composed piece | Music that is generated | It is the same for everybody, short, and shows what goes wrong by comparison with itself |
 | A worker that computes ahead | The core in the audio thread of the browser | Preparing an edit there would stop the sound. The early slice measures both, and a later version can offer the direct way for playing live |
+| A jump in the running core | A second core from a snapshot | A workstation moves the playhead and leaves the mixer alone. Every position is reached equally fast |
+| *Render* everywhere | *Draft* while playing | Sound comes first. A computer that is too slow says so by a condition, and does not sound worse in secret |
 | Live playback on the command line too | Bouncing only | It is the only place where the two sides run on two threads with a real device |
 | A page without a framework | React or another | Three hundred lines that everybody can read |
 | No mixer beyond levels, mute and solo | A mixing console | It would be an application of its own |
@@ -82,14 +86,14 @@ Smaller choices: [decisions file](08-example.decisions.md).
 | Scenario | Proves |
 |---|---|
 | The command line bounces the piece twice, at two block sizes, and the files are equal | One result |
-| The strips add up to the mix before the compressor | Taps and routing |
-| The page plays in three browsers in CI, and the samples that it passes on are compared with a bounce in WASM | The page, no gaps |
+| The strips and the returns of reverb and echo add up to the mix before the compressor | Taps and routing |
+| The page plays the piece in three browsers in CI, no sound is missing at the output, and the samples that it passes on are compared with a bounce by the command line | The page, no gaps, the same samples |
 | All live actions of the page, one after the other, at random moments | Edits in an application |
 | Speed of the piece at 48 kHz, on the command line and in Chromium, compared with the version before | Speed |
 
-Sound output is replaced by a sink that counts, because computers in CI have no speakers. Everything else runs for real.
+Sound output is replaced by a sink that takes sound at the pace of a device and counts what is missing, because computers in CI have no speakers. Everything else runs for real.
 
-**Manual.** The owner listens to the piece on the page and in a bounce, plays with the keys, and exchanges the reverb while it sounds.
+**Manual.** The owner listens to the piece on the page and in a bounce, plays with the keys, exchanges the reverb while it sounds, and lets the page play in a hidden tab.
 
 ## Build order
 
@@ -101,5 +105,6 @@ Sound output is replaced by a sink that counts, because computers in CI have no 
 ## Out of scope
 
 - Editing the piece in the page.
+- Publishing the page. It is built from the repository.
 - MIDI keyboards.
 - Phones: the page may work there, and nobody tests it.
