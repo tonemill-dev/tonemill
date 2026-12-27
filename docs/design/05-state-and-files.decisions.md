@@ -1,0 +1,11 @@
+# State and files: smaller decisions
+
+| # | Decision | By | Why |
+|---|----------|----|-----|
+| 1 | State is written with `serde` in the format of `postcard` | design | Compact, and fast enough when each node writes its own type: 8 MB in 0.2 ms. Through a common interface for all types it took 5.6 ms |
+| 2 | Without the feature `snapshots`, `serde` stays a dependency and `postcard` does not | design | What a node declares does not depend on the feature |
+| 3 | 16-bit files get triangular dither by default, 24-bit ones none | design | The usual practice. Its chance follows from the seed, so files are the same each time |
+| 4 | CV is written at the rate of the session although it has fewer values | design | It can be laid over the audio in any editor |
+| 5 | A bounce of a mono output is a mono file | design | Nothing is added that was not there |
+| 6 | The block size may differ between taking and continuing | design | The result does not depend on it |
+| 7 | WAV is written with `hound` if it can write RF64 and any layout, otherwise with our own code; MIDI with `midly` | design | Existing libraries first |

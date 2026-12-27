@@ -1,0 +1,20 @@
+flowchart LR
+  Piece["examples/piece: graph, notes, curves, tempos"]
+  subgraph Browser["examples/browser"]
+    Page["Page: play, jump, levels, live actions"]
+    Worker["Worker: both sides of the core, computes ahead"]
+    Out["Audio thread of the browser"]
+    Page -- "actions" --> Worker
+    Worker -- "levels, position, conditions" --> Page
+    Worker -- "sound" --> Out
+  end
+  subgraph Command["examples/command-line"]
+    Control["Main thread: control side"]
+    Device["Audio thread: audio side"]
+    Control -- "queue" --> Device
+    Control -- "bounce" --> Files["WAV and MIDI files"]
+  end
+  Piece --> Worker
+  Piece --> Control
+  Worker --> Tonemill["tonemill"]
+  Control --> Tonemill

@@ -1,0 +1,9 @@
+flowchart LR
+  Sent["Value or curve from the application"] --> Base["Base: moves from where it stands"]
+  Base --> Choice{"Edge with CV?"}
+  Choice -- "none" --> Range
+  Choice -- "moves around" --> Sum["Base and CV times depth"] --> Range["Kept within the range"]
+  Choice -- "replaces" --> Only["CV alone"] --> Range
+  CV["CV"] -- "edge, its gain is the depth" --> Sum
+  CV --> Only
+  Range --> Node["Node: value before, value at the end of the step"]

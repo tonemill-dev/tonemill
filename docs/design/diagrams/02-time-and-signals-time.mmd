@@ -1,0 +1,18 @@
+flowchart LR
+  subgraph App["Application"]
+    Piece["Its piece: bars, tempos, meters"] --> Convert["Transport as a value: positions into times and back"]
+  end
+  Convert -- "notes, values, curves, edits, with clock time" --> Queue["Queue"]
+  Convert -- "changes of the transport, with clock time" --> Queue
+  subgraph Audio["Audio side"]
+    Clock["Clock: only forward"]
+    Transport["Transport: runs, stands still, jumps"]
+    Clock --> Transport
+    Steps["Whole control steps, the rest kept for the next call"]
+  end
+  Queue --> Transport
+  Queue --> Steps
+  Clock --> Steps
+  Transport -- "position, tempo, meter at each step" --> Nodes["Nodes"]
+  Steps --> Nodes
+  Steps -- "as many samples as asked for" --> Device["Device or file"]

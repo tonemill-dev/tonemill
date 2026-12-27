@@ -1,0 +1,162 @@
+# Time and signals
+
+- **Status:** Draft
+- **Date:** 2026-12-27
+- **Overview:** [overview.md](overview.md)
+
+## Problem
+
+Everything in the core happens at a time and passes along edges as one of three kinds of signal. This design says what time is, how music moves through it, and what audio, CV and notes consist of. `tonemill-core` 0.0.1 has units of time, tempo and meter, but only for music that keeps one tempo and one meter from its start.
+
+**Goals.** Music that starts, stops, jumps and changes tempo and meter while sound goes on. Results that do not depend on how a device cuts time into buffers. Signals that suit a keyboard played live as well as a composition.
+
+**Done when**
+
+- A tempo that changes in a straight line puts every beat on the same sample at every block size.
+- The application and a node that watches the beat agree on the sample at which a beat begins.
+- The core fills buffers of any length, such as the 441 samples that some devices ask for.
+- Everything here works with `f32` and with `f64`, and in layouts from one channel to 35.
+
+## Approach
+
+![Time](diagrams/02-time-and-signals-time.svg)
+(source: diagrams/02-time-and-signals-time.mmd)
+
+**Two kinds of time.** The *clock* starts at zero with the session and only moves forward, whether music plays or not. The *transport* says where the music is: it runs or stands still, and it can jump. Reverb rings out while the transport stands still, because the clock goes on.
+
+**What is sent has clock time.** An application that thinks in bars converts them with the same code as the core. So the core needs no map of the whole piece, and nothing that waits in the queue changes its meaning when somebody turns the tempo.
+
+**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, and its meter. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump that the application sends in time.
+
+**Blocks and control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call.
+
+**Signals.** An audio buffer holds the samples of each channel next to each other. A CV buffer holds one value for each control step, and the last one before it. A note signal is a list of events in the order of their time.
+
+## Structure
+
+In `crates/tonemill-core/src`:
+
+| File | Responsibility |
+|---|---|
+| `time.rs` | Flicks, sample rates, samples |
+| `tempo.rs` | Tempo, also one that moves, and positions |
+| `meter.rs` | Meters, bars and beats |
+| `transport.rs` | Where the music is at a time, and when it reaches a position |
+| `steps.rs` | Control steps, blocks, buffers of any length |
+| `sample.rs` | What `f32` and `f64` have in common |
+| `layout.rs` | Channels, and what an edge does between two layouts |
+| `signal.rs` | Buffers for audio and CV |
+| `note.rs` | Notes, their changes, chords |
+
+## Boundaries and contracts
+
+### Time
+
+**Rounding.** What has a time applies at the first sample that does not begin before it. A node that watches the position finds a beat at the same sample.
+
+**Positions** are whole numbers and may be negative, for a count-in. A position says how many quarter notes the music has moved, and the meter says which bar and beat that is. No rounding adds up, also not while the tempo moves.
+
+**The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. The answer to the second question is "never" when the transport stands still or jumps before.
+
+**The transport as a node sees it.** At each control step a node learns the time, the position, the tempo, the meter, whether the transport runs, and whether it has jumped. Tempo and meter stay known while it stands still, so that an echo in time with the music keeps its length.
+
+**Meter.** A new meter begins a bar and says which number that bar has.
+
+### Rates and steps
+
+**Control step.** The default is the longest power of two, in samples, that still gives 1,000 values a second: 8 samples at 8 kHz, 32 at 44.1 and 48 kHz, 128 at 192 kHz. An application may choose another power of two.
+
+**Blocks.** The block size of the session is the most the core computes at once. An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms.
+
+### Signals
+
+**Sample type.** Exactly `f32` and `f64`. Other types cannot be added from outside, so that the core can add to what a sample can do without breaking anybody.
+
+**Layouts.** A layout is a list of channels. Two of them are marked as left and right, and every other one says how much of it goes to the left and to the right when all is reduced to stereo. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, and an application can describe others.
+
+**Between layouts,** an edge does this:
+
+| From | To | Rule |
+|---|---|---|
+| Mono | Stereo or project | Unchanged into left and right |
+| Stereo | Mono | Half of left and right |
+| Stereo | Project | Into left and right |
+| Project | Stereo | Each channel by its shares |
+| Project | Mono | As into stereo, then into mono |
+
+Mono into stereo and back gives the same samples. For the built-in layouts the shares are those of ITU-R BS.775, which leaves out the channel for low effects.
+
+**CV** has one channel. The value of a control step holds at its end, and the signal reaches it in a straight line from the value before.
+
+**Notes.** A note signal carries these events, each with the sample at which it happens:
+
+| Event | Carries |
+|---|---|
+| Start | Id, pitch, velocity |
+| Change | Id, and a new pitch, pressure or timbre |
+| End | Id, release velocity |
+| Chord | The present chord, the next one, and when it comes, if known |
+| All end | Nothing: every note ends as if released |
+
+A pitch counts semitones with 69 at 440 Hz, as MIDI does, with a fraction. So any tuning can be played, and the sender decides it. A chord is a root and a set of pitches without octave. Between two events a changed pitch, pressure or timbre moves in a straight line within one control step.
+
+An end or a change for a note that does not sound has no effect. A second start with the same id ends the first note.
+
+## Critical procedures
+
+**Position under a moving tempo** (protects one result). While the tempo moves in a straight line, the position is the exact area under that line, computed from the start of the movement and rounded down. It is never a sum of small steps, so neither the block nor the control step can change it. Finding the time of a position is a search over that same function, so both directions always agree.
+
+## Decisions
+
+| Decision | Alternatives rejected | Reason |
+|---|---|---|
+| A clock and a transport | One time for both | Tails, live playing and changes of the graph go on while the music stands still or jumps |
+| Messages have clock time | Bars and beats as times | A message would move when the tempo does, and the queue could not be kept in order |
+| The core knows the present transport only | A map of all tempos and meters in the core | The map belongs to the piece, which the application owns |
+| Tempo moves in a straight line over time | Over beats, or in any curve | One exact formula. Other curves are made of several lines |
+| Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |
+| Changes of single notes | Only start and end | Expressive keyboards need them, and so do glides. MIDI calls it MPE |
+| Channels say their shares of left and right | Angles in space | Enough for one fixed rule. Placing a sound in space is the work of a node |
+
+Smaller choices: [decisions file](02-time-and-signals.decisions.md).
+
+## Test plan
+
+**Unit tests**
+
+| File | Behaviours | Coverage |
+|---|---|---|
+| `time.rs` | Exact times at common rates; samples and back, for random rates | 100% |
+| `tempo.rs`, `meter.rs` | Known bars and beats; random ones there and back; negative positions; refusals | 100% |
+| `transport.rs` | Standing, running, jumping, moving tempo; time of a position and back, for random transports | 95% |
+| `steps.rs` | Default step at every rate; random buffer lengths give the same samples as one long buffer | 95% |
+| `sample.rs` | None: the conformance tests use both types everywhere | |
+| `layout.rs` | Each row of the table; a layout of 35 channels; mono there and back | 95% |
+| `signal.rs` | The straight line of CV ends on its value | 95% |
+| `note.rs` | Order of events; an end without a start; a second start | 95% |
+
+**Integration tests**
+
+| Scenario | Proves |
+|---|---|
+| A node that clicks on every beat and clicks that the application sends for the same beats cancel each other, under random tempos, meters and jumps | Rounding, transport on both sides |
+| The same music at block sizes from one control step to 4,096 samples, and in random buffer lengths | Blocks, one result |
+| A tone with a tail while the transport stops, jumps back and runs again | Clock and transport apart |
+| Four hours of music with moving tempos end on the beat that exact fractions give | No rounding adds up |
+
+Nothing is faked. All of them run in `f32` and `f64`.
+
+## Build order
+
+1. Rounding, negative positions and the moving tempo, in the files that exist.
+2. The transport.
+3. Samples, layouts, steps and signals.
+4. Notes.
+
+The integration tests come with the graph, which they need.
+
+## Out of scope
+
+- Swing and groove, which move the times of notes before they are sent.
+- Following the tempo of other programs or devices. An application can do it by sending changes of the transport.
+- Tuning tables. The sender gives the pitch.

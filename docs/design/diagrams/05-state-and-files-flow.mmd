@@ -1,0 +1,15 @@
+flowchart LR
+  subgraph App["Application"]
+    Keep["Keeps snapshots"]
+    Show["Shows levels"]
+  end
+  subgraph Core["tonemill-core"]
+    Control["Control side: prepares memory, collects"]
+    Audio["Audio side: writes state and copies outputs between and after blocks"]
+    Control -- "queue: prepared memory" --> Audio
+    Audio -- "filled memory" --> Control
+  end
+  Control -- "snapshot: head and bytes" --> Keep
+  Keep -- "start from it" --> Second["Another core of the same build"]
+  Control -- "taps, live" --> Show
+  Control -- "taps of a bounce" --> Files["tonemill-files: WAV, MIDI"]

@@ -1,0 +1,150 @@
+# Parameters and CV
+
+- **Status:** Draft
+- **Date:** 2026-12-27
+- **Overview:** [overview.md](overview.md)
+
+## Problem
+
+A node has numbers that somebody turns: a cutoff in hertz, a level in decibels, the time of an echo. They change by hand, along drawn curves and under the control of other nodes, often all at once. This design says how a node describes them, how they move, and how CV acts on them.
+
+**Goals.** An application can show and automate every parameter of a node it has never heard of. A movement sounds the same at every block size. The author of a node asks for a value and gets it, with its unit.
+
+**Done when**
+
+- A program that knows no node type can list the parameters of each, with names, units and ranges, and draw a sensible control for it.
+- Every kind of curve ends exactly on its last value, and gives the same values wherever a block or a snapshot cuts it.
+- An oscillator with the range of an octave moves a cutoff by an octave, wherever the cutoff stands.
+- A parameter that nothing moves costs less than 1% of the time of a small node.
+
+## Approach
+
+![Value](diagrams/04-parameters-and-cv-value.svg)
+(source: diagrams/04-parameters-and-cv-value.mmd)
+
+**Settings and parameters.** A setting is fixed when a node is created, such as how many inputs a mix has or how long an echo can become. Changing it replaces the node, and the two fade over. A parameter can move at any time.
+
+**Three things make a value.** The *base* is what the application sent: a number, or a curve in progress. CV replaces the base or moves the value around it. At the end the value is kept within the range of the parameter. The node gets the result: the value at the end of the control step, and the one before.
+
+**A movement starts where the value stands.** So a hand on a knob sends "to 800 Hz within 20 ms" again and again, and hears a smooth movement. A plain number arrives within one control step, which is fast enough to be heard as a jump. The core smooths nothing on its own.
+
+**Frequencies move by intervals.** Moving a cutoff up and down by 500 Hz sounds like nothing at the top and like a siren at the bottom. So a parameter states the unit in which it is moved: a frequency by semitones, a time by a ratio, others by their own unit.
+
+## Structure
+
+| File | Responsibility |
+|---|---|
+| `crates/tonemill-core/src/unit.rs` | Units, and which can be moved by which |
+| `crates/tonemill-core/src/parameter.rs` | Descriptions of parameters and settings, and how a node reads a value |
+| `crates/tonemill-core/src/curve.rs` | Curves and their shapes |
+| `crates/tonemill-core/src/value.rs` | Base, CV and range make one value for each control step |
+| `crates/tonemill-nodes/src/control/` | Nodes for CV: constant, slow oscillator, envelope, follower, mix, conversion between units, audio into CV and back |
+
+## Boundaries and contracts
+
+### What a node type declares
+
+For each **parameter**: a permanent name, a text for people, the kind, and the value it starts with. A **setting** is described in the same way.
+
+| Kind | Also declares | Moves |
+|---|---|---|
+| Number | Unit, lowest and highest value, the unit it is moved by, and whether a control for it should be linear or logarithmic | Along curves, and by CV |
+| Whole number | Lowest and highest value | At once |
+| Choice | The names of its values | At once |
+| Switch | | At once |
+
+A name never changes its meaning in later versions of a node type. A parameter that is no longer wanted stays and does nothing.
+
+### Units
+
+Hertz, decibels, seconds, quarter notes, semitones, degrees of a cycle, ratio, and plain numbers. A plain number is what a signal without a unit carries, usually from -1 to 1. The list belongs to the core and can grow; the unit of a node from elsewhere that is not in the list is a plain number.
+
+Inside a node the compiler checks units: a value in hertz cannot be used as one in decibels. In a graph, which is data, the check of the edit does it.
+
+### Sending values
+
+A **value** has a parameter, a clock time and a number in the unit of the parameter. A **curve** has a list of points, each with a time, a value and the shape of the way to it:
+
+| Shape | The way to the next point |
+|---|---|
+| Hold | Stays, and jumps at the end |
+| Linear | A straight line |
+| Exponential | Equal ratios in equal times |
+| S-shaped | Leaves and arrives without a corner |
+| Bézier | Follows two control points, which lie between the two ends in time |
+
+- The way to the first point starts at the value that the base has when the curve begins.
+- A value or a curve for a parameter ends the one in progress, from its own time on. The part before that time still plays.
+- A curve has any number of points. Its memory comes with it through the queue and goes back to the control side.
+- An exponential way needs two values other than zero with the same sign.
+- The gain of an edge takes values and curves in the same way. It is a ratio, and may be negative.
+
+**Refused** when they are sent, with the reason: unknown parameters, another unit, numbers outside the range, points that go back in time, exponential ways through zero. If the base stands at zero, or on the other side of it, when an exponential way begins, the way is linear and a condition says so.
+
+### CV on a parameter
+
+An edge that carries CV can lead to any parameter that is a number. The graph says which of two ways it acts:
+
+| Way | Units | Effect |
+|---|---|---|
+| Replaces | The unit of the parameter | The base has no effect while the edge exists |
+| Moves around | The unit that the parameter is moved by, or none | Added to the base, for a ratio multiplied |
+
+For a signal without a unit, the gain of its edge is the depth, in the unit by which the parameter is moved. So the depth can be automated as every gain. A sum of several signals takes a mix node.
+
+A value that leaves the range stays at its end. This gives no condition, because deep modulation does it all the time.
+
+### What a node gets
+
+For each control step the value at its end and the value before, already within the range. For a parameter that stands still the node can ask whether it does, and skip the work of following it. Values never arrive between control steps. What needs audio rate is an audio input.
+
+## Decisions
+
+| Decision | Alternatives rejected | Reason |
+|---|---|---|
+| Movements start at the present value | Curves that carry their first value | A curve that arrives while another one plays never jumps |
+| No hidden smoothing | A smoothing time for each parameter | An application knows whether a hand moves a knob or a sequence sets a step. A fixed time is wrong for one of them |
+| Frequencies are moved by semitones | By hertz, or by a share of the range | An interval sounds the same everywhere |
+| The depth is the gain of the edge | A depth beside the gain | Two numbers that multiply each other would do one job |
+| Units as a list in the core | Units that nodes add | Edges between nodes of different authors only fit if they share the units |
+| Values outside the range are refused when sent and held when they come from CV | One rule for both | A wrong number that was sent is a mistake. CV beyond the end is normal |
+| Base values belong to the parameter, not to the graph | Values as edits of the graph | A knob would prepare a schedule for each movement |
+
+Smaller choices: [decisions file](04-parameters-and-cv.decisions.md).
+
+## Test plan
+
+**Unit tests**
+
+| File | Behaviours | Coverage |
+|---|---|---|
+| `unit.rs` | Which units fit; a wrong unit in a node does not compile | 95% |
+| `parameter.rs` | Descriptions of all kinds; what is refused | 95% |
+| `curve.rs` | Each shape against its formula and at both ends; random curves are the same however they are cut; refusals | 95% |
+| `value.rs` | Base, both ways of CV, range, all together; a value that stands still says so | 95% |
+| `control/` | Each node against its known output, and the conformance tests | 90% |
+
+**Integration tests**
+
+| Scenario | Proves |
+|---|---|
+| A program lists every parameter of every registered node and sets each to its lowest and highest value while the node plays | Descriptions, range |
+| Random values and curves for the same parameter, one ending the other, at random block sizes and with a snapshot in between | Curves, one result |
+| A slow oscillator moves a cutoff by an octave; the highest and lowest cutoff are measured at three bases | Units of movement, depth |
+| A curve on the gain of a send while the depth of another edge moves | Gains as parameters |
+| 100 nodes with 20 parameters each that stand still, against the same nodes without parameters | Cost |
+
+Nothing is faked.
+
+## Build order
+
+1. Units, descriptions and values without CV.
+2. Curves.
+3. CV on parameters, and curves on the gains of edges.
+4. The nodes for CV.
+
+## Out of scope
+
+- Drawing controls. The descriptions are enough to do it.
+- Connecting knobs of a device to parameters, which belongs to the application.
+- Parameters of single notes. Pitch, pressure and timbre of a note are part of the note signal.
