@@ -31,3 +31,5 @@ Where the owner decided, the row says so.
 | 25 | Reviewers that check only for idiomatic Rust read every design and every change | owner | The first one built a small core without `unsafe` code, which also runs in the browser |
 | 26 | What is addressed to a node that is not there is dropped and reported | design | Playback goes on, and the application can find its mistake |
 | 27 | Withdrawing takes back an edit and all those after it, and waits for the answer of the audio side | owner, design | Each edit is prepared for the graph that the one before it leaves. Only the audio side knows what has already applied |
+| 28 | Sound quality and transparent processing come first | owner | Principle above all others |
+| 29 | Time behind latency, sources, data, clearing, withdrawing of more than edits, descriptions for given settings, the depth as the gain of an edge, changes of sounding notes | design, owner to confirm | Reviews of the sub-designs found that they would be expensive to add later |
