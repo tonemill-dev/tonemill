@@ -15,7 +15,7 @@ The graph is what an application builds and changes while sound plays, and what 
 - Random graphs with random edits, notes and loops give the same samples at every block size, and whether or not silent nodes are skipped.
 - The audio side allocates and frees nothing in any of them.
 - An instrument that is added together with its first note plays that note as if it had always been there.
-- A filter in a graph takes at most a third longer than the same filter called on its own, also in a browser.
+- The core adds at most 70 ns to each call of a node on a current desktop computer, also in a browser. 1,000 nodes that all sound then take a tenth of one processor core at 48 kHz.
 - An edit costs the audio side time for what it changes, and not for the size of the graph.
 
 ## Approach
@@ -118,6 +118,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 |---|---|
 | Audio inputs | Samples in the layout that it declared, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
 | CV inputs | The value at the end of the control step and the one before |
+| Chance | Numbers that follow from the seed, the id of the node and what the node names, such as a note or a sample |
 | Notes, and changes of the transport | A list with the sample of each, in the order of time, and where it came from: the application, or an input, with its number if it repeats. The same id from two places means two notes. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
 | Parameters | As in [Parameters and CV](04-parameters-and-cv.md) |
 | Outputs | Memory to fill completely. One that the node does not ask for is silent |
@@ -244,7 +245,7 @@ Nothing is faked. All run in `f32`, the random graphs also in `f64`.
 ## Build order
 
 1. The random test with the simplest possible nodes, graphs without loops, and the audio side.
-2. Edits and fades.
+2. Edits and fades, withdrawing.
 3. Latency, then loops.
 4. Rest, conditions, groups.
 5. Conformance tests for the contract of a node.

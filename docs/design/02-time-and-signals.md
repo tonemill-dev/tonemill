@@ -30,7 +30,7 @@ Everything in the core happens at a time and passes along edges as one of three 
 
 **Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump that the application sends in time.
 
-**Blocks and control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. A change of the transport within a step reaches nodes with its sample, like a note, and a node that makes sound can stop there.
+**Control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. A change of the transport within a step reaches nodes with its sample, like a note, and a node that makes sound can stop there.
 
 **Signals.** An audio buffer holds the samples of each channel next to each other. A CV buffer holds one value for each control step, and the last one before it. A note signal is a list of events in the order of their time.
 
@@ -44,7 +44,7 @@ In `crates/tonemill-core/src`:
 | `tempo.rs` | Tempo, also one that moves, and positions |
 | `meter.rs` | Meters, bars and beats |
 | `transport.rs` | Where the music is at a time, and when it reaches a position |
-| `steps.rs` | Control steps, blocks, buffers of any length |
+| `steps.rs` | Control steps |
 | `sample.rs` | What `f32` and `f64` have in common |
 | `layout.rs` | Channels, and what an edge does between two layouts |
 | `signal.rs` | Buffers for audio and CV |
@@ -74,7 +74,7 @@ In `crates/tonemill-core/src`:
 
 **Control step.** The default is the longest power of two, in samples, that still gives 1,000 values a second: 8 samples at 8 kHz, 32 at 44.1 and 48 kHz, 128 at 192 kHz. An application may choose another power of two.
 
-**Blocks.** The block size of the session is the most the core computes at once. An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms. Sound that comes in from the application is always delayed by one control step, whatever the length of the calls.
+**Calls.** An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms. Sound that comes in from the application is always delayed by one control step, whatever the length of the calls.
 
 ### Signals
 
@@ -141,7 +141,7 @@ Smaller choices: [decisions file](02-time-and-signals.decisions.md).
 | `time.rs` | Exact times at common rates; samples and back, for random rates | 100% |
 | `tempo.rs`, `meter.rs` | Known bars and beats; random ones there and back; negative positions; refusals | 100% |
 | `transport.rs` | Standing, running, moving tempo; bars after a jump into a bar; late changes; time of a position and back, for random transports | 95% |
-| `steps.rs` | Default step at every rate; random buffer lengths give the same samples as one long buffer | 95% |
+| `steps.rs` | Default step at every rate | 95% |
 | `sample.rs` | None: the conformance tests use both types everywhere | |
 | `layout.rs` | Each row of the table; a layout of 35 channels; mono there and back | 95% |
 | `signal.rs` | The straight line of CV ends on its value | 95% |
@@ -152,7 +152,7 @@ Smaller choices: [decisions file](02-time-and-signals.decisions.md).
 | Scenario | Proves |
 |---|---|
 | A node that clicks on every beat and clicks that the application sends for the same beats cancel each other, under random tempos, meters and jumps | Rounding, transport on both sides |
-| The same music at block sizes from one control step to 4,096 samples, and in random buffer lengths | Blocks, one result |
+| The same music in calls of one sample to 4,096, and of random lengths | Calls, one result |
 | A tone with a tail while the transport stops, jumps back and runs again | Clock and transport apart |
 | Notes, a curve and a loop sent a bar ahead, then stopped in the middle | Withdrawing |
 | Four hours of music with moving tempos end on the beat that exact fractions give | No rounding adds up |
