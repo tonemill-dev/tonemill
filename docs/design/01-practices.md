@@ -71,15 +71,15 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 
 ### Conformance tests
 
-A crate with nodes calls one function with its list of node types from one of its tests. The function finds out from the descriptions what each node has, and reports for each node which promise it broke, with the smallest case that shows it.
+A crate with nodes calls one function from one of its tests, with its list of node types for each sample type that it supports. The function finds out from the descriptions what each node has, and reports for each node which promise it broke, with the smallest case that shows it.
 
-It checks: the same samples at every block size and however a control step is divided; no allocation and no free; every rate, every layout and both sample types; every parameter at its ends and under random movement; resting and waking; a snapshot at a random moment; false tones; the reported latency; and that nothing leads to a panic or to a value that is not a number. A node that names settings and values at which it is neutral has to give its input back unchanged there.
+It checks: the same samples at every block size and however a control step is divided; no allocation and no free; every rate, every layout and every sample type for which the node exists; every parameter at its ends and under random movement; resting and waking; a snapshot at a random moment; false tones; the reported latency; and that nothing leads to a panic or to a value that is not a number. A node that names settings and values at which it is neutral has to give its input back unchanged there.
 
 **What an author states** is part of the description of a node type, and empty unless there is something to say: test tones with their levels and a stricter limit, the neutral values, and exemptions with their reason. So applications can show an exemption or refuse the node.
 
 **False tones** must stay below -90 dB under 0.9 of Nyquist, in the profile *render*. Where the author names no tones, sines at full scale are used, with all parameters at their defaults.
 
-**Exemptions** are possible for the range of rates and for false tones, as for a node that crushes sound on purpose. Nothing else can be exempted, and built-in nodes have no exemptions.
+**Exemptions** are possible for the range of rates and for false tones, as for a node that crushes sound on purpose. Nothing else can be exempted. Built-in nodes have no exemptions and exist for both sample types. Allocations are counted only if the test program allows it, because that replaces its allocator. The report says when they were not.
 
 Every check has a node that breaks its rule, and a test that it is caught.
 
@@ -111,6 +111,8 @@ Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version o
 - Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. The manifest on `main` holds the first two; the workflow counts the last one.
 - From 0.1.0 on, a change that breaks something raises the middle number in the same pull request, and has a `!` in its title. CI refuses it otherwise.
 - A graph that sounds different counts as broken, unless the change corrects something that a promise forbade. CI compares digests of samples with the last release. If they differ, it asks for a `!` or for the word "correction" in the description, which then appears in the notes.
+- Enums that may grow, such as units, shapes, conditions and refusals, are `non_exhaustive`. What users build themselves has public fields that are final, or a constructor.
+- Types of other crates appear in the public interface only if those crates are at 1.0 or later.
 - The notes of a release are the titles of its pull requests.
 - From 0.1.0 on, the lowest supported version of Rust rises only with the middle number.
 - A new crate needs a first version by hand, once. Until it has one, the workflow refuses the whole release and names the crate.

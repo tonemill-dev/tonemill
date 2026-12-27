@@ -56,7 +56,7 @@ What parameters there are, their units and how far they reach can depend on the 
 | Switch | | At once |
 | Data, only for settings | What it holds: sound, or a list of numbers and what they mean | Never |
 
-**Data** is what does not fit into a number: a recorded sound, the room of a reverb, a list of partials. The application hands it to the control side once, under an id, and settings name the id. Nodes share it and only read it. It is freed when neither the graph nor the application needs it.
+**Data** is what does not fit into a number: a recorded sound, the room of a reverb, a list of partials. The application hands it to the control side once, under an id, and settings name the id. Nodes share it and only read it, in the sample type in which it came. The application gets a handle. When the last copy of it is dropped and no graph, waiting edit or running node uses the data, the control side frees it.
 
 A level in decibels may have silence as its lowest value. As no number of decibels leads there, a linear or S-shaped way to or from silence follows the ratio instead, and an exponential one is refused.
 
@@ -66,7 +66,7 @@ A name never changes its meaning in later versions of a node type. A parameter t
 
 Hertz, decibels, seconds, quarter notes, semitones, octaves, degrees of a cycle, ratio, and plain numbers. A plain number is what a signal without a unit carries, usually from -1 to 1. The list belongs to the core and can grow; the unit of a node from elsewhere that is not in the list is a plain number.
 
-Inside a node the compiler checks units: a value in hertz cannot be used as one in decibels. In a graph, which is data, the check of the edit does it.
+A node type declares each parameter once, as a typed key: a unit, a whole number, a switch, or an enum of the author for a choice. The node reads its value with that key, and an application that knows the type can send with it. So the compiler finds a value in hertz that is used as one in decibels. The name is for those who do not know the type. For them, and where a setting decides the unit, as in a constant, the check of the edit does it.
 
 ### Where values come from
 
@@ -94,7 +94,7 @@ A **value** has a parameter, a clock time and a number in the unit of the parame
 - An exponential way needs two values other than zero with the same sign.
 - The gain of an edge takes values and curves in the same way. It is a ratio, except where it is the depth of a signal without a unit (see *CV on a parameter*), and may be negative.
 
-**Refused** when they are sent, with the reason: unknown parameters, another unit, numbers outside the range, points that go back in time, exponential ways through zero. If the base stands at zero, or on the other side of it, when an exponential way begins, the way is linear and a condition says so.
+A curve that contradicts itself cannot be made: points that go back in time, or an exponential way between two points through zero. **Refused** when sent, with the reason: unknown parameters, another unit, numbers outside the range. If the base stands at zero, or on the other side of it, when an exponential way begins, the way is linear and a condition says so.
 
 ### CV on a parameter
 

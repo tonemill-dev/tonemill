@@ -48,13 +48,15 @@ An application wants to go back to a moment and play on from there, write a mix 
 
 The head can be read without starting a core. It gives the clock time, the transport at that time, and what a core must match.
 
-**What a node owes.** Its state is a type of its own that can be written and read with `serde`. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again.
+**Graphs last.** The graph, edits, settings, values and the small types of the core, such as times and ids, can be written and read with `serde`. The names of their fields are part of the public interface, and a field that is added has a default. So an application chooses its own file format.
+
+**What a node owes.** Its state is a type of its own that can be written and read with `serde`, for both sample types. The documentation shows how, also for long arrays. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again.
 
 **Which cores accept it.** The same build with the same start: sample type, rate, layout, control step, profile and node types. Any other is refused, with the reason. The block size may differ. A snapshot is not a file format: a program that has to open old work keeps its graph and starts from that.
 
 **Outside the program.** While a program runs, a snapshot is a value and always fits its build. When it leaves the program as bytes, the application gives an identity of its build, such as a digest of the program, and gives it again when it reads them. The core adds its own version and the platform, and refuses any difference. An application that changes a node and not the identity gets wrong sound from old bytes.
 
-**During playback** it takes about 0.2 ms for 8 MB on a fast computer. Long echoes make it large: ten seconds in stereo hold 4 MB at 48 kHz, and 31 MB in `f64` at 192 kHz. So the core says how large a snapshot would be before one is taken, and the application gives a limit for playback, above which none is. It can always take one while no device waits. If the prepared memory turns out too small, nothing is taken, playback goes on, and the application learns it and can ask again.
+**During playback** it takes about 0.2 ms for 8 MB of samples on a fast computer. Long echoes make it large: ten seconds in stereo hold 4 MB at 48 kHz, and 31 MB in `f64` at 192 kHz. So the core says how large a snapshot would be before one is taken, and the application gives a limit for playback, above which none is. It can always take one while no device waits. If the prepared memory turns out too small, nothing is taken, playback goes on, and the application learns it and can ask again.
 
 **Damaged bytes** are refused: a checksum covers all of them. It does not protect against bytes that somebody forged. Those can make a core panic, so an application takes no snapshots from strangers. What people exchange is graphs.
 
@@ -92,7 +94,7 @@ The head can be read without starting a core. It gives the clock time, the trans
 
 **Time in MIDI.** The file follows the clock, so that notes lie over the audio. A moving tempo becomes many small steps, close enough that no note is off by a millisecond. While the transport stands still, the last tempo goes on, and jumps are laid end to end. MIDI knows only meters over a power of two, so others are left out. The writer reports those, and jumps after which the bars differ from those of the piece.
 
-**Failure.** Writing goes to anything that can be written to and moved in, and its errors come back unchanged. A file that was not finished is recognizable as such, because its head is written last.
+**Failure.** Writing goes to anything that can be written to and moved in, and its errors come back unchanged. Finishing a file is a call of its own, which returns errors too. A file that was not finished is recognizable as such, because its head is written last.
 
 ## Critical procedures
 
@@ -108,7 +110,7 @@ So the snapshot has one place in the order of all messages.
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
-| Nodes write bytes on the audio side | A second copy of each node; a pause of the sound | An ordinary copy in Rust allocates without saying so. Writing 8 MB was measured at 0.2 ms and needs one description of the state |
+| Nodes write bytes on the audio side | A second copy of each node; a pause of the sound | An ordinary copy in Rust allocates without saying so. Writing 8 MB of samples was measured at 0.2 ms and needs one description of the state |
 | The application names its build | A version of the state in every node type; checking restored state in every node | Nothing more for authors of nodes to do or to forget |
 | A snapshot fits one build only | A format that lasts | Every change of a node would have to read all older states. What lasts is the graph |
 | Start a core from a snapshot | Put it into the running one | The application fades from one core to the other, and the old one plays until the new one is ready |
