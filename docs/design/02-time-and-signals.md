@@ -80,7 +80,7 @@ In `crates/tonemill-core/src`:
 
 **Sample type.** Exactly `f32` and `f64`. Other types cannot be added from outside, so that the core can add to what a sample can do without breaking anybody.
 
-**Layouts.** A layout is a list of channels. Two of them are marked as left and right, and every other one says how much of it goes to the left and to the right when all is reduced to stereo. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, and an application can describe others.
+**Layouts.** A layout is a list of channels. Two of them are marked as left and right, and every other one says how much of it goes to the left and to the right when all is reduced to stereo. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files, and an application can describe others.
 
 **Between layouts,** an edge does this:
 

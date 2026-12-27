@@ -14,7 +14,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 - The page plays the piece to its end without a gap, in Chromium, Firefox and WebKit, also in a hidden tab.
 - The command line plays the piece live, and bounces the mix, each channel strip and the notes.
-- Both play and bounce in the profile *render*, and give the same samples at the same sample rate, every time.
+- Live playback and bounces use the profile *render*, and give the same samples at the same sample rate, every time, in both applications.
 - Somebody who knows Rust and not Tonemill can add a ninth instrument by reading the example alone.
 - The owner has listened to it.
 
@@ -31,7 +31,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **In the browser** both sides run on one thread. Compiled Rust can share memory between threads there only with an unfinished part of the compiler. So the core runs in a worker, computes ahead and passes sound to the audio thread of the browser. That hides slow moments, also in a hidden tab, and delays what a hand does by the time computed ahead.
 
-**Rate.** Both applications take the rate of the device, so that nothing outside Tonemill converts the sound. At the end of the piece they let it ring out and stop.
+**Rate.** Live playback takes the rate of the device, so that nothing outside Tonemill converts the sound. A bounce takes the rate that the user names, 48 kHz otherwise. At the end of the piece they let it ring out and stop.
 
 ## Structure
 
