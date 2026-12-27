@@ -50,7 +50,7 @@ The head can be read without starting a core. It gives the clock time, the trans
 
 **Graphs last.** The graph, edits, settings, values and the small types of the core, such as times and ids, can be written and read with `serde`. The names of their fields are part of the public interface, and a field that is added has a default. So an application chooses its own file format.
 
-**What a node owes.** Its state is a type of its own that can be written and read with `serde`, for both sample types. The documentation shows how, also for long arrays. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again.
+**What a node owes.** Its state is a type of its own that can be written and read with `serde`, for both sample types. The documentation shows how, also for long arrays. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again. Lists that grow while playing need their full room again after a snapshot: the core offers one that keeps it.
 
 **Which cores accept it.** The same build with the same start: sample type, rate, layout, control step, profile and node types. Any other is refused, with the reason. The block size may differ. A snapshot is not a file format: a program that has to open old work keeps its graph and starts from that.
 

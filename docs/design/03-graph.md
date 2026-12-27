@@ -77,6 +77,7 @@ An edit has one moment, the beginning of the control step in which its time lies
 - What is timed before that moment goes to the graph as it was, and everything from then on to the graph as it is afterwards, whenever it was sent. So notes sent ahead for the next bars play on the new instrument.
 - Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment has come through the new parts at its place. By then new delays, and nodes that look ahead, have filled, and until then the old parts play on.
 - No edit waits for another. Fades in progress go on from where they stand, and the next edit takes them along. The control side keeps each edit as data until the audio side reports the end of its fade, and a snapshot uses the same data.
+- For preparing, the control side gives out a value of its own, which can go to another thread and holds up nothing. If sending is refused, the prepared edit comes back with the reason.
 - Preparing takes about 6 ms for 3,000 nodes. If another edit was sent since, sending checks and sorts again. Nodes are not created a second time.
 - When an edge for notes goes, or the node that sends through it is replaced or cleared, its reader ends the notes of that input at that moment. Notes that sound in a replaced node end with its fade.
 - The application learns when an edit took effect and when its fade is over.
@@ -103,23 +104,31 @@ Notes reach a node in the order of their times, each exactly once, also when an 
 
 ### What a node does
 
-**On the control side** a type describes itself for given settings, and makes a node from settings, first values, data, rate, layout, control step, profile and seed. Making one can fail, with a reason, and the edit is then refused. All memory is taken here. For each audio input the type can say that the node only *listens* to it, as a compressor does to a sidechain: sound at this input alone leaves the node silent. How a node gives its state for a snapshot is described in [State and files](05-state-and-files.md), and what its author states for the tests in [Practices](01-practices.md).
+**On the control side** a node type is a value, which may hold what its nodes share, such as tables. It lists its settings, for which it needs to know nothing. It turns the plain values from a graph into settings of its author's own type, or refuses them with reasons. From those it describes itself, for a given rate, layout, control step and profile, and makes a node. Only making a node depends on the sample type. It can fail, with a reason, and the edit is then refused. All memory is taken here.
 
-**On the audio side** a node has one job: compute a stretch. It gets:
+Inputs and outputs are declared with typed keys, as parameters are. When a node is made, it exchanges its keys for places, and a key that was not declared is refused. So nothing can be missing on the audio side.
+
+A node does not ask which profile it is. It reads the values in it, among them whether to take its better or its faster way where it has two.
+
+For each audio input the type can say that the node only *listens* to it, as a compressor does to a sidechain: sound at this input alone leaves the node silent. How a node gives its state for a snapshot is described in [State and files](05-state-and-files.md), and what its author states for the tests in [Practices](01-practices.md).
+
+**On the audio side** a node has one job: compute a stretch. It gets one value, which can offer more in later versions, with:
 
 | What | Contract |
 |---|---|
-| Audio inputs | Samples in the layout that it declared, or the word that the input is silent. For an input that repeats, only those that sound |
+| Audio inputs | Samples in the layout that it declared, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
 | CV inputs | The value at the end of the control step and the one before |
-| Notes, and changes of the transport | A list with the sample of each, in the order of time. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
+| Notes, and changes of the transport | A list with the sample of each, in the order of time, and the input through which it came, or that the application sent it. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
 | Parameters | As in [Parameters and CV](04-parameters-and-cv.md) |
-| Outputs | Memory to fill completely, or to declare silent |
+| Outputs | Memory to fill completely. One that the node does not ask for is silent |
 | Place | The clock, the transport, where the stretch lies in the control step |
 
+- Inputs and several outputs can be used side by side. For tests, a stretch can be made from plain samples.
 - A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does at the beginning of the step, and remembers.
-- For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. So the author writes one loop for sound without changes, and pays nothing for it.
+- For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. It gives one piece after the other, each with the events at its beginning, and a piece is itself a stretch. So the author writes one loop for sound without changes, and pays nothing for it.
 - A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
-- A node can be moved between threads and is never used by two at once: `Send`, and not `Sync`. Shared data is both.
+- Nodes are `Send`, and are never used by two threads at once. Node types and shared data are `Send` and `Sync`. Each side of the core can be moved to a thread.
+- A duty of nodes that comes in a later version has a default.
 - A node never sees ids of others, and cannot find out what it is connected to.
 
 ### Silence and rest
@@ -152,7 +161,7 @@ The core reads no clock of the computer. To hear about calls that took too long,
 
 ### Source and sink
 
-A source and a sink have a layout as their setting. With each call the application hands over samples for the sources and memory for the sinks, by their ids. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink without memory is computed all the same, so that nothing depends on who listens.
+A source and a sink have a layout as their setting. With each call the application hands over one value of its own. The core asks it for the samples of each source and gives it those of each sink, by id and a part at a time. So nothing has to be collected in lists, and an application can write straight into the buffer of its device, however that is ordered. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink that nobody takes is computed all the same, so that nothing depends on who listens.
 
 A sink always fades in, when the core starts from a graph or when an edit adds it, also together with new instruments. An application sends its first note slightly later. A sink fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
 

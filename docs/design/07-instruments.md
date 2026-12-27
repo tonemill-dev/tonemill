@@ -23,7 +23,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 ![Parts](diagrams/07-instruments-parts.svg)
 (source: diagrams/07-instruments-parts.mmd)
 
-**Voices.** A shared tool takes the notes of a node and hands them to voices. The instrument says what a voice does with a start, a change and an end, and computes many of them side by side. The tool decides which voice plays which note, and which gives way.
+**Voices.** A shared tool knows which note plays in which place, and nothing of sound. It answers each event with what to do, such as start in this place, or move that one to a spare place. The instrument keeps the state of its voices, computes many of them side by side, and tells the tool how loud they are.
 
 **Tones from tables.** A periodic wave is read from tables that hold a fixed number of harmonics, one table for each octave. The voices of the synthesizer compute at twice the rate, so harmonics that come and go do so above Nyquist, where the oversampler removes them. The sum of all voices comes down once. The control side computes the tables, and all instruments share them.
 
@@ -78,7 +78,7 @@ In `crates/tonemill-nodes/src`:
 
 - No harmonic below 0.9 of Nyquist changes its level while the pitch bends or glides.
 - A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
-- Those of the built-in waves are ready when a node is made. All cores of a program share them, and they are freed with the last node that uses them.
+- Those of the built-in waves are ready when a node is made. The node type holds them. All cores that are given copies of the same type share them, and they are freed with the last node that uses them.
 - Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
 - The latency is that of the oversampler with the drive included, about 1.9 ms at 48 kHz in *render*. The core lines up the other instruments with it.
 

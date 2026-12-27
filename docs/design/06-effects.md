@@ -26,7 +26,7 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 
 **Tools** are ordinary Rust types without knowledge of graphs: the oversampler, filters, a line that delays, and a meter for levels. Effects and instruments are made of them, and authors of other nodes can use them.
 
-**The oversampler** raises the rate, lets the node compute, and lowers it again. Its filters delay every frequency by the same whole number of samples, because a path beside it can only be lined up with a delay that is the same for all.
+**The oversampler** raises the rate, lets the node compute, and lowers it again. Both ways can be used alone. Its filters delay every frequency by the same whole number of samples, because a path beside it can only be lined up with a delay that is the same for all.
 
 | Profile | Factor for saturation | Delay in samples | Cost in stereo, per second of sound | False tones from sines at full scale |
 |---|---|---|---|---|
@@ -95,7 +95,7 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 | Node | Promise |
 |---|---|
 | Gain | In decibels, down to silence |
-| Mix | Adds its inputs, each with a level |
+| Mix | Adds its inputs. The level of each is the gain of its edge |
 | Pan | Mono sound keeps its power and is unchanged in the centre, so it gains 3 dB at a side. Other laws, with 3, 4.5 or 6 dB less in the centre, are a setting. Stereo sound gets a balance. In larger layouts only left and right change |
 | Width | From mono, through unchanged, to twice the difference between left and right |
 | Multiply | One sound by another, for modulation that is too fast for CV. It has the latency of the oversampler |
