@@ -46,7 +46,7 @@ A node has numbers that somebody turns: a cutoff in hertz, a level in decibels, 
 
 For each **parameter**: a permanent name, a text for people, the kind, and its default. A **setting** is described in the same way.
 
-What parameters there are and how far they reach can depend on the settings. So an application asks a type for its description with given settings, before there is a node. A parameter can repeat, such as the frequency for each band, and is then addressed by its name and its place.
+What parameters there are, their units and how far they reach can depend on the settings. So an application asks a type for its description with given settings, before there is a node. A parameter can repeat, such as the frequency for each band, and is then addressed by its name and its place.
 
 | Kind | Also declares | Moves |
 |---|---|---|
@@ -58,7 +58,7 @@ What parameters there are and how far they reach can depend on the settings. So 
 
 **Data** is what does not fit into a number: a recorded sound, the room of a reverb, a list of partials. The application hands it to the control side once, under an id, and settings name the id. Nodes share it and only read it. It is freed when neither the graph nor the application needs it.
 
-A level in decibels may have silence as its lowest value. A way to or from silence is linear in the ratio.
+A level in decibels may have silence as its lowest value. As no number of decibels leads there, a linear or S-shaped way to or from silence follows the ratio instead, and an exponential one is refused.
 
 A name never changes its meaning in later versions of a node type. A parameter that is no longer wanted stays and does nothing.
 
@@ -72,7 +72,7 @@ Inside a node the compiler checks units: a value in hertz cannot be used as one 
 
 A node in the graph can carry first values by name. They hold from its first sample, and what is missing takes its default. What is sent later moves the base and leaves the graph as it is, so an application that saves a graph writes the present values into it.
 
-When a changed setting replaces a node, the parameters of the same name keep their base, their curve in progress and what waits for them. A base outside the new range goes to its end. What waits for a parameter that is gone is dropped and reported.
+When a changed setting replaces a node, the parameters of the same name keep their base, their curve in progress and what waits for them. A base outside the new range goes to its end. A parameter that is gone or has another unit counts as a different one: it starts anew, and what waits for the old one is dropped and reported.
 
 ### Sending values
 
@@ -89,7 +89,7 @@ A **value** has a parameter, a clock time and a number in the unit of the parame
 - The way to the first point starts at the value that the base has when the curve begins.
 - A value or a curve for a parameter ends the one in progress, from its own time on. The part before that time still plays.
 - A curve that comes too late keeps the times of its points: it skips those that have passed and arrives at the next one in time. If all have passed, it goes to its last value.
-- Withdrawing from a time on also stops a curve in progress, and the base stays where it stands. That is what a hand needs that takes hold of an automated knob.
+- What was sent can be withdrawn from a time on, for one parameter, one gain, one node or everything (see [Time and signals](02-time-and-signals.md)). Whatever waits is gone, a curve in progress stops at that time, and the base stays where it stands. That is what a hand needs that takes hold of an automated knob.
 - A curve has any number of points. Its memory comes with it through the queue and goes back to the control side.
 - An exponential way needs two values other than zero with the same sign.
 - The gain of an edge takes values and curves in the same way. It is a ratio, except where it is the depth of a signal without a unit (see *CV on a parameter*), and may be negative.
@@ -135,7 +135,7 @@ For each control step the value at its end and the value before, already within 
 | No hidden smoothing | A smoothing time for each parameter | An application knows whether a hand moves a knob or a sequence sets a step. A fixed time is wrong for one of them |
 | Frequencies are moved by semitones, times by octaves | By hertz or seconds, or by a share of the range | Equal steps sound equal everywhere, and no signal can make a time negative |
 | Descriptions for given settings | One description for each type | An echo that was made for two seconds shows a knob for two seconds |
-| Data as a kind of setting | Data as edges, or past the graph | A graph stays complete and plain, and large data is not copied |
+| Data as a kind of setting | Data as edges, or past the graph | A graph stays plain and names all it needs, and large data is not copied |
 | The depth is the gain of the edge | A depth beside the gain | Two numbers that multiply each other would do one job |
 | Units as a list in the core | Units that nodes add | Edges between nodes of different authors only fit if they share the units |
 | Values outside the range are refused when sent and held when they come from CV | One rule for both | A wrong number that was sent is a mistake. CV beyond the end is normal |

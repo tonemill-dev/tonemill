@@ -10,3 +10,4 @@
 | 6 | Whole numbers, choices and switches take no CV | design | A node can turn CV into them where that makes sense, such as a step sequencer |
 | 7 | An exponential way through zero is refused if both ends are known, and is linear if only the start turns out wrong | design | Playback never stops for it |
 | 8 | Repeating parameters are numbered from 0 | design | As the inputs that repeat |
+| 9 | Times moved by octaves, first values in the graph, what survives a changed setting, curves that come too late, withdrawing for one parameter, fades of CV edges, the depth as the gain of an edge, descriptions for given settings, data as a kind of setting, silence as a level, and the list of nodes for CV | design, owner to confirm | They came out of the reviews |

@@ -68,7 +68,7 @@ In `crates/tonemill-core/src`:
 
 **Late changes.** A change of the transport that comes too late counts as if it had been on time: the music is already further on. So the application's own value stays right. An application that wants to hear the first beat whole sends the start slightly ahead.
 
-**Withdrawing.** An application can take back all notes, values, curves and changes of the transport from a time on, or only those for one node or one parameter. A curve in progress stops at that time, and the value stays there. Notes that sound go on, and need their end sent again. Edits of the graph have their own rule, as others may build on them.
+**Withdrawing.** An application can take back all notes, values, curves and changes of the transport from a time on, or only those for one node, one parameter or the gain of one edge. A curve in progress stops at that time, and the value stays there. Notes that sound go on, and need their end sent again. Edits of the graph have their own rule, as others may build on them.
 
 ### Rates and steps
 
