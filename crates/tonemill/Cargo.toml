@@ -1,0 +1,15 @@
+[package]
+name = "tonemill"
+description = "An audio engine for applications that make or process sound"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+tonemill-core.workspace = true
+
+[lints]
+workspace = true

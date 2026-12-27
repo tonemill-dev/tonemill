@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.1"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tonemill-dev/tonemill"
+keywords = ["audio", "dsp", "synthesis", "music", "sound"]
+categories = ["multimedia::audio"]
+
+[workspace.dependencies]
+tonemill-core = { path = "crates/tonemill-core", version = "0.0.1" }
+
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
