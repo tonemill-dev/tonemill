@@ -30,12 +30,12 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 
 | Profile | Factor for saturation | Delay in samples | Cost in stereo, per second of sound | False tones from sines at full scale |
 |---|---|---|---|---|
-| Render | 32 | 89 | 4.6 ms | -106 dB at worst, driven 16 times |
+| Render | 32 | 89 | 5.8 ms | -104 dB at worst, driven 16 times |
 | Draft | 4 | 69 | 1.2 ms | -93 dB at worst, driven once |
 
 The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines up to 20 kHz. Uses that need less take a lower factor.
 
-**Only the change is oversampled.** A saturation sends the difference between the bent and the straight sound through the filters, and adds it to the original, which is only delayed. So what is not bent passes untouched, also above the range of the filters.
+**Only the change is oversampled.** A saturation sends the difference between what comes out of the curve and what came in through the filters, and adds it to the original, which is only delayed. So what is not changed passes untouched. Above the range of the filters, from 0.907 of Nyquist, sound passes more and more as it came, whatever the drive.
 
 **Six effects.**
 
@@ -74,7 +74,7 @@ In `crates/tonemill-nodes/src`:
 - **Bands and taps** have parameters of their own, addressed by name and place, as many as the setting for their number says.
 - **Mix.** Effects that keep the original sound beside the changed one have a parameter for the share of each. The original is delayed by the latency of the effect, so nothing cancels.
 - **Movement.** Every parameter can move while sound plays without a click or a step that can be heard.
-- **Rest.** An effect says how long it rings, and rests once it has.
+- **Rest.** An effect says how long it rings, and rests once it has. All tools with memory share one interface: at the end of each control step they set to zero what is below -300 dB or no number, and say whether they are silent. So one bad sample cannot spoil an effect for good.
 - **Stretches.** An effect computes any number of samples up to a control step, and the number does not change its result.
 
 **False tones** in *render*, below 0.9 of Nyquist:
@@ -86,6 +86,7 @@ In `crates/tonemill-nodes/src`:
 | Limiter | The same, while it limits | -90 dB for steady tones; -100 dB in bursts |
 | Delay | A sine of 10 kHz while the time bends | -90 dB |
 | Reverb, equalizer | The same sines, with values that stand still | -100 dB, to be confirmed by measuring |
+| Equalizer | A bell of Q 2 and 12 dB that swings over an octave, once and five times a second | -115 and -80 dB |
 
 In bursts, what lies within 1 kHz of the tone does not count, because it belongs to the movement of the gain. The limiter leaves up to -79 dB there.
 
@@ -121,7 +122,7 @@ Parameters: size, the time in which lows, mids and highs decay, damping of what 
 
 ### Equalizer
 
-The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. Low and high cuts follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q up to 2. Above that, bells miss by up to 1.7 dB and cuts by up to 2.1 dB near 20 kHz at 44.1 kHz. *Draft* uses the best known formula, which misses by more. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
+The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. All follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q from 0.3 to 2. At a Q of 10, bells miss by up to 1.2 dB and low cuts by up to 3 dB. Up to Nyquist no curve rises more than 0.5 dB above the highest point of its model, for a Q up to 2. Both profiles use the same curves. While a band moves, its curve stays between those of the two ends of the step. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
 
 ### Compressor
 
@@ -139,9 +140,9 @@ Ceiling, release, and the look ahead as a setting. It finds peaks between the sa
 
 **A true-peak limiter** (protects the ceiling). The gain that each sample needs is found at eight times the rate, in *draft* at four times, and a parabola through three points finds the crest between them. The lowest gain within the look ahead is held, and then smoothed over the same time, so the gain is always down before the peak arrives. Only then is it applied, at the rate of the session.
 
-**A level without ripple** (protects against false tones, and the bass). The square of a tone swings at twice its frequency, and a gain that follows it bends the tone. So in *render* the sound and a copy turned by a quarter of a cycle are squared and added: a steady tone then has a steady level. The turned copy is only listened to. It brings the third harmonic of a bass between 50 and 100 Hz from -54 to -94 dB, which no oversampling does. *Draft* smooths the level twice instead.
+**A level without ripple** (protects against false tones, and the bass). The square of a tone swings at twice its frequency, and a gain that follows it bends the tone. So in *render* the sound and a copy turned by a quarter of a cycle are squared and added: a steady tone then has a steady level. The turned copy is only listened to. It brings the third harmonic of a bass between 50 and 100 Hz from -54 to -117 dB, which no oversampling does. But the copy of a low tone comes late. So the plain square counts too where it is higher, at 0.65 of its size. The level of a tone of 30, 60 or 100 Hz then reaches 63% after 8, 7 and 9 ms, and that of 1 kHz after 5 ms. It stands still from 30 Hz up. *Draft* smooths the level twice instead, and hears those tones after 7, 5 and 4 ms.
 
-**A saturation without steps** (protects against false tones). Each sample gets the mean of the curve between the sample before and the present one, which has an exact formula for the default curve. That gains about 30 dB at the highest drive and takes no more time than the plain curve.
+**A saturation without steps** (protects against false tones). Each sample gets the mean of the curve between the sample before and the present one, which has an exact formula for the default curve. Two such means are averaged, so that their delay is a whole raised sample, and the straight sound is delayed to match. Half a sample of difference would let loud highs through, by 1.2 dB at 20 kHz. That gains about 30 dB at the highest drive and takes no more time than the plain curve.
 
 **Reading a line between two places** (protects highs in feedback). Every repeat loses again what the reading loses. So taps that stand still read at whole places, and moving ones with 32 points. Reading with two or four points lost 2.5 to 5 dB at 15 kHz for each repeat and is not used.
 
@@ -154,7 +155,7 @@ Ceiling, release, and the look ahead as a setting. It finds peaks between the sa
 | Only the change is oversampled | The whole sound | The filters take away what lies above their range, also where nothing is bent |
 | A level from the sound and its turned copy | The mean of the squares alone; a gain in the oversampler | -117 dB instead of -85, and no latency. An oversampler would leave the distortion of the bass |
 | A mean level by default in the compressor | Peaks | Closer to how loud something seems, and without latency |
-| Equalizer curves fitted to the analog ones | Known formulas | For bells near 20 kHz at 44.1 kHz the usual one misses by up to 12 dB, the best one found by 1.9 dB, the fit by 0.3 dB |
+| Equalizer curves fitted to the analog ones | Known formulas | For bells near 20 kHz at 44.1 kHz the usual one misses by up to 12 dB, the best one found by 1.9 dB, the fit by 0.3 dB. The fit takes 0.6 µs, which a moving band can afford at every step |
 | A network of lines for the reverb | Convolution with recorded rooms | Its parameters can move, and it needs no files. A convolution can be added |
 | One delay for echoes, long and short | Several, by length | The memory follows from the longest time |
 | Six effects | More from the start | Chorus, flanger, phaser, gate and de-esser can largely be built from these with CV, and prove nothing more about the core |
