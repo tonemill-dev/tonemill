@@ -30,7 +30,7 @@ Everything in the core happens at a time and passes along edges as one of three 
 
 **Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump that the application sends in time.
 
-**Blocks, control steps and stretches.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. Where the transport changes inside a step, the core cuts the step into stretches, and nodes compute one stretch after the other.
+**Blocks and control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. A change of the transport within a step reaches nodes with its sample, like a note, and a node that makes sound can stop there.
 
 **Signals.** An audio buffer holds the samples of each channel next to each other. A CV buffer holds one value for each control step, and the last one before it. A note signal is a list of events in the order of their time.
 
@@ -62,7 +62,7 @@ In `crates/tonemill-core/src`:
 
 **The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. A value holds from one change to the next, and an application that plans several changes keeps their values in order. The answer to the second question is "never" when the transport stands still or begins after that position.
 
-**The transport as a node sees it.** For each stretch a node gets the same value and can ask it the same questions. It also learns whether the stretch begins with a jump. Tempo and meter stay known while the transport stands still, so that an echo in time with the music keeps its length.
+**The transport as a node sees it.** For each stretch a node gets the same value and can ask it the same questions. If the transport changes within the stretch, the node also gets the new values, each with the sample from which it holds, and learns which of them are jumps. Tempo and meter stay known while the transport stands still, so that an echo in time with the music keeps its length.
 
 **Bars.** A meter comes with the position and the number of one bar line. So a start, a jump or a change of tempo in the middle of a bar leaves the bars where they are.
 
@@ -123,7 +123,7 @@ An end or a change for a note that does not sound has no effect. A second start 
 | A clock and a transport | One time for both | Tails, live playing and changes of the graph go on while the music stands still or jumps |
 | Messages have clock time | Bars and beats as times | A message would move when the tempo does, and the queue could not be kept in order |
 | The core knows the present transport only | A map of all tempos and meters in the core | The map belongs to the piece, which the application owns |
-| Steps are cut where the transport changes | Changes that wait for the next step | A loop would be up to a step too long, and nodes would disagree with the application about a beat |
+| Changes of the transport reach nodes with their sample | Changes that wait for the next step; steps that the core cuts for every node | A loop would be up to a step too long, and nodes would disagree with the application about a beat. A CV signal that follows a sound needs the whole step |
 | Withdrawing by time | Applications that send only a little ahead; changes that erase what waits | How far ahead to send depends on the application. Erasing everything would also take what should stay |
 | Tempo moves in a straight line over time | Over beats, or in any curve | One exact formula. Other curves are made of several lines |
 | Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |

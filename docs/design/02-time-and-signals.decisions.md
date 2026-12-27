@@ -13,4 +13,4 @@
 | 9 | Pressure starts at 0 and timbre at 0.5 | design | Timbre has a neutral middle, as in MIDI. CLAP has the same range |
 | 10 | Shares of 0.7071 for all other channels | design | One rule that people expect. A full 7.1.4 mix gets louder in stereo and may have to be turned down |
 | 11 | A bar can have a negative number | design | A count-in lies before bar 0 |
-| 12 | Cutting steps where the transport changes, withdrawing by time, bars given by one bar line, late changes that count as on time, the shares of rows 7 and 10, the ranges of row 9, and the length of a change | design, owner to confirm | They came out of the review |
+| 12 | Changes of the transport that reach nodes with their sample, withdrawing by time, bars given by one bar line, late changes that count as on time, the shares of rows 7 and 10, the ranges of row 9, and the length of a change | design, owner to confirm | They came out of the review |

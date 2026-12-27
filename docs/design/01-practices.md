@@ -29,7 +29,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 3. **Reviewers.** Agents that each look for one kind of fault that machines miss.
 4. **Measurements.** Coverage, speed, and tests of the tests.
 
-**The same samples everywhere.** Rust leaves open how exact `sin` or `exp` are, and on some systems takes them from the operating system. So an update of the system could change the sound of the same program. All mathematics beyond basic arithmetic and roots therefore goes through one module of the core, which computes it itself. In a trial with 4.3 million inputs, that gave the same bits on ARM, on x86 and in WebAssembly. The core and the built-in nodes promise the same samples on these three. So a piece made of them bounces identically on two different computers.
+**The same samples everywhere.** Rust leaves open how exact `sin` or `exp` are, and on some systems takes them from the operating system. So an update of the system could change the sound of the same program. Even the larger of two zeros differs between processors. All mathematics beyond basic arithmetic and roots therefore goes through one module of the core, which computes it itself. In a trial with 4.3 million inputs, that gave the same bits on ARM, on x86 and in WebAssembly. The core and the built-in nodes promise the same samples on these three. So a piece made of them bounces identically on two different computers.
 
 **Logging.** The control side writes to `tracing`. The audio side hands over small records that need no memory, and the control side writes them out.
 
