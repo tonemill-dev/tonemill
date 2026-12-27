@@ -74,7 +74,7 @@ In `crates/tonemill-core/src`:
 
 **Control step.** The default is the longest power of two, in samples, that still gives 1,000 values a second: 8 samples at 8 kHz, 32 at 44.1 and 48 kHz, 128 at 192 kHz. An application may choose another power of two.
 
-**Blocks.** The block size of the session is the most the core computes at once. An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms. Sound that comes in from the application waits for a whole step as well, so it is delayed by one control step when the calls are not whole steps.
+**Blocks.** The block size of the session is the most the core computes at once. An application can ask the audio side for any number of samples at a time, also a different number each time, and gets the same sound. Messages reach the samples that are not computed yet. At 48 kHz, what is kept from the call before is less than 0.7 ms. Sound that comes in from the application is always delayed by one control step, whatever the length of the calls.
 
 ### Signals
 
@@ -108,7 +108,7 @@ Mono into stereo and back gives the same samples. The shares of the centre and o
 
 A pitch counts semitones with 69 at 440 Hz, as MIDI does, with a fraction. So any tuning can be played, and the sender decides it. A chord is a root and a set of pitches without octave.
 
-Velocity, release velocity, pressure and timbre go from 0 to 1, also behind the gain of an edge. A note starts with pressure 0 and timbre 0.5. A change moves in a straight line and takes at least one control step, except that a change at the time of the start holds from the first sample.
+Velocity, release velocity, pressure and timbre go from 0 to 1, also behind the gain of an edge. A note starts with pressure 0 and timbre 0.5. A change moves in a straight line for as long as it says, and at least for one control step. Only a change without a length at the time of the start holds from the first sample.
 
 An end or a change for a note that does not sound has no effect. A second start with the same id ends the first note.
 
@@ -127,7 +127,7 @@ An end or a change for a note that does not sound has no effect. A second start 
 | Withdrawing by time | Applications that send only a little ahead; changes that erase what waits | How far ahead to send depends on the application. Erasing everything would also take what should stay |
 | Tempo moves in a straight line over time | Over beats, or in any curve | One exact formula. Other curves are made of several lines |
 | Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |
-| Changes of single notes | Only start and end | Expressive keyboards need them, and so do glides. MIDI calls it MPE |
+| Changes of single notes, with a length | Only start and end; a change for every small step | Expressive keyboards need them. MIDI calls it MPE. A slow glide is one event and not 1,500 a second |
 | Channels say their shares of left and right | Angles in space | Enough for one fixed rule. Placing a sound in space is the work of a node |
 
 Smaller choices: [decisions file](02-time-and-signals.decisions.md).

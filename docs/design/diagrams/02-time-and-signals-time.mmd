@@ -13,6 +13,6 @@ flowchart LR
   Queue --> Transport
   Queue --> Steps
   Clock --> Steps
-  Transport -- "position, tempo, meter at each step" --> Nodes["Nodes"]
+  Transport -- "for each stretch: the same value as the application" --> Nodes["Nodes"]
   Steps --> Nodes
   Steps -- "as many samples as asked for" --> Device["Device or file"]
