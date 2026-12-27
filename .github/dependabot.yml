@@ -1,0 +1,27 @@
+version: 2
+
+updates:
+  # Ungrouped: the automerge workflow reads the previous version of an update, and a group has none.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: chore
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+    ignore:
+      # Its versions are those of Rust, so an update would change the compiler, possibly to one
+      # that does not exist. That pin is moved by hand.
+      - dependency-name: dtolnay/rust-toolchain
