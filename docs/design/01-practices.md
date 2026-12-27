@@ -6,7 +6,7 @@
 
 ## Problem
 
-The overview lists ten principles. A principle that nobody checks is forgotten by the third contributor, and some of them, such as never allocating while sound plays, are broken by code that looks harmless. This design says how each one is checked, by whom, and when. It also says how a change becomes a release.
+The overview lists eleven principles. A principle that nobody checks is forgotten by the third contributor, and some of them, such as never allocating while sound plays, are broken by code that looks harmless. This design says how each one is checked, by whom, and when. It also says how a change becomes a release.
 
 **Goals.** What a machine can check, it checks on every pull request. What needs judgment goes to reviewers with one narrow subject each. A release needs no person. Someone who opens a folder finds out in a minute what holds there.
 
@@ -15,7 +15,7 @@ The overview lists ten principles. A principle that nobody checks is forgotten b
 - Every principle of the overview has a check that fails when somebody breaks it on purpose.
 - The checks of a pull request take less than five minutes.
 - A node type of somebody else goes through the same tests as the built-in ones, with one line of code.
-- A merged change reaches crates.io within a week without anyone doing anything, unless a check for faults on the audio side fails.
+- A merged change reaches crates.io within a week without anyone doing anything, unless a check for faults on the audio side fails or a crate appears for the first time.
 
 ## Approach
 
@@ -29,7 +29,7 @@ The overview lists ten principles. A principle that nobody checks is forgotten b
 3. **Reviewers.** Agents that each look for one kind of fault that machines miss.
 4. **Measurements.** Coverage, speed, and tests of the tests.
 
-**The same samples everywhere.** Rust leaves open how exact `sin` or `exp` are, and on some systems takes them from the operating system. So an update of the system could change the sound of the same program. All mathematics beyond basic arithmetic and roots therefore goes through one module of the core, which computes it itself. In a trial with 4.3 million inputs, that gave the same bits on ARM, on x86 and in WebAssembly. The core and the built-in nodes promise the same samples on these three. So a piece bounces identically on two different computers.
+**The same samples everywhere.** Rust leaves open how exact `sin` or `exp` are, and on some systems takes them from the operating system. So an update of the system could change the sound of the same program. All mathematics beyond basic arithmetic and roots therefore goes through one module of the core, which computes it itself. In a trial with 4.3 million inputs, that gave the same bits on ARM, on x86 and in WebAssembly. The core and the built-in nodes promise the same samples on these three. So a piece made of them bounces identically on two different computers.
 
 **Logging.** The control side writes to `tracing`. The audio side hands over small records that need no memory, and the control side writes them out.
 
@@ -48,7 +48,7 @@ The overview lists ten principles. A principle that nobody checks is forgotten b
 | `.github/workflows/ci.yml` | Checks of each pull request |
 | `.github/workflows/weekly.yml` | Checks that take long |
 | `.github/workflows/release.yml` | Releases |
-| `xtask` | What CI runs, as one command on a computer: `cargo xtask check` |
+| `xtask` | What CI runs, as one command on a computer: `cargo xtask check`; and speed against the last release: `cargo xtask speed` |
 | `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | What holds for the whole repository |
 
 ## Boundaries and contracts
@@ -57,7 +57,7 @@ The overview lists ten principles. A principle that nobody checks is forgotten b
 
 | Principle | Machine | Reviewer |
 |---|---|---|
-| Sound first | Neutral nodes compared with their input, bit for bit; false tones; response up to the top of the range | `sound` |
+| Sound first | Neutral nodes compared with their input, bit for bit; false tones | `sound` |
 | One result | Forbidden functions; every node at several block sizes; a digest of samples compared between ARM, x86 and WASM | `sound` |
 | Real time | Allocations and frees counted; random graphs and messages; once a week the real-time sanitizer of the compiler | `real-time` |
 | Every rate | Every node at 8, 44.1, 48, 96 and 192 kHz | `sound` |
@@ -75,9 +75,9 @@ A crate with nodes calls one function with its list of node types from one of it
 
 It checks: the same samples at every block size and however a control step is divided; no allocation and no free; every rate, every layout and both sample types; every parameter at its ends and under random movement; resting and waking; a snapshot at a random moment; false tones; the reported latency; and that nothing leads to a panic or to a value that is not a number. A node that names settings and values at which it is neutral has to give its input back unchanged there.
 
-**What an author states** is part of the description of a node type, and empty unless there is something to say: test tones, the neutral values, and exemptions with their reason. So applications can show an exemption or refuse the node.
+**What an author states** is part of the description of a node type, and empty unless there is something to say: test tones with their levels and a stricter limit, the neutral values, and exemptions with their reason. So applications can show an exemption or refuse the node.
 
-**False tones** must stay below -90 dB under 0.9 of Nyquist, in the profile *render*, with the tones and levels that the author names. An author can promise more.
+**False tones** must stay below -90 dB under 0.9 of Nyquist, in the profile *render*. Where the author names no tones, sines at full scale are used, with all parameters at their defaults.
 
 **Exemptions** are possible for the range of rates and for false tones, as for a node that crushes sound on purpose. Nothing else can be exempted, and built-in nodes have no exemptions.
 
@@ -88,13 +88,13 @@ Every check has a node that breaks its rule, and a test that it is caught.
 | Agent | Looks only for |
 |---|---|
 | `real-time` | Whatever could allocate, free, wait, log or panic on the audio side, or take much longer sometimes |
-| `sound` | False tones, fixed rates, results that depend on block or platform, clicks |
+| `sound` | False tones, sound that changes without intent, fixed rates, results that depend on block or platform, clicks |
 | `rust` | What an experienced Rust author would write differently, in designs as well as in code |
 | `speed` | Work that could be avoided, data laid out against the processor, claims without a measurement |
 | `tests` | Tests that check how and not what, tests that cannot fail, branches without intent, too many tests |
 | `logging` | Decisions that leave no trace, and messages that help nobody |
 
-Each reads the changes and what it needs around them, changes nothing, and reports at most ten findings with place, consequence and evidence. "Nothing found" is a good answer. The person who made the change runs those whose subject it touches, decides what to do, and says so in the pull request. If they cannot, a maintainer does it before merging. `rust` and `sound` also read every design.
+Each reads the changes and what it needs around them, changes nothing, and reports at most ten findings with place, consequence and evidence. "Nothing found" is a good answer. The person who made the change runs `rust` always and the others when it touches their subject, decides what to do, and says so in the pull request. If they cannot, a maintainer does it before merging. `rust` also reads every design.
 
 They run on Sonnet. An agent moves to Opus when Sonnet misses planted faults that Opus finds. The trial has for each agent at least eight planted faults, some of them across files, and four correct pieces of code that look suspicious. It is repeated when an agent or a model changes.
 
@@ -110,9 +110,9 @@ Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version o
 
 - Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. The manifest on `main` holds the first two; the workflow counts the last one.
 - From 0.1.0 on, a change that breaks something raises the middle number in the same pull request, and has a `!` in its title. CI refuses it otherwise.
-- A graph that sounds different counts as broken, unless the change corrects something that a promise forbade. CI compares digests of samples with the last release to notice it.
+- A graph that sounds different counts as broken, unless the change corrects something that a promise forbade. CI compares digests of samples with the last release. If they differ, it asks for a `!` or for the word "correction" in the description, which then appears in the notes.
 - The notes of a release are the titles of its pull requests.
-- The lowest supported version of Rust rises only with the middle number.
+- From 0.1.0 on, the lowest supported version of Rust rises only with the middle number.
 - A new crate needs a first version by hand, once. Until it has one, the workflow refuses the whole release and names the crate.
 
 ### READMEs
@@ -135,7 +135,7 @@ No message appears for each block. A condition that lasts is logged when it begi
 
 **A release** (protects against half a release, and against publishing what was not checked).
 
-1. All checks of a pull request run on the commit that is to be released.
+1. All checks of a pull request run on the commit that is to be released. If the last weekly run of the sanitizer or the random tests failed, or crates.io does not know one of the crates, it ends here and says so.
 2. If an earlier release was interrupted, its missing crates are published first, from its tag.
 3. If nothing in the crates has changed since the last tag, it ends here.
 4. The version is written in a commit that is not on `main`.

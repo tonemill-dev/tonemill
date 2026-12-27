@@ -9,3 +9,4 @@
 | 5 | Left out: `cargo-public-api`, Miri | design | The first overlaps with the check for breaking changes, the second looks for faults of `unsafe` code |
 | 6 | The weekly release runs on Monday | design | Updates of dependencies arrive then too |
 | 7 | Agents do not read personal instructions | design | Their result should not depend on whose computer they run on |
+| 8 | Speed once a week with a limit of 10%, exemptions only for rates and false tones, reviews noted in the pull request, equal samples on three platforms, a changed sound that counts as broken, what stops a release, the limit of -90 dB | design, owner to confirm | They came out of the reviews |
