@@ -13,14 +13,20 @@ pub struct Tempo(NonZeroU32);
 impl Tempo {
     /// A tempo in whole quarter notes per minute. `None` if it is 0 or above 4,294,967.
     #[must_use]
-    pub fn from_bpm(bpm: u32) -> Option<Self> {
-        Self::from_milli_bpm(bpm.checked_mul(1000)?)
+    pub const fn from_bpm(bpm: u32) -> Option<Self> {
+        match bpm.checked_mul(1000) {
+            Some(milli_bpm) => Self::from_milli_bpm(milli_bpm),
+            None => None,
+        }
     }
 
     /// A tempo in thousandths of a quarter note per minute. `None` if it is 0.
     #[must_use]
-    pub fn from_milli_bpm(milli_bpm: u32) -> Option<Self> {
-        NonZeroU32::new(milli_bpm).map(Self)
+    pub const fn from_milli_bpm(milli_bpm: u32) -> Option<Self> {
+        match NonZeroU32::new(milli_bpm) {
+            Some(milli_bpm) => Some(Self(milli_bpm)),
+            None => None,
+        }
     }
 
     /// The tempo in thousandths of a quarter note per minute.

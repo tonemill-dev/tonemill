@@ -2,6 +2,7 @@
 name = "tonemill-core"
 description = "The core of Tonemill, an audio engine: exact time, samples, tempo and meter"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true

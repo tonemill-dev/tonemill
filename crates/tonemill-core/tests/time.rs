@@ -18,30 +18,30 @@ fn meter(numerator: u8, denominator: u8) -> Meter {
 #[test]
 fn samples_of_the_common_rates_have_exact_times() {
     for hz in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
-        let second = Flicks::of_sample(hz.into(), rate(hz));
+        let second = Flicks::from_sample(hz.into(), rate(hz));
         assert_eq!(second, Some(Flicks::new(Flicks::PER_SECOND)));
-        let sample = Flicks::of_sample(1, rate(hz)).expect("in range");
+        let sample = Flicks::from_sample(1, rate(hz)).expect("in range");
         assert_eq!(sample.get() * u64::from(hz), Flicks::PER_SECOND);
     }
 }
 
 #[test]
 fn bars_of_a_waltz_have_three_quarter_notes() {
-    let start = Position::of_beat(Beat { bar: 5, beat: 1 }, meter(3, 4));
+    let start = Position::from_beat(Beat { bar: 5, beat: 1 }, meter(3, 4));
     assert_eq!(start, Some(Position::from_quarter_notes(16)));
 }
 
 #[test]
 fn an_eighth_note_beat_lasts_half_a_quarter_note() {
     // Seven of them in a bar, so two bars are seven quarter notes.
-    let start = Position::of_beat(Beat { bar: 2, beat: 0 }, meter(7, 8));
+    let start = Position::from_beat(Beat { bar: 2, beat: 0 }, meter(7, 8));
     assert_eq!(start, Some(Position::from_quarter_notes(7)));
 }
 
 #[test]
 fn tempo_counts_quarter_notes_in_every_meter() {
     // At 60, a bar of 6/8 lasts three seconds.
-    let bar = Position::of_beat(Beat { bar: 1, beat: 0 }, meter(6, 8)).expect("in range");
+    let bar = Position::from_beat(Beat { bar: 1, beat: 0 }, meter(6, 8)).expect("in range");
     let three_seconds = Flicks::new(3 * Flicks::PER_SECOND);
     assert_eq!(bar.time(tempo(60_000)), Some(three_seconds));
 }
@@ -58,13 +58,13 @@ fn what_makes_no_sense_is_refused() {
 
 #[test]
 fn what_is_too_far_away_has_no_time() {
-    assert_eq!(Flicks::of_sample(u64::MAX, rate(48_000)), None);
+    assert_eq!(Flicks::from_sample(u64::MAX, rate(48_000)), None);
     assert_eq!(Position::from_quarter_notes(u32::MAX).time(tempo(1)), None);
     let last = Beat {
         bar: u64::MAX,
         beat: u8::MAX,
     };
-    assert_eq!(Position::of_beat(last, meter(u8::MAX, 1)), None);
+    assert_eq!(Position::from_beat(last, meter(u8::MAX, 1)), None);
 }
 
 prop_compose! {
@@ -79,7 +79,7 @@ proptest! {
         sample in 1..1_u64 << 33,
         hz in 1..=SampleRate::MAX.hz(),
     ) {
-        if let Some(first) = Flicks::of_sample(sample, rate(hz)) {
+        if let Some(first) = Flicks::from_sample(sample, rate(hz)) {
             prop_assert_eq!(first.sample(rate(hz)), sample);
             prop_assert_eq!(Flicks::new(first.get() - 1).sample(rate(hz)), sample - 1);
         }
@@ -105,7 +105,7 @@ proptest! {
         beat in any::<u8>(),
     ) {
         let beat = Beat { bar, beat: beat % meter.numerator() };
-        let start = Position::of_beat(beat, meter).expect("in range");
+        let start = Position::from_beat(beat, meter).expect("in range");
         prop_assert_eq!(start.beat(meter), beat);
     }
 
@@ -117,10 +117,10 @@ proptest! {
         meter in any_meter(),
     ) {
         let time = Flicks::new(flicks);
-        let first = Flicks::of_sample(time.sample(rate(hz)), rate(hz));
+        let first = Flicks::from_sample(time.sample(rate(hz)), rate(hz));
         prop_assert!(first.expect("no later than the moment") <= time);
         let position = Position::at(time, tempo(milli_bpm));
-        let start = Position::of_beat(position.beat(meter), meter);
+        let start = Position::from_beat(position.beat(meter), meter);
         prop_assert!(start.expect("no later than the moment") <= position);
     }
 }
