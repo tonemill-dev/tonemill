@@ -1,6 +1,7 @@
-//! Tempo, and distances in quarter notes.
+//! Tempo, also one that moves, and positions in quarter notes.
 
 use std::num::NonZeroU32;
+use std::ops::{Add, Sub};
 
 use crate::Flicks;
 
@@ -34,48 +35,185 @@ impl Tempo {
     pub const fn milli_bpm(self) -> u32 {
         self.0.get()
     }
+
+    fn wide(self) -> i128 {
+        self.0.get().into()
+    }
 }
 
-/// A distance from the start of the music, measured in quarter notes, whatever the tempo.
+/// A tempo that moves to another one in a straight line, and then stays there.
 ///
-/// It is kept in steps so small that every tempo moves by a whole number of them in each flick.
-/// No rounding builds up, however long the music plays.
+/// A tempo that stands still is one that has arrived: `TempoLine::from(tempo)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TempoLine {
+    /// The tempo at the beginning.
+    pub from: Tempo,
+    /// The tempo at the end, and ever after.
+    pub to: Tempo,
+    /// How long the way takes. With 0, the tempo is `to` from the beginning.
+    pub over: Flicks,
+}
+
+impl From<Tempo> for TempoLine {
+    fn from(tempo: Tempo) -> Self {
+        Self {
+            from: tempo,
+            to: tempo,
+            over: Flicks::new(0),
+        }
+    }
+}
+
+impl TempoLine {
+    /// The tempo after some time, to the nearest thousandth.
+    #[expect(clippy::missing_panics_doc, reason = "it lies between two tempos")]
+    #[must_use]
+    pub fn tempo(self, elapsed: Flicks) -> Tempo {
+        if elapsed >= self.over {
+            return self.to;
+        }
+        let over = i128::from(self.over.get());
+        let change = (self.to.wide() - self.from.wide()) * i128::from(elapsed.get());
+        u32::try_from(self.from.wide() + (change + over / 2).div_euclid(over))
+            .ok()
+            .and_then(Tempo::from_milli_bpm)
+            .expect("a value between two tempos is a tempo")
+    }
+
+    /// How many steps of a [`Position`] the music moves in this time: the area under the line,
+    /// rounded down.
+    ///
+    /// Let the tempo go from `a` to `b` in the time `d`. A step is half a flick at a thousandth of a
+    /// quarter note per minute, so the area up to `u <= d` is `2*a*u + (b - a)*u*u/d` steps. That is
+    /// the same as
+    ///
+    /// ```text
+    /// (a + b)*u + (a - b)*u*(d - u)/d
+    /// ```
+    ///
+    /// where the second part is what a line has gained or lost against its mean tempo so far. At the
+    /// end it is 0. So a whole line gives a whole number, and nothing adds up when many lines follow
+    /// each other.
+    ///
+    /// Nothing overflows, whatever the tempos and times: `u*(d - u)` is at most `d*d/4 < 2^126`. If
+    /// it is `q*d + r`, the second part is `(a - b)*q`, which is whole, and `(a - b)*r/d`, which is
+    /// rounded. As `q <= u` and `r < d`, both products stay below 2^96, and the result below 2^98.
+    ///
+    /// Each flick adds at least two steps to the area, as no tempo is below 1. So the result still
+    /// grows with each flick after rounding, and every distance has one first moment.
+    pub(crate) fn steps(self, elapsed: Flicks) -> i128 {
+        let (from, to) = (self.from.wide(), self.to.wide());
+        let over = i128::from(self.over.get());
+        let on_line = i128::from(elapsed.get()).min(over);
+        let after = i128::from(elapsed.get()) - on_line;
+
+        let product = on_line * (over - on_line);
+        // Without a line the product is 0, and any divisor will do.
+        let divisor = over.max(1);
+        let (whole, rest) = (product / divisor, product % divisor);
+        let gained = (from - to) * whole + ((from - to) * rest).div_euclid(divisor);
+        (from + to) * on_line + gained + 2 * to * after
+    }
+
+    /// The first moment at which the music has moved this far. `None` if it is too far away.
+    ///
+    /// It asks [`steps`](Self::steps) and has no formula of its own, so both always agree.
+    pub(crate) fn time(self, steps: i128) -> Option<Flicks> {
+        let line = self.steps(self.over);
+        if steps > line {
+            let after = div_ceil(steps - line, 2 * self.to.wide());
+            let time = i128::from(self.over.get()) + after;
+            return u64::try_from(time).ok().map(Flicks::new);
+        }
+        let (mut low, mut high) = (0, self.over.get());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.steps(Flicks::new(middle)) < steps {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Some(Flicks::new(low))
+    }
+}
+
+/// A place in the music, or a distance in it, measured in quarter notes, whatever the tempo.
+///
+/// It may be negative, as in a count-in. It is kept in steps so small that every tempo moves by a
+/// whole number of them in each flick, so no rounding builds up, however long the music plays.
+///
+/// The range is more than 10^15 quarter notes in both directions. Sums that leave it stop at its
+/// ends.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Position(u128);
+pub struct Position(i128);
 
 impl Position {
-    /// Steps in a quarter note: flicks in a minute, times the thousandths in which tempo is given.
-    pub(crate) const QUARTER: u128 = 60 * 1000 * Flicks::PER_SECOND as u128;
+    /// The start of the music.
+    pub const ZERO: Self = Self(0);
 
-    /// The first distance out of range. The longest time at the fastest tempo stays below it.
-    const END: u128 = 1 << 96;
+    /// The last position. The first one is as far away on the other side.
+    pub const MAX: Self = Self(1 << 100);
+
+    /// Steps in a quarter note: flicks in a minute, times the thousandths in which tempo is given,
+    /// times two for the sake of [`TempoLine::steps`].
+    pub(crate) const QUARTER: i128 = 2 * 60 * 1000 * Flicks::PER_SECOND as i128;
 
     /// Whole quarter notes.
     #[must_use]
-    pub fn from_quarter_notes(quarters: u32) -> Self {
-        Self(u128::from(quarters) * Self::QUARTER)
+    pub const fn from_quarter_notes(quarters: i32) -> Self {
+        Self(quarters as i128 * Self::QUARTER)
     }
 
-    /// Where the music is at a moment, if it has kept this tempo since the start.
+    /// Parts of a quarter note, such as the ticks of a MIDI file. `None` if they reach too far.
+    ///
+    /// What falls between two steps is rounded up, by far less than a flick.
     #[must_use]
-    pub fn at(time: Flicks, tempo: Tempo) -> Self {
-        Self(u128::from(time.get()) * u128::from(tempo.milli_bpm()))
+    pub fn from_ticks(ticks: i64, in_a_quarter_note: NonZeroU32) -> Option<Self> {
+        Self::from_steps(div_ceil(
+            i128::from(ticks) * Self::QUARTER,
+            in_a_quarter_note.get().into(),
+        ))
     }
 
-    /// The first moment at which the music has come this far, if it keeps this tempo from the
-    /// start. `None` if that is too far away.
+    /// The nearest number of quarter notes, for what need not be exact.
     #[must_use]
-    pub fn time(self, tempo: Tempo) -> Option<Flicks> {
-        u64::try_from(self.0.div_ceil(tempo.milli_bpm().into()))
-            .ok()
-            .map(Flicks::new)
+    #[expect(clippy::cast_precision_loss, reason = "the caller asks for it")]
+    pub fn as_quarter_notes_f64(self) -> f64 {
+        self.0 as f64 / Self::QUARTER as f64
     }
 
-    pub(crate) fn from_steps(steps: u128) -> Option<Self> {
-        (steps < Self::END).then_some(Self(steps))
+    pub(crate) fn from_steps(steps: i128) -> Option<Self> {
+        let position = Self(steps);
+        (position == Self::saturating(steps)).then_some(position)
     }
 
-    pub(crate) const fn steps(self) -> u128 {
+    pub(crate) fn saturating(steps: i128) -> Self {
+        Self(steps.clamp(-Self::MAX.0, Self::MAX.0))
+    }
+
+    pub(crate) const fn steps(self) -> i128 {
         self.0
     }
+}
+
+impl Add for Position {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::saturating(self.0 + other.0)
+    }
+}
+
+impl Sub for Position {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::saturating(self.0 - other.0)
+    }
+}
+
+/// Rounds up, also below zero. The divisor has to be positive.
+pub(crate) fn div_ceil(dividend: i128, divisor: i128) -> i128 {
+    -(-dividend).div_euclid(divisor)
 }

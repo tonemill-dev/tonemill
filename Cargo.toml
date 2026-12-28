@@ -14,13 +14,26 @@ categories = ["multimedia::audio"]
 [workspace.dependencies]
 tonemill-core = { path = "crates/tonemill-core", version = "0.0.1" }
 
+# Another version may give other bits: the lock file fixes it here, and a digest in the tests notices.
+libm = { version = "0.2.16", default-features = false }
+allocation-counter = "0.8.1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
+missing_debug_implementations = "warn"
 missing_docs = "warn"
+unnameable_types = "warn"
 unreachable_pub = "warn"
 unsafe_code = "forbid"
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+iter_over_hash_type = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+todo = "warn"
+unwrap_used = "warn"

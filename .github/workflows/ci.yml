@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   check:
-    name: CI
+    name: Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -29,14 +29,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
+      # Each release of the action installs one version of wasmtime, so updates of the action
+      # bring those of wasmtime.
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: wasmtime
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --target wasm32-wasip1
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo build --workspace --locked --target wasm32-unknown-unknown
       # Packs both crates and builds them from what was packed, as a user of crates.io would.
       - run: cargo package --workspace --locked
+
+  arm:
+    name: Tests on ARM
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+
+  # The one check that a pull request needs. It always runs, because a check that is skipped counts
+  # as passed.
+  ci:
+    name: CI
+    needs: [check, arm]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job has passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS"
