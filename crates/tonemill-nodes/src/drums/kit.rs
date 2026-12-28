@@ -913,7 +913,7 @@ const fn ping(pitch: f64, seconds: f64) -> [Blow; 6] {
         band: [4_000.0, 16_000.0],
         rise: 0.000_1,
         fall: 0.015,
-        level: 12.0,
+        level: 9.0,
         ..NOISE
     };
     let low = Blow {

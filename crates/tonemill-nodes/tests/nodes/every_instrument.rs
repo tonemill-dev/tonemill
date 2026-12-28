@@ -144,8 +144,8 @@ fn the_same_holds_in_f64() {
 const DIGESTS: [&str; 4] = [
     "struck: A681292AF16BB514",
     "struck with two voices: EF94DF03CB52011B",
-    "drums: A69A3EE2C7D05F38",
-    "drums with two voices: 7EAE14DCFDB78EFA",
+    "drums: F58C4D21935CDCA9",
+    "drums with two voices: 552A0DA4CE0F4E28",
 ];
 
 #[test]
