@@ -1,0 +1,699 @@
+//! The struck instrument: its materials against what is measured of real ones, and each parameter.
+
+use std::f64::consts::TAU;
+
+use tonemill_core::control::ControlSide;
+use tonemill_core::parameter::Choice;
+use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
+use tonemill_core::{Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, math};
+use tonemill_nodes::struck::{self, Material, Struck};
+
+use crate::every_instrument::{amount, at, change, end, start};
+use crate::measure::tick;
+use crate::rig::{NODE, Rig};
+use crate::support::{db, number, rate};
+
+const HZ: u32 = 48_000;
+
+/// The materials that sound without partials of an application.
+fn materials() -> impl Iterator<Item = Material> {
+    let all = Material::ALL.iter().copied();
+    all.filter(|material| *material != Material::Own)
+}
+
+/// Without the noise of the strike, so that only partials are heard.
+fn rig(material: Material) -> Rig<f64> {
+    Rig::new::<Struck>(HZ, Layout::stereo())
+        .with(struck::MATERIAL, material)
+        .with(struck::NOISE, Decibels(f64::NEG_INFINITY))
+}
+
+/// Both sides when these things happen, each at the first sample of a control step.
+fn sides(rig: Rig<f64>, seconds: f64, events: &[(usize, NoteAction)]) -> [Vec<f64>; 2] {
+    let mut steps = 0;
+    while number(steps * rig.step()) < seconds * f64::from(rig.hz()) {
+        steps += 1;
+    }
+    let rate = rate(rig.hz());
+    let rig = rig.steps(steps);
+    let heard = rig.run_with(&[], |step, time, control| {
+        for (_, action) in events.iter().filter(|(at, _)| *at == step) {
+            control
+                .send_note(NODE, at(time, 0, rate), *action)
+                .expect("room");
+        }
+    });
+    heard.sound.try_into().expect("two channels")
+}
+
+/// What is heard in mono.
+fn play(rig: Rig<f64>, seconds: f64, events: &[(usize, NoteAction)]) -> Vec<f64> {
+    let [left, right] = sides(rig, seconds, events);
+    let pairs = left.into_iter().zip(right);
+    pairs
+        .map(|(left, right)| f64::midpoint(left, right))
+        .collect()
+}
+
+/// A note that is held.
+fn ring(rig: Rig<f64>, seconds: f64, pitch: f64) -> Vec<f64> {
+    play(rig, seconds, &[(0, start(1, pitch, 0.7))])
+}
+
+fn hertz(pitch: f64) -> f64 {
+    Pitch::new(pitch).expect("in range").hertz()
+}
+
+/// The level of one frequency in a part of a sound, and of nothing further away than a few hertz.
+fn level_at(sound: &[f64], hz: u32, hertz: f64) -> f64 {
+    let samples = number(sound.len());
+    let (mut real, mut imaginary) = (0.0, 0.0);
+    for (place, sample) in sound.iter().enumerate() {
+        let window = 1.0 - math::cos(TAU * (number(place) + 0.5) / samples);
+        let turn = TAU * hertz * number(place) / f64::from(hz);
+        real += sample * window * math::cos(turn);
+        imaginary += sample * window * math::sin(turn);
+    }
+    db(2.0 * (real * real + imaginary * imaginary).sqrt() / samples)
+}
+
+/// The mean level in decibels.
+fn mean(sound: &[f64]) -> f64 {
+    let power: f64 = sound.iter().map(|one| one * one).sum();
+    db((power / number(sound.len())).sqrt())
+}
+
+/// The part from a time on, in seconds, for a time.
+fn part(sound: &[f64], from: f64, seconds: f64) -> &[f64] {
+    let place = |seconds: f64| {
+        let place = seconds * f64::from(HZ);
+        (0..sound.len())
+            .find(|one| number(*one) >= place)
+            .unwrap_or(sound.len())
+    };
+    &sound[place(from)..place(from + seconds)]
+}
+
+/// The middle of the power above 0 Hz, which is about how bright a sound is.
+fn brightness(sound: &[f64]) -> f64 {
+    let (mut power, mut sum) = (0.0, 0.0);
+    // The power of the steps between samples grows with the square of the frequency.
+    for pair in sound.windows(2) {
+        power += pair[1] * pair[1];
+        sum += (pair[1] - pair[0]) * (pair[1] - pair[0]);
+    }
+    (sum / power).sqrt() * f64::from(HZ) / TAU
+}
+
+/// The tone and the overtones that tell each material from the others, as multiples of the pitch:
+/// they are there, and between them is nothing.
+#[test]
+fn every_material_has_the_partials_of_the_real_one() {
+    // What is measured of real ones, with a pitch where it was, and places where nothing sounds.
+    let known: [(Material, f64, &[f64], &[f64]); 8] = [
+        (
+            Material::Vibraphone,
+            57.0,
+            &[1.0, 4.01, 10.55],
+            &[2.0, 3.0, 5.0],
+        ),
+        (
+            Material::Marimba,
+            45.0,
+            &[1.0, 4.03, 10.07],
+            &[2.0, 3.0, 5.0],
+        ),
+        (
+            Material::Glockenspiel,
+            81.0,
+            &[1.0, 2.72, 5.29],
+            &[2.0, 3.0, 4.0],
+        ),
+        (
+            Material::TubularBell,
+            69.0,
+            &[1.21, 2.0, 2.988, 4.173],
+            &[1.0, 1.5, 2.5],
+        ),
+        (
+            Material::ChurchBell,
+            60.0,
+            &[0.5, 1.0, 1.2, 1.5, 2.0, 3.0, 4.0],
+            &[0.75, 1.75, 3.5],
+        ),
+        (
+            Material::SmallBell,
+            88.0,
+            &[1.0, 1.794, 2.52, 2.991],
+            &[0.5, 1.4, 2.2],
+        ),
+        (
+            Material::PluckedString,
+            45.0,
+            &[1.0, 2.0, 3.0, 4.002],
+            &[0.5, 1.5, 2.5],
+        ),
+        (
+            Material::Piano,
+            45.0,
+            &[1.0, 2.0, 3.0, 4.0],
+            &[0.5, 1.5, 2.5],
+        ),
+    ];
+    for (material, pitch, partials, gaps) in known {
+        let sound = ring(rig(material).with(struck::HARDNESS, Ratio(0.8)), 0.4, pitch);
+        let level = |ratio: f64| level_at(part(&sound, 0.01, 0.3), HZ, ratio * hertz(pitch));
+        let quietest = partials.iter().map(|one| level(*one)).fold(0.0, math::min);
+        let loudest = gaps.iter().map(|one| level(*one)).fold(-300.0, math::max);
+        assert!(quietest > -65.0, "{material:?}: {quietest}");
+        assert!(
+            loudest < quietest - 15.0,
+            "{material:?}: {loudest}, {quietest}"
+        );
+    }
+}
+
+/// The overtones of small bars lie closer together, as they are thicker.
+#[test]
+fn overtones_follow_the_size_of_a_bar() {
+    let overtone = |pitch: f64, ratio: f64| {
+        let sound = ring(rig(Material::Marimba), 0.2, pitch);
+        level_at(part(&sound, 0.0, 0.1), HZ, ratio * hertz(pitch))
+    };
+    assert!(overtone(45.0, 4.03) > overtone(45.0, 3.32) + 10.0);
+    assert!(overtone(81.0, 3.32) > overtone(81.0, 4.03) + 10.0);
+}
+
+/// A stiff string has overtones that are too high, and that of a piano more so than that of a guitar.
+#[test]
+fn stiff_strings_stretch_their_overtones() {
+    for (material, ratio) in [(Material::Piano, 10.16), (Material::PluckedString, 10.03)] {
+        let sound = ring(rig(material).with(struck::HARDNESS, Ratio(1.0)), 0.6, 60.0);
+        let level = |ratio: f64| level_at(part(&sound, 0.0, 0.5), HZ, ratio * hertz(60.0));
+        assert!(level(ratio) > level(10.0) + 10.0, "{material:?}");
+        assert!(level(ratio) > level(10.4) + 10.0, "{material:?}");
+    }
+}
+
+/// Fast at first, as long as the strings swing together, and then slowly.
+#[test]
+fn a_piano_decays_twice() {
+    let sound = ring(rig(Material::Piano), 9.0, 63.0);
+    let level = |from: f64| level_at(part(&sound, from, 0.5), HZ, hertz(63.0));
+    let (early, late) = (level(0.0) - level(1.0), level(7.0) - level(8.0));
+    // Measured on a real string: about 8 dB in a second, and later less than half of it.
+    assert!((6.0..10.0).contains(&early), "{early}");
+    assert!((0.5..0.5 * early).contains(&late), "{late}");
+}
+
+/// An instrument sounds the same in every session.
+#[test]
+fn a_note_is_the_same_at_every_rate() {
+    for material in materials() {
+        for pitch in [40.0, 76.0, 105.0] {
+            let levels = |hz: u32| {
+                let rig = Rig::<f64>::new::<Struck>(hz, Layout::stereo());
+                let rig = rig.with(struck::NOISE, Decibels(f64::NEG_INFINITY));
+                let sound = ring(rig.with(struck::MATERIAL, material), 0.25, pitch);
+                let sounds = [0.0, 0.1].map(|from| {
+                    let place = |seconds: f64| number(sound.len()) * seconds / 0.25;
+                    let part = |one: &(usize, &f64)| {
+                        let at = number(one.0);
+                        (place(from)..place(from + 0.1)).contains(&at)
+                    };
+                    let part = sound.iter().enumerate().filter(part);
+                    let part: Vec<_> = part.map(|(_, sample)| *sample).collect();
+                    [mean(&part), level_at(&part, hz, hertz(pitch))]
+                });
+                sounds.concat()
+            };
+            let known = levels(48_000);
+            for hz in [44_100, 96_000, 192_000] {
+                for (level, known) in levels(hz).into_iter().zip(&known) {
+                    let same = (level - known).abs() < 0.2 || math::max(level, *known) < -70.0;
+                    assert!(same, "{material:?}, {pitch} at {hz}: {level}, {known}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn harder_and_faster_strikes_are_brighter() {
+    for material in materials() {
+        let sound = |hardness: f64, velocity: f64| {
+            let rig = rig(material).with(struck::HARDNESS, Ratio(hardness));
+            let sound = play(rig, 0.1, &[(0, start(1, 57.0, velocity))]);
+            (brightness(&sound), mean(&sound))
+        };
+        let [soft, usual, hard] = [0.0, 0.5, 1.0].map(|hardness| sound(hardness, 0.7));
+        assert!(
+            1.02 * soft.0 < usual.0 && 1.02 * usual.0 < hard.0,
+            "{material:?}"
+        );
+        // The mallet changes the colour, not the level.
+        assert!(
+            (soft.1 - hard.1).abs() < 5.0,
+            "{material:?}: {}, {}",
+            soft.1,
+            hard.1
+        );
+        let [quiet, loud] = [0.2, 1.0].map(|velocity| sound(0.5, velocity));
+        assert!(1.02 * quiet.0 < loud.0, "{material:?}");
+        assert!((18.0..28.0).contains(&(loud.1 - quiet.1)), "{material:?}");
+    }
+    // Without a depth, velocity changes nothing at all.
+    let rig = || rig(Material::Piano).with(struck::VELOCITY, Ratio(0.0));
+    let [quiet, loud] =
+        [0.1, 1.0].map(|velocity| play(rig(), 0.1, &[(0, start(1, 57.0, velocity))]));
+    assert_eq!(quiet, loud);
+}
+
+#[test]
+fn the_place_of_the_strike_decides_which_partials_sound() {
+    let level = |material, place: f64, ratio: f64| {
+        let sound = ring(rig(material).with(struck::PLACE, Ratio(place)), 0.4, 45.0);
+        let level = |ratio: f64| level_at(part(&sound, 0.0, 0.3), HZ, ratio * hertz(45.0));
+        level(ratio) - level(1.0)
+    };
+    // In its middle, a string swings in no way that keeps still there: only odd partials sound.
+    for ratio in [2.0, 4.0] {
+        assert!(level(Material::PluckedString, 1.0, ratio) < -80.0);
+        assert!(level(Material::PluckedString, 0.5, ratio) > -30.0);
+    }
+    // So also the second partial of a bar, and at its end all of them sound.
+    let [edge, usual, middle] = [0.0, 0.5, 1.0].map(|place| level(Material::Marimba, place, 4.03));
+    assert!(middle < -40.0 && middle + 10.0 < usual && usual + 3.0 < edge);
+    // The thin sound close to the bridge.
+    assert!(level(Material::Piano, 0.0, 8.0) > level(Material::Piano, 0.5, 8.0) + 10.0);
+}
+
+/// The levels of single notes from one end of a keyboard to the other, and those of a chord.
+#[test]
+fn notes_are_even_and_chords_leave_room() {
+    for material in materials() {
+        let level = |pitch: f64| {
+            let sides = sides(rig(material), 0.1, &[(0, start(1, pitch, 0.8))]);
+            let peak = sides
+                .iter()
+                .flatten()
+                .fold(0.0, |peak, one| math::max(peak, one.abs()));
+            (mean(&sides.concat()), db(peak))
+        };
+        let levels: Vec<_> = (0..8_u8)
+            .map(|octave| level(24.0 + 12.0 * f64::from(octave)))
+            .collect();
+        for pair in levels.windows(2) {
+            assert!(
+                (pair[0].0 - pair[1].0).abs() < 4.0,
+                "{material:?}: {levels:?}"
+            );
+        }
+        assert!(
+            levels.iter().all(|level| level.1 < -4.0),
+            "{material:?}: {levels:?}"
+        );
+        let chord = [48.0, 55.0, 60.0, 64.0, 67.0, 72.0];
+        let chord: Vec<_> = (0..)
+            .zip(chord)
+            .map(|(id, pitch)| (0, start(id, pitch, 0.8)))
+            .collect();
+        let sides = sides(rig(material), 0.3, &chord);
+        let peak = sides
+            .iter()
+            .flatten()
+            .fold(0.0, |peak, one| math::max(peak, one.abs()));
+        assert!(db(peak) < 1.0, "{material:?}: {}", db(peak));
+    }
+}
+
+/// The highest notes, bent up even further, and as bright as they get.
+#[test]
+fn high_notes_neither_fold_back_nor_turn_into_a_click() {
+    for material in materials() {
+        // Most partials of this note lie above Nyquist, and its first ones at 7.1 kHz.
+        let pitch = 117.3;
+        let bright = rig(material).with(struck::HARDNESS, Ratio(1.0));
+        let events = [
+            (0, start(1, pitch, 1.0)),
+            (0, change(1, NoteChange::Timbre(amount(1.0)))),
+        ];
+        let sound = play(bright, 0.4, &events);
+        let known: Vec<_> = (1..30)
+            .map(|partial| level_at(part(&sound, 0.0, 0.2), HZ, 233.0 * f64::from(partial)))
+            .collect();
+        // Below the lowest partial of all materials there is nothing.
+        let lowest = match material {
+            Material::TubularBell => 0.2,
+            Material::ChurchBell => 0.45,
+            _ => 0.9,
+        };
+        for (level, partial) in known.iter().zip(1..) {
+            let hertz_of = 233.0 * f64::from(partial);
+            if hertz_of < lowest * hertz(pitch) {
+                assert!(*level < -85.0, "{material:?}, {hertz_of} Hz: {level}");
+            }
+        }
+        // What nobody hears is not there either, so that it cannot become something else later.
+        let high = Rig::new::<Struck>(96_000, Layout::stereo())
+            .with(struck::MATERIAL, material)
+            .with(struck::HARDNESS, Ratio(1.0))
+            .with(struck::NOISE, Decibels(f64::NEG_INFINITY));
+        let high = ring(high, 0.1, 105.0);
+        for partial in 105..220_u8 {
+            let level = level_at(&high, 96_000, 200.0 * f64::from(partial));
+            assert!(level < -75.0, "{material:?}: {level} at {partial}");
+        }
+        // It rings, and is no click.
+        let falls = mean(part(&sound, 0.0, 0.02)) - mean(part(&sound, 0.1, 0.02));
+        assert!((0.0..25.0).contains(&falls), "{material:?}: {falls}");
+    }
+}
+
+#[test]
+fn a_note_is_damped_when_it_ends() {
+    let after = |material, damping: f64| {
+        let rig = rig(material).with(struck::DAMPING, Ratio(damping));
+        let sound = play(rig, 0.6, &[(0, start(1, 60.0, 0.7)), (150, end(1))]);
+        mean(part(&sound, 0.3, 0.1))
+    };
+    for material in materials() {
+        let held = mean(part(&ring(rig(material), 0.6, 60.0), 0.3, 0.1));
+        let [none, little, usual, firm] = [0.0, 0.25, 0.5, 1.0].map(|one| after(material, one));
+        assert!((none - held).abs() < 1e-9, "{material:?}: {none}, {held}");
+        assert!(usual < little && little < held, "{material:?}");
+        assert!(firm < held - 100.0, "{material:?}: {firm}, {held}");
+    }
+    // A key that is let go ends a piano and a string soon, and a bell only slowly.
+    assert!(after(Material::Piano, 0.5) < -70.0);
+    assert!(after(Material::PluckedString, 0.5) < -80.0);
+    assert!(after(Material::ChurchBell, 0.5) > -40.0);
+}
+
+#[test]
+fn the_decay_changes_how_long_notes_ring() {
+    let falls = |decay: f64| {
+        let rig = rig(Material::Vibraphone).with(struck::DECAY, Plain(decay));
+        let sound = ring(rig, 0.9, 72.0);
+        mean(part(&sound, 0.1, 0.2)) - mean(part(&sound, 0.6, 0.2))
+    };
+    let usual = falls(1.0);
+    assert!((falls(0.25) / usual - 4.0).abs() < 0.1);
+    assert!((falls(4.0) / usual - 0.25).abs() < 0.05);
+}
+
+/// What the table of the design says of pressure and timbre, and that a depth of 0 turns them off.
+#[test]
+fn pressure_damps_and_timbre_brightens() {
+    let play = |depth: f64, to: Option<NoteChange>| {
+        let rig = rig(Material::PluckedString)
+            .with(struck::PRESSURE, Ratio(depth))
+            .with(struck::TIMBRE, Ratio(depth));
+        let to = to.map(|to| (60, change(1, to)));
+        let events: Vec<_> = [(0, start(1, 50.0, 0.7))].into_iter().chain(to).collect();
+        let sound = play(rig, 0.4, &events);
+        let late = part(&sound, 0.2, 0.1);
+        (mean(late), brightness(late), sound)
+    };
+    let plain = play(1.0, None);
+    let [light, full] = [0.3, 1.0].map(|one| play(1.0, Some(NoteChange::Pressure(amount(one)))).0);
+    assert!(full < plain.0 - 60.0 && light < plain.0 - 3.0 && full < light);
+    let [dark, bright] = [0.0, 1.0].map(|one| play(1.0, Some(NoteChange::Timbre(amount(one)))).1);
+    assert!(1.05 * dark < plain.1 && 1.05 * plain.1 < bright);
+    for to in [
+        NoteChange::Pressure(amount(1.0)),
+        NoteChange::Timbre(amount(1.0)),
+    ] {
+        assert_eq!(play(0.0, Some(to)).2, play(0.0, None).2);
+    }
+}
+
+/// Not only from the next one on.
+#[test]
+fn changes_reach_a_note_in_their_own_control_step() {
+    let new = || rig(Material::Piano).steps(20);
+    let play = |events: &[(usize, NoteAction)]| {
+        let heard = new().run_with(&[], |step, time, control| {
+            for (_, action) in events.iter().filter(|(at, _)| *at == step) {
+                let when = at(time, 5, rate(HZ));
+                control.send_note(NODE, when, *action).expect("room");
+            }
+        });
+        heard.sound.concat()
+    };
+    let glide = NoteAction::Change {
+        id: NoteId(1),
+        to: NoteChange::Pitch(Pitch::new(80.0).expect("in range")),
+        over: Flicks::from_seconds(1),
+    };
+    let note = (4, start(1, 60.0, 0.7));
+    let plain = play(&[note]);
+    for (step, action) in [(4, glide), (10, glide), (10, end(1))] {
+        let changed = play(&[note, (step, action)]);
+        let first = plain
+            .iter()
+            .zip(&changed)
+            .position(|(one, other)| one.to_bits() != other.to_bits());
+        let first = first.expect("a change");
+        assert!(
+            (step * 32 + 5..(step + 1) * 32).contains(&first),
+            "{action:?}: {first}"
+        );
+    }
+}
+
+#[test]
+fn notes_bend_and_the_tuning_moves_and_stretches() {
+    let level = |rig: Rig<f64>, events: &[(usize, NoteAction)], pitch: f64| {
+        level_at(part(&play(rig, 0.6, events), 0.1, 0.4), HZ, hertz(pitch))
+    };
+    let new = || rig(Material::Vibraphone);
+    let bend = [
+        (0, start(1, 60.0, 0.7)),
+        (
+            30,
+            change(1, NoteChange::Pitch(Pitch::new(61.5).expect("in range"))),
+        ),
+    ];
+    assert!(level(new(), &bend, 61.5) > -40.0);
+    assert!(level(new(), &bend, 60.0) < -60.0);
+    let up = new().with(struck::TUNING, Semitones(-12.0));
+    assert!(level(up, &[(0, start(1, 60.0, 0.7))], 48.0) > -40.0);
+    // Counted from the A at 440 Hz: an octave below it goes down by as much as one above goes up.
+    for (pitch, wanted) in [(57.0, 56.5), (69.0, 69.0), (93.0, 94.0)] {
+        let wide = new().with(struck::STRETCH, Semitones(0.5));
+        assert!(level(wide, &[(0, start(1, pitch, 0.7))], wanted) > -40.0);
+    }
+}
+
+#[test]
+fn the_width_spreads_notes_and_none_is_mono() {
+    let play = |width: f64, pitch: f64| {
+        let rig = rig(Material::Piano).with(struck::WIDTH, Ratio(width));
+        sides(rig, 0.2, &[(0, start(1, pitch, 0.7))])
+    };
+    let [left, right] = play(0.0, 40.0);
+    assert_eq!(left, right);
+    for (pitch, low_is_left) in [(30.0, true), (95.0, false)] {
+        let [left, right] = play(1.0, pitch);
+        assert_eq!(mean(&left) > mean(&right) + 3.0, low_is_left);
+        assert_eq!(mean(&right) > mean(&left) + 3.0, !low_is_left);
+        // In mono it is as loud as without any width.
+        let sum = left
+            .iter()
+            .zip(&right)
+            .map(|(left, right)| f64::midpoint(*left, *right));
+        let narrow = play(0.0, pitch)[0].clone();
+        let differs = sum.zip(narrow).map(|(sum, narrow)| (sum - narrow).abs());
+        assert!(differs.fold(0.0, math::max) < 1e-12);
+    }
+}
+
+/// The knock is short, as loud as asked, and never the same twice.
+#[test]
+fn a_strike_makes_a_short_noise() {
+    let sound = |noise: f64, id: u64| {
+        let rig = rig(Material::Piano).with(struck::NOISE, Decibels(noise));
+        play(rig, 0.4, &[(0, start(id, 60.0, 0.7))])
+    };
+    let only = |noise: f64, id: u64| -> Vec<f64> {
+        let plain = sound(f64::NEG_INFINITY, id);
+        sound(noise, id)
+            .iter()
+            .zip(plain)
+            .map(|(all, plain)| all - plain)
+            .collect()
+    };
+    let usual = only(0.0, 1);
+    let (early, late) = (mean(part(&usual, 0.0, 0.02)), mean(part(&usual, 0.2, 0.02)));
+    assert!((-50.0..-25.0).contains(&early), "{early}");
+    assert!(late < early - 60.0);
+    let louder = mean(part(&only(6.0, 1), 0.0, 0.02)) - early;
+    assert!((louder - 6.0).abs() < 0.01);
+    // The same note is the same noise, and another one is another.
+    assert_eq!(sound(0.0, 1), sound(0.0, 1));
+    let other = only(0.0, 2);
+    let both: Vec<_> = usual
+        .iter()
+        .zip(&other)
+        .map(|(one, other)| one + other)
+        .collect();
+    let together = mean(part(&both, 0.0, 0.05)) - mean(part(&usual, 0.0, 0.05));
+    assert!((0.5..5.0).contains(&together), "{together}");
+}
+
+/// A material or a mallet cannot change in a note that rings. All else can.
+#[test]
+fn what_is_struck_changes_only_with_the_next_note() {
+    let step = 60;
+    let play = |changes: bool| {
+        let rig = rig(Material::Vibraphone).steps(200);
+        let heard = rig.run_with(&[], |number, time, control| {
+            if number == 0 {
+                control
+                    .send_note(NODE, time, start(1, 60.0, 0.7))
+                    .expect("room");
+            }
+            if number == step && changes {
+                control
+                    .send_value(NODE, struck::MATERIAL, time, Material::Piano)
+                    .expect("room");
+                control
+                    .send_value(NODE, struck::HARDNESS, time, Ratio(1.0))
+                    .expect("room");
+                control
+                    .send_value(NODE, struck::PLACE, time, Ratio(0.0))
+                    .expect("room");
+                control
+                    .send_value(NODE, struck::STRETCH, time, Semitones(0.5))
+                    .expect("room");
+            }
+        });
+        heard.sound
+    };
+    assert_eq!(play(true), play(false));
+}
+
+#[test]
+fn an_application_can_give_its_own_partials() {
+    let bell = [1.0, 1.0, 2.0, 1.63, 0.5, 1.0, 3.3, 0.25, 0.5];
+    let new = |numbers: &[f64]| {
+        Rig::<f64>::new::<Struck>(HZ, Layout::stereo())
+            .numbers(struck::PARTIALS, numbers)
+            .with(struck::NOISE, Decibels(f64::NEG_INFINITY))
+            // Then the levels are those of the list.
+            .with(struck::VELOCITY, Ratio(0.0))
+    };
+    let sound = ring(new(&bell), 0.6, 69.0);
+    let early = |ratio: f64| level_at(part(&sound, 0.0, 0.2), HZ, ratio * 440.0);
+    let late = |ratio: f64| level_at(part(&sound, 0.4, 0.2), HZ, ratio * 440.0);
+    let louder = early(1.0) - early(1.63);
+    // 6 dB at the strike, and what the second one has lost more by the middle of the part.
+    assert!((louder - 6.0 - 3.0).abs() < 0.3, "{louder}");
+    assert!((early(1.0) - late(1.0) - 12.0).abs() < 0.1);
+    assert!((early(3.3) - late(3.3) - 48.0).abs() < 0.5);
+
+    // Without a list, the material has nothing to sound with.
+    let silent = ring(rig(Material::Own), 0.1, 69.0);
+    assert!(silent.iter().all(|sample| *sample == 0.0));
+
+    for (numbers, reason) in [
+        (&[1.0, 1.0][..], "2 numbers are not three for each"),
+        (&[1.0; 3 * 81], "81 are more than 80"),
+        (&[0.0, 1.0, 1.0], "partial 0 has 0, 1 and 1"),
+        (
+            &[1.0, 1.0, 1.0, 1.0, -1.0, 1.0],
+            "partial 1 has 1, -1 and 1",
+        ),
+        (&[1.0, f64::NAN, 1.0], "partial 0"),
+        (&[1.0, 1.0, f64::INFINITY], "partial 0"),
+    ] {
+        let refusal = new(numbers).refusal();
+        assert!(refusal.contains(reason), "{refusal}");
+    }
+}
+
+/// Nothing ticks when a note gives way, when it is damped, or when a parameter leaps. What a strike
+/// itself has above 4 kHz is far below in these low notes, struck softly.
+#[test]
+fn nothing_clicks() {
+    let soft = || rig(Material::Vibraphone).with(struck::HARDNESS, Ratio(0.0));
+    let low = [(0, start(1, 40.0, 0.7))];
+    let plain = tick(&play(soft(), 0.5, &low), HZ, 9_000);
+    assert!(plain < -80.0, "{plain}");
+
+    // The only voice is taken by a note that makes no sound itself.
+    let taken = [low[0], (200, start(2, 40.0, 0.0))];
+    let sound = play(soft().set(struck::VOICES, 1), 0.5, &taken);
+    assert!(mean(&sound[200 * 32 + 260..]) < -290.0);
+    assert!(tick(&sound, HZ, 5_000) < -70.0);
+
+    // So also in a flood, in which it has no time to fade: each of these notes takes the voice, and
+    // more of them fade than there are places for that.
+    let flood = |voices: u32| {
+        let rig = soft().set(struck::VOICES, voices).steps(400);
+        let heard = rig.run_with(&[], |step, time, control| {
+            let mut send = |sample: usize, action| {
+                let when = at(time, sample, rate(HZ));
+                control.send_note(NODE, when, action).expect("room");
+            };
+            match step {
+                0 => send(0, low[0].1),
+                200 => (0..12).for_each(|sample| send(sample, start(2 + sample as u64, 40.0, 0.7))),
+                _ => {}
+            }
+        });
+        let ticks = heard.sound.iter().map(|channel| tick(channel, HZ, 5_000));
+        ticks.fold(-300.0, math::max)
+    };
+    let (enough, one) = (flood(24), flood(1));
+    assert!(one < enough + 3.0, "{one}, {enough}");
+
+    let firmly = soft().with(struck::DAMPING, Ratio(1.0));
+    let sound = play(firmly, 0.5, &[low[0], (200, end(1))]);
+    assert!(tick(&sound, HZ, 5_000) < -70.0);
+
+    // Leaps from one end to the other, now and then.
+    let leaps = |leap: &dyn Fn(bool, Flicks, &mut ControlSide<f64>)| {
+        let heard = soft().steps(400).run_with(&[], |number, time, control| {
+            if number == 0 {
+                control.send_note(NODE, time, low[0].1).expect("room");
+            }
+            if number > 100 && number % 20 == 0 {
+                leap(number % 40 == 0, time, control);
+            }
+        });
+        let ticks = heard.sound.iter().map(|channel| tick(channel, HZ, 3_000));
+        ticks.fold(-300.0, math::max)
+    };
+    let value = |key, ends: [f64; 2], most: f64| {
+        let found = leaps(&|is_up, time, control| {
+            let value = Ratio(ends[usize::from(is_up)]);
+            control.send_value(NODE, key, time, value).expect("room");
+        });
+        assert!(found < most, "{key:?}: {found}");
+    };
+    value(struck::DAMPING, [0.0, 1.0], -80.0);
+    // Within a millisecond, one side gets four times as loud.
+    value(struck::WIDTH, [0.0, 1.0], -50.0);
+    let found = leaps(&|is_up, time, control| {
+        let decay = Plain(if is_up { 4.0 } else { 0.1 });
+        let sent = control.send_value(NODE, struck::DECAY, time, decay);
+        sent.expect("room");
+    });
+    assert!(found < -70.0, "{found}");
+    let found = leaps(&|is_up, time, control| {
+        let tuning = Semitones(if is_up { 12.0 } else { 0.0 });
+        let sent = control.send_value(NODE, struck::TUNING, time, tuning);
+        sent.expect("room");
+    });
+    assert!(found < -60.0, "{found}");
+    let found = leaps(&|is_up, time, control| {
+        let to = amount(if is_up { 1.0 } else { 0.0 });
+        let (timbre, pressure) = (NoteChange::Timbre(to), NoteChange::Pressure(to.scaled(0.3)));
+        for to in [timbre, pressure] {
+            control.send_note(NODE, time, change(1, to)).expect("room");
+        }
+    });
+    assert!(found < -60.0, "{found}");
+}

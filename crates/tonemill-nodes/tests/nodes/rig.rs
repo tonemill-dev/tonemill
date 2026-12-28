@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
+use tonemill_core::data::{Data, DataId, DataStore};
 use tonemill_core::edit::{Edit, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
@@ -22,8 +23,8 @@ use tonemill_core::parameter::{Descriptions, Key, Kind, ParameterType, Value, Va
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::Unit;
 use tonemill_core::{
-    Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteEvent, Sample, SampleRate, TempoLine,
-    Transport, math,
+    Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteEvent, NoteOrigin, Sample, SampleRate,
+    TempoLine, Transport, math,
 };
 
 /// The node that is tested.
@@ -51,7 +52,7 @@ pub(crate) enum Way {
     #[default]
     Whole,
     /// For parts of control steps, as in a loop: while it rests, from the part on in which sound
-    /// begins.
+    /// begins, or a note.
     CutAndSkipped,
 }
 
@@ -65,7 +66,11 @@ pub(crate) struct Rig<S> {
     spec: NodeSpec,
     way: Way,
     seed: u64,
+    /// How long it runs if no sound goes in, in control steps.
+    steps: usize,
     is_moved: bool,
+    /// Lists of numbers that settings can name.
+    numbers: Vec<(DataId, Vec<f64>)>,
     /// The tempo from the first sound on. Without it, it is 120 all the time.
     tempo: Option<TempoLine>,
     insert: fn(&mut Registry<S>, Way, Arc<AtomicU64>),
@@ -120,7 +125,9 @@ impl<S: Sample> Rig<S> {
             spec: NodeSpec::new(T::default().name()),
             way: Way::Whole,
             seed: 0,
+            steps: 0,
             is_moved: false,
+            numbers: Vec::new(),
             tempo: None,
             insert: insert::<S, T>,
             describe: describe::<T>,
@@ -152,6 +159,19 @@ impl<S: Sample> Rig<S> {
         Self { seed, ..self }
     }
 
+    /// Lets a setting name a list of numbers.
+    pub(crate) fn numbers(self, key: Key<DataId>, numbers: &[f64]) -> Self {
+        let id = DataId::new(1 + self.numbers.len() as u64);
+        let mut rig = self.set(key, id);
+        rig.numbers.push((id, numbers.to_vec()));
+        rig
+    }
+
+    /// Lets a node without an audio input run for so many control steps.
+    pub(crate) fn steps(self, steps: usize) -> Self {
+        Self { steps, ..self }
+    }
+
     /// Lets random CV move every number, and random values everything else.
     pub(crate) fn moved(self) -> Self {
         Self {
@@ -166,6 +186,10 @@ impl<S: Sample> Rig<S> {
             tempo: Some(line),
             ..self
         }
+    }
+
+    pub(crate) fn hz(&self) -> u32 {
+        self.session.rate().hz()
     }
 
     pub(crate) fn step(&self) -> usize {
@@ -214,6 +238,25 @@ impl<S: Sample> Rig<S> {
                 numbers.map(|number| (end.name.to_string(), number, layout.clone()))
             })
             .collect()
+    }
+
+    /// What the settings can name.
+    fn data(&self) -> DataStore {
+        let mut data = DataStore::new();
+        for (id, numbers) in &self.numbers {
+            let numbers = Data::Numbers(numbers.as_slice().into());
+            data.insert(*id, numbers).expect("another id");
+        }
+        data
+    }
+
+    /// Why the core refuses the node.
+    pub(crate) fn refusal(&self) -> String {
+        let mut types = Registry::new();
+        (self.insert)(&mut types, self.way, Arc::default());
+        let (graph, _) = self.graph(&self.description(), &mut types);
+        let core = Core::new(self.session.clone(), types).with_data(self.data());
+        core.start(&graph).expect_err("a refusal").to_string()
     }
 
     /// Whether the node takes sound in these layouts.
@@ -321,14 +364,19 @@ impl<S: Sample> Rig<S> {
     ) -> Heard<S> {
         let step = self.step();
         let lead = self.lead();
-        let samples = inputs[0][0].len().next_multiple_of(step);
+        let samples = inputs
+            .first()
+            .map_or(self.steps * step, |sound| sound[0].len())
+            .next_multiple_of(step);
         let description = self.description();
         let awake = Arc::new(AtomicU64::new(0));
         let mut types = Registry::new();
         (self.insert)(&mut types, self.way, Arc::clone(&awake));
         let (graph, counts) = self.graph(&description, &mut types);
 
-        let core = Core::new(self.session.clone(), types).with_seed(self.seed);
+        let core = Core::new(self.session.clone(), types)
+            .with_seed(self.seed)
+            .with_data(self.data());
         let (mut control, mut audio) = core.start(&graph).expect("a graph that is right");
         let mut device = Device {
             is_awake: self.way == Way::Awake,
@@ -733,9 +781,14 @@ impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Within<T> {
                 _ => {}
             }
         }
+        let cuts = match self.way {
+            Way::CutAndSkipped => Some(start.place(CUTS)?.origin()),
+            Way::Whole | Way::Awake => None,
+        };
         Ok(WithinNode {
             inputs,
             repeated,
+            cuts,
             inner: self.inner.make(settings, start)?,
             way: self.way,
             rests: false,
@@ -750,6 +803,8 @@ struct WithinNode<N> {
     inner: N,
     inputs: Vec<Place<AudioInput>>,
     repeated: Vec<Place<AudioInputs>>,
+    /// Where the notes come from that only cut control steps.
+    cuts: Option<NoteOrigin>,
     way: Way,
     rests: bool,
     /// Whether it was called in this control step.
@@ -760,13 +815,14 @@ struct WithinNode<N> {
 }
 
 impl<N> WithinNode<N> {
-    /// Whether anything but zeros comes in.
+    /// Whether anything but zeros comes in, or a note.
     fn hears<S: Sample>(&self, stretch: &Stretch<'_, S>) -> bool {
         let single = self.inputs.iter().map(|input| stretch.input(*input));
         let repeated = self.repeated.iter();
         let repeated = repeated.flat_map(|inputs| stretch.sounding(*inputs));
         let mut sounds = single.chain(repeated.map(|(_, sound)| sound));
         sounds.any(|sound| sound.channels().flatten().any(|sample| *sample != S::ZERO))
+            || (stretch.notes().iter()).any(|event| Some(event.origin) != self.cuts)
     }
 
     fn call<S: Sample>(&mut self, stretch: &mut Stretch<'_, S>, step: &Controls<'_, S>)

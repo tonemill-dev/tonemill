@@ -332,3 +332,39 @@ delay, late by 0
     How long the pitch slides until the other time is reached.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
     More brings the echoes forward and the original back, until only echoes are left at 1.
+struck, late by 0
+    Plays bells, mallets, plucked strings and a simple piano.
+  input "notes": notes
+    The notes to play.
+  output "out": audio in stereo
+    The sound of all notes, always in stereo.
+  setting "voices": 1 to 64; 24
+    How many notes ring at once before the quietest one that has ended makes room.
+  setting "partials": for each partial its pitch as a multiple of the note, its level as a gain, and the seconds in which it falls by 60 dB; none
+    Tones of your own, for a bell or a string that is not among the materials.
+  parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | piano | own; vibraphone
+    What is struck, for the notes that start from now on.
+  parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More strikes with something harder, which sounds brighter, and half is usual for the material.
+  parameter "place": 0 to 1 ratio, by 0.01 ratio; 0.5
+    Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, which sounds rounder or hollow.
+  parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
+    How loud the knock of the strike is, where 0 is usual for the material.
+  parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
+    How long notes ring, as a multiple of what is natural for the material.
+  parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More stops a note sooner after its end, none lets it ring on, and half is usual for the material.
+  parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
+    Moves all notes up or down.
+  parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0
+    How much wider than pure each octave is, where 0.03 is about that of a piano.
+  parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
+    More makes soft notes quieter and darker than hard ones, and at 0 all are the same.
+  parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1
+    How firmly pressing a key down further damps its note, as a hand on the bar does.
+  parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
+    How much the timbre of each note makes it brighter or darker while it rings.
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More spreads low and high notes further to the left and to the right, and 0 is mono.
+  parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
+    How loud the instrument is.

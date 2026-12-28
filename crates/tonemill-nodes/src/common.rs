@@ -3,18 +3,21 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioKey, AudioOutput, NodeError, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioKey, AudioOutput, NodeError, NoteInput, Place, Session, Start,
+    Stretch,
 };
 use tonemill_core::parameter::Key;
 use tonemill_core::unit::{Hertz, Seconds};
 use tonemill_core::{
-    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
+    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Note, Sample, SampleRate, math,
 };
 
 use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
+/// The notes that an instrument plays.
+pub const NOTES: Key<NoteInput> = Key::new("notes");
 /// The sound that it gives.
 pub const OUT: Key<AudioOutput> = Key::new("out");
 
@@ -89,6 +92,15 @@ fn that_steer(channels: &[Channel]) -> Box<[usize]> {
     let places = channels.iter().enumerate();
     let places = places.filter(|(_, one)| !one.is_for_low_effects());
     places.map(|(place, _)| place).collect()
+}
+
+/// What the chance of a note follows from: its id and the sample at which it starts, scattered so that
+/// ids and times that are close to each other have nothing in common. Two instruments that play the
+/// same notes get the same.
+pub(crate) const fn key_of(note: &Note, sample: u64) -> u64 {
+    // An odd number without a pattern in its bits.
+    let key = note.id().0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ sample;
+    (key ^ (key >> 32)).wrapping_mul(0xD6E8_FEB8_6659_FD93)
 }
 
 /// The samples that come closest to a time.

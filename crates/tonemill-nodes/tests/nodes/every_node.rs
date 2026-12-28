@@ -138,7 +138,7 @@ fn small(layout: Layout) -> Layout {
 }
 
 /// Sessions that differ in everything that a session has, each with the layout of the sound.
-fn sessions() -> [(Session, Layout); 4] {
+pub(crate) fn sessions() -> [(Session, Layout); 4] {
     let session = |hz, layout, profile| {
         let rate = SampleRate::new(hz).expect("a valid rate");
         (Session::new(rate).with_profile(profile), layout)
@@ -196,7 +196,7 @@ fn slices<S>(sounds: &[Vec<Vec<S>>]) -> Vec<&[Vec<S>]> {
     sounds.iter().map(Vec::as_slice).collect()
 }
 
-fn bits<S: Sample>(heard: &Heard<S>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
+pub(crate) fn bits<S: Sample>(heard: &Heard<S>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
     let sound = heard.sound.iter();
     let sound = sound.map(|channel| channel.iter().map(|one| (*one).into().to_bits()).collect());
     let cv = heard.cv.iter();
@@ -231,7 +231,7 @@ fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
     }
 }
 
-fn differs<T: PartialEq + Debug>(
+pub(crate) fn differs<T: PartialEq + Debug>(
     one: &(Vec<Vec<T>>, Vec<Vec<T>>),
     other: &(Vec<Vec<T>>, Vec<Vec<T>>),
 ) -> Option<(usize, usize)> {
@@ -458,20 +458,24 @@ const DIGESTS: [&str; 24] = [
     "combine: 425301F193BF9371",
 ];
 
+/// FNV-1a of all bits.
+pub(crate) fn digest<S: Sample>(heard: &Heard<S>) -> u64 {
+    let (sound, cv) = bits(heard);
+    let bytes = sound.iter().chain(&cv).flatten();
+    bytes
+        .flat_map(|bits| bits.to_le_bytes())
+        .fold(0xCBF2_9CE4_8422_2325, |digest, byte| {
+            (digest ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        })
+}
+
 #[test]
 fn every_platform_gives_the_same_bits() {
     let [(session, layout), ..] = sessions();
     let digests = nodes::<f32>().into_iter().map(|(name, make)| {
         let rig = make(session.clone(), layout.clone()).moved();
         let sounds = sounds(&rig, enough(name, 96));
-        let (sound, cv) = bits(&rig.run(&slices(&sounds)));
-        // FNV-1a.
-        let bytes = sound.iter().chain(&cv).flatten();
-        let digest = bytes
-            .flat_map(|bits| bits.to_le_bytes())
-            .fold(0xCBF2_9CE4_8422_2325_u64, |digest, byte| {
-                (digest ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
-            });
+        let digest = digest(&rig.run(&slices(&sounds)));
         format!("{name}: {digest:016X}")
     });
     let digests: Vec<_> = digests.collect();

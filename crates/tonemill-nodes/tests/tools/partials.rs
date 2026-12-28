@@ -272,6 +272,13 @@ fn partials_end_and_no_value_is_too_strange() {
     ]);
     let steps = steps_until_silence(&mut tool).expect("an end");
     assert_eq!(steps, 5 * 4_800 / STEP + 1);
+    // Also if it comes after others that are over.
+    tool.strike([
+        partial(700.0, 0.01, 1.0, 0.0),
+        partial(700.0, 1.0, 0.0, 0.0),
+        partial(500.0, 0.1, 1.0, 0.0),
+    ]);
+    assert_eq!(steps_until_silence(&mut tool), Some(steps));
     let mut sound = silence;
     tool.add_to(&mut sound);
     assert_eq!((sound, tool), (silence, new()));

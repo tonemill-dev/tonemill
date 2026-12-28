@@ -1,0 +1,249 @@
+//! What holds for every instrument, whatever its settings: the same samples however it is called,
+//! notes that begin at their own sample, no memory taken, and exact silence before and after.
+
+use tonemill_core::control::ControlSide;
+use tonemill_core::node::Session;
+use tonemill_core::profile::Profile;
+use tonemill_core::{
+    Amount, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, Sample, SampleRate, math,
+};
+use tonemill_nodes::struck::{self, Material, Struck};
+
+use crate::every_node::{bits, differs, digest, sessions};
+use crate::rig::{NODE, Rig, Way, chance};
+
+type Case<S> = (&'static str, fn(Session) -> Rig<S>);
+
+/// Every instrument, with settings that take other ways through it.
+fn instruments<S: Sample>() -> Vec<Case<S>> {
+    vec![
+        ("struck", |session| {
+            Rig::in_session::<Struck>(session, Layout::stereo())
+        }),
+        // So few that notes give way all the time, also those that fade.
+        ("struck with two voices", |session| {
+            Rig::in_session::<Struck>(session, Layout::stereo())
+                .set(struck::VOICES, 2)
+                .with(struck::MATERIAL, Material::Piano)
+        }),
+    ]
+}
+
+pub(crate) fn amount(share: f64) -> Amount {
+    Amount::new(share).expect("a share")
+}
+
+/// A sample of the control step that begins at this time.
+pub(crate) fn at(time: Flicks, sample: usize, rate: SampleRate) -> Flicks {
+    let first = time.sample(rate);
+    Flicks::from_sample(first + sample as u64, rate)
+}
+
+pub(crate) fn start(id: u64, pitch: f64, velocity: f64) -> NoteAction {
+    NoteAction::Start {
+        id: NoteId(id),
+        pitch: Pitch::new(pitch).expect("in range"),
+        velocity: amount(velocity),
+    }
+}
+
+pub(crate) fn end(id: u64) -> NoteAction {
+    NoteAction::End {
+        id: NoteId(id),
+        velocity: Amount::HALF,
+    }
+}
+
+pub(crate) fn change(id: u64, to: NoteChange) -> NoteAction {
+    NoteAction::Change {
+        id: NoteId(id),
+        to,
+        over: Flicks::ZERO,
+    }
+}
+
+/// Notes by chance: chords, ends and changes, all at any sample. From step 150 on all notes have
+/// ended.
+fn play<S: Sample>(session: &Session) -> impl FnMut(usize, Flicks, &mut ControlSide<S>) + use<S> {
+    let (rate, samples) = (session.rate(), session.step().samples());
+    move |step, time, control| {
+        let mut send = |sample: usize, action| {
+            let sent = control.send_note(NODE, at(time, sample, rate), action);
+            sent.expect("room");
+        };
+        let chance = |what| chance(step, 500 + what);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "few"
+        )]
+        let pick = |what, count: f64| (chance(what) * count) as u64;
+        let sample = usize::try_from(pick(0, 32.0)).expect("few") % samples;
+        match step {
+            2..150 => {}
+            150 => return send(sample, NoteAction::AllEnd),
+            _ => return,
+        }
+        // At first single notes, so that something is heard of each.
+        let is_early = step < 40;
+        if chance(1) < if is_early { 0.1 } else { 0.4 } {
+            for note in 0..=pick(2, 4.0) {
+                // From below what can be heard to above it.
+                let pitch = 10.0 + 125.0 * chance(10 + usize::try_from(note).expect("few"));
+                send(sample, start((step as u64 + note) % 13, pitch, chance(3)));
+            }
+        }
+        let id = pick(4, 13.0);
+        let to = match pick(5, 9.0) {
+            0 => NoteChange::Pitch(Pitch::new(30.0 + 60.0 * chance(6)).expect("in range")),
+            1 => NoteChange::Pressure(amount(chance(6))),
+            2 | 3 => NoteChange::Timbre(amount(chance(6))),
+            4 => return send(sample, end(id)),
+            _ => return,
+        };
+        send(sample, change(id, to));
+    }
+}
+
+fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
+    for (name, make) in instruments::<S>() {
+        for (session, _) in sessions {
+            let what = format!("{name} at {} Hz", session.rate().hz());
+            let rig = |way| make(session.clone()).moved().way(way).steps(192);
+            let whole = rig(Way::Whole).run_with(&[], play(session));
+            for channel in &whole.sound {
+                let loudest = channel.iter().map(|one| one.abs()).fold(S::ZERO, math::max);
+                assert!(loudest > S::from_f64(0.01), "{what}");
+            }
+            let whole = bits(&whole);
+            let other = bits(&rig(Way::CutAndSkipped).run_with(&[], play(session)));
+            let first = differs(&whole, &other);
+            assert_eq!(first, None, "{what}: the first sample that differs");
+        }
+    }
+}
+
+#[test]
+fn cuts_and_rest_change_nothing_while_all_parameters_move() {
+    check_ways::<f32>(&sessions()[1..]);
+}
+
+#[test]
+fn the_same_holds_in_f64() {
+    check_ways::<f64>(&sessions()[..1]);
+}
+
+/// The same as for all other nodes: a change that is meant to change the sound changes them too.
+const DIGESTS: [&str; 2] = [
+    "struck: 0F52991A2465A227",
+    "struck with two voices: 684285CADB728081",
+];
+
+#[test]
+fn every_platform_gives_the_same_bits() {
+    let [(session, _), ..] = sessions();
+    let digests = instruments::<f32>().into_iter().map(|(name, make)| {
+        let rig = make(session.clone()).moved().steps(192);
+        let digest = digest(&rig.run_with(&[], play(&session)));
+        format!("{name}: {digest:016X}")
+    });
+    let digests: Vec<_> = digests.collect();
+    assert_eq!(digests, DIGESTS, "{digests:#?}");
+}
+
+#[test]
+fn nothing_takes_memory() {
+    let [(session, _), ..] = sessions();
+    for (name, make) in instruments::<f32>() {
+        let mut taken = (0, 0);
+        let measure = |compute: &mut dyn FnMut()| {
+            let info = allocation_counter::measure(compute);
+            taken = (taken.0 + info.count_total, taken.1 + info.count_current);
+        };
+        let rig = make(session.clone()).moved().steps(192);
+        rig.run_measured(&[], play(&session), measure);
+        assert_eq!(taken, (0, 0), "{name}");
+    }
+}
+
+/// Before a note and after it there is nothing at all, and once it is silent, the core may leave the
+/// instrument out.
+#[test]
+fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
+    for (session, _) in sessions() {
+        for (name, make) in instruments::<f64>() {
+            let rig = make(session.clone()).steps(20_000);
+            let (step, rate) = (rig.step(), session.rate());
+            for sample in [0, step / 2 + 1, step - 1] {
+                let heard = rig.run_with(&[], |number, time, control| {
+                    let mut send = |action| {
+                        let sent = control.send_note(NODE, at(time, sample, rate), action);
+                        sent.expect("room");
+                    };
+                    match number {
+                        3 => send(start(1, 84.0, 0.8)),
+                        200 => send(end(1)),
+                        _ => {}
+                    }
+                });
+                let first = 3 * step + sample;
+                let what = format!("{name} at {} Hz, {sample}", rate.hz());
+                for channel in &heard.sound {
+                    let sounds = channel.iter().position(|one| *one != 0.0);
+                    // A sine begins at 0, and its second sample is the first that is heard.
+                    assert!(
+                        sounds.is_some_and(|sounds| (first..=first + 1).contains(&sounds)),
+                        "{what}: {sounds:?} instead of {first}"
+                    );
+                    assert!(heard.awake < 20_000 * step, "{what}: it never rests");
+                    let mut after = channel[heard.awake..].iter();
+                    assert!(after.all(|one| *one == 0.0), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Where control steps have 8 samples, and most of the highs are above Nyquist.
+#[test]
+fn every_instrument_works_at_8_khz() {
+    let rate = SampleRate::new(8_000).expect("a valid rate");
+    for profile in [Profile::render(), Profile::draft()] {
+        let session = Session::new(rate).with_profile(profile);
+        for (name, make) in instruments::<f32>() {
+            let rig = make(session.clone()).moved().steps(300);
+            let heard = rig.run_with(&[], play(&session));
+            let samples = heard.sound.iter().flatten();
+            let loudest = samples.fold(0.0, |loudest, one| math::max(loudest, one.abs()));
+            assert!((0.01..12.0).contains(&loudest), "{name}: {loudest}");
+        }
+    }
+}
+
+/// A thousand notes at one sample, and again while those of the first ones fade.
+#[test]
+fn a_thousand_notes_at_once_stay_in_bounds() {
+    let [_, (session, _), ..] = sessions();
+    for (name, make) in instruments::<f32>() {
+        let rig = make(session.clone()).steps(100);
+        let heard = rig.run_with(&[], |number, time, control| {
+            let floods = [(3, 0), (20, 5), (20, 6), (21, 0)];
+            for (_, sample) in floods.iter().filter(|(step, _)| *step == number) {
+                for id in 0..250 {
+                    let when = at(time, *sample, session.rate());
+                    let id = id + 1_000 * (number + sample) as u64;
+                    let pitch = 36.0 + f64::from(u32::try_from(id % 60).expect("few"));
+                    control
+                        .send_note(NODE, when, start(id, pitch, 0.7))
+                        .expect("room");
+                }
+            }
+        });
+        for channel in &heard.sound {
+            let highest = channel
+                .iter()
+                .fold(0.0, |most, one| math::max(most, one.abs()));
+            assert!((0.05..8.0).contains(&highest), "{name}: {highest}");
+        }
+    }
+}
