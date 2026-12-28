@@ -27,3 +27,5 @@
 | 23 | Each movement is a parameter of its own, named by what moves and what is moved | synthesizer | Each has a unit, a range and a sentence. A free list of sources and targets takes more parameters, and none of them says what it does |
 | 24 | The filter envelope also moves modulation and oscillators, and there is no third envelope | synthesizer | A strike that settles does so in all of its parts at about the same time |
 | 25 | Noise does not go past the filter | synthesizer | Breath lies behind the filter already, and a hiss at the strike would need an envelope of its own |
+| 26 | Tones are over at -100 dB, and what rings along at -120 dB | piano | With -80 dB soft high notes break off |
+| 27 | The parameter is the sustain pedal, and the type is the piano | design | Another pedal can come later, and an upright can become a setting |
