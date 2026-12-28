@@ -41,6 +41,8 @@ jobs:
       - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
       - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-reports/clippy.toml
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Without the presets, which an application can leave out.
+      - run: cargo clippy -p tonemill-nodes --all-targets --no-default-features --locked -- -D warnings
       - run: cargo test --workspace --locked
       # The reports take long. The job for their pages runs their program in WASM.
       - run: cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
@@ -51,8 +53,10 @@ jobs:
       # An example uses what applications use.
       - run: "! grep --line-number 'tonemill[-_]' examples/*/Cargo.toml"
       # Packs the crates and builds them from what was packed, as a user of crates.io would. Examples
-      # and the crate for the reports are not published.
-      - run: cargo package --workspace --exclude piece --exclude tonemill-reports --locked
+      # and the crate for the reports are not published. `tonemill` asks `tonemill-nodes` for a feature,
+      # and Cargo looks for that crate on crates.io, as it is marked as not to be published. Once it is
+      # there with its features, `tonemill` can be packed here as well.
+      - run: cargo package --workspace --exclude piece --exclude tonemill --exclude tonemill-reports --locked
 
   arm:
     name: Tests on ARM

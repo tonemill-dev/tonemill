@@ -10,8 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
+default = ["presets"]
 # Effects and instruments, in the module `nodes`.
 nodes = ["dep:tonemill-nodes"]
+# Values to begin with for effects and instruments, where the feature `nodes` brings these.
+presets = ["tonemill-nodes?/presets"]
 
 [dependencies]
 tonemill-core.workspace = true

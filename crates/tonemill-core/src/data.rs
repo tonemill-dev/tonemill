@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use crate::SampleRate;
 
-/// The name of data in a graph. The application chooses it, at random or from a fixed name.
+/// The name of data in a graph. The application chooses it, at random or from a fixed name. For data of
+/// a [preset](crate::preset::Preset) it follows from the content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DataId(u64);
 

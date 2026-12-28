@@ -115,7 +115,7 @@ The README of each folder says what they mean there and names the check behind e
 
 ### Core and node
 
-**Declared by the type, for given settings:** a permanent name, the inputs and outputs, the parameters with their units, the latency, whether its state is *exact* or *settings only*, and what the conformance tests need to know, such as test tones and the values at which it is neutral.
+**Declared by the type, for given settings:** a permanent name, the inputs and outputs, the parameters with their units, the latency, whether its state is *exact* or *settings only*, and what the conformance tests need to know, such as test tones and the values at which it is neutral. A type can also list presets: ready values with names, as places to start from.
 
 **Given for each stretch,** which is a control step or a part of one: its inputs, its parameters, the place in time and bars, the rate, the quality profile, and chance that follows from the seed and its id. A node knows nothing else.
 

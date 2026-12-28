@@ -9,6 +9,9 @@
 //! let spec = NodeSpec::new(equalizer::NAME).with_value(equalizer::GAIN.at(2), Decibels(3.0));
 //! ```
 
+#[cfg(feature = "presets")]
+mod presets;
+
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use tonemill_core::node::{
@@ -312,6 +315,11 @@ impl NodeType for Equalizer {
             )
             .with_audio_output(OUT, "The shaped sound.", Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

@@ -85,6 +85,7 @@ In `crates/tonemill-nodes/src`:
 - **Bands and taps** have parameters of their own, addressed by name and place, as many as the setting for their number says.
 - **Mix.** Effects that keep the original sound beside the changed one have a parameter for the share of each. The original is delayed by the latency of the effect, so nothing cancels.
 - **Movement.** Every parameter can move while sound plays without a click or a step that can be heard.
+- **Presets.** Each effect lists some, as [Instruments](07-instruments.md) describes, with a category that says what they are for. Those of the reverb and the delay give only the effect, for a send, but for the category *insert*.
 - **Rest.** An effect says how long it rings, and rests once it has. All tools with memory share one interface: at the end of each control step they set to zero what is below -300 dB or no number, and say whether they are silent. So one bad sample cannot spoil an effect for good. Whatever numbers come in, numbers come out: a result beyond the largest one is held there.
 - **Stretches.** An effect computes any number of samples up to a control step, and the number does not change its result.
 

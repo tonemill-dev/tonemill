@@ -25,6 +25,7 @@ use std::str::FromStr;
 use crate::chance::Chance;
 use crate::node::{InputKey, NodeLayouts, OutputKey};
 use crate::parameter::{Key, ParameterType, Value, ValueType, Values};
+use crate::preset::Preset;
 use crate::unit::Ratio;
 
 /// What a graph holds, by the ids that the application chose.
@@ -67,6 +68,19 @@ impl NodeSpec {
             values: Values::new(),
             layouts: None,
             text: String::new(),
+        }
+    }
+
+    /// A node of this type with a copy of the settings and values of a preset.
+    ///
+    /// The [data](Preset::data) of the preset has to be in the store of the core as well. The module
+    /// [`preset`](crate::preset) shows it.
+    #[must_use]
+    pub fn from_preset(type_name: impl Into<String>, preset: &Preset) -> Self {
+        Self {
+            settings: preset.settings.clone(),
+            values: preset.values.clone(),
+            ..Self::new(type_name)
         }
     }
 

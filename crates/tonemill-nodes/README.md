@@ -18,6 +18,10 @@ let quieter = NodeSpec::new(gain::NAME).with_value(gain::GAIN, Decibels(-6.0));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+Each instrument and effect but the drum kit and the struck instrument has presets, which are good places to start from: `Registry::presets` lists them, each with a name, a category and a sentence. An application copies the values into a node, so saved work keeps its sound when a preset changes. Names stay, and values may change with any version. They are there by default, and `default-features = false` leaves them out, with all their texts.
+
+The core refuses a node with latency so far. So a graph cannot have a limiter, a saturation or a multiply yet, nor a compressor that looks ahead or goes by peaks, and this includes their presets.
+
 Beside them it has the tools of which nodes are made: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise and short bursts of it, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
 
 This bends one channel without false tones. The rate is raised 32 times, and only what the curve changes goes through the filters. The rest of the sound is just delayed:
@@ -49,6 +53,7 @@ What needs care here:
 - What a node gives is always a number, whatever numbers it hears. Sound that gets too large for its type is held at the largest one.
 - What depends on level follows the loudest channel, and all channels get the same gain. So a sound is treated alike on one side and on both. In the compressor and the equalizer, channels for low effects do not count for that, also in a sidechain. The limiter and the meter go by all channels.
 - A node, and each of its inputs, outputs, settings and parameters, has one sentence that tells somebody who mixes music what it does, as help in an application. Every number suggests a step for its control. `tests/nodes/names.txt` lists all of this.
+- The presets of a node are in the module `presets` beside it, and `tests/nodes/presets.txt` lists them. Each one is a clear step away from the others, its sentence is true of what is heard, and sounds of an instrument are about equally loud. Only what differs from the defaults is written down. `src/synthesizer/presets.rs` says at its top how to add a sound.
 - An instrument gives exact silence before its first note and after its last one, also while something comes into its other inputs, and rests. A note begins at its own sample, and the first one sounds without any setting. `tests/nodes/every_instrument.rs` checks this, with notes by chance.
 - A node says which layouts it supports, and is made for the one that reaches it. `tests/nodes/every_node.rs` lists what each one takes. A sidechain can have another layout than the sound.
 - Every tool gives the same bits on every platform and however the sound is cut into stretches. `tests/tools` checks both for each of them.

@@ -37,6 +37,8 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
+**Presets.** The synthesizer lists such sounds as places to start from, each with a name, a category and one sentence on how it sounds and when to use it. An application copies the values into a node, so a saved graph does not depend on them. Names are as permanent as those of parameters, and values may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in. The struck instrument and the drum kit have none.
+
 ## Structure
 
 In `crates/tonemill-nodes/src`:
@@ -52,6 +54,7 @@ In `crates/tonemill-nodes/src`:
 | `tools/tail.rs` | The ends of voices that lost their place |
 | `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each, with a folder for its parts |
 | `struck/materials.rs`, `drums/kit.rs` | What the materials and the drums are, as numbers. To tune a sound, nothing else has to be read |
+| `synthesizer/presets.rs` | The presets of the synthesizer. Each effect has such a file as well |
 | `strike.rs` | What the struck instrument and the drum kit share |
 
 ## Boundaries and contracts
@@ -191,10 +194,10 @@ Nothing is faked.
 2. The whole synthesizer.
 3. The struck instrument.
 4. The drum kit.
-5. Eight sounds, as parameter values in `examples/piece`. They are not part of the public interface.
+5. Eight sounds, as parameter values in `examples/piece`. They belong to the piece and are not part of the public interface.
 
 ## Out of scope
 
 - Playing recorded samples. It needs files and memory that loads while playing, and gets a design of its own.
-- Banks of sounds and a format for them.
+- Files for presets that people make themselves. They need the format for saved values in [State and files](05-state-and-files.md).
 - Arpeggios and other nodes that make notes from notes, beyond transposing and repeating.

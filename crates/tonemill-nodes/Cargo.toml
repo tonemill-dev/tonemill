@@ -11,6 +11,11 @@ categories.workspace = true
 # Until its effects have been listened to.
 publish = false
 
+[features]
+default = ["presets"]
+# Values to begin with for instruments and effects, for people to choose from.
+presets = []
+
 [dependencies]
 tonemill-core.workspace = true
 

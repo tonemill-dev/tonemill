@@ -61,6 +61,10 @@ A length in the music as a fraction of a whole note, such as an eighth, also dot
 A number, time, rate, choice or switch of a node that can change at any time. A time and a rate are sent on the clock or in the music: in seconds or hertz, or in quarter notes.
 **Not:** a setting.
 
+## Preset
+Ready values for a node, with a name, a category and a sentence, as a place to start from. A graph holds a copy of them, and nothing of the preset.
+**Not:** the defaults of a node type, or a saved graph.
+
 ## Quality profile
 Named settings that trade fidelity for speed, such as how far nodes oversample. Draft and render are built in.
 

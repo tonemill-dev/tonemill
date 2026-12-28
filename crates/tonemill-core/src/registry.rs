@@ -12,6 +12,7 @@ use crate::node::{
 };
 use crate::nodes::{Sink, Source};
 use crate::parameter::{Descriptions, Values, ValuesError, is_blank};
+use crate::preset::Preset;
 
 /// The node types that a graph may name, for one sample type.
 ///
@@ -92,6 +93,13 @@ impl<S: Sample> Registry<S> {
     #[must_use]
     pub fn settings(&self, type_name: &str) -> Option<&Descriptions> {
         Some(&self.0.get(type_name)?.settings)
+    }
+
+    /// The [presets](NodeType::presets) of a type, in the order in which it lists them. `None` if
+    /// there is no such type.
+    #[must_use]
+    pub fn presets(&self, type_name: &str) -> Option<Vec<Preset>> {
+        Some(self.0.get(type_name)?.node_type.presets())
     }
 
     /// What a node of a type has with these settings, for programs that do not know the type.
@@ -179,6 +187,7 @@ impl<S: Sample, T: MakeNode<S>> Author<S> for Settled<T> {
 trait AnyType<S>: Send + Sync {
     fn text(&self) -> &'static str;
     fn settings(&self) -> Result<Descriptions, NodeError>;
+    fn presets(&self) -> Vec<Preset>;
     fn read(self: Arc<Self>, settings: &Values, session: &Session) -> Result<Ready<S>, NodeError>;
 }
 
@@ -189,6 +198,10 @@ impl<S: Sample, T: MakeNode<S>> AnyType<S> for T {
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
         NodeType::settings(self)
+    }
+
+    fn presets(&self) -> Vec<Preset> {
+        NodeType::presets(self)
     }
 
     fn read(self: Arc<Self>, settings: &Values, session: &Session) -> Result<Ready<S>, NodeError> {
@@ -218,6 +231,10 @@ impl<S: Sample, T: NodeType> AnyType<S> for Own<T, S> {
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
         self.node_type.settings()
+    }
+
+    fn presets(&self) -> Vec<Preset> {
+        self.node_type.presets()
     }
 
     fn read(self: Arc<Self>, settings: &Values, session: &Session) -> Result<Ready<S>, NodeError> {

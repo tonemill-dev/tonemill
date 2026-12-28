@@ -20,6 +20,8 @@ use tonemill_core::node::{
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Descriptions, Key, Kind, ParameterType, Value, ValueType, Values};
+#[cfg(feature = "presets")]
+use tonemill_core::preset::Preset;
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::Unit;
 use tonemill_core::{
@@ -166,6 +168,14 @@ impl<S: Sample> Rig<S> {
     /// Lets all chance in the node follow from this seed instead of 0.
     pub(crate) fn seed(self, seed: u64) -> Self {
         Self { seed, ..self }
+    }
+
+    /// Everything as a preset says.
+    #[cfg(feature = "presets")]
+    pub(crate) fn preset(mut self, preset: &Preset) -> Self {
+        self.spec = NodeSpec::from_preset(self.spec.type_name, preset);
+        self.data.clone_from(&preset.data);
+        self
     }
 
     /// Lets settings name data.

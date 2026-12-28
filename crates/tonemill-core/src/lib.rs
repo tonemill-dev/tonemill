@@ -23,6 +23,7 @@ pub mod nodes;
 mod note;
 pub mod parameter;
 mod parts;
+pub mod preset;
 pub mod profile;
 mod queue;
 pub mod registry;

@@ -29,6 +29,8 @@
 
 mod instrument;
 mod moment;
+#[cfg(feature = "presets")]
+mod presets;
 mod slow;
 mod sound;
 mod unison;
@@ -380,6 +382,11 @@ impl NodeType for Synthesizer {
                 Channels::Fixed(Layout::stereo()),
             )
             .with_parameters(Descriptions::parameters(parameters)?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

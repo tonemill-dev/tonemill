@@ -1,5 +1,8 @@
 //! An effect that puts sound into a room.
 
+#[cfg(feature = "presets")]
+mod presets;
+
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2, TAU};
 
 use tonemill_core::node::{
@@ -252,6 +255,11 @@ impl NodeType for Reverb {
                 Channels::OfNode,
             )
             .with_parameters(parameters()?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

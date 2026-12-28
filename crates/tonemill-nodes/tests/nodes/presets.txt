@@ -1,0 +1,165 @@
+compressor
+  Gentle levelling (voice)
+    Evens out loud and soft phrases and is hardly noticed, for voices and melodies.
+  Mix glue (mix)
+    Moves all parts a little together and does not react to the deepest bass, for a whole mix.
+  Punchy drums (drums)
+    Lets each stroke through and holds down what follows, so that the attack stands out.
+  Parallel drums (drums)
+    Adds a copy without any peaks under the drums, for weight without losing strokes.
+  Even bass (bass)
+    Firm, so that soft and hard notes of a bass line come much closer to each other.
+  Peak catcher (repair)
+    Turns down only the highest peaks just before they come, and nothing else.
+  Duck to the kick (sidechain)
+    Pushes a pad or a bass down on each beat of a kick at the sidechain, for dance music.
+delay
+  Ping-pong (rhythm)
+    Dotted eighths that jump between left and right and get quieter, for leads and plucks.
+  Walking taps (rhythm)
+    Four echoes in an uneven rhythm wander across the room and repeat quieter, for sparse notes.
+  Slapback (voice)
+    One quick echo right behind the sound, for voices and guitars that should stay close.
+  Worn tape (colour)
+    Echoes that get darker, denser and thinner each time, and slide when the time moves.
+  Metal tube (colour)
+    Echoes so close that they ring with a pitch of their own, for drums and noise.
+  Endless echoes (space)
+    Echoes whose middle stays until the feedback is turned down, to build walls of sound.
+  Doubling (insert)
+    A copy on each side, too soon to be heard as an echo, to make a sound wide where mono does not matter.
+equalizer
+  Clear voice (voice)
+    Less rumble and boom and more of the consonants, for speech and singing.
+  Full bottom (tone)
+    More weight and less mud, for drums and mixes that sound small.
+  Open top (tone)
+    Raises the air above everything and thins the low mids, for dull recordings.
+  No rumble (repair)
+    Takes away what lies below the deepest notes, which only costs power and headroom.
+  Less harsh (repair)
+    Lowers the range where sound hurts, and only while it does, for cymbals and voices.
+  Steady lows (repair)
+    Holds back the deepest notes of a bass where they get loud, and hardly touches quiet ones.
+  Telephone (colour)
+    Only the narrow middle is left, for a voice from far away or a break in a song.
+  Room for a voice (sidechain)
+    Dips the middle of a backing while a voice at the sidechain sounds, so both are clear.
+limiter
+  Smooth master (mix)
+    Stays down between dense peaks and so pumps less, for a finished mix that should stay calm.
+  Loud master (mix)
+    Comes back at once after each peak, which keeps more of the loudness of a dense mix.
+  Lossy files (mix)
+    Leaves more room below full scale, as files with lossy compression add peaks.
+  Single track (repair)
+    Holds a drum or a voice that jumps out well below full scale, and delays it very little.
+reverb
+  Drum room (drums)
+    Short, bright and without boom, to give drums a place without blurring them.
+  Plate (voice)
+    Dense and bright at once and lean in the bass, for voices and snares.
+  Hall (instruments)
+    Wide and warm, and it lets the highs go first, for chords, strings and a piano.
+  Chamber (instruments)
+    Small, soft and nearly in the middle, to bring a dry recording into the same room as the rest.
+  Cathedral (space)
+    Vast and slow with a long bass, for single lines that have time to fade.
+  Dark cave (space)
+    Only the warm part of the sound comes back, far behind it, for a hidden depth.
+  Endless space (space)
+    Keeps notes for up to half a minute, which turns a few of them into a pad.
+  Light ambience (insert)
+    Mostly the sound as it came, with a small room around it, to use without a send.
+saturation
+  Tape (warmth)
+    A little denser and still clean, for a mix or a group of instruments.
+  Tube (warmth)
+    Fuller by even harmonics, for a voice, a bass or keys that sound thin.
+  Crunch (distortion)
+    Strokes lose their peaks and get a rough edge, for drums that should be loud.
+  Fuzz (distortion)
+    Loud, dense and rough with softened highs, for solos and for drums that should fall apart.
+  Bright edge (colour)
+    Bends and lifts the highs more than the rest, which wakes up dull drums and strings.
+  Bass for small speakers (bass)
+    Gives a deep bass overtones, by which a telephone or a laptop lets it be heard.
+synthesizer
+  Round bass (bass)
+    Round and short of highs, for lines that carry a song without drawing attention.
+  Sub bass (bass)
+    Almost only the lowest tone, to feel more than to hear, under a brighter sound.
+  Reedy bass (bass)
+    Warm and nasal, and its colour keeps moving, for held notes under sparse chords.
+  Rubber bass (bass)
+    Short and springy, for lines that bounce between the strokes of the drums.
+  Muted bass (bass)
+    A short and dull thump with a pitch, for tight rhythms.
+  Woody bass (bass)
+    Woody and round with a strong octave, and it fades while a key is held, for walking lines.
+  Hollow bass (bass)
+    Hollow and soft without an edge, for long ground notes.
+  Squelching bass (bass)
+    A narrow peak that closes with each note and slides where notes overlap, for repeated patterns.
+  Growling bass (bass)
+    Two saws that beat against each other and are driven hard, for dark and heavy music.
+  Singing lead (lead)
+    Soft with a light vibrato, sliding between notes that overlap, for calm melodies.
+  Gliding reed (lead)
+    Hollow and a little nasal, and it slides to every note, for melodies that stand apart.
+  Broad saws (lead)
+    Many bright saws spread wide, for melodies and chords that should fill the room.
+  Distorted lead (lead)
+    Driven far, dense and rough, and longer steps take longer slides, for solos.
+  Whistling filter (lead)
+    The pure tone of the filter itself with a light vibrato, for high and lonely melodies.
+  Warm pad (pad)
+    Many saws behind a dark filter that opens slowly, for chords that carry a whole song.
+  Drifting pulse (pad)
+    The overtones of each note come and go one after the other, for long and still chords.
+  Bowed metal (pad)
+    Swells slowly with few and widely spaced overtones, cool and glassy, for open chords.
+  Hollow wood (pad)
+    Hollow, plain and calm, for chords that leave room for a voice.
+  Thin air (pad)
+    Saws without their bass, light and wide, for chords that float above a full mix.
+  Wandering vowels (pad)
+    A narrow band moves up and down as if a mouth opened and closed, for restless chords.
+  Open fifth (pad)
+    One key holds a ground note with its fifth, dark and slowly moving, for endless notes.
+  Synth strings (strings and brass)
+    Synthetic strings, silky and wide with a gentle vibrato, for chords and long lines.
+  Synth brass (strings and brass)
+    Synthetic brass that blares when played hard and stays dark when played softly, for chords.
+  Distant horns (strings and brass)
+    Dark synthetic horns that open over some seconds, for chords that lead somewhere.
+  Simple organ (keys)
+    Nine sines for each key, as steady as an organ and swaying slightly, for chords that hold.
+  Nasal keys (keys)
+    Thin, nasal and percussive, for busy rhythms that should cut through.
+  Tremolo keys (keys)
+    Soft and round with a steady tremolo, for slow and sparse chords.
+  Chord stab (keys)
+    Wide, and gone at once, for short chords on the offbeat, also with a delay after it.
+  Slow pluck (plucks and bells)
+    Soft, and each note takes a moment to speak, for sparse figures.
+  Crisp pluck (plucks and bells)
+    Bright at the start and dark at once, for fast figures, also with a delay after it.
+  Metal chime (plucks and bells)
+    Bare and metallic with a pitch that is blurred, for single accents.
+  Struck glass (plucks and bells)
+    A clear synthetic bell whose overtones fade first, for slow melodies above a pad.
+  Pulsing chords (rhythm)
+    Opens on every eighth and falls back, in time with the music, for held chords.
+  Chopped chords (rhythm)
+    Cut into even sixteenths that follow the tempo, for held chords in fast music.
+  Random steps (rhythm)
+    Its colour jumps by chance on every sixteenth, for one long held note.
+  Deep kick (rhythm)
+    A sine that falls to its pitch within a moment, for the beat of electronic music.
+  Rising wind (effect)
+    Noise that climbs for some seconds and wobbles a little, to lead into another part.
+  Falling zap (effect)
+    Drops through four octaves at once, for accents and games.
+  Two tone alarm (effect)
+    Jumps between the key and a third above it from the first moment of each note, for signals.

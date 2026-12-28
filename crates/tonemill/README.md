@@ -16,6 +16,6 @@ assert_eq!(music.time(Position::from_quarter_notes(1)), Some(half_a_second));
 # Ok::<_, tonemill::MeterError>(())
 ```
 
-With the feature `nodes` (`cargo add tonemill --features nodes`), the module `nodes` also has effects and instruments: a synthesizer, struck and plucked instruments, a drum kit, an equalizer, a compressor, a reverb, a delay and more.
+With the feature `nodes` (`cargo add tonemill --features nodes`), the module `nodes` also has effects and instruments: a synthesizer, struck and plucked instruments, a drum kit, an equalizer, a compressor, a reverb, a delay and more, most of them with presets, which `default-features = false` leaves out.
 
 Until version 0.1.0, any release may change anything.
