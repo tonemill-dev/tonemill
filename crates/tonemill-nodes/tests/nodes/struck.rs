@@ -202,8 +202,8 @@ fn a_piano_decays_twice() {
     let sound = ring(rig(Material::Piano), 9.0, 63.0);
     let level = |from: f64| level_at(part(&sound, from, 0.5), HZ, hertz(63.0));
     let (early, late) = (level(0.0) - level(1.0), level(7.0) - level(8.0));
-    // Measured on a real string: about 8 dB in a second, and later less than half of it.
-    assert!((6.0..10.0).contains(&early), "{early}");
+    // Recordings of three pianos lose 14 to 20 dB in the first second of a middle C.
+    assert!((12.0..20.0).contains(&early), "{early}");
     assert!((0.5..0.5 * early).contains(&late), "{late}");
 }
 
@@ -365,9 +365,9 @@ fn high_notes_neither_fold_back_nor_turn_into_a_click() {
             let level = level_at(&high, 96_000, 200.0 * f64::from(partial));
             assert!(level < -75.0, "{material:?}: {level} at {partial}");
         }
-        // It rings, and is no click.
+        // It rings, and is no click. A bar of wood takes a sixth of a second for 60 dB up there.
         let falls = mean(part(&sound, 0.0, 0.02)) - mean(part(&sound, 0.1, 0.02));
-        assert!((0.0..25.0).contains(&falls), "{material:?}: {falls}");
+        assert!((0.0..40.0).contains(&falls), "{material:?}: {falls}");
     }
 }
 
@@ -600,7 +600,7 @@ fn the_width_spreads_notes_and_none_is_mono() {
 fn a_strike_makes_a_short_noise() {
     let sound = |noise: f64, id: u64| {
         let rig = rig(Material::Piano).with(struck::NOISE, Decibels(noise));
-        play(rig, 0.4, &[(0, start(id, 60.0, 0.7))])
+        play(rig, 0.7, &[(0, start(id, 60.0, 0.7))])
     };
     let only = |noise: f64, id: u64| -> Vec<f64> {
         let plain = sound(f64::NEG_INFINITY, id);
@@ -611,7 +611,7 @@ fn a_strike_makes_a_short_noise() {
             .collect()
     };
     let usual = only(0.0, 1);
-    let (early, late) = (mean(part(&usual, 0.0, 0.02)), mean(part(&usual, 0.2, 0.02)));
+    let (early, late) = (mean(part(&usual, 0.0, 0.02)), mean(part(&usual, 0.6, 0.02)));
     assert!((-50.0..-25.0).contains(&early), "{early}");
     assert!(late < early - 60.0);
     let louder = mean(part(&only(6.0, 1), 0.0, 0.02)) - early;

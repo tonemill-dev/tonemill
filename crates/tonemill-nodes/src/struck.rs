@@ -1,7 +1,5 @@
 //! An instrument that is struck or plucked: bells, mallets, strings, a simple piano.
 
-use std::f64::consts::PI;
-
 use tonemill_core::data::{Content, Data, DataId};
 use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
@@ -11,12 +9,15 @@ use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, math};
 
+mod materials;
+mod modes;
+
+use self::modes::{Mode, Modes};
 pub use crate::common::{NOTES, OUT};
 use crate::common::{key_of, level, ratio, semitones};
 use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
 use crate::tools::{
     Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, Voice, VoiceAction, Voices,
-    number,
 };
 
 /// The name of the type.
@@ -44,8 +45,8 @@ pub const DECAY: Key<Plain> = Key::new("decay");
 pub const DAMPING: Key<Ratio> = Key::new("damping");
 /// The parameter for the tuning, from -24 to 24 semitones. It begins at 0.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
-/// The parameter for how much wider than pure an octave is, from -0.5 to 0.5 semitones, counted from
-/// the A at 440 Hz. It begins at 0.
+/// The parameter for how much wider an octave is than is usual for the material, from -0.5 to 0.5
+/// semitones, counted from the A at 440 Hz. It begins at 0.
 pub const STRETCH: Key<Semitones> = Key::new("stretch");
 /// The parameter for how much velocity changes level and brightness, from 0 to 1. It begins at 1.
 pub const VELOCITY: Key<Ratio> = Key::new("velocity");
@@ -83,8 +84,10 @@ impl OwnPartial {
 
 /// The most partials of a note.
 const MOST: usize = 80;
+/// The seconds for which a note without a damper rings after its end.
+const UNDAMPED: f64 = 20.0;
 /// The mean level of a note at full velocity.
-const LOUD: f64 = 0.11;
+const LOUD: f64 = 0.08;
 
 /// What is struck, with the mallet, hammer or pick that is usual for it.
 ///
@@ -96,7 +99,7 @@ pub enum Material {
     /// A bar of aluminium above a tube, with overtones two octaves and more than three octaves up.
     #[default]
     Vibraphone,
-    /// A bar of rosewood above a tube, tuned as that of a vibraphone. It is soon silent.
+    /// A bar of rosewood above a tube, tuned as that of a vibraphone. High notes are short.
     Marimba,
     /// A bar of steel, whose overtones are not tuned, struck with something hard.
     Glockenspiel,
@@ -140,396 +143,6 @@ impl Choice for Material {
             Self::Own => "own",
         }
     }
-}
-
-/// What a material does at one pitch, apart from its partials.
-struct Character {
-    /// Up to about here the usual mallet excites everything, in hertz. It is half the inverse of the
-    /// time for which it touches.
-    contact: f64,
-    /// Where it is struck with the parameter at 0, 0.5 and 1, in parts of the length.
-    places: [f64; 3],
-    /// How long a note rings after its end, in seconds, if nothing says otherwise.
-    release: f64,
-    /// The noise of the strike: its level against that of the tone, its band in hertz, and how long
-    /// it takes to fall by 60 dB.
-    noise: f64,
-    band: [f64; 2],
-    knock: f64,
-}
-
-impl Material {
-    fn character(self, hertz: f64) -> Character {
-        let octaves = math::log2(hertz / 261.6);
-        // Small things are struck with small mallets, which leave sooner.
-        let contact = |at_middle_c: f64, slope: f64| at_middle_c * math::exp2(slope * octaves);
-        let character = |contact, places, release, noise, band, knock| Character {
-            contact,
-            places,
-            release,
-            noise,
-            band,
-            knock,
-        };
-        match self {
-            Self::Vibraphone => character(
-                contact(1_100.0, 0.4),
-                [0.0, 0.42, 0.5],
-                0.35,
-                0.12,
-                [200.0, 2_500.0],
-                0.03,
-            ),
-            Self::Marimba => character(
-                contact(800.0, 0.4),
-                [0.0, 0.42, 0.5],
-                // Nobody damps it.
-                4.0,
-                0.3,
-                [120.0, 1_600.0],
-                0.05,
-            ),
-            Self::Glockenspiel => character(
-                contact(2_500.0, 0.3),
-                [0.0, 0.4, 0.5],
-                2.5,
-                0.12,
-                [2_000.0, 9_000.0],
-                0.02,
-            ),
-            Self::TubularBell => character(
-                contact(1_300.0, 0.3),
-                [0.0, 0.01, 0.4],
-                1.2,
-                0.12,
-                [500.0, 5_000.0],
-                0.04,
-            ),
-            Self::ChurchBell => character(
-                contact(1_500.0, 0.5),
-                [0.0, 0.05, 0.8],
-                4.0,
-                0.12,
-                [800.0, 6_000.0],
-                0.05,
-            ),
-            Self::SmallBell => character(
-                contact(2_200.0, 0.4),
-                [0.0, 0.05, 0.8],
-                0.6,
-                0.08,
-                [2_500.0, 10_000.0],
-                0.03,
-            ),
-            Self::PluckedString => character(
-                contact(2_500.0, 0.2),
-                [0.03, 0.19, 0.5],
-                0.12,
-                0.15,
-                [1_000.0, 7_000.0],
-                0.025,
-            ),
-            // The hammer touches a string for 4 ms in the bass and for less than 1 ms at the top.
-            Self::Piano => character(
-                contact(900.0, 0.33),
-                [0.03, 0.12, 0.5],
-                // The highest strings have no dampers.
-                if hertz < 1_450.0 {
-                    0.25 * math::exp2(-0.25 * octaves)
-                } else {
-                    20.0
-                },
-                0.25,
-                [80.0, 1_100.0],
-                0.12,
-            ),
-            Self::Own => character(2_000.0, [0.0, 0.5, 1.0], 0.5, 0.12, [300.0, 4_000.0], 0.03),
-        }
-    }
-}
-
-/// The mode of a struck body, apart from its pitch.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct Mode {
-    /// The pitch as a multiple of that of the note, and how many octaves that is.
-    ratio: f64,
-    octaves: f64,
-    /// How loud it is at the strike.
-    level: f64,
-    /// The time in which it falls by 60 dB if nothing damps it.
-    seconds: f64,
-    /// Which partial it belongs to, as the parts of one begin together.
-    partial: usize,
-}
-
-/// The modes of one note.
-#[derive(Debug, Clone)]
-struct Modes {
-    all: Box<[Mode]>,
-    count: usize,
-    /// How many partials they are.
-    partials: usize,
-}
-
-impl Modes {
-    /// Memory for as many as there can be.
-    fn new() -> Self {
-        Self {
-            all: vec![Mode::default(); MOST].into(),
-            count: 0,
-            partials: 0,
-        }
-    }
-
-    fn get(&self) -> &[Mode] {
-        &self.all[..self.count]
-    }
-
-    fn push(&mut self, ratio: f64, level: f64, seconds: f64) {
-        self.push_all([(ratio, level, seconds)]);
-    }
-
-    /// Parts of one partial that beat with each other. They begin together, so that it is there from
-    /// the strike on. What is beyond the room for them is left out.
-    fn push_all(&mut self, parts: impl IntoIterator<Item = (f64, f64, f64)>) {
-        let room = self.all[self.count..].iter_mut();
-        for (mode, (ratio, level, seconds)) in room.zip(parts) {
-            *mode = Mode {
-                ratio,
-                octaves: math::log2(ratio),
-                level,
-                seconds,
-                partial: self.partials,
-            };
-            self.count += 1;
-        }
-        self.partials += 1;
-    }
-
-    /// Those of a material at a pitch, struck at a place in parts of the length.
-    fn set(&mut self, material: Material, own: &[Mode], hertz: f64, place: f64) {
-        self.count = 0;
-        self.partials = 0;
-        // What rings at this pitch, a power of the pitch away from what is known.
-        let at = |known: f64, seconds: f64, power: f64| {
-            math::max(seconds * math::powf(known / hertz, power), 0.35)
-        };
-        match material {
-            Material::Vibraphone => {
-                let first = at(220.0, 14.0, 0.7);
-                self.bar(&measured(&VIBRAPHONE, 220.0, hertz), place, 1.5, |ratio| {
-                    first / math::powf(ratio, 1.2)
-                });
-            }
-            Material::Marimba => {
-                let first = at(164.8, 1.5, 0.64);
-                self.bar(&measured(&MARIMBA, 110.0, hertz), place, 1.5, |ratio| {
-                    // Wood loses about the same part of an overtone with each cycle.
-                    if ratio > 1.0 {
-                        math::min(first, CYCLES * 100.0 / (ratio * hertz))
-                    } else {
-                        first
-                    }
-                });
-            }
-            Material::Glockenspiel => {
-                let first = at(880.0, 5.5, 0.6);
-                self.bar(
-                    &measured(&GLOCKENSPIEL, 885.3, hertz),
-                    place,
-                    1.0,
-                    |ratio| first / math::powf(ratio, 0.9),
-                );
-            }
-            Material::TubularBell => {
-                let first = at(440.0, 9.0, 0.5);
-                for mode in 1_u8..=10 {
-                    let odd = f64::from(2 * mode + 1);
-                    let ratio = odd * odd / 40.5;
-                    let heard = ratio * hertz / (ratio * hertz + 500.0);
-                    self.push(
-                        ratio,
-                        heard * of_bar(usize::from(mode), place),
-                        first / math::max(ratio.sqrt(), 1.0),
-                    );
-                }
-            }
-            Material::ChurchBell => {
-                for (ratio, circles, level) in CHURCH_BELL {
-                    let level = level * of_bell(circles, place);
-                    // The two halves of a bell are never quite the same.
-                    self.push_all([ratio, ratio * 1.000_4].map(|ratio| {
-                        let seconds = CYCLES * 1_000.0 / (ratio * hertz);
-                        (ratio, level, math::clamp(seconds, 0.35, 30.0))
-                    }));
-                }
-            }
-            Material::SmallBell => {
-                let first = at(1_312.0, 4.0, 0.5);
-                for (index, pair) in SMALL_BELL.into_iter().enumerate() {
-                    let circles = if index == 0 { 0.5 } else { 1.5 };
-                    // A strike excites one half more than the other, so it never beats to silence.
-                    let halves = pair.into_iter().zip([1.0, 0.3]);
-                    self.push_all(halves.map(|(partial, share)| {
-                        let ratio = partial / SMALL_BELL[0][0];
-                        let level = share * of_bell(circles, place) / ratio.sqrt();
-                        (ratio, level, first / ratio)
-                    }));
-                }
-            }
-            Material::PluckedString => {
-                let first = at(110.0, 9.0, 0.45);
-                for partial in 1..=64_u8 {
-                    let place = f64::from(partial) * place;
-                    let ratio = stretched(partial, 0.000_06);
-                    let level = math::sin(PI * place).abs() / f64::from(partial);
-                    self.push(ratio, level, with_losses(first, 3_000.0, ratio * hertz));
-                }
-            }
-            Material::Piano => self.piano(hertz, place, at(311.1, 14.0, 0.7)),
-            Material::Own => {
-                self.all[..own.len()].copy_from_slice(own);
-                self.count = own.len();
-            }
-        }
-    }
-
-    /// Those of a bar that is struck at a place, above a tube that makes the first one louder.
-    fn bar(&mut self, ratios: &[f64], place: f64, tube: f64, seconds: impl Fn(f64) -> f64) {
-        for (ratio, mode) in ratios.iter().zip(1..) {
-            let tube = if mode == 1 { tube } else { 1.0 };
-            self.push(*ratio, tube * of_bar(mode, place), seconds(*ratio));
-        }
-    }
-
-    /// The strings of a piano. All those of a note first swing together and lose much to the
-    /// soundboard. What is left swings against each other, or along the board, and loses little.
-    fn piano(&mut self, hertz: f64, place: f64, first: f64) {
-        /// Partials for which the second part of the decay is heard.
-        const SLOW: u8 = 16;
-
-        let key = 69.0 + math::ratio_to_semitones(hertz / 440.0);
-        let stiffness = math::exp(0.092_6 * key - 13.64) + math::exp(-0.084_7 * key - 5.82);
-        for partial in 1..=64_u8 {
-            let ratio = stretched(partial, stiffness);
-            let here = ratio * hertz;
-            // The soundboard is too small for the lowest partials.
-            let board = here * here / (here * here + 90.0 * 90.0);
-            let level = board * math::sin(PI * place * f64::from(partial)).abs();
-            let fast = (ratio, level, with_losses(first, 2_000.0, here));
-            if partial > SLOW {
-                self.push_all([fast]);
-                continue;
-            }
-            // As far as the strings are out of tune with each other.
-            let slow = (
-                ratio * 1.000_4,
-                0.13 * level,
-                with_losses(4.0 * first, 5_000.0, here),
-            );
-            // Every other partial goes to the other side.
-            self.push_all(if partial % 2 == 1 {
-                [fast, slow]
-            } else {
-                [slow, fast]
-            });
-        }
-    }
-}
-
-/// The cycles in which a mode falls by 60 dB, for each unit of its quality: ln(1,000) / pi.
-const CYCLES: f64 = 2.198_806_796;
-
-/// Overtones of rosewood marimba bars at 110, 220, 440 and 880 Hz, as measured for the thesis
-/// "Acoustics of Bar Percussion Instruments" (Ohio State University, 1970). It has none for the last
-/// places of the higher bars, where these numbers go on as those before.
-const MARIMBA: [[f64; 5]; 4] = [
-    [1.0, 4.03, 10.07, 17.90, 26.0],
-    [1.0, 4.01, 10.00, 16.86, 25.15],
-    [1.0, 4.04, 9.14, 15.0, 22.0],
-    [1.0, 3.32, 6.43, 10.3, 15.0],
-];
-/// The same of aluminium vibraphone bars at 220, 440 and 880 Hz.
-const VIBRAPHONE: [[f64; 5]; 3] = [
-    [1.0, 4.01, 10.55, 17.33, 25.6],
-    [1.0, 4.02, 9.11, 13.88, 20.08],
-    [1.0, 3.79, 7.40, 11.56, 16.5],
-];
-/// The same of steel glockenspiel bars at 885, 1,777 and 3,552 Hz.
-const GLOCKENSPIEL: [[f64; 5]; 3] = [
-    [1.0, 2.72, 5.29, 8.64, 12.68],
-    [1.0, 2.69, 5.11, 8.25, 12.0],
-    [1.0, 2.62, 4.91, 7.8, 11.2],
-];
-/// A tuned church bell: the ratio, half a wave for each circle around the bell that stands still, and
-/// the level.
-const CHURCH_BELL: [(f64, f64, f64); 10] = [
-    (0.5, 0.5, 0.5),
-    (1.0, 1.5, 0.8),
-    (1.2, 0.5, 1.0),
-    (1.5, 1.5, 0.35),
-    (2.0, 1.5, 1.2),
-    (2.5, 1.5, 0.4),
-    (2.67, 1.5, 0.35),
-    (3.0, 1.5, 0.9),
-    (4.0, 1.5, 0.8),
-    (5.33, 1.5, 0.5),
-];
-/// The partials of a small handbell in hertz, in pairs.
-const SMALL_BELL: [[f64; 2]; 10] = [
-    [1_312.0, 1_314.5],
-    [2_353.3, 2_362.9],
-    [3_306.5, 3_309.4],
-    [3_923.8, 3_928.2],
-    [4_966.6, 4_993.7],
-    [5_994.4, 6_003.0],
-    [6_598.9, 6_619.7],
-    [7_753.2, 7_971.7],
-    [8_413.1, 8_453.3],
-    [9_292.4, 9_305.2],
-];
-
-/// The ratios at a pitch, from those of bars that are an octave apart.
-fn measured<const N: usize>(bars: &[[f64; N]], lowest: f64, hertz: f64) -> [f64; N] {
-    let last = bars.len() - 1;
-    let place = math::clamp(math::log2(hertz / lowest), 0.0, number(last));
-    let below = (0..last)
-        .rev()
-        .find(|bar| number(*bar) <= place)
-        .unwrap_or(0);
-    let part = place - number(below);
-    std::array::from_fn(|mode| {
-        let (low, high) = (bars[below][mode], bars[last.min(below + 1)][mode]);
-        low + (high - low) * part
-    })
-}
-
-/// How far a mode of a bar that is free at both ends moves at a place, against its end.
-fn of_bar(mode: usize, place: f64) -> f64 {
-    let angle = if mode == 1 {
-        4.730
-    } else {
-        (number(mode) + 0.5) * PI
-    };
-    let angle = angle * place;
-    0.5 * (math::cos(angle) - math::sin(angle) + math::exp(-angle)).abs()
-}
-
-/// How far a mode of a bell moves on the way from the rim to the top, against the rim.
-fn of_bell(half_waves: f64, place: f64) -> f64 {
-    math::cos(PI * half_waves * place).abs()
-}
-
-/// The ratio of a partial of a string that is stiff, by the inharmonicity of its material and size.
-fn stretched(partial: u8, stiffness: f64) -> f64 {
-    let partial = f64::from(partial);
-    partial * ((1.0 + stiffness * partial * partial) / (1.0 + stiffness)).sqrt()
-}
-
-/// The time of a partial from what the body takes away, and what the string itself loses with each
-/// cycle, by its quality.
-fn with_losses(natural: f64, quality: f64, hertz: f64) -> f64 {
-    seconds(natural, hertz / (CYCLES * quality))
 }
 
 /// Bells, mallets, plucked strings and a simple piano, made of partials that decay.
@@ -652,7 +265,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         semitones(
             STRETCH,
-            "How much wider than pure each octave is, where 0.03 is about that of a piano.",
+            "How much wider each octave is than usual, which is pure for all materials except a piano.",
             [-0.5, 0.5],
             0.01,
             0.0,
@@ -870,34 +483,44 @@ impl<S: Sample> Sound<S> {
     /// Starts a note at a sample.
     fn strike(&mut self, voice: &Voice, own: &[Mode], now: &Now, sample: u64) {
         let note = voice.note();
+        let recipe = now.material.recipe();
         let key = note.pitch(sample).semitones();
-        self.stretched = now.stretch * (key - 69.0) / 12.0;
+        self.stretched = (recipe.stretch + now.stretch) * (key - 69.0) / 12.0;
         self.is_released = false;
         let hertz = self.hertz(note, now, sample);
         // Far below and above what can be heard, a note is made like the last one that can.
         self.struck = math::clamp(hertz, 16.0, 16_000.0);
         let motion = self.motion_of(note, now, sample);
         let hertz = self.struck;
-        let character = now.material.character(hertz);
-        self.release = character.release;
+        self.release = if hertz < recipe.undamped_from {
+            recipe.release.at(hertz)
+        } else {
+            UNDAMPED
+        };
 
-        let [edge, usual, middle] = character.places;
+        let materials::Places {
+            edge,
+            usual,
+            middle,
+        } = recipe.places;
         let place = if now.place < 0.5 {
             edge + (usual - edge) * 2.0 * now.place
         } else {
             usual + (middle - usual) * (2.0 * now.place - 1.0)
         };
-        self.modes.set(now.material, own, hertz, place);
+        self.modes.set(recipe, own, hertz, place);
 
         // A harder mallet, and a harder strike, leave sooner, and so excite more highs.
         let velocity = note.velocity().get();
         let harder = 5.0 * (now.hardness - 0.5) + 3.0 * now.velocity * (velocity - 0.7);
-        let contact = character.contact * math::exp2(harder);
-        let excited =
-            |hertz: f64, contact: f64| 1.0 / (1.0 + (hertz / contact) * (hertz / contact));
+        let usual = recipe.mallet.contact.at(hertz);
+        let contact = usual * math::exp2(harder);
+        let excited = |hertz: f64, contact: f64| {
+            1.0 / (1.0 + math::powf(hertz / contact, recipe.mallet.falls))
+        };
         // The parts of a partial add up at the strike.
         let (mut power, mut latest) = (0.0, (0, 0.0));
-        for mode in &mut self.modes.all[..self.modes.count] {
+        for mode in self.modes.get_mut() {
             let audible = audible(mode.ratio * motion.hertz);
             let hertz = mode.ratio * hertz;
             if audible == 0.0 {
@@ -908,7 +531,7 @@ impl<S: Sample> Sound<S> {
             mode.level *= excited(hertz, contact);
             if now.material == Material::Own {
                 // Its levels already are those of the usual mallet.
-                mode.level /= excited(hertz, character.contact);
+                mode.level /= excited(hertz, usual);
             }
             let loud = mode.level * audible * heard(hertz);
             if mode.partial != latest.0 {
@@ -919,7 +542,8 @@ impl<S: Sample> Sound<S> {
         }
         power += latest.1 * latest.1;
         // Whatever is struck, and wherever, a note is about as loud.
-        let level = LOUD * math::powf(velocity, 1.6 * now.velocity);
+        let level =
+            LOUD * math::db_to_gain(recipe.level) * math::powf(velocity, 1.6 * now.velocity);
         let gain = if power > 0.0 {
             level * (2.0 / power).sqrt()
         } else {
@@ -934,7 +558,7 @@ impl<S: Sample> Sound<S> {
                 phase: phase(mode.partial),
             }));
         }
-        let [low, high] = character.band;
+        let [low, high] = recipe.knock.band;
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
         let band = [low, high * brighter];
         self.burst.strike(
@@ -942,8 +566,8 @@ impl<S: Sample> Sound<S> {
             &Blow {
                 band,
                 rise: 0.000_1,
-                fall: character.knock,
-                level: level * now.noise * character.noise,
+                fall: recipe.knock.seconds,
+                level: level * now.noise * recipe.knock.level.at(hertz),
                 strokes: Strokes::NONE,
             },
             band,

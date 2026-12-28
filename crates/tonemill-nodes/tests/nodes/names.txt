@@ -393,7 +393,7 @@ struck, late by 0
   parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
     Moves all notes up or down.
   parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0
-    How much wider than pure each octave is, where 0.03 is about that of a piano.
+    How much wider each octave is than usual, which is pure for all materials except a piano.
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
     More makes soft notes quieter and darker than hard ones, and at 0 all are the same.
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1
