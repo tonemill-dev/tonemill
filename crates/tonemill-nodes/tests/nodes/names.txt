@@ -358,7 +358,7 @@ drums, late by 0
     How loud the wires, the beads or the stick of this sound are, against what rings.
   parameter "level", for each of "places": -inf to 12 decibels, by 0.1 decibels; 0
     How loud this sound is.
-  parameter "pan", for each of "places": -1 to 1 plain number, by 0.01 plain number; 0, 0.5, -0.3, 0.4, -0.3, 0.2, -0.3, 0.05, -0.15, -0.45, -0.3, 0.45, 0.55, 0.45, 0.2, -0.2, 0.25, 0.4, -0.3, 0.35, -0.25, -0.1, 0.25, 0.1, 0.3, 0.45, -0.4, -0.35, 0.4, 0.3, -0.4, 0.2, 0.35, 0.3, -0.5
+  parameter "pan", for each of "places": -1 to 1 plain number, by 0.01 plain number; 0, 0.25, -0.15, 0.2, -0.15, 0.1, -0.15, 0.03, -0.08, -0.23, -0.15, 0.23, 0.28, 0.23, 0.1, -0.1, 0.13, 0.2, -0.15, 0.18, -0.13, -0.05, 0.13, 0.05, 0.15, 0.23, -0.2, -0.18, 0.2, 0.15, -0.2, 0.1, 0.18, 0.15, -0.25
     Below 0 this sound moves to the left, and above 0 to the right.
   parameter "choke group", for each of "places": 0 to 16; 0, 1, 0, 1, 0, 1, 0, 2, 3, 0, 4, 5
     Sounds with the same number stop each other, as an open and a closed hi-hat do, and 0 is for none.

@@ -19,3 +19,4 @@
 | 15 | Struck sounds and drums were shaped by measuring recordings under CC0, and none of those is in the repository | struck, drums | They give decay, levels of partials and noise in numbers that a test can hold. The ear decides what is left |
 | 16 | A thousand strikes within 10 ms take about 30 ms | struck, drums | Each voice that gives way is computed to its end. Nobody plays it, and a limit would click |
 | 17 | Presets are in `tonemill-nodes`, behind a feature that is on by default. Names are permanent, values are not | owner | They are easy to find and cost nothing where they are switched off. A graph holds a copy, so values can get better |
+| 18 | All strikes on a cymbal share its partials and its wash | drums | A cymbal takes hundreds of partials. With a set for each strike, a busy beat nearly filled a control step, and one buffer with a finished sound would make all strikes the same. A real cymbal is one plate too |

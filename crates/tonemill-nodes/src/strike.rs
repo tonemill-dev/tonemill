@@ -130,6 +130,11 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
         &mut self.all[place].0
     }
 
+    /// The same to look at it.
+    pub(crate) fn peek(&self, place: usize) -> &T {
+        &self.all[place].0
+    }
+
     /// The sounds in all places, among them what is left in free ones.
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.all.iter_mut().map(|(sound, _)| sound)

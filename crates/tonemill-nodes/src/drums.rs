@@ -2,6 +2,7 @@
 
 use std::f64::consts::TAU;
 
+use tonemill_core::chance::Chance;
 use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
@@ -17,19 +18,20 @@ mod recipe;
 
 pub use self::kit::Sound;
 use self::kit::{PLACE_COUNT, STANDARD_KIT};
-use self::recipe::{Mode, NOISES, Recipe};
+use self::recipe::{NOISES, Parts, Plate, Recipe, Sine, yields};
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, line, ratio, semitones};
-use crate::strike::{Strike, Strikes, audible, phase, pressed, seconds, tilted};
+use crate::strike::{Strike, Strikes, USUAL, audible, phase, pressed, seconds, strength, tilted};
 use crate::tools::{
-    Blow, Burst, GivingWay, Memory, Partial, Partials, Playing, TIMES, Tone, Voice, VoiceAction,
-    Voices, number,
+    Blow, Burst, GivingWay, Memory, Partial, Partials, Playing, Reblow, Restrike, Tone, Voice,
+    VoiceAction, Voices, number,
 };
 
 /// The name of the type.
 pub const NAME: &str = "drums";
-/// The setting for how many strikes ring at once, from 1 to 64. It begins at 24.
+/// The setting for how many strikes ring at once, from 1 to 64. It begins at 24. Cymbals ring on beside
+/// them, each of them once.
 pub const VOICES: Key<u32> = Key::new("voices");
 /// The setting for how many places the kit has, from 1 to 47, each with a sound and a pitch. It
 /// begins at 47.
@@ -65,16 +67,19 @@ pub const PRESSURE: Key<Ratio> = Key::new("pressure");
 /// The parameter for how much timbre moves the tone, from 0 to 1. It begins at 1.
 pub const TIMBRE: Key<Ratio> = Key::new("timbre");
 
-/// The most partials of a sound, where each that builds up counts twice.
-const MOST: usize = 224;
 /// A drum kit with 47 sounds in the order of General MIDI, or any choice of them.
 ///
 /// Each sound is made of partials that decay, as those of a skin or a plate of metal, and of noise. It
 /// rings until it has decayed: the end of a note means nothing. A sound of the same choke group ends
 /// it, and so does pressure. A pitch without a place in the kit is silent.
 ///
-/// Whatever the kit, an attack begins at the sample of its note, and without variation it is always the
-/// same.
+/// A cymbal is one plate, and a further strike adds to what rings. So a roll costs little more than a
+/// single strike, whatever the number of voices is. The note of the last strike is the hand on the
+/// plate: its pitch, pressure and timbre move all that rings. When its voice gives way to another one,
+/// the cymbal rings on as the note has left it.
+///
+/// Whatever the kit, an attack begins at the sample of its note. Without variation it is always the same,
+/// but for a cymbal that still rings, which answers with a tone that depends on how much it does.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Drums;
 
@@ -248,7 +253,7 @@ impl<S: Sample> MakeNode<S> for Drums {
             Ok(KitPlace {
                 pitch: f64::from(assigned.pitch),
                 choke_group: start.place(CHOKE_GROUP.at(place))?,
-                modes: recipe.modes(),
+                own: recipe.parts(),
                 recipe,
                 tuning: start.place(TUNING.at(place))?,
                 decay: start.place(DECAY.at(place))?,
@@ -259,18 +264,32 @@ impl<S: Sample> MakeNode<S> for Drums {
             })
         };
         let places = (0..).zip(&settings.places).map(place);
+        let places = places.collect::<Result<Box<[_]>, NodeError>>()?;
+        let most = places.iter().map(|place| place.own.most()).max();
+        let cymbals = (places.iter().enumerate()).map(|(number, place)| {
+            let body = place.recipe.plate()?;
+            let parts = place.recipe.shared(body);
+            let ring = Ring::new(number, parts.most(), rate, step);
+            Some(Cymbal::new(ring, &place.recipe, *body, parts))
+        });
+        let cymbals = cymbals.collect();
         Ok(Running {
             output: start.place(OUT)?,
             kit: Kit {
                 rate,
                 step: step.samples(),
-                places: places.collect::<Result<_, NodeError>>()?,
+                places,
                 variation: start.place(VARIATION)?,
                 velocity: start.place(VELOCITY)?,
                 pressure: start.place(PRESSURE)?,
                 timbre: start.place(TIMBRE)?,
             },
-            rings: Strikes::new(&voices, rate, step, || Ring::new(rate, step)),
+            sounds: Sounds {
+                strikes: Strikes::new(&voices, rate, step, || {
+                    Ring::new(0, most.unwrap_or(0), rate, step)
+                }),
+                cymbals,
+            },
             voices,
         })
     }
@@ -295,7 +314,8 @@ struct KitPlace {
     pitch: f64,
     choke_group: Place<u32>,
     recipe: Recipe,
-    modes: Box<[Mode]>,
+    /// What each strike has for itself.
+    own: Parts,
     tuning: Place<Semitones>,
     decay: Place<Plain>,
     tone: Place<Plain>,
@@ -340,6 +360,13 @@ impl Touch {
     }
 }
 
+/// How far something is from the bend and the timbre of a note, in semitones and from -1 to 1.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Behind {
+    bend: f64,
+    timbre: f64,
+}
+
 /// What a sound does by itself at some age.
 #[derive(Debug, Clone, Copy)]
 struct Moment {
@@ -349,6 +376,9 @@ struct Moment {
 
 impl Moment {
     fn new(recipe: &Recipe, drops: f64, age: f64, settled: f64) -> Self {
+        /// How far a trill moves the pitch for its depth. With 0 only the level goes up and down.
+        const SWAYS: f64 = 0.1;
+
         let (drop, trill) = (recipe.drop, recipe.trill);
         // Up and down by turns, from its loudest moment on.
         let wave = if trill.depth > 0.0 {
@@ -362,25 +392,16 @@ impl Moment {
                 1.0
             } else {
                 (1.0 + drops * (drop.ratio - 1.0) * math::exp(-age / drop.seconds))
-                    * (1.0 + 0.1 * trill.depth * wave)
+                    * (1.0 + SWAYS * trill.depth * wave)
             },
             gain: 1.0 - trill.depth * (0.5 - 0.5 * wave),
         }
     }
 
-    /// The tones of a mode and their signs. One that builds up is two that begin as opposites, of
-    /// which one is soon over.
-    fn tones(&self, mode: &Mode, touch: &Touch) -> impl Iterator<Item = (f64, Tone)> + use<> {
-        let hertz = self.ratio * touch.ratio * mode.hertz;
-        let gain = self.gain * tilted(mode.octaves, touch.tone) * audible(hertz);
-        let tone = |natural: f64| {
-            Tone::new(hertz, seconds(natural * touch.decay, touch.damped)).with_gain(gain)
-        };
-        let opposite = seconds(mode.seconds, 1.0 / (TIMES * mode.rise));
-        let count = if mode.rise > 0.0 { 2 } else { 1 };
-        [(1.0, tone(mode.seconds)), (-1.0, tone(opposite))]
-            .into_iter()
-            .take(count)
+    fn tone(&self, sine: &Sine, touch: &Touch) -> Tone {
+        let hertz = self.ratio * touch.ratio * sine.hertz;
+        let gain = self.gain * tilted(sine.octaves, touch.tone) * audible(hertz);
+        Tone::new(hertz, seconds(sine.seconds * touch.decay, touch.damped)).with_gain(gain)
     }
 }
 
@@ -423,7 +444,91 @@ fn add<S: Sample>(sum: &mut [S], sound: &[S], gains: &[S]) {
     }
 }
 
-/// The sound of one strike.
+/// What a note and chance make of a strike.
+struct Stroke {
+    /// Without variation, it is the same for every strike.
+    chance: Chance,
+    variation: f64,
+    /// How much the velocity of the note counts, and that velocity.
+    depth: f64,
+    hard: f64,
+}
+
+impl Stroke {
+    fn new<S: Sample>(place: usize, note: &Note, kit: &Kit, controls: &Controls<'_, S>) -> Self {
+        let Ratio(variation) = controls.parameter(kit.variation).now;
+        let Ratio(depth) = controls.parameter(kit.velocity).now;
+        let chance = controls.chance().of(place as u64);
+        Self {
+            chance: if variation > 0.0 {
+                chance.of_note(note)
+            } else {
+                chance
+            },
+            variation,
+            depth,
+            hard: note.velocity().get(),
+        }
+    }
+
+    /// A number for some purpose, from -`most` to `most` with full variation.
+    fn varied(&self, what: u64, most: f64) -> f64 {
+        self.variation * most * (2.0 * self.chance.of(what).share() - 1.0)
+    }
+
+    fn level(&self) -> f64 {
+        /// How many decibels chance makes a strike louder or quieter at most. More is a less even hand.
+        const UNEVEN: f64 = 1.2;
+
+        self.loudness() * math::db_to_gain(self.varied(2, UNEVEN))
+    }
+
+    /// The level against that of the hardest strike, before chance.
+    fn loudness(&self) -> f64 {
+        strength(self.hard, self.depth)
+    }
+
+    /// The level of a mode against that of the others. No strike hits the same spot.
+    fn level_of(&self, mode: usize) -> f64 {
+        /// By how much of itself it differs at most. More makes the strikes less alike in tone.
+        const SPOT: f64 = 0.23;
+
+        1.0 + self.varied(10 + mode as u64, SPOT)
+    }
+
+    /// Whether a partial of a plate begins the other way up, by chance. The pitches stay, but no two
+    /// strikes have the same wave, so fast ones do not sound like a loop.
+    fn is_turned(&self, mode: usize) -> bool {
+        self.variation > 0.0 && self.chance.of(1_000 + mode as u64).share() < 0.5
+    }
+
+    /// How many times 6 dB are added for each octave.
+    fn tone(&self) -> f64 {
+        /// How much brighter a hard strike is than a soft one.
+        const BRIGHTER: f64 = 0.9;
+        /// How much chance makes a strike brighter or darker at most.
+        const UNEVEN: f64 = 0.15;
+
+        self.depth * BRIGHTER * (self.hard - USUAL) + self.varied(1, UNEVEN)
+    }
+
+    /// The energy against that of the hardest strike. The stretch of a skin goes with it, and so does
+    /// what goes from the low partials of a plate to the high ones.
+    fn energy(&self) -> f64 {
+        math::powf(self.hard, 2.0 * self.depth)
+    }
+
+    /// The chance of a noise that each strike has for itself, and of one that all of them share.
+    fn noise(&self, number: usize) -> Chance {
+        self.chance.of(3 + number as u64)
+    }
+
+    fn shared_noise(&self, number: usize) -> Chance {
+        self.chance.of(9).of(number as u64)
+    }
+}
+
+/// The sound of one strike, or that of a plate.
 ///
 /// It moves by its own clock, in steps from the strike on. So an attack is the same wherever in a
 /// control step it begins.
@@ -431,7 +536,6 @@ fn add<S: Sample>(sum: &mut [S], sound: &[S], gains: &[S]) {
 struct Ring<S> {
     /// Its place in the kit.
     place: usize,
-    /// Every other partial, so that they can spread between left and right.
     halves: [Partials<S>; 2],
     /// Every other one belongs to the other half.
     bursts: [Burst; NOISES],
@@ -453,13 +557,19 @@ struct Ring<S> {
     settled: f64,
     /// Whether something has choked it, or its time is over.
     is_stopped: bool,
+    /// How far a plate still is from the note of its last strike.
+    behind: Behind,
+    /// Which strike on its cymbal it is, as long as that rings by it. Then its voice has to stay, as its
+    /// note can still choke the cymbal. Otherwise 0.
+    number: u64,
 }
 
 impl<S: Sample> Ring<S> {
-    fn new(rate: SampleRate, step: ControlStep) -> Self {
+    /// One with room for so many partials in each half.
+    fn new(place: usize, most: usize, rate: SampleRate, step: ControlStep) -> Self {
         Self {
-            place: 0,
-            halves: [(); 2].map(|()| Partials::new(MOST / 2, rate, step)),
+            place,
+            halves: [(); 2].map(|()| Partials::new(most, rate, step)),
             bursts: [(); NOISES].map(|()| Burst::new(rate, step)),
             higher: 0.0,
             brighter: 0.0,
@@ -473,36 +583,46 @@ impl<S: Sample> Ring<S> {
             age: 0,
             settled: 0.0,
             is_stopped: false,
+            behind: Behind::default(),
+            number: 0,
         }
     }
 
-    /// Starts at a sample.
+    /// What is left of the way to the note of the last strike, some samples from now.
+    fn behind(&self, kit: &Kit, samples: usize) -> Behind {
+        /// The seconds in which a cymbal goes to the bend and the timbre of its next note. With less a soft
+        /// strike changes at once what still rings, and with more the note itself comes late.
+        const GLIDE: f64 = 0.05;
+
+        let left = math::max(1.0 - kit.seconds(self.age + samples) / GLIDE, 0.0);
+        Behind {
+            bend: left * self.behind.bend,
+            timbre: left * self.behind.timbre,
+        }
+    }
+
+    /// Starts at a sample, as the only sound of its strike or beside that of a plate.
     fn strike(&mut self, voice: &Voice, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
+        /// How many semitones a strike differs in pitch at most, as a skin is not equally tight
+        /// everywhere. A plate of metal has its pitches wherever it is struck.
+        const TIGHTER: f64 = 0.25;
+
         let note = voice.note();
         let place = &kit.places[self.place];
         let recipe = &place.recipe;
-        let Ratio(variation) = controls.parameter(kit.variation).now;
-        let Ratio(velocity) = controls.parameter(kit.velocity).now;
-        // Without variation, every strike is the same.
-        let chance = controls.chance().of(self.place as u64);
-        let chance = if variation > 0.0 {
-            chance.of_note(note)
+        let stroke = Stroke::new(self.place, note, kit, controls);
+        self.higher = if recipe.plate().is_some() {
+            0.0
         } else {
-            chance
+            stroke.varied(0, TIGHTER)
         };
-        let varied =
-            |what: u64, most: f64| variation * most * (2.0 * chance.of(what).share() - 1.0);
-        let hard = note.velocity().get();
-        self.higher = varied(0, 0.25);
-        self.brighter = velocity * 0.9 * (hard - 0.7) + varied(1, 0.15);
-        // The stretch of a skin goes with the energy of the strike.
+        self.brighter = stroke.tone();
         self.drops = if recipe.drop.follows {
-            math::powf(hard, 2.0 * velocity)
+            stroke.energy()
         } else {
             1.0
         };
-        let level = math::powf(hard, 1.6 * velocity) * math::db_to_gain(varied(2, 1.2));
-        let loudness = recipe.gain() * level;
+        let level = stroke.level();
         self.age = 0;
         self.is_stopped = false;
         self.settled = recipe.settled(kit.seconds(kit.step));
@@ -510,42 +630,38 @@ impl<S: Sample> Ring<S> {
         self.touch = self.touched(note, kit, controls, sample);
 
         let moment = Moment::new(recipe, self.drops, 0.0, self.settled);
-        for (half, partials) in self.halves.iter_mut().enumerate() {
-            let modes = place.modes.iter().zip(0_u8..).enumerate();
-            partials.strike(
-                modes
-                    .skip(half)
-                    .step_by(2)
-                    .flat_map(|(index, (mode, what))| {
-                        // No strike hits the same spot.
-                        let varied = math::db_to_gain(varied(10 + u64::from(what), 2.0));
-                        // What is not heard at the strike does not come back, and costs nothing.
-                        let is_heard = audible(self.touch.ratio * mode.hertz) > 0.0;
-                        let level = if is_heard {
-                            level * varied * mode.level
-                        } else {
-                            0.0
-                        };
-                        let tones = moment.tones(mode, &self.touch);
-                        tones.map(move |(sign, tone)| Partial {
-                            tone,
-                            level: sign * level,
-                            phase: phase(index),
-                        })
-                    }),
-            );
+        let parts = &place.own;
+        for (partials, sines) in self.halves.iter_mut().zip(&parts.halves) {
+            partials.strike(sines.iter().map(|sine| {
+                // What is not heard at the strike does not come back, and costs nothing.
+                let is_heard = audible(self.touch.ratio * sine.hertz) > 0.0;
+                Partial {
+                    tone: moment.tone(sine, &self.touch),
+                    level: if is_heard {
+                        level * stroke.level_of(sine.mode) * sine.level
+                    } else {
+                        0.0
+                    },
+                    phase: phase(sine.mode),
+                }
+            }));
         }
         self.bursts.iter_mut().for_each(Burst::reset);
-        for ((burst, blow), other) in self.bursts.iter_mut().zip(recipe.noises).zip(3..) {
+        for ((burst, blow), number) in self.bursts.iter_mut().zip(&parts.noises).zip(0..) {
             let blow = Blow {
-                level: blow.level * loudness,
+                level: level * blow.level,
                 ..*blow
             };
             let band = self.touch.band(blow.band);
-            burst.strike(chance.of(other), &blow, band);
+            burst.strike(stroke.noise(number), &blow, band);
             burst.go_to(band, self.touch.decay, self.touch.damped);
         }
+        self.mix = self.mixed(kit, controls);
+    }
 
+    /// The mix at both ends of the control step.
+    fn mixed(&mut self, kit: &Kit, controls: &Controls<'_, S>) -> [Mix; 2] {
+        let place = &kit.places[self.place];
         let level = controls.parameter(place.level);
         let noise = controls.parameter(place.noise);
         let pan = controls.parameter(place.pan);
@@ -559,7 +675,7 @@ impl<S: Sample> Ring<S> {
             noise: noise.before,
             pan: pan.before,
         };
-        self.mix = [before, self.values].map(|values| Mix::new(values, recipe.width));
+        [before, self.values].map(|values| Mix::new(values, place.recipe.width))
     }
 
     /// What the note and the parameters do to it at a sample.
@@ -574,13 +690,15 @@ impl<S: Sample> Ring<S> {
         let Ratio(pressure) = controls.parameter(kit.pressure).now;
         let Ratio(timbre) = controls.parameter(kit.timbre).now;
         // The key itself only says which drum it is.
-        let bend = note.pitch(sample).semitones() - place.pitch;
+        let behind = self.behind(kit, kit.step);
+        let bend = note.pitch(sample).semitones() - place.pitch + behind.bend;
+        let timbre = timbre * 2.0 * (note.timbre(sample).get() - 0.5 + behind.timbre);
         let stops = if self.is_stopped { STOPS } else { 0.0 };
         Touch {
             ratio: math::semitones_to_ratio(tuning + bend + self.higher),
             decay: controls.parameter(place.decay).now.0,
             damped: stops + pressed(pressure * note.pressure(sample).get()),
-            tone: tone + self.brighter + timbre * 2.0 * (note.timbre(sample).get() - 0.5),
+            tone: tone + self.brighter + timbre,
         }
     }
 
@@ -589,38 +707,45 @@ impl<S: Sample> Ring<S> {
     fn follow(
         &mut self,
         note: &Note,
+        parts: &Parts,
         kit: &Kit,
         controls: &Controls<'_, S>,
         sample: u64,
         is_due: bool,
     ) {
-        let place = &kit.places[self.place];
         let touch = self.touched(note, kit, controls, sample);
         self.note = Some(*note);
         self.is_stale = false;
-        let is_touched = touch != self.touch;
-        if !is_touched && !is_due {
-            return;
+        if is_due || touch != self.touch {
+            let recipe = &kit.places[self.place].recipe;
+            self.tune(recipe, parts, touch, kit.seconds(self.age + kit.step));
         }
+    }
+
+    /// Lets it go to what is done to it, and where it is by itself at an age.
+    fn tune(&mut self, recipe: &Recipe, parts: &Parts, touch: Touch, age: f64) {
+        let is_touched = touch != self.touch;
         self.touch = touch;
-        let age = kit.seconds(self.age + kit.step);
-        let moment = Moment::new(&place.recipe, self.drops, age, self.settled);
-        for (half, partials) in self.halves.iter_mut().enumerate() {
-            let modes = place.modes.iter().skip(half).step_by(2);
-            partials.go_to(modes.flat_map(|mode| {
-                let tones = moment.tones(mode, &touch);
-                tones.map(|(_, tone)| tone)
-            }));
+        let moment = Moment::new(recipe, self.drops, age, self.settled);
+        for (partials, sines) in self.halves.iter_mut().zip(&parts.halves) {
+            partials.go_to(sines.iter().map(|sine| moment.tone(sine, &touch)));
         }
         if is_touched {
-            for (burst, blow) in self.bursts.iter_mut().zip(place.recipe.noises) {
+            for (burst, blow) in self.bursts.iter_mut().zip(&parts.noises) {
                 burst.go_to(touch.band(blow.band), touch.decay, touch.damped);
             }
         }
     }
 
     /// Begins a control step that ends at a sample.
-    fn begin_step(&mut self, note: &Note, kit: &Kit, controls: &Controls<'_, S>, end: u64) {
+    fn begin_step(
+        &mut self,
+        note: &Note,
+        parts: &Parts,
+        kit: &Kit,
+        controls: &Controls<'_, S>,
+        end: u64,
+    ) {
         let place = &kit.places[self.place];
         self.mix[0] = self.mix[1];
         let values = MixValues {
@@ -632,13 +757,14 @@ impl<S: Sample> Ring<S> {
             self.values = values;
             self.mix[1] = Mix::new(values, place.recipe.width);
         }
-        self.follow(note, kit, controls, end, false);
+        self.follow(note, parts, kit, controls, end, false);
     }
 
     /// Adds the samples of a piece to the left and to the right.
     fn play(
         &mut self,
         note: &Note,
+        parts: &Parts,
         kit: &Kit,
         piece: &Stretch<'_, S>,
         [left, right]: [&mut [S]; 2],
@@ -656,7 +782,7 @@ impl<S: Sample> Ring<S> {
                     let next = kit.seconds(self.age + kit.step);
                     self.is_stopped |= next > kit.places[self.place].recipe.hold;
                     let end = piece.sample() + (passed + kit.step) as u64;
-                    self.follow(note, kit, &controls, end, true);
+                    self.follow(note, parts, kit, &controls, end, true);
                 }
                 (kit.step - within).min(piece.frames() - passed)
             };
@@ -728,7 +854,274 @@ impl<S: Sample> Strike<S> for Ring<S> {
 
     fn end_step(&mut self) -> bool {
         let [one, other] = &mut self.halves;
-        self.bursts.end_step() & one.end_step() & other.end_step()
+        let is_silent = self.bursts.end_step() & one.end_step() & other.end_step();
+        is_silent && self.number == 0
+    }
+}
+
+/// A plate of metal, which all its strikes share. They cost as much as one, however many they are.
+///
+/// Each strike adds to what rings. What moves the plate as a whole is up to the note of the last one:
+/// it bends the plate, chokes it and makes it brighter or darker. The plate glides to where that note is. If
+/// the voice of the note gives way to others, the plate rings on as the note has left it.
+#[derive(Debug)]
+struct Cymbal<S> {
+    plate: Plate,
+    parts: Parts,
+    ring: Ring<S>,
+    /// The note of the last strike, and how many strikes there have been.
+    hand: Option<Note>,
+    strikes: u64,
+    is_silent: bool,
+    /// How loud its partials are together after the hardest strike.
+    full: f64,
+    /// Memory for the level of each mode at a strike.
+    levels: Box<[f64]>,
+}
+
+impl<S: Sample> Cymbal<S> {
+    fn new(mut ring: Ring<S>, recipe: &Recipe, plate: Plate, parts: Parts) -> Self {
+        // The turns of all partials take longer than the rest of a strike. With the usual touch they are
+        // ready before the first one.
+        let usual = Touch {
+            ratio: 1.0,
+            decay: 1.0,
+            ..Touch::default()
+        };
+        ring.tune(recipe, &parts, usual, 0.0);
+        ring.halves.iter_mut().for_each(Partials::prepare);
+
+        let modes = || {
+            parts
+                .halves
+                .iter()
+                .flatten()
+                .filter(|sine| !sine.is_opposite)
+        };
+        let squares = modes().map(|sine| sine.level * sine.level);
+        Self {
+            full: squares.sum::<f64>().sqrt(),
+            levels: modes().map(|_| 0.0).collect(),
+            plate,
+            parts,
+            ring,
+            hand: None,
+            strikes: 0,
+            is_silent: true,
+        }
+    }
+
+    /// Whether it rings by the strike of which this is the stick.
+    fn is_held_by(&self, stick: &Ring<S>) -> bool {
+        !self.is_silent && self.strikes == stick.number
+    }
+
+    /// Strikes it at a sample.
+    ///
+    /// The strike meets a plate that may ring already. The stick takes a little of that away, and with
+    /// what is left, the new strike is brighter than on a silent plate.
+    fn strike(&mut self, note: &Note, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
+        /// The share of the highs that is missing right after the hardest strike. With more a crash
+        /// starts softer and swells, and with less it is there at once.
+        const LATE: f64 = 0.7;
+        /// How many times 6 dB for each octave a strike gets brighter by what rings already. More
+        /// lets a roll swell, and at 0 all its strokes have the same tone.
+        const SWELLS: f64 = 0.5;
+        /// What rings counts up to this level, against that of the hardest strike. So a long roll does
+        /// not get brighter without end.
+        const MOST: f64 = 1.0;
+        /// What the tip of the hardest strike takes away of what rings from 10 kHz up. Lower partials lose
+        /// less, and so does a softer strike. More makes fast strokes drier and clearer, as with a tip of
+        /// nylon or felt that stays longer, and with less they run into one another.
+        const TIP: f64 = 0.25;
+
+        let (ring, parts) = (&mut self.ring, &self.parts);
+        let stroke = Stroke::new(ring.place, note, kit, controls);
+        let last = self.hand.replace(*note).filter(|_| !self.is_silent);
+        ring.behind = last.map_or(Behind::default(), |last| {
+            let left = ring.behind(kit, 0);
+            let bend = |note: &Note| note.pitch(sample).semitones();
+            let timbre = |note: &Note| note.timbre(sample).get();
+            Behind {
+                bend: bend(&last) - bend(note) + left.bend,
+                timbre: timbre(&last) - timbre(note) + left.timbre,
+            }
+        });
+        self.strikes += 1;
+        let [one, other] = ring.halves.each_ref().map(Partials::level);
+        let rings = math::min((one * one + other * other).sqrt() / self.full, MOST);
+        ring.age = 0;
+        ring.is_stopped = false;
+        ring.is_stale = true;
+        if self.is_silent {
+            self.is_silent = false;
+            let touch = ring.touched(note, kit, controls, sample);
+            ring.halves.iter_mut().for_each(Partials::reset);
+            // Partials that are silent move at once, and are still where they were the last time.
+            if touch != ring.touch {
+                ring.tune(&kit.places[ring.place].recipe, parts, touch, 0.0);
+            }
+            for (burst, blow) in ring.bursts.iter_mut().zip(&parts.noises) {
+                let band = touch.band(blow.band);
+                burst.prepare(blow, band);
+                burst.go_to(band, touch.decay, touch.damped);
+            }
+            ring.mix = ring.mixed(kit, controls);
+        }
+
+        // What goes from the low partials to the high ones follows all the energy that is in the plate.
+        // So the highs of a cymbal that rings already are louder and there sooner.
+        let own = stroke.loudness();
+        let stays = |yields: f64| 1.0 - TIP * own * yields;
+        let all = (own * own + rings * rings).sqrt();
+        let level = stroke.level();
+        let tone = stroke.tone() + SWELLS * (all - own);
+        let climbs = if rings > 0.0 {
+            stroke.energy() * own / all
+        } else {
+            stroke.energy()
+        };
+        for (partials, sines) in ring.halves.iter_mut().zip(&parts.halves) {
+            partials.restrike(sines.iter().map(|sine| {
+                // An opposite comes after its mode, and is as loud.
+                let loud = &mut self.levels[sine.mode];
+                if !sine.is_opposite {
+                    let varied = stroke.level_of(sine.mode) * tilted(sine.octaves, tone);
+                    let is_down = (phase(sine.mode) > 0.0) != stroke.is_turned(sine.mode);
+                    let way = if is_down { -1.0 } else { 1.0 };
+                    *loud = way * level * varied * sine.level;
+                }
+                Restrike {
+                    stays: stays(sine.yields),
+                    level: if sine.is_opposite {
+                        -LATE * climbs * *loud
+                    } else {
+                        *loud
+                    },
+                }
+            }));
+        }
+        for ((burst, blow), number) in ring.bursts.iter_mut().zip(&parts.noises).zip(0..) {
+            let [low, high] = blow.band;
+            let middle = (low * high).sqrt();
+            let blow = Reblow {
+                stays: stays(yields(middle)),
+                level: level * tilted(self.plate.octaves(middle), tone),
+                missing: climbs,
+            };
+            burst.restrike(stroke.shared_noise(number), blow);
+        }
+    }
+}
+
+/// All that sounds.
+#[derive(Debug)]
+struct Sounds<S> {
+    /// The sounds of the strikes, with the left and the right as channels. Of a strike on a cymbal,
+    /// that is only the tip of the stick.
+    strikes: Strikes<Ring<S>, S>,
+    /// The cymbal of each place of the kit that is one.
+    cymbals: Box<[Option<Cymbal<S>>]>,
+}
+
+/// The cymbal that rings on after a strike, if no other has followed.
+fn held<'a, S: Sample>(
+    cymbals: &'a mut [Option<Cymbal<S>>],
+    ring: &Ring<S>,
+) -> Option<&'a mut Cymbal<S>> {
+    let cymbal = cymbals[ring.place].as_mut();
+    cymbal.filter(|cymbal| cymbal.is_held_by(ring))
+}
+
+/// The cymbals that ring, each with the note of its last strike and what it plays.
+fn ringing<S: Sample>(
+    cymbals: &mut [Option<Cymbal<S>>],
+) -> impl Iterator<Item = (&mut Ring<S>, Note, &Parts)> {
+    let ringing = cymbals
+        .iter_mut()
+        .flatten()
+        .filter(|cymbal| !cymbal.is_silent);
+    ringing.filter_map(|cymbal| Some((&mut cymbal.ring, cymbal.hand?, &cymbal.parts)))
+}
+
+impl<S: Sample> Sounds<S> {
+    /// Hands the notes of the voices to the cymbals.
+    fn hand_over(&mut self, voices: &Voices) {
+        for (place, voice) in voices.sounding() {
+            if let Some(cymbal) = held(&mut self.cymbals, self.strikes.get(place)) {
+                cymbal.hand = Some(*voice.note());
+            }
+        }
+    }
+
+    /// Starts the sound of a voice, and stops those of the same choke group.
+    fn start(
+        &mut self,
+        place: usize,
+        voice: &Voice,
+        kit: &Kit,
+        controls: &Controls<'_, S>,
+        sample: u64,
+    ) {
+        let Some(sound) = kit.find(voice.first_pitch()) else {
+            return;
+        };
+        let group = |place: usize| controls.parameter(kit.places[place].choke_group).now;
+        let own = group(sound);
+        if own != 0 {
+            let cymbals = self.cymbals.iter_mut().flatten();
+            let rings = (self.strikes.iter_mut()).chain(cymbals.map(|cymbal| &mut cymbal.ring));
+            // Sounds that begin together do not stop each other. Neither do two strikes on one cymbal.
+            let others = rings.filter(|ring| {
+                let is_same = ring.place == sound && kit.places[sound].recipe.plate().is_some();
+                ring.age > 0 && !is_same && group(ring.place) == own
+            });
+            others.for_each(Ring::stop);
+        }
+        let ring = self.strikes.begin(place);
+        ring.place = sound;
+        ring.strike(voice, kit, controls, sample);
+        if let Some(cymbal) = &mut self.cymbals[sound] {
+            cymbal.strike(voice.note(), kit, controls, sample);
+            ring.number = cymbal.strikes;
+        }
+    }
+
+    /// Lets a sound fade in a spare place. A cymbal rings on.
+    fn give_way(&mut self, from: usize, to: usize) {
+        self.strikes.give_way(from, to);
+        self.strikes.get(to).number = 0;
+    }
+
+    /// How loud the sound of a voice is, with the cymbal that is up to it.
+    fn level(&self, place: usize) -> f64 {
+        let ring = self.strikes.peek(place);
+        let cymbal = self.cymbals[ring.place].as_ref();
+        let cymbal = cymbal.filter(|cymbal| cymbal.is_held_by(ring));
+        self.strikes.level(place) + cymbal.map_or(0.0, |cymbal| cymbal.ring.level())
+    }
+
+    fn end_step(&mut self, voices: &mut Voices) -> Activity {
+        let mut is_silent = true;
+        for cymbal in self.cymbals.iter_mut().flatten() {
+            if !cymbal.is_silent {
+                cymbal.is_silent = cymbal.ring.end_step();
+                is_silent &= cymbal.is_silent;
+            }
+        }
+        // As long as a cymbal rings, a hand can choke it.
+        for (place, _) in voices.sounding() {
+            let ring = self.strikes.get(place);
+            if held(&mut self.cymbals, ring).is_none() {
+                ring.number = 0;
+            }
+        }
+        let strikes = self.strikes.end_step(voices);
+        if is_silent {
+            strikes
+        } else {
+            Activity::Sounding
+        }
     }
 }
 
@@ -738,34 +1131,7 @@ struct Running<S> {
     output: Place<AudioOutput>,
     kit: Kit,
     voices: Voices,
-    /// The sounds of all strikes, with the left and the right as channels.
-    rings: Strikes<Ring<S>, S>,
-}
-
-/// Starts the sound of a voice, and stops those of the same choke group.
-fn start<S: Sample>(
-    rings: &mut Strikes<Ring<S>, S>,
-    place: usize,
-    voice: &Voice,
-    kit: &Kit,
-    controls: &Controls<'_, S>,
-    sample: u64,
-) {
-    let Some(sound) = kit.find(voice.first_pitch()) else {
-        return;
-    };
-    let group = |place: usize| controls.parameter(kit.places[place].choke_group).now;
-    let own = group(sound);
-    if own != 0 {
-        // Sounds that begin together do not stop each other.
-        let others = rings.iter_mut().filter(|ring| ring.age > 0);
-        others
-            .filter(|ring| group(ring.place) == own)
-            .for_each(Ring::stop);
-    }
-    let ring = rings.begin(place);
-    ring.place = sound;
-    ring.strike(voice, kit, controls, sample);
+    sounds: Sounds<S>,
 }
 
 impl<S: Sample> Running<S> {
@@ -796,23 +1162,30 @@ impl<S: Sample> Running<S> {
             sample,
             events,
             playing,
-            &mut self.rings,
-            Strikes::level,
-            |rings, action| match action {
+            &mut self.sounds,
+            Sounds::level,
+            |sounds, action| match action {
                 VoiceAction::Start { place, voice } => {
-                    start(rings, place, &voice, kit, controls, sample);
+                    sounds.start(place, &voice, kit, controls, sample);
                 }
-                VoiceAction::Move { from, to } => rings.give_way(from, to),
-                VoiceAction::Finish { place, .. } => rings.finish(place),
+                VoiceAction::Move { from, to } => sounds.give_way(from, to),
+                VoiceAction::Finish { place, .. } => sounds.strikes.finish(place),
                 // A drum rings until it has decayed, and there is no legato.
                 VoiceAction::Release { .. } | VoiceAction::Continue { .. } => {}
             },
         );
         let end = sample + kit.step as u64;
         for (place, voice) in self.voices.sounding() {
-            let ring = self.rings.get(place);
+            let ring = self.sounds.strikes.get(place);
             if ring.is_behind(voice.note()) {
-                ring.follow(voice.note(), kit, controls, end, false);
+                let parts = &kit.places[ring.place].own;
+                ring.follow(voice.note(), parts, kit, controls, end, false);
+            }
+        }
+        self.sounds.hand_over(&self.voices);
+        for (ring, hand, parts) in ringing(&mut self.sounds.cymbals) {
+            if ring.is_behind(&hand) {
+                ring.follow(&hand, parts, kit, controls, end, false);
             }
         }
     }
@@ -822,9 +1195,12 @@ impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         let end = controls.sample() + self.kit.step as u64;
         for (place, voice) in self.voices.sounding() {
-            self.rings
-                .get(place)
-                .begin_step(voice.note(), &self.kit, controls, end);
+            let ring = self.sounds.strikes.get(place);
+            let parts = &self.kit.places[ring.place].own;
+            ring.begin_step(voice.note(), parts, &self.kit, controls, end);
+        }
+        for (ring, hand, parts) in ringing(&mut self.sounds.cymbals) {
+            ring.begin_step(&hand, parts, &self.kit, controls, end);
         }
     }
 
@@ -834,11 +1210,17 @@ impl<S: Sample> Node<S> for Running<S> {
             if !piece.notes().is_empty() {
                 self.hear(&piece.controls(), piece.sample(), piece.notes());
             }
-            let (sum, _) =
-                self.rings
-                    .compute(&self.voices, piece.frames(), |ring, voice, sum, memory| {
-                        ring.play(voice.note(), &self.kit, &piece, sum, memory);
-                    });
+            let (strikes, frames) = (&mut self.sounds.strikes, piece.frames());
+            let (mut sum, mut memory) =
+                strikes.compute(&self.voices, frames, |ring, voice, sum, memory| {
+                    let parts = &self.kit.places[ring.place].own;
+                    ring.play(voice.note(), parts, &self.kit, &piece, sum, memory);
+                });
+            for (ring, hand, parts) in ringing(&mut self.sounds.cymbals) {
+                let sum = sum.each_mut().map(|sum| &mut **sum);
+                let memory = memory.each_mut().map(|memory| &mut **memory);
+                ring.play(&hand, parts, &self.kit, &piece, sum, memory);
+            }
             let mut output = piece.output(self.output);
             for (output, sum) in output.channels_mut().zip(sum) {
                 output.copy_from_slice(sum);
@@ -847,6 +1229,6 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        self.rings.end_step(&mut self.voices)
+        self.sounds.end_step(&mut self.voices)
     }
 }

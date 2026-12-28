@@ -135,7 +135,18 @@ The sounds and the pitches that play them are settings, with a standard kit in t
 
 A sound rings until it has decayed, so the end of a note means nothing. The choke group is a parameter that begins with what is usual for the sound. Sounds that start at the same sample do not end each other.
 
-The drums follow recordings of one jazz kit in the public domain. A cymbal needs both lines that last and noise: its ten strongest lines from 1 to 4 kHz hold more than a fifth of the energy there.
+A cymbal is one plate, so each place of the kit that is one has a single set of partials and noises, and every strike adds to them. A roll costs as much as one strike that rings. What differs from strike to strike goes into what is added: the velocity, chance, and how much the highs build up. What moves the plate as a whole follows the note of its last strike: bend, pressure and timbre. The plate glides to the bend and the timbre of that note, so a soft strike does not make what rings leap.
+
+A cymbal that rings answers to the next strike. The stick damps a little of what rings, the highs more than the lows and a hard strike more than a soft one. The energy that is left goes on with that of the strike to the high partials, so what a strike adds is brighter than on a silent cymbal. A roll of hard strokes swells up to a limit. One of soft strokes gets darker as a whole, as its lows ring longest.
+
+In detail:
+
+- A voice has the noise of the stick for itself. That of the last strike lives as long as the plate rings, so that its note can still choke it.
+- A voice that gives way takes only the stick with it. The plate rings on as the note left it.
+- When loudness decides who gives way, that of the plate counts for its last strike.
+- A sound of the same choke group stops the whole plate. The next strike on it lets it ring again. A plate is not stopped by its own strikes.
+
+The kick, the snare and the toms follow recordings of one jazz kit in the public domain. A cymbal needs many partials within each band that the ear hears as one, at irregular distances. With a few, each band beats in a pattern that never changes, which sounds like modulation. Noise adds what lies closer still, and after a hard strike the highs build up.
 
 ## Critical procedures
 
