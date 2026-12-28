@@ -199,6 +199,16 @@ pub struct Layout {
     channels: Arc<[Channel]>,
     /// The places of left and right in front. Only mono has none.
     pair: Option<[usize; 2]>,
+    size: Size,
+}
+
+/// What decides whether one layout fits into another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Size {
+    Mono,
+    Stereo,
+    /// Everything else.
+    Surround,
 }
 
 impl Layout {
@@ -229,9 +239,15 @@ impl Layout {
         let left = left.ok_or(LayoutError::NoLeft)?;
         let right = right.ok_or(LayoutError::NoRight)?;
         check_names(&channels)?;
+        let is_stereo = channels == stereo();
         Ok(Self {
             channels: channels.into(),
             pair: Some([left, right]),
+            size: if is_stereo {
+                Size::Stereo
+            } else {
+                Size::Surround
+            },
         })
     }
 
@@ -241,13 +257,17 @@ impl Layout {
         Self {
             channels: Arc::new([Channel::at("centre", CENTRE)]),
             pair: None,
+            size: Size::Mono,
         }
     }
 
     /// Left and right.
     #[must_use]
     pub fn stereo() -> Self {
-        Self::beginning_with_a_pair([])
+        Self {
+            size: Size::Stereo,
+            ..Self::beginning_with_a_pair([])
+        }
     }
 
     /// Left, right, centre, low effects, and left and right behind.
@@ -272,10 +292,10 @@ impl Layout {
     }
 
     fn beginning_with_a_pair(others: impl IntoIterator<Item = Channel>) -> Self {
-        let pair = [30.0, -30.0].map(|azimuth| Channel::front(Direction::new(azimuth, 0.0)));
         Self {
-            channels: pair.into_iter().chain(others).collect(),
+            channels: stereo().into_iter().chain(others).collect(),
             pair: Some([0, 1]),
+            size: Size::Surround,
         }
     }
 
@@ -289,6 +309,15 @@ impl Layout {
     #[must_use]
     pub const fn pair(&self) -> Option<[usize; 2]> {
         self.pair
+    }
+
+    pub(crate) const fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Whether an edge can lead from this layout to another one, which is the same or larger.
+    pub(crate) fn fits_into(&self, other: &Self) -> bool {
+        self.size < other.size || self == other
     }
 }
 
@@ -310,6 +339,10 @@ impl fmt::Display for Layout {
 }
 
 const CENTRE: Direction = Direction::new(0.0, 0.0);
+
+fn stereo() -> [Channel; 2] {
+    [30.0, -30.0].map(|azimuth| Channel::front(Direction::new(azimuth, 0.0)))
+}
 
 fn centre_and_low_effects() -> impl Iterator<Item = Channel> {
     let centre = Channel::at("centre", CENTRE);

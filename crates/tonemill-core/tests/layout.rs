@@ -105,6 +105,8 @@ fn channels_of_built_in_layouts_are_where_the_standard_puts_them() {
         assert_eq!(layout.channels().len(), expected.len());
         for (channel, (name, angles)) in layout.channels().iter().zip(expected) {
             assert_eq!(channel.name(), *name);
+            let place = name.trim_end_matches(" left").trim_end_matches(" right");
+            assert_eq!(channel.place(), place);
             let direction = angles.map(|(azimuth, elevation)| Direction::new(azimuth, elevation));
             assert_eq!(channel.direction(), direction);
             assert_eq!(channel.is_for_low_effects(), angles.is_none());

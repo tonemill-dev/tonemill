@@ -11,6 +11,8 @@ pub mod edit;
 mod fade;
 pub mod graph;
 mod layout;
+#[cfg_attr(not(test), expect(dead_code, reason = "no graph asks for them yet"))]
+mod layouts;
 pub mod live;
 pub mod math;
 mod meter;
@@ -31,6 +33,7 @@ mod transport;
 pub mod unit;
 
 pub use layout::{Channel, Conversion, Direction, Layout, LayoutError, Side};
+pub use layouts::Layouts;
 pub use meter::{Bars, Beat, Meter, MeterError};
 pub use note::{
     Amount, Chord, ChordError, Note, NoteAction, NoteBuffer, NoteChange, NoteEvent, NoteId,
