@@ -8,7 +8,7 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, math};
+use tonemill_core::{ControlStep, Layout, Note, NoteAction, NoteEvent, Sample, SampleRate, math};
 
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
@@ -1054,7 +1054,9 @@ impl Moment {
         let tone = |natural: f64| Tone {
             hertz: self.ratio * touch.ratio * mode.hertz,
             seconds: seconds(natural * touch.decay, touch.damped),
-            gain: self.gain * tilted(mode.hertz / middle, touch.tone),
+            gain: self.gain
+                * tilted(mode.hertz / middle, touch.tone)
+                * audible(self.ratio * touch.ratio * mode.hertz),
         };
         let opposite = seconds(mode.seconds, 1.0 / (TIMES * mode.rise));
         let count = if mode.rise > 0.0 { 2 } else { 1 };
@@ -1184,8 +1186,13 @@ impl<S: Sample> Ring<S> {
                     .flat_map(|(index, (mode, what))| {
                         // No strike hits the same spot.
                         let varied = math::db_to_gain(varied(10 + u64::from(what), 2.0));
-                        let level =
-                            level * varied * mode.level * audible(self.touch.ratio * mode.hertz);
+                        // What is not heard at the strike does not come back, and costs nothing.
+                        let is_heard = audible(self.touch.ratio * mode.hertz) > 0.0;
+                        let level = if is_heard {
+                            level * varied * mode.level
+                        } else {
+                            0.0
+                        };
                         let tones = moment.tones(mode, &self.touch, place.middle);
                         tones.map(move |(sign, tone)| Partial {
                             tone,
@@ -1197,12 +1204,12 @@ impl<S: Sample> Ring<S> {
         }
         for ((burst, blow), other) in self.bursts.iter_mut().zip(recipe.noises).zip(1..) {
             let blow = Blow {
-                band: self.touch.band(blow.band),
                 level: blow.level * loudness,
                 ..blow
             };
-            burst.strike(scatter(key ^ other), &blow);
-            burst.follow(blow.band, self.touch.decay, self.touch.damped);
+            let band = self.touch.band(blow.band);
+            burst.strike(scatter(key ^ other), &blow, band);
+            burst.follow(band, self.touch.decay, self.touch.damped);
         }
 
         let level = controls.parameter(place.level);
@@ -1473,10 +1480,17 @@ impl<S: Sample> Running<S> {
         let is_missing = |event: &NoteEvent| {
             Note::start(event).is_some_and(|note| kit.find(&note, sample).is_none())
         };
-        for events in events.split(is_missing) {
+        for event in events {
+            let mut event = *event;
+            if let NoteAction::Start { id, velocity, .. } = event.action {
+                // It still ends the note that had its id, as every start does.
+                if is_missing(&event) {
+                    event.action = NoteAction::End { id, velocity };
+                }
+            }
             self.voices.hear(
                 sample,
-                events,
+                &[event],
                 playing,
                 &mut self.rings,
                 |rings, place| rings.all[place].level(),

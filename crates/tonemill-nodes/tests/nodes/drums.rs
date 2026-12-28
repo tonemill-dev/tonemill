@@ -261,7 +261,7 @@ fn sounds_of_a_group_stop_each_other() {
     // An own group, and none.
     let (_, stick) = key(Sound::SideStick);
     let (_, closed) = key(Sound::ClosedHiHat);
-    let group = |place, group| kit(HZ).set(drums::CHOKE_GROUP.at(place), group);
+    let group = |place, group: u32| kit(HZ).set(drums::CHOKE_GROUP.at(place), group);
     let events = [open, hit(300, 2, Sound::SideStick)];
     assert!(late(group(stick, 1), &events) < rings - 40.0);
     let events = [open, hit(300, 2, Sound::ClosedHiHat)];
@@ -308,6 +308,59 @@ fn what_is_blown_ends() {
         assert!(level(seconds - 0.03) > level(0.02) - 10.0);
         assert!(level(seconds + 0.05) < level(0.02) - 40.0);
     }
+}
+
+/// Whatever the pitch was for a moment, no strike is louder than one that is not bent.
+#[test]
+fn no_bend_makes_a_strike_louder() {
+    let peak = |sound: &[f64]| {
+        sound
+            .iter()
+            .fold(0.0, |most, one| math::max(most, one.abs()))
+    };
+    for sound in Sound::ALL {
+        let (pitch, _) = key(*sound);
+        let to = |pitch| {
+            let pitch = math::clamp(pitch, -1_000.0, 1_000.0);
+            NoteChange::Pitch(Pitch::new(pitch).expect("in range"))
+        };
+        let hit = (1, 0, start(1, pitch, 1.0));
+        let plain = peak(&play(kit(HZ), 0.2, &[hit]));
+        for away in [-1_000.0, -48.0, -24.0, 24.0, 48.0, 1_000.0] {
+            let away = (1, 0, change(1, to(pitch + away)));
+            let back = (2, 0, change(1, to(pitch)));
+            let bent = peak(&play(kit(HZ), 0.2, &[hit, away, back]));
+            assert!(bent < 1.4 * plain, "{sound:?}, {away:?}: {bent} of {plain}");
+        }
+    }
+}
+
+/// What nobody hears is left out also where the rate would have room for it, and after a bend.
+#[test]
+fn nothing_sounds_above_what_can_be_heard() {
+    let (pitch, place) = key(Sound::CrashCymbal);
+    let rig = || kit(192_000).with(drums::NOISE.at(place), SILENT);
+    let up = NoteChange::Pitch(Pitch::new(pitch + 30.0).expect("in range"));
+    for step in [0, 20] {
+        let events = [(0, 0, start(1, pitch, 1.0)), (step, 0, change(1, up))];
+        let sound = play(rig(), 0.15, &events);
+        let highs = crate::support::spectrum(&sound[8_192..][..16_384]);
+        let highs = highs[16_384 * 21 / 192..8_192].iter();
+        let highest = db(highs.fold(0.0, |most, one| math::max(most, *one)));
+        assert!(highest < -80.0, "{highest}");
+    }
+}
+
+/// A key without a sound is a note like others: it ends the one with its id, whose changes are those
+/// of the new one from then on.
+#[test]
+fn a_key_without_a_sound_takes_the_changes_of_its_note() {
+    let agogo = (0, 0, start(1, key(Sound::LowAgogo).0, 0.8));
+    let other = (50, 0, start(1, 20.0, 0.8));
+    let up = NoteChange::Pitch(Pitch::new(30.0).expect("in range"));
+    let plain = play(kit(HZ), 0.3, &[agogo]);
+    let bent = play(kit(HZ), 0.3, &[agogo, other, (60, 0, change(1, up))]);
+    assert_eq!(differ(&plain, &bent), None);
 }
 
 /// The end of a note means nothing.

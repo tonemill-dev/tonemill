@@ -428,6 +428,91 @@ fn pressure_damps_and_timbre_brightens() {
     }
 }
 
+/// The two halves of a partial that beats start together. So it is there from the strike on, and does
+/// not swell out of nothing.
+#[test]
+fn bells_have_all_their_partials_from_the_strike_on() {
+    let bell = ring(rig(Material::ChurchBell), 1.6, 60.0);
+    let level = |from, ratio: f64| level_at(part(&bell, from, 0.15), HZ, ratio * hertz(60.0));
+    let tierce = level(0.0, 1.2);
+    for (name, ratio, below) in [
+        ("prime", 1.0, 9.0),
+        ("quint", 1.5, 14.0),
+        ("nominal", 2.0, 9.0),
+    ] {
+        let first = level(0.0, ratio);
+        assert!(first > tierce - below, "{name}: {first}, tierce {tierce}");
+        assert!(first > level(1.0, ratio), "{name}");
+    }
+
+    let bell = ring(rig(Material::SmallBell), 1.6, 72.0);
+    let level = |from| level_at(part(&bell, from, 0.1), HZ, hertz(72.0));
+    let first = level(0.0);
+    for from in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7] {
+        assert!(
+            level(from) > first - 20.0,
+            "{from}: {} of {first}",
+            level(from)
+        );
+    }
+}
+
+/// Whatever the pitch was for a moment, no strike is louder than one that is not bent.
+#[test]
+fn no_bend_makes_a_note_louder() {
+    let to = |pitch| {
+        let pitch = math::clamp(pitch, -1_000.0, 1_000.0);
+        NoteChange::Pitch(Pitch::new(pitch).expect("in range"))
+    };
+    let peak = |sound: &[f64]| {
+        sound
+            .iter()
+            .fold(0.0, |most, one| math::max(most, one.abs()))
+    };
+    for material in materials() {
+        let new =
+            || Rig::<f64>::new::<Struck>(HZ, Layout::stereo()).with(struck::MATERIAL, material);
+        let plain = peak(&play(new(), 0.3, &[(1, start(1, 64.0, 1.0))]));
+        for away in [-1_000.0, -48.0, -24.0, -7.0, 7.0, 24.0, 48.0, 1_000.0] {
+            let events = [
+                (1, start(1, 64.0, 1.0)),
+                (1, change(1, to(64.0 + away))),
+                (2, change(1, to(64.0))),
+            ];
+            let bent = peak(&play(new(), 0.3, &events));
+            assert!(
+                bent < 1.4 * plain,
+                "{material:?} by {away}: {bent} of {plain}"
+            );
+        }
+    }
+}
+
+/// What nobody hears is left out also where the rate would have room for it, and after a bend.
+#[test]
+fn nothing_sounds_above_what_can_be_heard() {
+    let to = NoteChange::Pitch(Pitch::new(150.0).expect("in range"));
+    for material in materials() {
+        for events in [
+            vec![(0, start(1, 150.0, 1.0))],
+            vec![(0, start(1, 100.0, 1.0)), (20, change(1, to))],
+        ] {
+            let rig = Rig::new::<Struck>(192_000, Layout::stereo())
+                .with(struck::MATERIAL, material)
+                .with(struck::NOISE, Decibels(f64::NEG_INFINITY));
+            let sound = play(rig, 0.15, &events);
+            // Long after the bend, and above 20 kHz.
+            let late = &sound[8_192..][..16_384];
+            let highs = crate::support::spectrum(late);
+            let highest = highs[16_384 * 21 / 192..8_192]
+                .iter()
+                .fold(0.0, |most, one| math::max(most, *one));
+            let highest = db(highest);
+            assert!(highest < -80.0, "{material:?}: {highest}");
+        }
+    }
+}
+
 /// Not only from the next one on.
 #[test]
 fn changes_reach_a_note_in_their_own_control_step() {
@@ -592,6 +677,16 @@ fn an_application_can_give_its_own_partials() {
     assert!((louder - 6.0 - 3.0).abs() < 0.3, "{louder}");
     assert!((early(1.0) - late(1.0) - 12.0).abs() < 0.1);
     assert!((early(3.3) - late(3.3) - 48.0).abs() < 0.5);
+
+    // One that nobody can hear changes nothing, however far away it is.
+    for far in [1e4, 1e155, 1e300] {
+        let more = [&bell[..], &[far, 1.0, 1.0]].concat();
+        assert_eq!(
+            ring(new(&more), 0.1, 69.0),
+            ring(new(&bell), 0.1, 69.0),
+            "{far}"
+        );
+    }
 
     // Without a list, the material has nothing to sound with.
     let silent = ring(rig(Material::Own), 0.1, 69.0);

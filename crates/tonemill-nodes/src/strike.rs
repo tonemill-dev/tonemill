@@ -139,6 +139,17 @@ impl Strokes {
     };
 }
 
+/// The gain that gives white noise this mean level in a band.
+fn level_in([low, high]: [f64; 2], level: f64) -> f64 {
+    /// The mean level of white noise at 48 kHz, whose pitches go up to 24 kHz.
+    const WHITE: f64 = 0.577_350_269_189_625_8;
+    /// A cut lets as much noise pass as a wall that is so much higher.
+    const WIDER: f64 = 1.11;
+
+    let width = math::max(WIDER * high - low / WIDER, 1.0);
+    level / (WHITE * (width / 24_000.0).sqrt())
+}
+
 /// White noise in a band, which rises and falls. It is as loud at every rate.
 #[derive(Debug, Clone)]
 pub(crate) struct Burst {
@@ -166,7 +177,9 @@ pub(crate) struct Burst {
     fade: f64,
     /// The multiple of its natural times by which it falls.
     decay: f64,
-    gain: f64,
+    /// That for the band of the blow, and the ends of its way to that for the present one.
+    usual: f64,
+    gain: [f64; 2],
 }
 
 impl Burst {
@@ -200,30 +213,32 @@ impl Burst {
             rise: 0.0,
             fade: 0.0,
             decay: 1.0,
-            gain: 0.0,
+            usual: 0.0,
+            gain: [0.0; 2],
         }
     }
 
-    /// Begins at the next sample, with a noise that follows from a key.
-    pub(crate) fn strike(&mut self, key: u64, blow: &Blow) {
-        /// The mean level of white noise at 48 kHz, whose pitches go up to 24 kHz.
-        const WHITE: f64 = 0.577_350_269_189_625_8;
-        /// A cut lets as much noise pass as a wall that is so much higher.
-        const WIDER: f64 = 1.11;
-
-        let [low, high] = blow.band;
-        let width = math::max(WIDER * high - low / WIDER, 1.0);
+    /// Begins at the next sample, with a noise that follows from a key. Its band can be another one
+    /// than that of the blow.
+    pub(crate) fn strike(&mut self, key: u64, blow: &Blow, band: [f64; 2]) {
         self.noise = Noise::new(Chance::new(key), NoiseColour::White, self.rate);
         self.blow = *blow;
-        self.from = blow.band;
-        self.band = blow.band;
-        self.follow(blow.band, 1.0, 0.0);
+        self.usual = level_in(blow.band, blow.level);
+        self.from = band;
+        self.band = band;
+        self.gain = [self.level_in_band(); 2];
+        self.follow(band, 1.0, 0.0);
         self.filters.reset();
-        self.gain = blow.level / (WHITE * (width / 24_000.0).sqrt());
         self.rise = self.shrink(blow.rise);
         self.faded = if blow.level > 0.0 { 1.0 } else { 0.0 };
         self.strokes = blow.strokes.count;
         self.begin();
+    }
+
+    /// The gain for the present band. In a wide one the noise is as loud as in that of the blow. In a
+    /// narrow one it is quieter, as it can be wide again a moment later.
+    fn level_in_band(&self) -> f64 {
+        math::min(level_in(self.band, self.blow.level), self.usual)
     }
 
     /// Begins a stroke.
@@ -256,6 +271,8 @@ impl Burst {
             *from += (to - *from) * part;
         }
         self.band = band;
+        self.gain[0] += (self.gain[1] - self.gain[0]) * part;
+        self.gain[1] = self.level_in_band();
         self.passed = 0;
         let ways = self.from.into_iter().zip(band);
         for ((cuts, kind), (before, now)) in self.cuts.iter_mut().zip(Self::CUTS).zip(ways) {
@@ -292,10 +309,12 @@ impl Burst {
         for (filter, cuts) in self.filters.iter_mut().zip(&self.cuts) {
             filter.process(cuts.line(), self.passed, [&mut *noise]);
         }
-        self.passed += sound.len();
+        let ([from, to], step) = (self.gain, number(self.step.samples()));
         for (sample, noise) in sound.iter_mut().zip(noise) {
+            self.passed += 1;
+            let gain = from + (to - from) * math::min(number(self.passed) / step, 1.0);
             self.missing *= self.rise;
-            let level = self.gain * self.faded * self.fallen * (1.0 - self.missing);
+            let level = gain * self.faded * self.fallen * (1.0 - self.missing);
             *sample += *noise * S::from_f64(level);
             self.fallen *= self.fall;
             self.faded *= self.fade;
@@ -319,6 +338,10 @@ impl Memory for Burst {
         /// cost time.
         const GONE: f64 = 1e-9;
 
+        // Together with 1 it is nothing, and numbers next to 0 are slow on some processors.
+        if self.missing < 1e-17 {
+            self.missing = 0.0;
+        }
         if self.faded < GONE || (self.strokes == 0 && self.faded * self.fallen < GONE) {
             self.reset();
         }

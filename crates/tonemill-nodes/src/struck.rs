@@ -235,6 +235,8 @@ struct Mode {
     level: f64,
     /// The time in which it falls by 60 dB if nothing damps it.
     seconds: f64,
+    /// Which partial it belongs to, as the parts of one begin together.
+    partial: usize,
 }
 
 /// The modes of one note.
@@ -242,6 +244,8 @@ struct Mode {
 struct Modes {
     all: Box<[Mode]>,
     count: usize,
+    /// How many partials they are.
+    partials: usize,
 }
 
 impl Modes {
@@ -250,6 +254,7 @@ impl Modes {
         Self {
             all: vec![Mode::default(); MOST].into(),
             count: 0,
+            partials: 0,
         }
     }
 
@@ -257,21 +262,30 @@ impl Modes {
         &self.all[..self.count]
     }
 
-    /// What is beyond the room for them is left out.
     fn push(&mut self, ratio: f64, level: f64, seconds: f64) {
-        if let Some(mode) = self.all.get_mut(self.count) {
+        self.push_all([(ratio, level, seconds)]);
+    }
+
+    /// Parts of one partial that beat with each other. They begin together, so that it is there from
+    /// the strike on. What is beyond the room for them is left out.
+    fn push_all(&mut self, parts: impl IntoIterator<Item = (f64, f64, f64)>) {
+        let room = self.all[self.count..].iter_mut();
+        for (mode, (ratio, level, seconds)) in room.zip(parts) {
             *mode = Mode {
                 ratio,
                 level,
                 seconds,
+                partial: self.partials,
             };
             self.count += 1;
         }
+        self.partials += 1;
     }
 
     /// Those of a material at a pitch, struck at a place in parts of the length.
     fn set(&mut self, material: Material, own: &[Mode], hertz: f64, place: f64) {
         self.count = 0;
+        self.partials = 0;
         // What rings at this pitch, a power of the pitch away from what is known.
         let at = |known: f64, seconds: f64, power: f64| {
             math::max(seconds * math::powf(known / hertz, power), 0.35)
@@ -320,19 +334,23 @@ impl Modes {
                 for (ratio, circles, level) in CHURCH_BELL {
                     let level = level * of_bell(circles, place);
                     // The two halves of a bell are never quite the same.
-                    for ratio in [ratio, ratio * 1.000_4] {
+                    self.push_all([ratio, ratio * 1.000_4].map(|ratio| {
                         let seconds = CYCLES * 1_000.0 / (ratio * hertz);
-                        self.push(ratio, level, math::clamp(seconds, 0.35, 30.0));
-                    }
+                        (ratio, level, math::clamp(seconds, 0.35, 30.0))
+                    }));
                 }
             }
             Material::SmallBell => {
                 let first = at(1_312.0, 4.0, 0.5);
-                for (index, partial) in SMALL_BELL.into_iter().enumerate() {
-                    let ratio = partial / SMALL_BELL[0];
-                    let circles = if index < 2 { 0.5 } else { 1.5 };
-                    let level = of_bell(circles, place) / ratio.sqrt();
-                    self.push(ratio, level, first / ratio);
+                for (index, pair) in SMALL_BELL.into_iter().enumerate() {
+                    let circles = if index == 0 { 0.5 } else { 1.5 };
+                    // A strike excites one half more than the other, so it never beats to silence.
+                    let halves = pair.into_iter().zip([1.0, 0.3]);
+                    self.push_all(halves.map(|(partial, share)| {
+                        let ratio = partial / SMALL_BELL[0][0];
+                        let level = share * of_bell(circles, place) / ratio.sqrt();
+                        (ratio, level, first / ratio)
+                    }));
                 }
             }
             Material::PluckedString => {
@@ -345,9 +363,10 @@ impl Modes {
                 }
             }
             Material::Piano => self.piano(hertz, place, at(311.1, 14.0, 0.7)),
-            Material::Own => own
-                .iter()
-                .for_each(|mode| self.push(mode.ratio, mode.level, mode.seconds)),
+            Material::Own => {
+                self.all[..own.len()].copy_from_slice(own);
+                self.count = own.len();
+            }
         }
     }
 
@@ -373,16 +392,23 @@ impl Modes {
             // The soundboard is too small for the lowest partials.
             let board = here * here / (here * here + 90.0 * 90.0);
             let level = board * math::sin(PI * place * f64::from(partial)).abs();
-            // Every other partial goes to the other side.
-            for is_slow in [partial % 2 == 0, partial % 2 == 1] {
-                if !is_slow {
-                    self.push(ratio, level, with_losses(first, 2_000.0, here));
-                } else if partial <= SLOW {
-                    // As far as the strings are out of tune with each other.
-                    let ratio = ratio * 1.000_4;
-                    self.push(ratio, 0.13 * level, with_losses(4.0 * first, 5_000.0, here));
-                }
+            let fast = (ratio, level, with_losses(first, 2_000.0, here));
+            if partial > SLOW {
+                self.push_all([fast]);
+                continue;
             }
+            // As far as the strings are out of tune with each other.
+            let slow = (
+                ratio * 1.000_4,
+                0.13 * level,
+                with_losses(4.0 * first, 5_000.0, here),
+            );
+            // Every other partial goes to the other side.
+            self.push_all(if partial % 2 == 1 {
+                [fast, slow]
+            } else {
+                [slow, fast]
+            });
         }
     }
 }
@@ -426,9 +452,17 @@ const CHURCH_BELL: [(f64, f64, f64); 10] = [
     (5.33, 1.5, 0.5),
 ];
 /// The partials of a small handbell in hertz, in pairs.
-const SMALL_BELL: [f64; 20] = [
-    1_312.0, 1_314.5, 2_353.3, 2_362.9, 3_306.5, 3_309.4, 3_923.8, 3_928.2, 4_966.6, 4_993.7,
-    5_994.4, 6_003.0, 6_598.9, 6_619.7, 7_753.2, 7_971.7, 8_413.1, 8_453.3, 9_292.4, 9_305.2,
+const SMALL_BELL: [[f64; 2]; 10] = [
+    [1_312.0, 1_314.5],
+    [2_353.3, 2_362.9],
+    [3_306.5, 3_309.4],
+    [3_923.8, 3_928.2],
+    [4_966.6, 4_993.7],
+    [5_994.4, 6_003.0],
+    [6_598.9, 6_619.7],
+    [7_753.2, 7_971.7],
+    [8_413.1, 8_453.3],
+    [9_292.4, 9_305.2],
 ];
 
 /// The ratios at a pitch, from those of bars that are an octave apart.
@@ -696,6 +730,7 @@ fn own(data: &Data) -> Result<Box<[Mode]>, NodeError> {
             ratio,
             level,
             seconds,
+            partial: index,
         })
     });
     modes.collect()
@@ -764,6 +799,7 @@ struct Motion {
     damped: f64,
     /// By how many octaves of level each octave of pitch is raised.
     tilt: f64,
+    gain: f64,
 }
 
 impl Motion {
@@ -774,7 +810,7 @@ impl Motion {
         Tone {
             hertz,
             seconds: seconds(mode.seconds * self.decay, damped),
-            gain: tilted(mode.ratio, self.tilt),
+            gain: self.gain * tilted(mode.ratio, self.tilt) * audible(hertz),
         }
     }
 }
@@ -791,6 +827,8 @@ struct Sound<S> {
     /// The note as it was when the partials last followed it.
     note: Option<Note>,
     motion: Motion,
+    /// Its pitch at the strike in hertz.
+    struck: f64,
     /// Semitones by which the stretch of the tuning moves the note.
     stretched: f64,
     /// How long it rings after its end if damping is as usual, and whether it has ended.
@@ -811,6 +849,7 @@ impl<S: Sample> Sound<S> {
             burst: Burst::new(rate, step),
             note: None,
             motion: Motion::default(),
+            struck: 0.0,
             stretched: 0.0,
             release: 0.0,
             is_released: false,
@@ -823,9 +862,11 @@ impl<S: Sample> Sound<S> {
     fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, sample: u64) {
         let key = note.pitch(sample).semitones();
         self.stretched = now.stretch * (key - 69.0) / 12.0;
-        let motion = self.motion_of(note, now, sample);
+        let hertz = self.hertz(note, now, sample);
         // Far below and above what can be heard, a note is made like the last one that can.
-        let hertz = math::clamp(motion.hertz, 16.0, 16_000.0);
+        self.struck = math::clamp(hertz, 16.0, 16_000.0);
+        let motion = self.motion_of(note, now, sample);
+        let hertz = self.struck;
         let character = now.material.character(hertz);
         self.release = character.release;
 
@@ -843,17 +884,29 @@ impl<S: Sample> Sound<S> {
         let contact = character.contact * math::exp2(harder);
         let excited =
             |hertz: f64, contact: f64| 1.0 / (1.0 + (hertz / contact) * (hertz / contact));
-        let mut power = 0.0;
+        // The parts of a partial add up at the strike.
+        let (mut power, mut latest) = (0.0, (0, 0.0));
         for mode in &mut self.modes.all[..self.modes.count] {
+            let audible = audible(mode.ratio * motion.hertz);
             let hertz = mode.ratio * hertz;
-            mode.level *= audible(hertz) * excited(hertz, contact);
+            if audible == 0.0 {
+                // It does not come back, and costs nothing.
+                mode.level = 0.0;
+                continue;
+            }
+            mode.level *= excited(hertz, contact);
             if now.material == Material::Own {
                 // Its levels already are those of the usual mallet.
                 mode.level /= excited(hertz, character.contact);
             }
-            let loud = mode.level * heard(hertz);
-            power += loud * loud;
+            let loud = mode.level * audible * heard(hertz);
+            if mode.partial != latest.0 {
+                power += latest.1 * latest.1;
+                latest = (mode.partial, 0.0);
+            }
+            latest.1 += loud;
         }
+        power += latest.1 * latest.1;
         // Whatever is struck, and wherever, a note is about as loud.
         let level = LOUD * math::powf(velocity, 1.6 * now.velocity);
         let gain = if power > 0.0 {
@@ -863,24 +916,26 @@ impl<S: Sample> Sound<S> {
         };
         self.motion = motion;
         for (half, partials) in self.halves.iter_mut().enumerate() {
-            let modes = self.modes.get().iter().enumerate().skip(half).step_by(2);
-            partials.strike(modes.map(|(index, mode)| Partial {
+            let modes = self.modes.get().iter().skip(half).step_by(2);
+            partials.strike(modes.map(|mode| Partial {
                 tone: motion.tone(mode),
                 level: gain * mode.level,
-                phase: phase(index),
+                phase: phase(mode.partial),
             }));
         }
         let [low, high] = character.band;
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
+        let band = [low, high * brighter];
         self.burst.strike(
             key_of(note, sample),
             &Blow {
-                band: [low, high * brighter],
+                band,
                 rise: 0.000_1,
                 fall: character.knock,
                 level: level * now.noise * character.noise,
                 strokes: Strokes::NONE,
             },
+            band,
         );
         let place = math::clamp((key - 60.0) / 40.0, -1.0, 1.0);
         self.sides = [0.65 * place - 0.35, 0.65 * place + 0.35];
@@ -889,7 +944,7 @@ impl<S: Sample> Sound<S> {
 
     /// What moves the partials at a sample.
     fn motion_of(&self, note: &Note, now: &Now, sample: u64) -> Motion {
-        let pitch = note.pitch(sample).semitones() + now.tuning + self.stretched;
+        let hertz = self.hertz(note, now, sample);
         let pressure = now.pressure * note.pressure(sample).get();
         let released = if self.is_released {
             damped(now.damping, self.release)
@@ -897,11 +952,18 @@ impl<S: Sample> Sound<S> {
             0.0
         };
         Motion {
-            hertz: 440.0 * math::semitones_to_ratio(pitch - 69.0),
+            hertz,
             decay: now.decay,
             damped: released + pressed(pressure),
             tilt: now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
+            // A bend to where the ear hears more makes it no louder.
+            gain: math::min(heard(self.struck) / heard(hertz), 1.0),
         }
+    }
+
+    fn hertz(&self, note: &Note, now: &Now, sample: u64) -> f64 {
+        let pitch = note.pitch(sample).semitones() + now.tuning + self.stretched;
+        440.0 * math::semitones_to_ratio(pitch - 69.0)
     }
 
     /// Lets the partials go where the note and the parameters are at a sample, a control step from
