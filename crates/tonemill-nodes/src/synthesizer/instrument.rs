@@ -12,15 +12,15 @@ use tonemill_core::{NoteEvent, Sample, SampleRate, math};
 
 use super::moment::{Begins, Moment, Numbers, Places};
 use super::slow::SlowPhase;
-use super::sound::{Need, Rates, Scratch, Sound, Stage, Task};
+use super::sound::{Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
 use super::unison::UNISON;
 use super::voice::{Chosen, Motion, Shared};
-use super::waves::Waves;
+use super::waves::{OwnWaves, Waves};
 use super::{MODULATION, OUT, StartPhase, Waveform};
 use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
 use crate::tools::{
     EnvelopeRates, EnvelopeTimes, Factor, Held, Memory, Phase, Playing, Voice, VoiceAction, Voices,
-    Wave, number, whole,
+    number, whole,
 };
 
 /// The states of all voices at the rate of a stage.
@@ -48,7 +48,7 @@ struct Ensemble<S> {
     /// One control step for each side of the stage from which the voices change.
     other: [Box<[S]>; 2],
     waves: Arc<Waves<S>>,
-    own: Option<Wave<S>>,
+    own: OwnWaves<S>,
     /// The highest level of the sound that modulates the voices.
     swing: Held,
     /// What the random waves of slow oscillators follow from that do not start with each note.
@@ -132,7 +132,7 @@ impl<S: Sample> Running<S> {
     pub(super) fn new(
         start: &Start<'_>,
         voices: usize,
-        own: Option<Wave<S>>,
+        own: OwnWaves<S>,
         waves: Arc<Waves<S>>,
     ) -> Result<Self, NodeError> {
         let session = start.session();
@@ -315,8 +315,11 @@ impl<S: Sample> Ensemble<S> {
             .sounding()
             .filter_map(|(slot, _)| self.motions[slot].as_ref());
         let is_fast = |motion: &Motion, which: usize| {
-            motion.chosen.waves[which] == Waveform::Pulse
-                && motion.width_per_second(which, shared) > WIDTH * motion.ends[1].hertz[which]
+            (0..2).any(|wave| {
+                motion.chosen.waves[wave] == Waveform::Pulse
+                    && motion.plays(which, wave)
+                    && motion.width_per_second(wave, shared) > WIDTH * motion.ends[1].hertz[which]
+            })
         };
         let wanted = if is_used(|moment| moment.common.drive) {
             Need::Driven
@@ -413,10 +416,15 @@ impl<S: Sample> Ensemble<S> {
             VoiceAction::Start { place: slot, voice } => {
                 let motion = self.start(&voice, step, sample);
                 let phases = phases(&motion, &step.begins);
-                let chance = step.begins.chance.of_note(voice.note()).of(NOISE);
+                let chance = step.begins.chance.of_note(voice.note());
+                let breath = chance.of(BREATH);
+                let chances = NoiseChances {
+                    noise: [NOISE, OTHER_NOISE].map(|name| chance.of(name)),
+                    breath: [0, 1].map(|side| breath.of(side)),
+                };
                 for used in in_use {
                     let colour = step.begins.colour;
-                    let mut sound = Sound::new(phases, chance, colour, shared.rate);
+                    let mut sound = Sound::new(phases, &chances, colour, shared.rate);
                     sound.start(&motion, shared, &self.stages[used.stage].rates, sample);
                     self.states[used.states][slot] = Some(sound);
                 }
@@ -498,7 +506,7 @@ impl<S: Sample> Ensemble<S> {
             let task = Task {
                 shared: &held,
                 waves: &self.waves,
-                own: self.own.as_ref(),
+                own: &self.own,
                 swing: [0.0; 2],
                 samples: 0..shared.step.samples(),
             };
@@ -551,7 +559,7 @@ impl<S: Sample> Ensemble<S> {
             let task = Task {
                 shared,
                 waves: &self.waves,
-                own: self.own.as_ref(),
+                own: &self.own,
                 swing: self.swing.ends(),
                 samples: samples.clone(),
             };
@@ -613,6 +621,9 @@ impl<S: Sample> Ensemble<S> {
 const PHASES: u64 = 0;
 const NOISE: u64 = 1;
 const SLOW: u64 = 2;
+/// The noise that is opposite on both sides.
+const OTHER_NOISE: u64 = 3;
+const BREATH: u64 = 4;
 
 /// Where the oscillators of a note begin.
 fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {

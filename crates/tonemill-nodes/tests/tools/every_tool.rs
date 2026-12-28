@@ -592,6 +592,7 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
     digests.push(check_oscillator(&Wave::<S>::saw(rate(44_100)), true));
     digests.push(check_noise::<S>(NoiseColour::White));
     digests.push(check_noise::<S>(NoiseColour::Pink));
+    digests.push(check_noise::<S>(NoiseColour::Brown));
     digests.push(check_partials::<S>());
     digests.push(check_burst::<S>());
     digests.push(check_tail::<S>());
@@ -600,7 +601,7 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
 
 /// The digests of each tool in `f32` and `f64`. CI computes them on every platform. A change that is
 /// meant to change the sound changes them too.
-const DIGESTS: [&str; 34] = [
+const DIGESTS: [&str; 35] = [
     "saturation, X2, Full: 7E8BBE6E677079A0 08A0DB8ACFAAF34D",
     "raised and lowered, X2, Full: 1F2DAD134FDEC08F 04B2DFE280182177",
     "side, X2, Full: C4E0FF5C1DCDE655 2DBC2BF6CB983C2E",
@@ -632,6 +633,7 @@ const DIGESTS: [&str; 34] = [
     "oscillator, modulated: A5FEE5E519CDD1E9 8FA2DB1F4CB0C00C",
     "White noise: 755DCC813D35D4E1 5FE015264C1A00AF",
     "Pink noise: AD1E2A6A70CCBED0 F3944545723D5B83",
+    "Brown noise: 90B422A157159808 ECFEE73A13C78F38",
     "partials: C6EC971DC0B955AE A4077EED4C9E9048",
     "burst: 111D61F0418123B5 53F4C9A8A3F969F4",
     "tail: 1BB001A8BD983D4E 42831AE52B0944B4",

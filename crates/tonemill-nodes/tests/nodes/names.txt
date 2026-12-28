@@ -416,8 +416,8 @@ synthesizer, late by 0
     All notes together.
   setting "voices": 1 to 64; 16
     How many notes can sound at once, after which older ones give way to new ones.
-  setting "own wave": numbers, the level of each harmonic, from the first one on; none
-    A wave of your own, for oscillators whose wave is set to own.
+  setting "own wave", 2 times: numbers, the level of each harmonic, from the first one on; none
+    A wave of your own, for an oscillator whose wave is set to own, where the second one takes that of the first if it has none.
   parameter "mode": poly | mono | legato; poly
     Poly plays chords, mono plays one note at a time, and legato is mono without a new attack while notes overlap.
   parameter "glide": 0.001 to 5 seconds, logarithmic, by 0.001 seconds; 0.001
@@ -430,10 +430,12 @@ synthesizer, late by 0
     By chance the notes of a chord spread and each attack differs a little, and fixed makes all attacks the same, which suits drums.
   parameter "wave", 2 times: saw | pulse | triangle | sine | own; saw
     The colour of the tone: saw is bright, pulse is hollow, triangle is soft, and sine is the purest, for notes that start from then on.
+  parameter "wave position", 2 times: 0 to 1 ratio, by 0.01 ratio; 0, 1
+    Which wave the oscillator plays: 0 is that of the first oscillator, 1 that of the second one, and between them one turns into the other.
   parameter "tuning", 2 times: -36 to 36 semitones, by 1 semitones; 0
     How far the oscillator plays above or below the note, where 12 is an octave.
   parameter "fine tuning", 2 times: -1 to 1 semitones, by 0.01 semitones; 0, 0.08
-    How far the oscillator plays above or below the note in small steps, so that both beat slowly against each other and sound wider.
+    How far the oscillator plays above or below the note in small steps, so that both beat slowly against each other and sound wider, or fade out and in as two equal sines do.
   parameter "oscillator level", 2 times: -inf to 6 decibels, by 0.1 decibels; -3
     How loud the oscillator is, down to silence.
   parameter "pulse width", 2 times: 0.02 to 0.98 ratio, by 0.01 ratio; 0.5
@@ -451,9 +453,13 @@ synthesizer, late by 0
   parameter "input modulation": 0 to 2 ratio, by 0.01 ratio; 0
     How far the sound at the modulation input makes the pitch of all voices swing.
   parameter "noise level": -inf to 6 decibels, by 0.1 decibels; -inf
-    How loud noise is beside the oscillators, for breath, wind and attacks.
-  parameter "noise colour": white | pink; pink
-    White noise hisses, and pink noise is as strong in the bass as in the highs, for notes that start from then on.
+    How loud noise is beside the oscillators, for wind and attacks.
+  parameter "noise colour": white | pink | brown; pink
+    White noise hisses, pink noise is as strong in the bass as in the highs, and brown noise is dark as a distant waterfall, for notes that start from then on.
+  parameter "noise width": 0 to 1 ratio, by 0.01 ratio; 0
+    How much the noise and the breath differ between left and right, from the middle to all around.
+  parameter "breath level": -inf to -10 decibels, by 0.1 decibels; -inf
+    How loud breath is around the tone, against the tone itself: -30 suits a flute, and much more sounds like wind.
   parameter "filter": off | low pass | band pass | high pass; low pass
     Which part of the sound is left: low pass makes it darker, high pass thinner, and band pass leaves the middle, for notes that start from then on.
   parameter "slope": 12 dB | 24 dB; 24 dB
@@ -488,14 +494,16 @@ synthesizer, late by 0
     How long the filter envelope, for filter and pitch, takes back to its start after the end of a note.
   parameter "slow rate", 2 times: 0.01 to 20 hertz, logarithmic, by 0.01 hertz, or 0.0625 to 64 quarter notes, logarithmic; 5 hertz, 0.2 hertz
     How fast the slow oscillator (LFO) swings, or how long a swing takes in time with the music.
-  parameter "slow wave", 2 times: sine | triangle | rise | fall | square | random; sine
-    How the slow oscillator (LFO) moves: smoothly, in lines, in steps or by chance.
+  parameter "slow wave", 2 times: sine | triangle | rise | fall | square | random | wander; sine
+    How the slow oscillator (LFO) moves: smoothly, in lines, in steps, or by chance, where random jumps and wander drifts.
   parameter "slow restart", 2 times: off | on; off
     When on, the movement begins anew with each note, and otherwise all notes move together.
   parameter "slow to pitch", 2 times: 0 to 12 semitones, by 0.01 semitones; 0
     How far the slow oscillator moves the pitch, where a little is a vibrato.
   parameter "slow to width", 2 times: 0 to 0.48 ratio, by 0.01 ratio; 0
     How far the slow oscillator moves the width of a pulse, which sounds like several oscillators.
+  parameter "slow to wave position", 2 times: 0 to 1 ratio, by 0.01 ratio; 0
+    How far the slow oscillator moves both oscillators between their two waves, so that overtones come and go.
   parameter "slow to cutoff", 2 times: 0 to 5 octaves, by 0.1 octaves; 0
     How far the slow oscillator moves the filter, for sweeps and pulsing chords.
   parameter "slow to level", 2 times: 0 to 40 decibels, by 0.1 decibels; 0

@@ -21,6 +21,29 @@ pub struct Harmonic {
     pub sine: f64,
 }
 
+impl Harmonic {
+    /// The one with number `n`, counted from 1, of a [saw](Wave::saw).
+    pub(crate) fn of_saw(n: usize) -> Self {
+        Self {
+            cosine: 0.0,
+            sine: 2.0 / (PI * number(n)),
+        }
+    }
+
+    /// The same of a [triangle](Wave::triangle).
+    pub(crate) fn of_triangle(n: usize) -> Self {
+        let level = 8.0 / (PI * PI * number(n) * number(n));
+        Self {
+            cosine: 0.0,
+            sine: match n % 4 {
+                1 => level,
+                3 => -level,
+                _ => 0.0,
+            },
+        }
+    }
+}
+
 /// A periodic wave as tables of one cycle, for one sample rate.
 ///
 /// Each table holds a fixed number of harmonics, and has one for each octave: 1, 2, 4 and so on, up
@@ -125,26 +148,13 @@ impl<S: Sample> Wave<S> {
     /// Falls in a line from 1 to -1 and jumps back.
     #[must_use]
     pub fn saw(rate: SampleRate) -> Self {
-        Self::with(rate, usize::MAX, |n| Harmonic {
-            cosine: 0.0,
-            sine: 2.0 / (PI * number(n)),
-        })
+        Self::with(rate, usize::MAX, Harmonic::of_saw)
     }
 
     /// Goes from 0 up to 1, down to -1 and back in lines.
     #[must_use]
     pub fn triangle(rate: SampleRate) -> Self {
-        Self::with(rate, usize::MAX, |n| {
-            let level = 8.0 / (PI * PI * number(n) * number(n));
-            Harmonic {
-                cosine: 0.0,
-                sine: match n % 4 {
-                    1 => level,
-                    3 => -level,
-                    _ => 0.0,
-                },
-            }
-        })
+        Self::with(rate, usize::MAX, Harmonic::of_triangle)
     }
 
     /// A single harmonic.

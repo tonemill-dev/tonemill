@@ -67,6 +67,21 @@ fn an_octave_is_as_strong_at_every_rate() {
         // an end, the slope would give 400 here.
         let part = power(&pink, 1.0, 5.0, |_| 1.0) / power(&white, 1.0, 5.0, |_| 1.0);
         assert!((80.0..160.0).contains(&part), "pink at {hz}: {part}");
+
+        // The same with 6 dB in each octave, where most of the power is around 40 Hz.
+        let brown = lines(NoiseColour::Brown, hz);
+        let mut from = 90.0;
+        while from < 0.75 * nyquist {
+            let to = 1.2 * from;
+            let wanted = power(&white, from, to, |hertz| {
+                (1_000.0 / hertz) * (1_000.0 / hertz)
+            });
+            let change = 0.5 * db(power(&brown, from, to, |_| 1.0) / wanted);
+            assert!(change.abs() < 1.0, "brown at {hz}, {from} Hz: {change} dB");
+            from = to;
+        }
+        let rumble = power(&brown, 0.0, 15.0, |_| 1.0) / power(&brown, 0.0, nyquist, |_| 1.0);
+        assert!(rumble < 0.1, "brown at {hz}: {rumble}");
     }
 }
 
@@ -81,7 +96,7 @@ fn likeness(one: &[f64], other: &[f64]) -> f64 {
 #[test]
 fn chance_is_all_that_noise_depends_on() {
     const SAMPLES: usize = 1 << 14;
-    for colour in [NoiseColour::White, NoiseColour::Pink] {
+    for colour in [NoiseColour::White, NoiseColour::Pink, NoiseColour::Brown] {
         let whole = sound::<f64>(5, colour, 48_000, 100);
         assert_eq!(whole, sound::<f64>(5, colour, 48_000, 100));
         for (double, single) in whole.iter().zip(sound::<f32>(5, colour, 48_000, 100)) {

@@ -1,6 +1,6 @@
 //! The sound of the voices, computed at a higher rate than that of the session.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::ops::Range;
 
 use tonemill_core::chance::Chance;
@@ -8,15 +8,16 @@ use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 
 use super::Waveform;
+use super::breath::{self, Band, Breath, Slope};
 use super::moment::Moment;
 use super::unison::{UNISON, Unison};
-use super::voice::{Motion, Shared};
-use super::waves::Waves;
+use super::voice::{Aim, Motion, Shared};
+use super::waves::{self, Harmonics, OwnWaves, Waves};
 use crate::common::line;
 use crate::tools::{
     Bending, Envelope, Factor, Lowerer, Memory, Noise, NoiseColour, Phase, PhaseResponse, QUIETEST,
     Raiser, SoftSaturation, TableChoice, TableLine, Tail, VoiceBand, VoiceFilter, VoiceFilterPart,
-    VoiceResponse, VoiceResponseLine, Wave, number, settle, whole,
+    VoiceResponse, VoiceResponseLine, number, settle, whole,
 };
 
 /// As many channels of voices are computed side by side.
@@ -43,14 +44,33 @@ pub(super) struct Sound<S> {
     saturations: [SoftSaturation<S>; 2],
     /// What is constant in the sound of each side.
     offsets: [S; 2],
-    noise: Noise,
-    /// The latest samples of the noise.
-    heard_noise: [S; 3],
+    /// What is the same on both sides, and what is opposite on them.
+    noises: [Raised<S, Noise>; 2],
+    /// The same for the breath.
+    breaths: [Raised<S, Breath>; 2],
+    /// What the breath knows of each side.
+    slow: [S; 2],
     envelope: Envelope,
     /// The level at the latest sample.
     level: S,
     /// Whether nothing was left at the end of the latest control step, while the note is held.
     is_silent: bool,
+}
+
+/// What the noises of a voice follow from: the one that is the same on both sides, and the one that
+/// is opposite on them.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct NoiseChances {
+    pub(super) noise: [Chance; 2],
+    pub(super) breath: [Chance; 2],
+}
+
+/// A sound that is computed at the rate of the [`NOISE`], and brought up from there.
+#[derive(Debug, Clone, Copy)]
+struct Raised<S, T> {
+    source: T,
+    /// The latest samples.
+    heard: [S; 3],
 }
 
 /// The way of a filter through a control step, and where it leads.
@@ -190,7 +210,7 @@ impl<S: Sample> Sound<S> {
     /// The sound of a voice that starts.
     pub(super) fn new(
         phases: [[Phase; UNISON]; 2],
-        chance: Chance,
+        chances: &NoiseChances,
         colour: NoiseColour,
         rate: SampleRate,
     ) -> Self {
@@ -198,14 +218,18 @@ impl<S: Sample> Sound<S> {
         envelope.start();
         // Computed at twice the rate, it is as loud as at once.
         let raised = Factor::X2.rate(rate).unwrap_or(rate);
+        let noise = Noise::new(chances.noise[0], colour, raised);
         Self {
             phases,
             filters: [VoiceFilter::default(); 2],
             response: None,
             saturations: [SoftSaturation::default(); 2],
             offsets: [S::ZERO; 2],
-            noise: Noise::new(chance, colour, raised),
-            heard_noise: [S::ZERO; 3],
+            slow: [S::ZERO; 2],
+            noises: [noise, noise.with_chance(chances.noise[1])].map(Raised::new),
+            breaths: chances
+                .breath
+                .map(|chance| Raised::new(Breath::new(chance))),
             envelope,
             level: S::ZERO,
             is_silent: false,
@@ -275,6 +299,7 @@ impl<S: Sample> Sound<S> {
         self.filters.end_step();
         self.saturations.end_step();
         settle(&mut self.offsets, QUIETEST);
+        settle(&mut self.slow, QUIETEST);
         self.is_silent = self.envelope.end_step();
     }
 
@@ -341,7 +366,7 @@ pub(super) enum Need {
 pub(super) struct Task<'a, S> {
     pub(super) shared: &'a Shared,
     pub(super) waves: &'a Waves<S>,
-    pub(super) own: Option<&'a Wave<S>>,
+    pub(super) own: &'a OwnWaves<S>,
     /// The highest level of the modulating sound at both ends of the control step.
     pub(super) swing: [f64; 2],
     /// The samples of the control step.
@@ -355,6 +380,8 @@ pub(super) struct Scratch<S> {
     /// One wave, and the pitch or the gain that belongs to each of its samples.
     wave: Box<[S]>,
     line: Box<[S]>,
+    /// One of two waves that are mixed.
+    part: Box<[S]>,
     /// By how much sound raises the frequency of an oscillator, and that of the second one alone.
     factors: Box<[S]>,
     other: Box<[S]>,
@@ -372,6 +399,7 @@ impl<S: Sample> Scratch<S> {
             phases: vec![0; raised].into(),
             wave: sound(),
             line: sound(),
+            part: sound(),
             factors: sound(),
             other: sound(),
             oscillators: [[sound(), sound()], [sound(), sound()]],
@@ -521,6 +549,10 @@ impl<S: Sample> Stage<S> {
         }
         let sustain = task.shared.line(|moment| moment.common.sustain);
         let is_held_silent = sustain.is_still() && sustain.end() == 0.0;
+        let moments = &task.shared.moments;
+        let of = |of: fn(&Moment) -> f64| is_used(moments.each_ref().map(of));
+        let is_wide = of(|moment| moment.common.noise_width)
+            && (of(|moment| moment.common.noise) || of(|moment| moment.common.breath));
         let mut batch: Batch<'v, S> = [const { None }; LANES];
         let (mut count, mut lanes) = (0, 0);
         for (motion, sound) in voices {
@@ -528,7 +560,7 @@ impl<S: Sample> Stage<S> {
                 continue;
             }
             let is_mono = motion.unison.iter().flatten().all(Unison::is_mono);
-            let needs = if is_mono && sound.is_same_on_both_sides() {
+            let needs = if is_mono && !is_wide && sound.is_same_on_both_sides() {
                 1
             } else {
                 2
@@ -606,12 +638,23 @@ impl<S: Sample> Stage<S> {
         }
 
         let level = of(|moment| moment.common.noise);
-        if is_used(level) {
+        if !is_used(level) {
+            return;
+        }
+        let shares = sides(moments);
+        for part in 0..2 {
+            let shares = shares.map(|shares| shares[part]);
+            if !is_used(shares) {
+                continue;
+            }
             let noise = &mut wave[..samples];
-            sound.write_noise(noise, factor);
-            let level = line(level, self.rates.step);
-            for lane in lanes {
-                add(&mut lane[..samples], noise, level, first, memory);
+            let Raised { source, heard } = &mut sound.noises[part];
+            raise(heard, noise, factor, |noise| source.process(noise));
+            for (lane, side) in lanes.iter_mut().zip([1.0, -1.0]) {
+                let sign = if part == 0 { 1.0 } else { side };
+                let gain = [0, 1].map(|end: usize| sign * shares[end] * level[end]);
+                let gain = line(gain, self.rates.step);
+                add(&mut lane[..samples], noise, gain, first, memory);
             }
         }
     }
@@ -645,16 +688,22 @@ impl<S: Sample> Stage<S> {
                 swing.pitches[end] = math::max(swing.pitches[end], pitch);
             }
         };
-        if which == 0 {
-            let peaks = motion
-                .ends
-                .each_ref()
-                .map(|aim| match motion.chosen.waves[1] {
-                    // Its mean is 0, so a narrow one is high.
-                    Waveform::Pulse => 2.0 * math::max(aim.widths[1], 1.0 - aim.widths[1]),
-                    _ => 1.0,
+        let depths = common.map(|common| common.by_other);
+        if which == 0 && is_used(depths) {
+            let peak = |wave: usize, width: f64| match motion.chosen.waves[wave] {
+                // Its mean is 0, so a narrow one is high.
+                Waveform::Pulse => 2.0 * math::max(width, 1.0 - width),
+                _ => 1.0,
+            };
+            let peaks = if motion.plays(1, 0) {
+                let ends = motion.lines(task.shared, |aim| {
+                    let [one, own] = shares(1, motion, task, aim);
+                    [one * peak(0, aim.widths[0]) + own * peak(1, aim.widths[1])]
                 });
-            let depths = common.map(|common| common.by_other);
+                ends.map(|[peak]| peak)
+            } else {
+                motion.ends.each_ref().map(|aim| peak(1, aim.widths[1]))
+            };
             let hertz = motion.ends.each_ref().map(|aim| aim.hertz[1]);
             hear(&scratch.other[..samples], hertz, depths, peaks);
         }
@@ -712,7 +761,9 @@ impl<S: Sample> Stage<S> {
 
         let moments = &task.shared.moments;
         let waveform = motion.chosen.waves[which];
-        let tables = task.waves.of(waveform, task.own);
+        let is_mixed = motion.plays(which, 1 - which);
+        let shares =
+            is_mixed.then(|| motion.lines(task.shared, |aim| shares(which, motion, task, aim)));
         // What swings another one needs no more either, and with more it would swing it so fast that
         // there are tones up to any height.
         let is_ended = self.need == Need::Driven
@@ -722,13 +773,6 @@ impl<S: Sample> Stage<S> {
         let is_heard = moments
             .iter()
             .any(|moment| moment.oscillators[which].level + moment.common.ring != 0.0);
-        let widths = motion.ends.each_ref().map(|aim| aim.widths[which]);
-        // The edge that moves has another pitch than the other one.
-        let of_width = match waveform {
-            Waveform::Pulse => (widths[1] - widths[0]).abs() / number(step.samples()),
-            _ => 0.0,
-        };
-
         let (phases, wave) = (&mut scratch.phases[..samples], &mut scratch.wave[..samples]);
         let sum = &mut scratch.oscillators[which][..sides];
         for side in &mut *sum {
@@ -755,12 +799,22 @@ impl<S: Sample> Stage<S> {
             } else {
                 phase.advance(line(pitches, step), first, phases);
             }
-            let room = pitches.map(|pitch| pitch.abs() + of_width);
-            let room = self.tables(room, swing, is_ended, motion.is_bent());
-            if waveform == Waveform::Pulse {
-                tables.read_pulse(room, line(widths, step), first, phases, wave);
+            let room = |of_width: f64| {
+                let pitches = pitches.map(|pitch| pitch.abs() + of_width);
+                self.tables(pitches, swing, is_ended, motion.is_bent())
+            };
+            if let Some(shares) = shares {
+                wave.fill(S::ZERO);
+                for source in 0..2 {
+                    let shares = shares.map(|shares| shares[source]);
+                    if is_used(shares) {
+                        let part = &mut scratch.part[..samples];
+                        self.read(source, motion, task, room, phases, part);
+                        add(wave, part, line(shares, step), first, &mut scratch.line);
+                    }
+                }
             } else {
-                tables.read(room, first, phases, wave);
+                self.read(which, motion, task, room, phases, wave);
             }
             if modulates {
                 scratch.other[..samples].copy_from_slice(wave);
@@ -774,6 +828,92 @@ impl<S: Sample> Stage<S> {
                     add(sum, wave, line(gains, step), first, memory);
                 }
             }
+        }
+    }
+
+    /// Shakes the lanes of a voice with its breath.
+    fn breathe(
+        &self,
+        motion: &Motion,
+        sound: &mut Sound<S>,
+        task: &Task<'_, S>,
+        scratch: &mut Scratch<S>,
+        lanes: Range<usize>,
+    ) {
+        let moments = &task.shared.moments;
+        if !is_used(moments.each_ref().map(|moment| moment.common.breath)) {
+            return;
+        }
+        let factor = self.rates.factor.get();
+        let samples = task.samples.len() * factor;
+        let first = task.samples.start * factor;
+        let shares = sides(moments);
+        let ages = motion.ages(task.shared);
+        // Where the voice is at the end, as no voice may ever be at the start of the step.
+        let hertz = pitch_heard(&moments[1], motion.ends[1].hertz);
+        let slope = Slope::new(hertz, self.rates.rate.hz().into());
+        let band = Band::new(hertz, f64::from(task.shared.rate.hz()) * number(NOISE));
+        let levels = [0, 1].map(|end: usize| {
+            slope.strength(moments[end].common.breath * breath::course(ages[end]))
+        });
+
+        let Scratch {
+            line: memory,
+            factors: breath,
+            oscillators: [[same, opposite], _],
+            lanes: all,
+            ..
+        } = scratch;
+        let noises = [same, opposite].map(|part| &mut part[..samples]);
+        let used = [0, 1].map(|part: usize| is_used(shares.map(|shares| shares[part])));
+        for (part, Raised { source, heard }) in sound.breaths.iter_mut().enumerate() {
+            if used[part] {
+                raise(heard, noises[part], factor, |noise| {
+                    source.process(noise, band);
+                });
+            }
+        }
+        let breath = &mut breath[..samples];
+        let sides = all[lanes.clone()].iter_mut().zip(&mut sound.slow);
+        for ((lane, slow), sign) in sides.zip([1.0, -1.0]) {
+            breath.fill(S::ZERO);
+            for part in [0, 1] {
+                if used[part] {
+                    let sign = if part == 0 { 1.0 } else { sign };
+                    let gain = [0, 1].map(|end: usize| sign * shares[end][part] * levels[end]);
+                    let gain = line(gain, self.rates.step);
+                    add(breath, noises[part], gain, first, memory);
+                }
+            }
+            slope.add_to(&mut lane[..samples], breath, slow);
+        }
+        if lanes.len() == 1 {
+            sound.slow[1] = sound.slow[0];
+        }
+    }
+
+    /// Reads one of the two waves at these phases, with the tables that have `room` for them. Those
+    /// follow from how far the width moves with each sample.
+    fn read(
+        &self,
+        source: usize,
+        motion: &Motion,
+        task: &Task<'_, S>,
+        room: impl Fn(f64) -> TableLine,
+        phases: &[u32],
+        wave: &mut [S],
+    ) {
+        let first = task.samples.start * self.rates.factor.get();
+        let step = self.rates.step;
+        let waveform = motion.chosen.waves[source];
+        let tables = &task.waves.of(waveform, task.own[source].as_deref()).tables;
+        if waveform == Waveform::Pulse {
+            let widths = motion.ends.each_ref().map(|aim| aim.widths[source]);
+            // The edge that moves has another pitch than the other one.
+            let room = room((widths[1] - widths[0]).abs() / number(step.samples()));
+            tables.read_pulse(room, line(widths, step), first, phases, wave);
+        } else {
+            tables.read(room(0.0), first, phases, wave);
         }
     }
 
@@ -829,6 +969,7 @@ impl<S: Sample> Stage<S> {
         let sustain = shared.line(|moment| moment.common.sustain);
         let share = S::from_f64(1.0 / number(factor));
         for (motion, sound, own) in batch.iter_mut().flatten() {
+            self.breathe(motion, sound, task, scratch, own.clone());
             let lanes = &mut scratch.lanes[own.clone()];
             if self.need == Need::Driven {
                 for (lane, saturation) in lanes.iter_mut().zip(&mut sound.saturations) {
@@ -886,31 +1027,88 @@ impl<S: Sample> Stage<S> {
     }
 }
 
-impl<S: Sample> Sound<S> {
-    /// Writes noise, on curves between the samples of a lower rate.
-    fn write_noise(&mut self, raised: &mut [S], factor: usize) {
-        const LONGEST: usize = 32;
-        let between = factor / NOISE;
-        let part = S::from_f64(1.0 / number(between));
-        let [half, two, three, four, five] = [0.5, 2.0, 3.0, 4.0, 5.0].map(S::from_f64);
-        let mut noise = [S::ZERO; LONGEST];
-        for raised in raised.chunks_mut(LONGEST * between) {
-            let noise = &mut noise[..raised.len() / between];
-            self.noise.process(noise);
-            for (raised, next) in raised.chunks_exact_mut(between).zip(noise) {
-                let [a, b, c] = self.heard_noise;
-                let d = *next;
-                let first = (c - a) * half;
-                let second = (two * a - five * b + four * c - d) * half;
-                let third = (d - a + three * (b - c)) * half;
-                for (sample, passed) in raised.iter_mut().zip(0_u8..) {
-                    let way = part * S::from_f64(passed.into());
-                    *sample = ((third * way + second) * way + first) * way + b;
-                }
-                self.heard_noise = [b, c, d];
-            }
+impl<S: Sample, T> Raised<S, T> {
+    fn new(source: T) -> Self {
+        Self {
+            source,
+            heard: [S::ZERO; 3],
         }
     }
+}
+
+/// Writes noise, on curves between the samples of a lower rate. `write` fills in the next ones of
+/// those, and `heard` are the latest ones.
+fn raise<S: Sample>(
+    heard: &mut [S; 3],
+    raised: &mut [S],
+    factor: usize,
+    mut write: impl FnMut(&mut [S]),
+) {
+    const LONGEST: usize = 32;
+    let between = factor / NOISE;
+    let part = S::from_f64(1.0 / number(between));
+    let [half, two, three, four, five] = [0.5, 2.0, 3.0, 4.0, 5.0].map(S::from_f64);
+    let mut noise = [S::ZERO; LONGEST];
+    for raised in raised.chunks_mut(LONGEST * between) {
+        let noise = &mut noise[..raised.len() / between];
+        write(noise);
+        for (raised, next) in raised.chunks_exact_mut(between).zip(noise) {
+            let [a, b, c] = *heard;
+            let d = *next;
+            let first = (c - a) * half;
+            let second = (two * a - five * b + four * c - d) * half;
+            let third = (d - a + three * (b - c)) * half;
+            for (sample, passed) in raised.iter_mut().zip(0_u8..) {
+                let way = part * S::from_f64(passed.into());
+                *sample = ((third * way + second) * way + first) * way + b;
+            }
+            *heard = [b, c, d];
+        }
+    }
+}
+
+/// How much an oscillator plays of each of the two waves.
+fn shares<S: Sample>(which: usize, motion: &Motion, task: &Task<'_, S>, aim: &Aim) -> [f64; 2] {
+    let waves = harmonics(motion, task, aim.widths);
+    waves::mix(&waves, which, aim.positions[which])
+}
+
+/// Those of both waves, for pulses with these widths.
+fn harmonics<S: Sample>(motion: &Motion, task: &Task<'_, S>, widths: [f64; 2]) -> [Harmonics; 2] {
+    [0, 1].map(|wave: usize| {
+        let own = task.own[wave].as_deref();
+        let waveform = motion.chosen.waves[wave];
+        task.waves.harmonics(waveform, own, widths[wave])
+    })
+}
+
+/// The frequency by which the slope of a voice is measured: that of its oscillators, each by its level.
+fn pitch_heard(moment: &Moment, hertz: [f64; 2]) -> f64 {
+    let powers = moment
+        .oscillators
+        .each_ref()
+        .map(|one| one.level * one.level);
+    let power = powers[0] + powers[1];
+    if power == 0.0 {
+        return hertz[0];
+    }
+    ((powers[0] * hertz[0] * hertz[0] + powers[1] * hertz[1] * hertz[1]) / power).sqrt()
+}
+
+/// How much both sides have of the noise that is the same on them, and of the one that is opposite, at
+/// both ends of a control step.
+///
+/// Both sides are as strong at any width, and nothing on one of them is the opposite of what is on the
+/// other one.
+fn sides(moments: &[Moment; 2]) -> [[f64; 2]; 2] {
+    moments.each_ref().map(|moment| {
+        let width = moment.common.noise_width;
+        if width == 0.0 {
+            return [1.0, 0.0];
+        }
+        let turn = 0.25 * PI * width;
+        [math::cos(turn), math::sin(turn)]
+    })
 }
 
 /// Takes away what is constant in a sound, as modulation, a ring and drive leave it. With several
