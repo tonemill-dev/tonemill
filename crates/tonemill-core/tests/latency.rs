@@ -3,8 +3,8 @@
 mod simple;
 
 use simple::{
-    BY, By, CV_OUT, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV, PLAIN_CV_OUT,
-    SIDECHAIN, registry,
+    BY, By, CV_OUT, Carried, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV,
+    PLAIN_CV_OUT, SIDECHAIN, registry,
 };
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
@@ -12,9 +12,12 @@ use tonemill_core::control::{ControlSide, Core, PrepareError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
-use tonemill_core::node::Session;
+use tonemill_core::node::{
+    AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError, NodeType, Place, Session,
+    Start, Stretch,
+};
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::Choice;
+use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Hertz, Ratio};
 use tonemill_core::{
     Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, SampleRate, Tempo,
@@ -426,6 +429,114 @@ fn everything_moves_with_the_sound() {
             let other = pairs.map(|(behind, without)| behind.to_bits() != without.to_bits());
             assert_eq!(other.into_iter().position(|other| other), None, "{by:?}");
         }
+    }
+}
+
+/// Gives the place of its choice in the list of all as sound.
+struct Chooser;
+
+struct ChooserNode {
+    output: Place<AudioOutput>,
+    choice: Place<Carried>,
+}
+
+const CHOICE: Key<Carried> = Key::new("choice");
+
+impl NodeType for Chooser {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "chooser"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        let choice = Description::choice(CHOICE, "What it gives.", Carried::Plain)?;
+        Ok(NodeDescription::new()
+            .with_audio_input(
+                IN,
+                "The sound that it lets wait.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_parameters(Descriptions::parameters([choice])?))
+    }
+}
+
+impl MakeNode<f32> for Chooser {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<f32>, NodeError> {
+        Ok(ChooserNode {
+            output: start.place(OUT)?,
+            choice: start.place(CHOICE)?,
+        })
+    }
+}
+
+impl Node<f32> for ChooserNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, f32>) {
+        let choice = stretch.parameter(self.choice).now;
+        let place = Carried::ALL.iter().position(|one| *one == choice);
+        let place = u8::try_from(place.expect("one of them")).expect("a few");
+        let mut output = stretch.output(self.output);
+        for channel in output.channels_mut() {
+            channel.fill(f32::from(place));
+        }
+    }
+}
+
+/// Numbers go in straight lines between the ends of control steps, also where the latency ends within
+/// a step. Between two choices there is nothing.
+#[test]
+fn a_choice_behind_latency_passes_no_other_ones() {
+    const CHOSEN: usize = 2000;
+    for &by in By::ALL {
+        let changes = vec![
+            mono(SOURCE, source::NAME),
+            node(LATE, late(by)),
+            plain(TONE, "chooser"),
+            mono(SINK, sink::NAME),
+            edge(10, way(SOURCE, LATE)),
+            edge(11, way(LATE, TONE)),
+            edge(12, way(TONE, SINK)),
+        ];
+        let mut types = registry();
+        types.insert(Chooser).expect("a new name");
+        let session = Session::new(rate());
+        let mut graph = Graph::default();
+        let applied = Edit::new(changes).apply(&mut graph, &types, &session);
+        applied.expect("it makes sense");
+        let (mut control, mut audio) = Core::new(session, types).start(&graph).expect("right");
+        let last = *Carried::ALL.last().expect("some");
+        let sent = control.send_value(NodeId::new(TONE), CHOICE, at(CHOSEN), last);
+        sent.expect("room");
+        let mut device = Device {
+            sound: noise,
+            first: 0,
+            heard: vec![0.0; 4000],
+        };
+        audio.compute(4000, &mut device);
+        // It counts for the whole control step in which it comes, and for each one of the reader into
+        // which some of that step falls.
+        let heard = device.heard.iter().position(|sample| *sample != 0.0);
+        let heard = heard.expect("it is chosen");
+        let time = CHOSEN + STEP + by.samples();
+        assert!(
+            (time - 2 * STEP + 1..=time).contains(&heard),
+            "{by:?}: {heard}"
+        );
+        let same = vec![5.0; device.heard.len() - heard];
+        assert_eq!(device.heard[heard..], same, "{by:?}");
     }
 }
 
