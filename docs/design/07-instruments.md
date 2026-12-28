@@ -89,13 +89,13 @@ In `crates/tonemill-nodes/src`:
 - A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
 - Those of the built-in waves are ready when a node is made. The node type holds them. All cores that are given copies of the same type share them, and they are freed with the last node that uses them.
 - Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
-- The synthesizer has no latency. Its way down from the higher rate uses filters with minimum phase, which delay sound by about 0.04 ms up to 5 kHz and 0.14 ms at 20 kHz, at 48 kHz. In return, a wave with sharp edges can peak up to 4.6 dB above full scale, against 1.6 dB with a constant delay.
+- The synthesizer has no latency. Its way down from the higher rate uses filters with minimum phase, which delay sound by a small part of a millisecond, the highest pitches most. In return, a wave with sharp edges peaks further above full scale than it would with a constant delay.
 
 ### Synthesizer
 
 Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo.
 
-While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose up to 0.3 dB. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
+While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose a little. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
 
 | Pitch up to | Depth of once its frequency | Twice |
 |---|---|---|
@@ -103,17 +103,17 @@ While the frequency is modulated at audio rate, by this input or by the other os
 | 5 kHz | -98 dB | -88 dB |
 | 10 kHz | -90 dB | -80 dB |
 
-The table holds for modulation by a sine with a wide margin: at 44.1 kHz and up it leaves at most -118 dB at both depths. By a saw it is -98 dB and by a pulse -91 dB at a depth of once the frequency.
+The table holds for modulation by a sine with a wide margin. A saw or a pulse as the modulator comes closest to it.
 
-In *draft* it is twice the rate, which left -52 dB at a depth of 0.8.
+In *draft* it is twice the rate, where deep modulation has false tones that can be heard.
 
-With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. A driven voice with one oscillator costs 11 to 15 ms for a second of sound when several sound together, one with two oscillators 16 ms, and a voice that sounds alone up to 28 ms. It is never mixed with the same voice without drive, as they do not line up.
+With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. A driven voice costs many times as much as one without drive, and most when it sounds alone, as voices are computed side by side. It is never mixed with the same voice without drive, as they do not line up.
 
 The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate. Beyond that the highs get duller, so the synthesizer computes at eight times the rate when the width moves faster.
 
-Drive, modulation and rings can give a voice a constant offset, which adds up in a chord and thumps at the start and the end of a note. So such voices pass a high-pass at 5 Hz before the envelope of the level. A tone at 20 Hz loses 0.26 dB there.
+Drive, modulation and rings can give a voice a constant offset, which adds up in a chord and thumps at the start and the end of a note. So such voices pass a high-pass at 5 Hz before the envelope of the level. The lowest tones lose next to nothing there.
 
-Without unison, both oscillators of a note begin nearly in step, at most a sixth of a cycle apart by chance. So the lowest harmonic of two that are slightly detuned starts each note within about 2 dB, where it would otherwise differ by up to 40 dB, and repeated notes still do not sound alike. A fixed phase is the same in every synthesizer and for every seed.
+Without unison, both oscillators of a note begin nearly in step, at most a sixth of a cycle apart by chance. So the lowest harmonic of two that are slightly detuned starts each note at about the same level, where it could otherwise be missing in one note and full in the next, and repeated notes still do not sound alike. A fixed phase is the same in every synthesizer and for every seed.
 
 A slow oscillator that follows the tempo returns to the bars within about two cycles after its rate has changed or the music has jumped, and never runs backwards. One that starts again with each note does not follow the bars.
 
@@ -158,15 +158,15 @@ The kick, the snare and the toms follow recordings of one jazz kit in the public
 4. A voice that is taken at the sample at which it started has made no sound, and needs no place.
 5. There are as many spare places as voices, and at least four. If all are busy, the quietest fading voice is computed to its end at once, with its parameters and modulation held where they stand, into a short tail that is added to the sum. So also a flood of notes does not click.
 
-**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it holds for the highest pitch of the last 0.2 s and then sinks slowly, whatever the length of a control step. If it followed every swing of the pitch, the change of tables would itself be a false tone, up to -55 dB for high notes at eight times the rate.
+**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it holds for the highest pitch of the last 0.2 s and then sinks slowly, whatever the length of a control step. If it followed every swing of the pitch, the change of tables would itself be a false tone that can be heard in high notes, also at eight times the rate.
 
 ## Decisions
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
-| Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | Even 24 tables miss harmonics near 0.9 of Nyquist by up to 4.9 dB, and any such set takes 2 to 15 times the memory. A voice costs twice as much, 0.3 ms for a second of sound. Repair with few points left false tones of up to -23 dB |
-| A driven voice computes everything at the high rate | Raising the rate only for the curve, with or without a steep filter before it | One way for modulation and drive. A steep filter before the curve shifted the highest harmonics, and some tones of a driven saw came out 23 dB too loud. Without it, half the cost, but the sound depended on the rate of the session |
-| Eight times the rate while modulated, and a held pitch | Twice; a table for every step or every sample | At a depth of 0.8, -126 dB instead of -65 at twice the rate |
+| Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | Even 24 tables miss the level of harmonics near 0.9 of Nyquist by several decibels, and any such set takes a multiple of the memory. A voice costs twice as much, which is still little. Repair with few points left false tones that anyone hears |
+| A driven voice computes everything at the high rate | Raising the rate only for the curve, with or without a steep filter before it | One way for modulation and drive. A steep filter before the curve shifted the highest harmonics, and some tones of a driven saw came out far too loud. Without it, half the cost, but the sound depended on the rate of the session |
+| Eight times the rate while modulated, and a held pitch | Twice; a table for every step or every sample | Deep modulation stays clean, where twice the rate leaves false tones that can be heard |
 | Pressure and timbre with usual targets | None, or fixed ones | An expressive keyboard works at once, and a depth of zero turns it off |
 | Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
 | Three instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
