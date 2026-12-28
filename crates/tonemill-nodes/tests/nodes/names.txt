@@ -383,7 +383,7 @@ struck, late by 0
   parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | piano | own; vibraphone
     What is struck, for the notes that start from now on.
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More strikes with something harder, which sounds brighter, and half is usual for the material.
+    How hard the strike is, from dull felt to metal that clicks, where half is usual for the material.
   parameter "place": 0 to 1 ratio, by 0.01 ratio; 0.5
     Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, which sounds rounder or hollow.
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
@@ -403,7 +403,7 @@ struck, late by 0
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
     How much the timbre of each note makes it brighter or darker while it rings.
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More spreads low and high notes further to the left and to the right, and 0 is mono.
+    How wide each note is, and how far low notes lie to the left and high ones to the right, where 0 is mono.
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
     How loud the instrument is.
 synthesizer, late by 0

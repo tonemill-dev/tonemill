@@ -123,9 +123,11 @@ Unison spreads voices between left and right so that the sum in mono keeps its l
 
 A set of partials with their ratio, level and decay, from a choice of materials or given by the application. Hardness of the strike, place of the strike, damping when released, stretch of the tuning, and noise of the strike. Velocity changes brightness as well as level.
 
-Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. The stretch adds to what is usual for the material, which is 0.03 semitones for each octave of the piano.
+Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. The stretch adds to what is usual for the material, as octaves of a piano are a little wider than pure.
 
-The materials follow recordings in the public domain, which the file of numbers names. A bell of a church and small bells have no such recording behind them.
+The partials of a note lie by turns to the left and to the right, and the half that sounds more lies closer to the middle. The keys spread only a little, around the middle of those that are usual for the material, and further where nearly all of a note is one partial, as in a marimba. So a part leans to neither side, and where it lies is up to the mixer.
+
+The materials follow recordings in the public domain, which the file of numbers names. The church bell and the small bell follow what founders tune and how such bells ring. The two halves of each partial are unequal, so a partial sways and never vanishes, and each partial sways at a rate of its own. A strike on a bell is one short push, and how long it lasts decides what it starts. Metal lets go at once, so the many high partials of a bell begin in step: they add up to a click and ring on. Felt stays longer and leaves them out, so the start is dull. The hardness goes from one to the other. The bells and the tubes are made this way. The bars and the strings have a short noise for the mallet or the pick. In the low notes of the church bell, the minor third and the prime below it step back, as the ear cannot part them there and hears them rub against each other. Tubular bells above C5 are smaller copies of the one there, as tubes of the same thickness would sound more and more like a minor third towards the top.
 
 ### Drum kit
 

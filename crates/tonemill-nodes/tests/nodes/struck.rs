@@ -1,4 +1,4 @@
-//! The struck instrument: its materials against what is measured of real ones, and each parameter.
+//! The struck instrument: its materials against what tells real ones apart, and each parameter.
 
 use std::f64::consts::TAU;
 
@@ -10,7 +10,7 @@ use tonemill_core::{Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, math}
 use tonemill_nodes::struck::{self, Material, OwnPartial, Struck};
 
 use crate::every_instrument::{amount, at, change, end, start};
-use crate::measure::tick;
+use crate::measure::{lines, tick};
 use crate::rig::{NODE, Rig};
 use crate::support::{db, number, rate};
 
@@ -110,7 +110,7 @@ pub(crate) fn brightness(sound: &[f64]) -> f64 {
 /// they are there, and between them is nothing.
 #[test]
 fn every_material_has_the_partials_of_the_real_one() {
-    // What is measured of real ones, with a pitch where it was, and places where nothing sounds.
+    // The partials of real ones at a pitch, and places where nothing sounds.
     let known: [(Material, f64, &[f64], &[f64]); 8] = [
         (
             Material::Vibraphone,
@@ -139,14 +139,14 @@ fn every_material_has_the_partials_of_the_real_one() {
         (
             Material::ChurchBell,
             60.0,
-            &[0.5, 1.0, 1.2, 1.5, 2.0, 3.0, 4.0],
+            &[0.5, 1.0, 1.195, 2.0, 3.0, 4.15],
             &[0.75, 1.75, 3.5],
         ),
         (
             Material::SmallBell,
             88.0,
-            &[1.0, 1.794, 2.52, 2.991],
-            &[0.5, 1.4, 2.2],
+            &[1.0, 2.0, 3.0],
+            &[0.5, 1.4, 2.5],
         ),
         (
             Material::PluckedString,
@@ -202,10 +202,10 @@ fn a_piano_decays_twice() {
     let sound = ring(rig(Material::Piano), 9.0, 63.0);
     let level = |from: f64| level_at(part(&sound, from, 0.5), HZ, hertz(63.0));
     let (early, late) = (level(0.0) - level(1.0), level(7.0) - level(8.0));
-    // Recordings of three pianos lose 14 to 20 dB in the first second of a middle C.
+    // A piano is clearly softer after a second, and has not gone.
     assert!((12.0..20.0).contains(&early), "{early}");
     assert!((0.5..0.5 * early).contains(&late), "{late}");
-    // Their notes are 26 to 31 dB below the strike after 3 s in the middle, and 39 to 73 at C6.
+    // It still sings after three seconds in the middle, and less so further up.
     for (pitch, bounds) in [(60.0, 22.0..33.0), (84.0, 34.0..50.0)] {
         let sound = ring(rig(Material::Piano), 3.2, pitch);
         let lost = mean(part(&sound, 0.0, 0.1)) - mean(part(&sound, 3.0, 0.1));
@@ -245,8 +245,8 @@ fn a_note_is_the_same_at_every_rate() {
     }
 }
 
-/// In recordings, a loud strike on a bar of steel is up to four times as bright as a soft one. What
-/// strikes it is heard just as well.
+/// A loud strike on a bar of steel is much brighter than a soft one. What strikes it is heard just as
+/// well.
 #[test]
 fn a_glockenspiel_shows_how_it_is_struck() {
     for pitch in [84.0, 96.0] {
@@ -389,7 +389,7 @@ fn high_notes_neither_fold_back_nor_turn_into_a_click() {
             let level = level_at(&high, 96_000, 200.0 * f64::from(partial));
             assert!(level < -75.0, "{material:?}: {level} at {partial}");
         }
-        // It rings, and is no click. A bar of wood takes a sixth of a second for 60 dB up there.
+        // It rings, and is no click, though a bar of wood is short up there.
         let falls = mean(part(&sound, 0.0, 0.02)) - mean(part(&sound, 0.1, 0.02));
         assert!((0.0..40.0).contains(&falls), "{material:?}: {falls}");
     }
@@ -459,7 +459,7 @@ fn rings(sound: &[f64], ratio: f64, pitch: f64, [from, to]: [f64; 2]) -> f64 {
     60.0 * (to - from) / (level(from) - level(to))
 }
 
-/// The tone of each rings as long as recordings of real ones do, which are those of the materials.
+/// The tone of each rings about as long as one expects of its material.
 #[test]
 fn materials_ring_as_long_as_real_ones() {
     for (material, pitch, ratio, moments, seconds) in [
@@ -486,7 +486,7 @@ fn materials_ring_as_long_as_real_ones() {
     }
 }
 
-/// What tells a piano from a bell and from an electric one, as three recorded pianos have it.
+/// What tells a piano from a bell and from an electric one.
 #[test]
 fn a_piano_is_no_bell() {
     let piano = |pitch: f64| {
@@ -660,11 +660,13 @@ fn materials_are_about_as_loud_as_each_other() {
 fn bells_have_all_their_partials_from_the_strike_on() {
     let bell = ring(rig(Material::ChurchBell), 1.6, 60.0);
     let level = |from, ratio: f64| level_at(part(&bell, from, 0.15), HZ, ratio * hertz(60.0));
-    let tierce = level(0.0, 1.2);
+    let tierce = level(0.0, 1.195);
     for (name, ratio, below) in [
+        ("hum", 0.5, 12.0),
         ("prime", 1.0, 9.0),
-        ("quint", 1.5, 14.0),
         ("nominal", 2.0, 9.0),
+        ("twelfth", 3.0, 20.0),
+        ("upper octave", 4.15, 20.0),
     ] {
         let first = level(0.0, ratio);
         assert!(first > tierce - below, "{name}: {first}, tierce {tierce}");
@@ -683,6 +685,148 @@ fn bells_have_all_their_partials_from_the_strike_on() {
     }
 }
 
+/// The level of what lies between 4 and 10 kHz in so many seconds from a time on.
+fn highs(sound: &[f64], from: f64, seconds: f64) -> f64 {
+    let lines = lines(part(sound, from, seconds), HZ, [4_000.0, 10_000.0]);
+    db(lines.iter().sum::<f64>().sqrt())
+}
+
+/// A clapper of metal makes a click, which is there at once and is made of partials that ring on. Noise
+/// would be gone. Felt makes neither.
+#[test]
+fn the_hardness_of_a_clapper_goes_from_felt_to_metal() {
+    for (material, pitch) in [
+        (Material::ChurchBell, 48.0),
+        (Material::ChurchBell, 60.0),
+        (Material::SmallBell, 72.0),
+    ] {
+        let strike = |hardness| {
+            let rig = rig(material).with(struck::HARDNESS, Ratio(hardness));
+            let bell = ring(rig.with(struck::NOISE, Decibels(0.0)), 0.5, pitch);
+            let whole = mean(part(&bell, 0.0, 0.1));
+            (highs(&bell, 0.0, 0.02) - whole, bell)
+        };
+        let [(felt, _), (usual, bell), (metal, _)] = [0.0, 0.5, 1.0].map(strike);
+        assert!(felt < usual - 20.0, "{material:?}: {felt}, {usual}");
+        assert!(metal > usual + 6.0, "{material:?}: {metal}, {usual}");
+
+        if material == Material::SmallBell {
+            // Its named partials are high enough to ring as loud.
+            continue;
+        }
+        let (click, ring) = (tick(&bell[..96], HZ, 0), tick(&bell[..2_400], HZ, 480));
+        assert!(click > ring + 3.0, "{material:?}: {click}, {ring}");
+        let later = tick(&bell, HZ, 4_800);
+        assert!(later > ring - 20.0, "{material:?}: {later}, {ring}");
+    }
+}
+
+/// The ear takes the pitch of a tower bell from its upper partials. When they fade at once, or swell and
+/// vanish by turns, it is an electric piano.
+#[test]
+fn the_upper_partials_of_a_church_bell_ring_on() {
+    for pitch in [48.0, 60.0, 72.0] {
+        let bell = ring(rig(Material::ChurchBell), 2.2, pitch);
+        for ratio in [2.0, 3.0, 4.15] {
+            let level = |from| level_at(part(&bell, from, 0.15), HZ, ratio * hertz(pitch));
+            let levels: Vec<_> = (0..40).map(|step| level(0.05 * f64::from(step))).collect();
+            let lost = levels[0] - levels[39];
+            assert!(lost < 45.0, "{pitch}, {ratio}: {lost}");
+            // Nowhere does it vanish to come back.
+            for (place, now) in levels.iter().enumerate() {
+                let loudest = |levels: &[f64]| levels.iter().copied().fold(-300.0, math::max);
+                let (before, after) = levels.split_at(place);
+                let dip = math::min(loudest(before), loudest(after)) - now;
+                assert!(dip < 12.0, "{pitch}, {ratio}, {place}: {dip}");
+            }
+        }
+    }
+}
+
+/// How far a partial sways in decibels, and how often in a second.
+fn sway(bell: &[f64], hertz: f64) -> (f64, f64) {
+    const APART: f64 = 0.02;
+    let level = |step: u8| level_at(part(bell, APART * f64::from(step), 0.1), HZ, hertz);
+    let levels: Vec<_> = (0..180)
+        .map(|step| (f64::from(step), level(step)))
+        .collect();
+    // What is left without its steady fall, which is a line.
+    let middle = |of: fn(&(f64, f64)) -> f64| levels.iter().map(of).sum::<f64>() / 180.0;
+    let (time, usual) = (middle(|one| one.0), middle(|one| one.1));
+    let along = levels
+        .iter()
+        .map(|(at, level)| (at - time) * (level - usual));
+    let falls = along.sum::<f64>()
+        / levels
+            .iter()
+            .map(|(at, _)| (at - time) * (at - time))
+            .sum::<f64>();
+    let rest = levels
+        .iter()
+        .map(|(at, level)| level - usual - falls * (at - time));
+    let rest: Vec<_> = rest.collect();
+    let (low, high) = (rest.iter()).fold((0.0, 0.0), |(low, high), one| {
+        (math::min(low, *one), math::max(high, *one))
+    });
+    let rises: Vec<_> = (0_u8..)
+        .zip(rest.windows(2))
+        .filter(|(_, two)| two[0] < 0.0 && two[1] >= 0.0)
+        .map(|(at, _)| f64::from(at))
+        .collect();
+    let time = APART * (rises[rises.len() - 1] - rises[0]);
+    (high - low, number(rises.len() - 1) / time)
+}
+
+/// No bell is quite round, so its partials sway, but never vanish. Each does so at a rate of its own, as
+/// otherwise one sweep would go through the whole bell.
+#[test]
+fn the_partials_of_a_bell_sway_each_at_its_own_rate() {
+    let pitch = 84.0;
+    for (material, ratios) in [
+        (Material::ChurchBell, [1.0, 1.195]),
+        (Material::SmallBell, [1.0, 3.0]),
+    ] {
+        let bell = ring(rig(material), 4.0, pitch);
+        let [one, other] = ratios.map(|ratio| {
+            let (far, often) = sway(&bell, ratio * hertz(pitch));
+            assert!((2.0..12.0).contains(&far), "{material:?}, {ratio}: {far}");
+            // Halves that all lie equally far apart, for their pitch, sway in proportion to it.
+            often / ratio
+        });
+        let apart = math::max(one / other, other / one);
+        assert!(apart > 1.3, "{material:?}: {one}, {other}");
+    }
+}
+
+/// The lowest partial of a handbell is soon alone. If the high ones ring as long, it is an electric
+/// piano.
+#[test]
+fn the_high_partials_of_a_small_bell_are_soon_gone() {
+    let bell = ring(rig(Material::SmallBell), 1.2, 72.0);
+    let lost = |ratio: f64| {
+        let level = |from| level_at(part(&bell, from, 0.1), HZ, ratio * hertz(72.0));
+        level(0.0) - level(1.0)
+    };
+    for ratio in [3.53, 4.24, 5.57, 8.93] {
+        assert!(lost(ratio) > lost(1.0) + 20.0, "{ratio}: {}", lost(ratio));
+    }
+}
+
+/// The ear finds the pitch of a tube from the partials at 2, 3 and 4 times the note. The one below them
+/// is about a minor third above the note. Where it wins, a melody sounds out of tune.
+#[test]
+fn high_tubes_keep_the_partials_that_give_the_pitch() {
+    for pitch in [76.0, 81.0, 84.0, 88.0, 91.0, 96.0] {
+        let bell = ring(rig(Material::TubularBell), 1.4, pitch);
+        let against = |from| {
+            let level = |ratio: f64| level_at(part(&bell, from, 0.3), HZ, ratio * hertz(pitch));
+            level(1.21) - level(2.0)
+        };
+        let (first, later) = (against(0.02), against(1.0));
+        assert!(first < 1.0 && later < 8.0, "{pitch}: {first}, {later}");
+    }
+}
+
 /// Whatever the pitch was for a moment, no strike is louder than one that is not bent.
 #[test]
 fn no_bend_makes_a_note_louder() {
@@ -690,22 +834,22 @@ fn no_bend_makes_a_note_louder() {
         let pitch = math::clamp(pitch, -1_000.0, 1_000.0);
         NoteChange::Pitch(Pitch::new(pitch).expect("in range"))
     };
-    let peak = |sound: &[f64]| {
-        sound
-            .iter()
-            .fold(0.0, |most, one| math::max(most, one.abs()))
+    // Its loudest 20 ms, as the highest peak also depends on how partials meet.
+    let loudest = |sound: &[f64]| {
+        let levels = sound.chunks(960).map(mean);
+        math::db_to_gain(levels.fold(-300.0, math::max))
     };
     for material in materials() {
         let new =
             || Rig::<f64>::new::<Struck>(HZ, Layout::stereo()).with(struck::MATERIAL, material);
-        let plain = peak(&play(new(), 0.3, &[(1, start(1, 64.0, 1.0))]));
+        let plain = loudest(&play(new(), 0.3, &[(1, start(1, 64.0, 1.0))]));
         for away in [-1_000.0, -48.0, -24.0, -7.0, 7.0, 24.0, 48.0, 1_000.0] {
             let events = [
                 (1, start(1, 64.0, 1.0)),
                 (1, change(1, to(64.0 + away))),
                 (2, change(1, to(64.0))),
             ];
-            let bent = peak(&play(new(), 0.3, &events));
+            let bent = loudest(&play(new(), 0.3, &events));
             assert!(
                 bent < 1.4 * plain,
                 "{material:?} by {away}: {bent} of {plain}"
@@ -817,6 +961,43 @@ fn the_width_spreads_notes_and_none_is_mono() {
         let narrow = play(0.0, pitch)[0].clone();
         let differs = sum.zip(narrow).map(|(sum, narrow)| (sum - narrow).abs());
         assert!(differs.fold(0.0, math::max) < 1e-12);
+    }
+}
+
+/// Where a part lies between the sides is up to the mixer. So one in the usual keys of a material leans
+/// to neither, and no note of it far.
+#[test]
+fn no_part_leans_to_one_side() {
+    for (material, keys) in [
+        (Material::Vibraphone, [57.0, 60.0, 64.0, 69.0, 76.0, 84.0]),
+        (Material::Marimba, [48.0, 52.0, 57.0, 60.0, 67.0, 76.0]),
+        (
+            Material::Glockenspiel,
+            [81.0, 84.0, 88.0, 93.0, 98.0, 105.0],
+        ),
+        (Material::TubularBell, [60.0, 64.0, 67.0, 72.0, 76.0, 81.0]),
+        (Material::ChurchBell, [43.0, 48.0, 55.0, 57.0, 60.0, 67.0]),
+        (Material::SmallBell, [67.0, 72.0, 76.0, 81.0, 86.0, 91.0]),
+        (
+            Material::PluckedString,
+            [40.0, 45.0, 52.0, 57.0, 64.0, 72.0],
+        ),
+        (Material::Piano, [36.0, 48.0, 55.0, 60.0, 64.0, 76.0]),
+    ] {
+        let leans = |keys: &[f64]| {
+            let notes = keys.iter().enumerate().map(|(id, pitch)| {
+                let step = id * HZ as usize / 128;
+                (step, start(id as u64, *pitch, 0.7))
+            });
+            let [left, right] = sides(rig(material), 3.0, &notes.collect::<Vec<_>>());
+            mean(&right) - mean(&left)
+        };
+        let part = leans(&keys);
+        assert!(part.abs() < 1.0, "{material:?}: {part}");
+        for key in keys {
+            let note = leans(&[key]);
+            assert!(note.abs() < 2.0, "{material:?}, {key}: {note}");
+        }
     }
 }
 

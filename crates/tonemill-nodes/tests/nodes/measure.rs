@@ -52,3 +52,21 @@ pub(crate) fn tick(sound: &[f64], hz: u32, from: usize) -> f64 {
     let highest = highs[from..].iter().map(|one| one.abs());
     db(highest.fold(0.0, math::max))
 }
+
+/// The power of each line between two pitches in hertz, in the first part of a sound that has a power of two
+/// samples.
+pub(crate) fn lines(sound: &[f64], hz: u32, [low, high]: [f64; 2]) -> Vec<f64> {
+    let sound = &sound[..1 << sound.len().ilog2()];
+    let samples = number(sound.len());
+    let windowed = sound.iter().enumerate().map(|(place, sample)| {
+        let window = 0.5 - 0.5 * math::cos(TAU * (number(place) + 0.5) / samples);
+        sample * window
+    });
+    let levels = spectrum(&windowed.collect::<Vec<_>>());
+    let hertz = f64::from(hz) / samples;
+    let within = (0..).zip(levels).filter(|(bin, _)| {
+        let here = f64::from(*bin) * hertz;
+        (low..high).contains(&here)
+    });
+    within.map(|(_, level)| level * level).collect()
+}

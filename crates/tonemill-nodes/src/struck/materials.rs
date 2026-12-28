@@ -1,10 +1,18 @@
 //! What the materials are, as numbers. To tune them, nothing else has to be read.
 //!
-//! Each number says where it comes from. "Measured" means from recordings of the Versilian Community
-//! Sample Library (<https://github.com/sgossner/VCSL>), which are in the public domain under CC0: a
-//! marimba, a vibraphone, a glockenspiel, tubular bells, two grand pianos and an upright one, most of
-//! them at eight pitches or more. Only pitches, levels and times were read from them, and only curves
-//! through these are here. "Theory" is that of bars, strings and bells. What is "chosen" has neither.
+//! The bars, the tubes and the piano follow recordings of the Versilian Community Sample Library
+//! (<https://github.com/sgossner/VCSL>), which are in the public domain under CC0, and the theory of
+//! bars, tubes and strings. The ear has decided the rest.
+//!
+//! What the church bell should come close to was found by listening to and measuring these recordings, of
+//! which nothing is copied here. Both are under CC BY 4.0
+//! (<https://creativecommons.org/licenses/by/4.0/>):
+//!
+//! - "Lurie Carillon samples", recorded and edited by Isaac Levine with the assistance of Ashton Baker,
+//!   Rowena Ng, Rachael Park and Anjana Rajagopal
+//!   (<https://gobluebells.wordpress.com/2016/09/21/lurie-carillon-samples/>).
+//! - "WWS Bellfoundry8211firsttrialofthebell" by Work With Sounds / Museum of Municipal Engineering
+//!   (<https://commons.wikimedia.org/wiki/File:WWS_Bellfoundry8211firsttrialofthebell.ogg>).
 
 use super::Material;
 use tonemill_core::math;
@@ -20,6 +28,12 @@ pub(super) struct Recipe {
     pub(super) release: Curve,
     /// From this pitch in hertz on, nothing damps a note when it ends.
     pub(super) undamped_from: f64,
+    /// The key in the middle of those that such an instrument usually has, which lies neither to the left
+    /// nor to the right.
+    pub(super) middle: f64,
+    /// How far notes three octaves from there, and all beyond, lie to one side, from 0 to 0.5. More makes
+    /// the keys wider, and a part that stays among low or high ones leans as a whole.
+    pub(super) wide: f64,
     /// By how many semitones each octave is wider than pure, counted from the A at 440 Hz.
     pub(super) stretch: f64,
     /// In decibels, against a level that is as loud for each material at the strike.
@@ -38,14 +52,18 @@ pub(super) struct Curve {
     pub(super) within: [f64; 2],
 }
 
-/// The usual mallet, hammer or pick.
+/// The usual mallet, hammer, clapper or pick.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Mallet {
     /// Up to about here it excites everything, in hertz. It is half the inverse of the time for which
     /// it touches: small things are struck with small mallets, which leave sooner.
     pub(super) contact: Curve,
-    /// Above that, what it excites falls by so many times 6 dB with each octave.
+    /// Above that, what it excites falls by so many times 6 dB with each octave. More makes a soft strike
+    /// rounder.
     pub(super) falls: f64,
+    /// By how many octaves the control for hardness moves `contact`, down to felt and up to metal. More
+    /// makes the ends of the control differ more.
+    pub(super) reach: [f64; 2],
 }
 
 /// Where it is struck with the control at 0, in the middle and at 1, in parts of the length.
@@ -65,6 +83,9 @@ pub(super) struct Knock {
     pub(super) band: [f64; 2],
     /// The seconds in which it falls by 60 dB.
     pub(super) seconds: f64,
+    /// Whether all partials begin in step, as one push starts them. Then they add up to a click, which
+    /// is as bright as the mallet lets it be. Otherwise they begin either way up, and the strike is round.
+    pub(super) clicks: bool,
 }
 
 /// What rings.
@@ -85,7 +106,8 @@ pub(super) struct Ring {
     pub(super) first: Curve,
     /// How many times this halves with each octave of a partial above the note.
     pub(super) falls: f64,
-    /// How little the material itself loses with each cycle.
+    /// How little the material itself loses with each cycle. Lower is more like wood, where high notes
+    /// are short, and higher more like metal.
     pub(super) quality: f64,
     /// The seconds in which something at 1 kHz loses 60 dB as sound. Twice as high, it takes a quarter
     /// of that.
@@ -113,29 +135,60 @@ pub(super) struct Tuning<const N: usize> {
 #[derive(Debug)]
 pub(super) struct Tube {
     pub(super) partials: u8,
-    /// Below this pitch in hertz it is too thin to be loud.
+    /// Below this pitch in hertz it is too thin to be loud. Higher, the partials below the pitch that is
+    /// heard fall behind, and the note is clearer and thinner.
     pub(super) radiates: f64,
+    /// Up to this pitch in hertz, all tubes are as thick as each other. Those above are smaller copies of
+    /// this one, whose partials nearly keep their balance, but for the mallet. With a higher number,
+    /// high notes sound more like a chord, as their lower partials win.
+    pub(super) copied_from: f64,
     pub(super) ring: Ring,
 }
 
 /// A bell, whose halves are never quite the same, so that each partial is a pair that beats.
 #[derive(Debug)]
 pub(super) struct Bell {
-    /// The pitch of the note on the scale of those of the partials.
-    pub(super) pitch: f64,
     pub(super) partials: &'static [Pair],
-    /// How loud the second one of each pair is against the first.
-    pub(super) other_half: f64,
+    pub(super) above: Above,
+    /// How loud the weaker one of each pair is against the other. At 1 each partial swells and is gone
+    /// by turns, and at 0 the bell stands as still as an electric one.
+    pub(super) weaker: f64,
     pub(super) ring: Ring,
 }
 
 /// A partial of a bell.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Pair {
-    pub(super) pitches: [f64; 2],
-    /// Half a wave between the rim and the top for each circle around the bell that stands still.
+    /// As a multiple of the pitch of the note.
+    pub(super) pitch: f64,
+    /// By which part of its pitch the weaker one is higher. More makes it beat faster. Each partial has
+    /// one of its own, or the beats run through the whole bell in one sweep.
+    pub(super) apart: f64,
+    /// Half a wave between the rim and the top for each circle around the bell that stands still. It says
+    /// how a partial fades when the clapper strikes further up.
     pub(super) half_waves: f64,
+    /// Before the clapper, which excites high ones less, by the pitch of the note.
+    pub(super) level: Curve,
+    /// How long it rings, as a multiple of what is usual for its pitch.
+    pub(super) rings: f64,
+}
+
+/// The many partials of a bell above those that have a name. No one hears them one by one, but they make a
+/// clapper ring where it hits. They lie at irregular distances, each a little further from the next.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Above {
+    /// Those of the largest bells. Fewer sound like glass, and more like a cymbal.
+    pub(super) partials: u8,
+    /// Where they begin, as a multiple of the pitch of the note, and where they end in hertz.
+    pub(super) from: f64,
+    pub(super) to: f64,
+    /// The level of the lowest one, before the clapper. More makes the strike brighter.
     pub(super) level: f64,
+    /// By how many times 6 dB they get weaker with each octave. Less makes the strike sharper.
+    pub(super) falls: f64,
+    /// How long they ring, as a multiple of what is usual for their pitch. Less turns the ring of the
+    /// strike into a tick.
+    pub(super) rings: f64,
 }
 
 /// A string, or the strings of one note.
@@ -199,6 +252,9 @@ impl Curve {
     }
 }
 
+/// How far most mallets go.
+const REACH: [f64; 2] = [2.5, 2.5];
+
 /// Nothing is lost this way.
 const NOTHING: f64 = f64::INFINITY;
 
@@ -218,8 +274,8 @@ impl Material {
     }
 }
 
-/// Bars of aluminium. The ratios are those that the thesis "Acoustics of Bar Percussion Instruments"
-/// (Ohio State University, 1970) has measured. How long they ring is measured.
+/// Bars of aluminium. The ratios are from the thesis "Acoustics of Bar Percussion Instruments" (Ohio
+/// State University, 1970).
 static VIBRAPHONE: Recipe = Recipe {
     body: Body::Bar(Bar {
         tunings: &[
@@ -236,10 +292,8 @@ static VIBRAPHONE: Recipe = Recipe {
                 ratios: [1.0, 3.79, 7.4, 11.56, 16.5],
             },
         ],
-        // Chosen.
         resonator: 1.5,
-        // The first partial has 10 to 17 s from F3 to F5, 9 at A5 and 6 at E6. The second one has 1 to
-        // 4 s in the lower half and 0.3 to 0.6 in the upper one.
+        // The first partial rings on long after the others. A higher `falls` leaves it alone sooner.
         ring: Ring {
             first: Curve::flat(16.0),
             falls: 1.4,
@@ -247,14 +301,14 @@ static VIBRAPHONE: Recipe = Recipe {
             radiated: 14.0,
         },
     }),
-    // Chosen so that the second partial falls behind towards the top, as measured. The places and the
-    // noise are chosen.
+    // The second partial falls behind towards the top. More `doubles` keeps high notes brighter.
     mallet: Mallet {
         contact: Curve {
             doubles: 0.25,
             ..Curve::at_middle_c(1_100.0)
         },
         falls: 2.0,
+        reach: REACH,
     },
     places: Places {
         edge: 0.0,
@@ -265,9 +319,13 @@ static VIBRAPHONE: Recipe = Recipe {
         level: Curve::flat(0.12),
         band: [200.0, 2_500.0],
         seconds: 0.03,
+        clicks: false,
     },
     release: Curve::flat(0.35),
     undamped_from: f64::INFINITY,
+    middle: 71.0,
+    // Nearly all of a note is its first partial, so only its place makes a part wide.
+    wide: 0.5,
     stretch: 0.0,
     level: -2.0,
 };
@@ -294,10 +352,9 @@ static MARIMBA: Recipe = Recipe {
                 ratios: [1.0, 3.32, 6.43, 10.3, 15.0],
             },
         ],
-        // Chosen.
         resonator: 1.5,
-        // Measured: from 8 s at C3 to 0.5 s at C7, which is a quality of about 600 for all partials.
-        // The tubes of the lowest bars take more.
+        // Wood loses a part of its energy with each cycle, so low notes ring and high ones are dry. The
+        // tubes of the lowest bars take more, which is what `first` is for.
         ring: Ring {
             first: Curve::flat(25.0),
             falls: 0.0,
@@ -305,14 +362,14 @@ static MARIMBA: Recipe = Recipe {
             radiated: NOTHING,
         },
     }),
-    // Chosen so that of the highest bars only the first partial is heard, as measured. The places and
-    // the noise are chosen.
+    // Of the highest bars only the first partial is heard. More `doubles` brings back the others.
     mallet: Mallet {
         contact: Curve {
             doubles: 0.2,
             ..Curve::at_middle_c(800.0)
         },
         falls: 2.5,
+        reach: REACH,
     },
     places: Places {
         edge: 0.0,
@@ -323,10 +380,13 @@ static MARIMBA: Recipe = Recipe {
         level: Curve::flat(0.3),
         band: [120.0, 1_600.0],
         seconds: 0.05,
+        clicks: false,
     },
     // Nobody damps it.
     release: Curve::flat(4.0),
     undamped_from: f64::INFINITY,
+    middle: 62.0,
+    wide: 0.5,
     stretch: 0.0,
     level: 0.0,
 };
@@ -348,9 +408,9 @@ static GLOCKENSPIEL: Recipe = Recipe {
                 ratios: [1.0, 2.62, 4.91, 7.8, 11.2],
             },
         ],
-        // Chosen, with the mallet and the place: short bars give off little of their lowest partial.
+        // Short bars give off little of their lowest partial. More makes the note rounder.
         resonator: 0.4,
-        // Measured: from 11 s at G5 to 2 s at C8, and a seventh of that for the second partial.
+        // Low bars ring much longer than high ones, and the second partial is soon gone.
         ring: Ring {
             first: Curve {
                 at: 1_000.0,
@@ -363,18 +423,18 @@ static GLOCKENSPIEL: Recipe = Recipe {
             radiated: NOTHING,
         },
     }),
-    // Chosen so that hard and fast strikes are clearly brighter. In the first 0.1 s of recordings, the
-    // middle of the spectrum is at 1.4 to 4.5 kHz if soft and at 6 to 8 kHz if loud. Here it is at 2.5
-    // to 3.6 and at 4 to 7.6 kHz.
+    // Hard and fast strikes are clearly brighter than soft ones. A lower `contact` makes all of them
+    // softer, as with a mallet of rubber.
     mallet: Mallet {
         contact: Curve {
             doubles: 0.4,
             ..Curve::at_middle_c(6_000.0)
         },
         falls: 2.5,
+        reach: REACH,
     },
-    // Chosen: near the middle, the second partial is weak and the third one strong, as in recordings of
-    // loud strikes. The noise is chosen as well.
+    // Near the middle, the second partial is weak and the third one strong. Further out they change
+    // places.
     places: Places {
         edge: 0.0,
         usual: 0.45,
@@ -384,9 +444,12 @@ static GLOCKENSPIEL: Recipe = Recipe {
         level: Curve::flat(0.25),
         band: [2_000.0, 9_000.0],
         seconds: 0.02,
+        clicks: false,
     },
     release: Curve::flat(2.5),
     undamped_from: f64::INFINITY,
+    middle: 94.0,
+    wide: 0.25,
     stretch: 0.0,
     level: 0.0,
 };
@@ -394,11 +457,14 @@ static GLOCKENSPIEL: Recipe = Recipe {
 /// Tubes of brass. The ratios are those of the theory of thin bars.
 static TUBULAR_BELL: Recipe = Recipe {
     body: Body::Tube(Tube {
-        partials: 10,
-        // Measured: those that give the pitch are 15 to 20 dB louder than those below.
+        // Those far above the note are the ring of the hammer.
+        partials: 24,
+        // Those that give the pitch are much louder than those below.
         radiates: 1_100.0,
-        // Measured: whichever the note, more than 20 s at 500 Hz, about 10 at 1.2 kHz, 4 at 2 kHz and
-        // 2 at 2.8 kHz.
+        // Just above C5.
+        copied_from: 523.5,
+        // Whichever the note, the lows ring on and the highs are soon gone. A higher `radiated` keeps
+        // the bell bright.
         ring: Ring {
             first: Curve::flat(30.0),
             falls: 0.0,
@@ -406,13 +472,13 @@ static TUBULAR_BELL: Recipe = Recipe {
             radiated: 25.0,
         },
     }),
-    // Chosen, as are the places and the noise.
     mallet: Mallet {
         contact: Curve {
             doubles: 0.3,
             ..Curve::at_middle_c(1_800.0)
         },
         falls: 2.0,
+        reach: REACH,
     },
     places: Places {
         edge: 0.0,
@@ -422,88 +488,204 @@ static TUBULAR_BELL: Recipe = Recipe {
     knock: Knock {
         level: Curve::flat(0.12),
         band: [500.0, 5_000.0],
-        seconds: 0.04,
+        seconds: 0.01,
+        clicks: true,
     },
     release: Curve::flat(1.2),
     undamped_from: f64::INFINITY,
+    middle: 69.0,
+    wide: 0.25,
     stretch: 0.0,
     level: -3.0,
 };
 
-/// A bell of bronze. The ratios are those to which founders tune hum, prime, tierce, quint and nominal,
-/// and the usual ones above that.
+/// A bell of bronze, struck by its clapper. Founders tune hum, prime, tierce, quint and nominal. The ear
+/// finds the pitch from the nominal and the third and the fourth octave of the rim, which stretch more
+/// and more, and a bell without them, or with short ones, sounds like an electric piano.
 static CHURCH_BELL: Recipe = Recipe {
     body: Body::Bell(Bell {
-        pitch: 1.0,
-        // The levels are chosen.
         partials: &[
+            // The hum, on which a bell ends.
             Pair {
-                pitches: [0.5, 0.5002],
+                pitch: 0.5,
+                apart: 0.0011,
                 half_waves: 0.5,
-                level: 0.5,
+                level: Curve::flat(0.3),
+                rings: 2.4,
             },
+            // The prime and the tierce. In low notes the ear cannot part them, and they rub against each
+            // other. A higher `doubles` keeps low notes calmer, and a lower one makes them darker.
             Pair {
-                pitches: [1.0, 1.0004],
+                pitch: 1.0,
+                apart: 0.0007,
                 half_waves: 1.5,
-                level: 0.8,
+                level: Curve {
+                    doubles: 0.5,
+                    within: [0.0, 0.8],
+                    ..Curve::at_middle_c(0.8)
+                },
+                rings: 1.0,
             },
+            // The tierce, a minor third above the prime.
             Pair {
-                pitches: [1.2, 1.20048],
+                pitch: 1.195,
+                apart: 0.0013,
                 half_waves: 0.5,
-                level: 1.0,
+                level: Curve {
+                    doubles: 1.0,
+                    within: [0.0, 1.0],
+                    ..Curve::at_middle_c(1.0)
+                },
+                rings: 1.0,
+            },
+            // The quint.
+            Pair {
+                pitch: 1.5,
+                apart: 0.0021,
+                half_waves: 1.5,
+                level: Curve::flat(0.12),
+                rings: 0.6,
+            },
+            // The nominal, which together with those at 3 and 4.15 gives the pitch.
+            Pair {
+                pitch: 2.0,
+                apart: 0.00045,
+                half_waves: 1.5,
+                level: Curve::flat(1.1),
+                rings: 0.9,
+            },
+            // The tenths and the eleventh, which color the stroke.
+            Pair {
+                pitch: 2.52,
+                apart: 0.0017,
+                half_waves: 1.5,
+                level: Curve::flat(0.1),
+                rings: 0.4,
             },
             Pair {
-                pitches: [1.5, 1.5006],
+                pitch: 2.61,
+                apart: 0.0009,
                 half_waves: 1.5,
-                level: 0.35,
+                level: Curve::flat(0.2),
+                rings: 0.5,
             },
             Pair {
-                pitches: [2.0, 2.0008],
+                pitch: 2.67,
+                apart: 0.0012,
                 half_waves: 1.5,
-                level: 1.2,
+                level: Curve::flat(0.1),
+                rings: 0.8,
+            },
+            // The twelfth.
+            Pair {
+                pitch: 3.0,
+                apart: 0.0006,
+                half_waves: 1.5,
+                level: Curve::flat(0.55),
+                rings: 1.0,
             },
             Pair {
-                pitches: [2.5, 2.501],
+                pitch: 3.29,
+                apart: 0.0015,
                 half_waves: 1.5,
-                level: 0.4,
+                level: Curve::flat(0.06),
+                rings: 0.8,
             },
             Pair {
-                pitches: [2.67, 2.671_068],
+                pitch: 3.75,
+                apart: 0.001,
                 half_waves: 1.5,
-                level: 0.35,
+                level: Curve::flat(0.06),
+                rings: 0.4,
+            },
+            // The upper octave.
+            Pair {
+                pitch: 4.15,
+                apart: 0.00035,
+                half_waves: 1.5,
+                level: Curve::flat(0.55),
+                rings: 1.0,
             },
             Pair {
-                pitches: [3.0, 3.0012],
+                pitch: 4.5,
+                apart: 0.0008,
                 half_waves: 1.5,
-                level: 0.9,
+                level: Curve::flat(0.07),
+                rings: 0.8,
             },
             Pair {
-                pitches: [4.0, 4.0016],
+                pitch: 4.77,
+                apart: 0.0014,
                 half_waves: 1.5,
-                level: 0.8,
+                level: Curve::flat(0.06),
+                rings: 0.5,
+            },
+            // Those of the rim above it have more level than those between them.
+            Pair {
+                pitch: 5.42,
+                apart: 0.0005,
+                half_waves: 1.5,
+                level: Curve::flat(0.25),
+                rings: 1.0,
             },
             Pair {
-                pitches: [5.33, 5.332_132],
+                pitch: 6.05,
+                apart: 0.001_3,
                 half_waves: 1.5,
-                level: 0.5,
+                level: Curve::flat(0.05),
+                rings: 0.7,
+            },
+            Pair {
+                pitch: 6.78,
+                apart: 0.0004,
+                half_waves: 1.5,
+                level: Curve::flat(0.16),
+                rings: 0.9,
+            },
+            Pair {
+                pitch: 8.2,
+                apart: 0.00055,
+                half_waves: 1.5,
+                level: Curve::flat(0.1),
+                rings: 0.9,
+            },
+            Pair {
+                pitch: 9.66,
+                apart: 0.0003,
+                half_waves: 1.5,
+                level: Curve::flat(0.07),
+                rings: 0.9,
             },
         ],
-        other_half: 1.0,
-        // Chosen: a usual quality of bronze.
+        above: Above {
+            partials: 42,
+            from: 10.6,
+            to: 15_000.0,
+            level: 0.08,
+            falls: 0.1,
+            rings: 0.8,
+        },
+        weaker: 0.35,
+        // Larger bells ring longer, and high partials nearly as long as low ones.
         ring: Ring {
-            first: Curve::flat(30.0),
-            falls: 0.0,
-            quality: 1_000.0,
-            radiated: NOTHING,
+            first: Curve {
+                doubles: -0.55,
+                within: [1.0, 30.0],
+                ..Curve::at_middle_c(9.0)
+            },
+            falls: 0.25,
+            quality: NOTHING,
+            radiated: 60.0,
         },
     }),
-    // Chosen, as are the places and the noise.
     mallet: Mallet {
+        // The clapper is iron. A lower number makes it wood, and felt lies at the low end of `reach`.
         contact: Curve {
-            doubles: 0.5,
-            ..Curve::at_middle_c(1_500.0)
+            doubles: 0.3,
+            ..Curve::at_middle_c(1_800.0)
         },
         falls: 2.0,
+        reach: [4.0, 2.5],
     },
     places: Places {
         edge: 0.0,
@@ -511,96 +693,135 @@ static CHURCH_BELL: Recipe = Recipe {
         middle: 0.8,
     },
     knock: Knock {
+        // Shorter than noise that can be told from a click.
         level: Curve::flat(0.12),
-        band: [800.0, 6_000.0],
-        seconds: 0.05,
+        band: [800.0, 7_000.0],
+        seconds: 0.004,
+        clicks: true,
     },
     release: Curve::flat(4.0),
     undamped_from: f64::INFINITY,
+    middle: 57.0,
+    wide: 0.25,
     stretch: 0.0,
     level: -1.0,
 };
 
-/// A handbell. The pitches of its pairs are those of the one in the table of modes of the Csound
-/// manual.
+/// A handbell, of which founders tune only the lowest partial and the twelfth above it. The lowest one
+/// rings on nearly alone. The others give the stroke its ring and are soon gone, each at its own pace.
 static SMALL_BELL: Recipe = Recipe {
     body: Body::Bell(Bell {
-        pitch: 1_312.0,
-        // The levels are chosen.
         partials: &[
+            // The note itself.
             Pair {
-                pitches: [1_312.0, 1_314.5],
+                pitch: 1.0,
+                apart: 0.0011,
                 half_waves: 0.5,
-                level: 1.0,
+                level: Curve::flat(1.0),
+                rings: 1.0,
+            },
+            // The octave, which founders avoid.
+            Pair {
+                pitch: 2.0,
+                apart: 0.0023,
+                half_waves: 0.5,
+                level: Curve::flat(0.1),
+                rings: 0.9,
+            },
+            // The twelfth, which they tune.
+            Pair {
+                pitch: 3.0,
+                apart: 0.0007,
+                half_waves: 0.5,
+                level: Curve::flat(0.5),
+                rings: 0.9,
+            },
+            // The ring of the stroke.
+            Pair {
+                pitch: 3.53,
+                apart: 0.0019,
+                half_waves: 1.5,
+                level: Curve::flat(0.45),
+                rings: 0.35,
             },
             Pair {
-                pitches: [2_353.3, 2_362.9],
+                pitch: 4.24,
+                apart: 0.0009,
                 half_waves: 1.5,
-                level: 0.75,
+                level: Curve::flat(0.35),
+                rings: 0.6,
             },
             Pair {
-                pitches: [3_306.5, 3_309.4],
+                pitch: 4.86,
+                apart: 0.0026,
                 half_waves: 1.5,
-                level: 0.63,
+                level: Curve::flat(0.3),
+                rings: 0.3,
             },
             Pair {
-                pitches: [3_923.8, 3_928.2],
-                half_waves: 1.5,
-                level: 0.58,
+                pitch: 5.57,
+                apart: 0.0013,
+                half_waves: 0.5,
+                level: Curve::flat(0.4),
+                rings: 0.5,
             },
             Pair {
-                pitches: [4_966.6, 4_993.7],
+                pitch: 6.71,
+                apart: 0.0008,
                 half_waves: 1.5,
-                level: 0.51,
+                level: Curve::flat(0.25),
+                rings: 0.35,
             },
             Pair {
-                pitches: [5_994.4, 6_003.0],
+                pitch: 7.64,
+                apart: 0.0016,
                 half_waves: 1.5,
-                level: 0.47,
+                level: Curve::flat(0.25),
+                rings: 0.25,
             },
             Pair {
-                pitches: [6_598.9, 6_619.7],
-                half_waves: 1.5,
-                level: 0.45,
+                pitch: 8.93,
+                apart: 0.0006,
+                half_waves: 0.5,
+                level: Curve::flat(0.25),
+                rings: 0.4,
             },
             Pair {
-                pitches: [7_753.2, 7_971.7],
+                pitch: 10.7,
+                apart: 0.001,
                 half_waves: 1.5,
-                level: 0.41,
-            },
-            Pair {
-                pitches: [8_413.1, 8_453.3],
-                half_waves: 1.5,
-                level: 0.39,
-            },
-            Pair {
-                pitches: [9_292.4, 9_305.2],
-                half_waves: 1.5,
-                level: 0.38,
+                level: Curve::flat(0.2),
+                rings: 0.25,
             },
         ],
-        // A strike excites one half more than the other, so the pair never beats to silence.
-        other_half: 0.3,
-        // Chosen.
+        above: Above {
+            partials: 24,
+            from: 11.9,
+            to: 16_000.0,
+            level: 0.15,
+            falls: 0.5,
+            rings: 0.3,
+        },
+        weaker: 0.25,
         ring: Ring {
             first: Curve {
-                at: 1_312.0,
-                value: 4.0,
                 doubles: -0.5,
-                within: [0.35, 20.0],
+                within: [0.5, 20.0],
+                ..Curve::at_middle_c(9.0)
             },
-            falls: 1.0,
+            falls: 0.6,
             quality: NOTHING,
             radiated: NOTHING,
         },
     }),
-    // Chosen, as are the places and the noise.
     mallet: Mallet {
+        // The clapper has a tip of hard plastic. A lower number makes it leather or felt.
         contact: Curve {
             doubles: 0.4,
-            ..Curve::at_middle_c(2_200.0)
+            ..Curve::at_middle_c(2_800.0)
         },
         falls: 2.0,
+        reach: [4.0, 2.5],
     },
     places: Places {
         edge: 0.0,
@@ -610,10 +831,13 @@ static SMALL_BELL: Recipe = Recipe {
     knock: Knock {
         level: Curve::flat(0.08),
         band: [2_500.0, 10_000.0],
-        seconds: 0.03,
+        seconds: 0.004,
+        clicks: true,
     },
     release: Curve::flat(0.6),
     undamped_from: f64::INFINITY,
+    middle: 78.0,
+    wide: 0.25,
     stretch: 0.0,
     level: 0.5,
 };
@@ -622,7 +846,7 @@ static SMALL_BELL: Recipe = Recipe {
 static PLUCKED_STRING: Recipe = Recipe {
     body: Body::String(Strings {
         partials: 64,
-        // Chosen, as are the times.
+        // More makes the string sound like a bar.
         stiffness: Stiffness::Of(0.000_06),
         falls: 1.0,
         radiates: 0.0,
@@ -645,6 +869,7 @@ static PLUCKED_STRING: Recipe = Recipe {
             ..Curve::at_middle_c(2_500.0)
         },
         falls: 2.0,
+        reach: REACH,
     },
     places: Places {
         edge: 0.03,
@@ -655,23 +880,24 @@ static PLUCKED_STRING: Recipe = Recipe {
         level: Curve::flat(0.15),
         band: [1_000.0, 7_000.0],
         seconds: 0.025,
+        clicks: false,
     },
     release: Curve::flat(0.12),
     undamped_from: f64::INFINITY,
+    middle: 60.0,
+    wide: 0.25,
     stretch: 0.0,
     level: -1.5,
 };
 
-/// Strings of steel and a hammer of felt. How they ring, how bright they are and how they knock is
-/// measured. The stiffness is that of published curves.
+/// Strings of steel and a hammer of felt. The stiffness is that of published curves.
 static PIANO: Recipe = Recipe {
     body: Body::String(Strings {
         partials: 64,
         stiffness: Stiffness::OfPiano,
         falls: 0.5,
         radiates: 60.0,
-        // Measured, together with what follows: the first partial loses about 8 dB in half a second at
-        // C4, 14 at C5, 18 at C6 and 30 at C7.
+        // The start of a note, which falls fast, and faster towards the top.
         ring: Ring {
             first: Curve {
                 doubles: -0.75,
@@ -682,9 +908,7 @@ static PIANO: Recipe = Recipe {
             quality: 8_000.0,
             radiated: NOTHING,
         },
-        // After 1 s, 14 to 20 dB are gone at C4, 15 to 26 at C5, 16 to 24 at C6 and 29 to 47 at C7.
-        // After 3 s, 26 to 31 are gone at C4 and 30 to 43 at C5. C6 is that of the one that rings longest,
-        // which loses 39.
+        // What sings on after that. More `level` makes a note sing sooner and louder.
         after: Some(After {
             level: 0.25,
             detuned: 1.000_4,
@@ -701,23 +925,22 @@ static PIANO: Recipe = Recipe {
             },
         }),
     }),
-    // Chosen so that the second and third partial are as far behind the first as measured, from C3 up:
-    // at C6 by 10 to 17 and by 18 to 31 dB.
+    // The felt keeps the higher partials behind the first one. A higher `contact` is a harder hammer.
     mallet: Mallet {
         contact: Curve {
             doubles: 0.1,
             ..Curve::at_middle_c(700.0)
         },
         falls: 3.0,
+        reach: REACH,
     },
-    // Theory: a hammer strikes at about an eighth.
+    // A hammer strikes at about an eighth.
     places: Places {
         edge: 0.03,
         usual: 0.12,
         middle: 0.5,
     },
-    // Measured from C4 up: against the first partial, what is below it has about -13 dB at C4, -9 at C6
-    // and -3 at C8, and 5 to 20 dB less after 0.1 s.
+    // The thud of the keys and the frame, which is heard most in high notes.
     knock: Knock {
         level: Curve {
             doubles: 0.6,
@@ -726,6 +949,7 @@ static PIANO: Recipe = Recipe {
         },
         band: [60.0, 700.0],
         seconds: 0.45,
+        clicks: false,
     },
     release: Curve {
         doubles: -0.25,
@@ -733,7 +957,9 @@ static PIANO: Recipe = Recipe {
     },
     // The highest strings have no dampers.
     undamped_from: 1_450.0,
-    // Octaves are as wide as this on the two grand pianos.
+    // Octaves are a little wider than pure, as on a grand piano.
+    middle: 64.0,
+    wide: 0.25,
     stretch: 0.03,
     level: 0.0,
 };
@@ -744,6 +970,7 @@ static OWN: Recipe = Recipe {
     mallet: Mallet {
         contact: Curve::flat(2_000.0),
         falls: 2.0,
+        reach: REACH,
     },
     places: Places {
         edge: 0.0,
@@ -754,9 +981,12 @@ static OWN: Recipe = Recipe {
         level: Curve::flat(0.12),
         band: [300.0, 4_000.0],
         seconds: 0.03,
+        clicks: false,
     },
     release: Curve::flat(0.5),
     undamped_from: f64::INFINITY,
+    middle: 60.0,
+    wide: 0.25,
     stretch: 0.0,
     level: 0.0,
 };
