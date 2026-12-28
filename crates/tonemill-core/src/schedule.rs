@@ -936,7 +936,13 @@ pub(crate) const GAIN: &str = "gain";
 /// The gain of an edge as a parameter, whose range is what every type of sample can hold.
 pub(crate) fn describe_gain(unit: Unit) -> Descriptions {
     let most = f64::from(f32::MAX);
-    let gain = Description::number_in(unit, parameter::Name(GAIN), "Gain", -most..=most, 0.0);
+    let gain = Description::number_in(
+        unit,
+        parameter::Name(GAIN),
+        "How much of what the edge carries arrives.",
+        -most..=most,
+        0.0,
+    );
     let gain = gain.expect("0 is in the range");
     Descriptions::settings([gain]).expect("it is the only one")
 }
