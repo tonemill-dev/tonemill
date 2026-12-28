@@ -33,7 +33,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 
 **Logging.** The control side writes to `tracing`. The audio side hands over small records that need no memory, and the control side writes them out.
 
-**Releases.** All crates share one version. A workflow looks once a week, and whenever somebody starts it, whether the crates have changed, and publishes them. crates.io accepts them from this workflow only.
+**Releases.** All crates share one version. Once a week, and whenever somebody starts it, `release-plz` looks whether the crates have changed. If so, it opens a pull request with the next version and the notes, which merges itself when all checks pass. Then the crates are published. crates.io accepts them from this workflow only.
 
 ## Structure
 
@@ -47,8 +47,8 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 | `.claude/agents-trial/` | Planted faults, and the script that tries reviewers on them |
 | `.github/workflows/ci.yml` | Checks of each pull request |
 | `.github/workflows/weekly.yml` | Checks that take long |
-| `.github/workflows/release.yml` | Releases |
-| `xtask` | What CI runs, as one command on a computer: `cargo xtask check`; and speed against the last release: `cargo xtask speed` |
+| `.github/workflows/release.yml`, `release-plz.toml` | Releases |
+| `xtask` | What CI runs, as one command on a computer: `cargo xtask check`; speed against the last release: `cargo xtask speed`; and which reason stops a release: `cargo xtask may-release` |
 | `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | What holds for the whole repository |
 
 ## Boundaries and contracts
@@ -108,8 +108,8 @@ Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version o
 
 ### Versions and releases
 
-- Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. The manifest on `main` holds the first two; the workflow counts the last one.
-- From 0.1.0 on, a change that breaks something raises the middle number in the same pull request, and has a `!` in its title. CI refuses it otherwise.
+- Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. `release-plz` takes this from the titles of the merged pull requests, and compares the public interface with the last release as well. The manifest on `main` holds the version that was released last.
+- From 0.1.0 on, a change that breaks something has a `!` in its title. CI refuses it otherwise.
 - A graph that sounds different counts as broken, unless the change corrects something that a promise forbade. CI compares digests of samples with the last release. If they differ, it asks for a `!` or for the word "correction" in the description, which then appears in the notes.
 - Enums that may grow, such as units, shapes, note events, conditions and refusals, are `non_exhaustive`. What users build themselves has public fields that are final, or a constructor.
 - Types of other crates appear in the public interface only if those crates are at 1.0 or later.
@@ -137,13 +137,14 @@ No message appears for each block. A condition that lasts is logged when it begi
 
 **A release** (protects against half a release, and against publishing what was not checked).
 
-1. All checks of a pull request run on the commit that is to be released. If the last weekly run of the sanitizer or the random tests failed, or crates.io does not know one of the crates, it ends here and says so.
-2. If an earlier release was interrupted, its missing crates are published first, from its tag.
-3. If nothing in the crates has changed since the last tag, it ends here.
-4. The version is written in a commit that is not on `main`.
-5. The packages are built and tried from that commit without any right to publish. Only then does it get its tag.
-6. crates.io gives the workflow a right that lasts for minutes. The crates that miss this version are uploaded, in the order of their dependencies.
-7. The release appears on GitHub.
+1. If the last weekly run of the sanitizer or the random tests failed, or crates.io does not know one of the crates, it ends here and says so.
+2. If nothing in the crates has changed since the last release, it ends here.
+3. The pull request of the release opens, or is brought up to date. It holds the next version and the notes, and nothing else.
+4. All checks of a pull request run on it, and with them the packages are built from what was packed. If one fails, it stays open and nothing is released.
+5. When it is merged, crates.io gives the workflow a right that lasts for minutes. The crates whose version is missing there are uploaded, in the order of their dependencies. If this is interrupted, running the workflow again uploads the rest.
+6. The commit gets its tag, and the release appears on GitHub.
+
+A pull request that the workflow opens with its own right would start no checks. So a GitHub App that belongs to the organization opens it. It may write to this repository's contents and pull requests, and nothing else.
 
 ## Decisions
 
@@ -151,7 +152,7 @@ No message appears for each block. A condition that lasts is logged when it begi
 |---|---|---|
 | Our own module for mathematics, on the crate `libm` | Functions of the platform | "One result" fails without it. `sin` takes 3.3 ns instead of 1.8, and inner loops use polynomials anyway |
 | One version for all crates | One for each | Users never have to find versions that fit. This changes once crates of others depend on the core |
-| Releases straight from `main` | Pull requests that prepare a release | No clicks and no long-lived key. The cost: `main` does not show the last number |
+| `release-plz`, with a pull request that merges itself | A workflow of our own; pull requests that wait for somebody | It is what many Rust projects use, and `main` shows the version. The cost: a GitHub App, whose key is a secret of the repository |
 | Six narrow reviewers | One general one | A narrow question gets a deeper answer, and can be tried on planted faults |
 | A forbidden list for nodes | Lints against every index and every sum | 822 hits in an engine of this kind, and no fault among them. Random input tests the same promise |
 | Coverage for each file | One number for all | A total hides the file without tests |
@@ -169,7 +170,7 @@ Smaller choices: [decisions file](01-practices.decisions.md).
 | `math.rs` | Error against exact values; the digest is the same on all platforms | 100% |
 | `log.rs` | Every record is written with its level; lost ones are counted | 95% |
 | `tonemill-conformance` | Each check catches the node that breaks it, and passes a correct node that looks suspicious | 90% |
-| `xtask` | The next version, for every case of tag, manifest and crates.io | 90% |
+| `xtask` | What stops a release, and what does not | 90% |
 
 **Integration tests**
 
@@ -177,7 +178,7 @@ Smaller choices: [decisions file](01-practices.decisions.md).
 |---|---|
 | One planted fault for each machine check, in a copy of the repository | Every check can fail |
 | The trial of the reviewers | They find planted faults and leave good code alone |
-| A release against a registry that runs in the test, also one whose packages fail their trial, one that is interrupted half way and one that breaks something | The release procedure |
+| A trial run of `release-plz` on a copy of the repository: with nothing changed, with a fix, and with a change that breaks something | The next version and the notes |
 | A trial run of the release workflow that gets its right from crates.io and uploads nothing | The settings there |
 
 **Manual.** The first release from the workflow is 0.0.2, and somebody looks at it.

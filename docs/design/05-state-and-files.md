@@ -1,6 +1,6 @@
 # State and files
 
-- **Status:** Draft
+- **Status:** Approved
 - **Date:** 2026-12-27
 - **Overview:** [overview.md](overview.md)
 

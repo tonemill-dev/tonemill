@@ -6,6 +6,7 @@ flowchart LR
   CI --> Main["main"]
   Main --> Weekly["Weekly: changed code, sanitizer, long random tests"]
   Weekly -- "sanitizer and random tests passed" --> Release
-  Main --> Release["Weekly release workflow"]
-  Release -- "right for minutes" --> Crates["crates.io"]
-  Release --> Notes["GitHub release: titles of pull requests"]
+  Main --> Release["Weekly: release-plz opens a pull request with version and notes"]
+  Release -- "all checks passed" --> Merged["It merges itself"]
+  Merged -- "right for minutes" --> Crates["crates.io"]
+  Merged --> Notes["GitHub release: titles of pull requests"]

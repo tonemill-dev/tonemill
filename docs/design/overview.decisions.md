@@ -32,5 +32,5 @@ Where the owner decided, the row says so.
 | 26 | What is addressed to a node that is not there is dropped and reported | design | Playback goes on, and the application can find its mistake |
 | 27 | Withdrawing takes back an edit and all those after it, and waits for the answer of the audio side | owner, design | Each edit is prepared for the graph that the one before it leaves. Only the audio side knows what has already applied |
 | 28 | Sound quality and transparent processing come first | owner | Principle above all others |
-| 29 | Time behind latency, sources, data, clearing, withdrawing of more than edits, descriptions for given settings, the depth as the gain of an edge, changes of sounding notes | design, owner to confirm | Reviews of the sub-designs found that they would be expensive to add later |
-| 30 | Edits later behind latency, a core that goes on from a snapshot without fading in, forged snapshots as the one thing that can cause a panic | design, owner to confirm | The prototype of the graph and the review of state and files |
+| 29 | Time behind latency, sources, data, clearing, withdrawing of more than edits, descriptions for given settings, the depth as the gain of an edge, changes of sounding notes | design, owner | Reviews of the sub-designs found that they would be expensive to add later |
+| 30 | Edits later behind latency, a core that goes on from a snapshot without fading in, forged snapshots as the one thing that can cause a panic | design, owner | The prototype of the graph and the review of state and files |
