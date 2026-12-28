@@ -10,8 +10,8 @@ use crate::graph::{EdgeId, Graph, NodeId};
 use crate::node::{Session, Signal};
 use crate::nodes::{sink, source};
 use crate::parts::{
-    Accounts, Coming, Entrance, Fade, Gain, Layer, Leaving, Link, LinkPlace, Part, PartKind, Parts,
-    Way,
+    Accounts, Coming, Entrance, Fade, Gain, Lag, Layer, Leaving, Link, LinkPlace, Part, PartKind,
+    Parts, Reach, Way,
 };
 use crate::schedule::{BySlot, Output, Slot, clusters};
 
@@ -90,10 +90,9 @@ pub(crate) const fn step_of(session: &Session) -> u64 {
     session.step().samples() as u64
 }
 
-/// How many samples after an edit something begins that others make way for first. It is always the
-/// same, so that nothing of a later edit overtakes something of an earlier one. The control step
-/// beyond a fade sees to it that nothing which fades out from the edit on is still heard in the step
-/// in which this begins.
+/// How many samples after another edge begins to fade out the one begins that waits for it. The
+/// control step beyond a fade sees to it that nothing of the other one is still heard in the step in
+/// which this begins.
 fn second(session: &Session) -> u64 {
     length(session) + step_of(session)
 }
@@ -124,6 +123,9 @@ pub(crate) struct Edited {
     pub(crate) fade: Fade,
     /// How many samples after that its first fade begins, and its last one is over.
     pub(crate) fades: Range<u64>,
+    /// How far anybody looked back before it, and after all earlier fades. Which of both the audio
+    /// side has by then is not known.
+    pub(crate) before: [Reach; 2],
 }
 
 impl Parts {
@@ -161,12 +163,19 @@ impl Parts {
             kept: Vec::new(),
             fade,
             fades: 0..0,
+            before: [self.reach.clone(), self.rest.clone()],
         };
         // In the order in which they run, so that they lie in this order as well.
         for &place in &checked.order {
             let node = &checked.nodes[place];
+            let lag = checked.lags[place];
             if !is_fresh[place] {
-                edited.parts.nodes.insert(node.id, self.nodes[&node.id]);
+                let slot = self.nodes[&node.id];
+                edited.parts.nodes.insert(node.id, slot);
+                if self.all[slot].lag != lag {
+                    let part = edited.parts.all.get_mut(slot);
+                    Arc::make_mut(part.expect("it stays")).lag = lag;
+                }
                 continue;
             }
             let part = Part {
@@ -180,6 +189,8 @@ impl Parts {
                 description: Arc::clone(&node.description),
                 layouts: checked.layouts[place].clone(),
                 names: accounts.names.of(&node.description),
+                lag,
+                lags: Vec::new(),
                 links: Vec::new(),
                 leaves: None,
             };
@@ -194,7 +205,8 @@ impl Parts {
             edited.fresh.push((place, slot));
         }
         edited.place_gains(self, checked, is_known, accounts);
-        edited.connect(&self.nodes, checked, is_fresh, session);
+        edited.connect(self, checked, is_fresh, session);
+        edited.parts.find_reach(self, edited.fade.edit);
         edited
     }
 }
@@ -241,68 +253,104 @@ impl Edited {
 
     /// Leads the edges of the graph to its nodes, and lets those fade out that are gone.
     ///
-    /// All begin at the sample of the edit, and each way through it has only one fade: sound that was
-    /// there fades in where it reaches a new node, which is silent until then and so is
+    /// Each begins when the sound of the edit's moment reaches its place, which is as many samples
+    /// after the edit as the node hears the music later. Each way through the edit has only one fade:
+    /// sound that was there fades in where it reaches a new node, which is silent until then and so is
     /// [heard whole](Entrance::Begins). An echo thus repeats no click, and an attack loses nothing.
     ///
     /// Only where old and new edges form loops together, as when two effects change places, the old
-    /// ones fade out first, and the new ones fade in after that. So no sound goes around one of the
-    /// effects.
-    fn connect(
-        &mut self,
-        before: &BTreeMap<NodeId, Slot>,
-        checked: &Checked,
-        is_fresh: &[bool],
-        session: &Session,
-    ) {
+    /// ones fade out first, and the new ones fade in after a [gap](Present::break_loops). So no sound
+    /// goes around one of the effects.
+    fn connect(&mut self, before: &Parts, checked: &Checked, is_fresh: &[bool], session: &Session) {
         let mut edges_to = vec![Vec::new(); checked.nodes.len()];
         for edge in &checked.edges {
             edges_to[edge.to].push(edge);
         }
-        let gone = before.iter();
+        let gone = before.nodes.iter();
         let gone = gone.filter(|(id, slot)| self.parts.nodes.get(id) != Some(slot));
         let gone: Vec<_> = gone.map(|(_, slot)| *slot).collect();
         let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh);
-        let mut rewired = self.changes(&gone, checked, &edges_to, enters);
-        if self.fade.edit == EditNumber::FIRST {
-            self.start_softly(&mut rewired, session);
-        }
-
-        let mut present = Present::new(&self.parts.all, &rewired, self.fade.sample, session);
-        if present.has_loop_of_notes(&rewired) {
+        let (mut rewired, present) = loop {
+            let mut rewired = self.changes(before, &gone, checked, &edges_to, enters);
+            if self.fade.edit == EditNumber::FIRST {
+                self.start_softly(&mut rewired);
+            }
+            let present = Present::new(&self.parts, before, &rewired, self.fade.sample, session);
+            if !present.has_loop_of_notes(&rewired) {
+                break (rewired, present);
+            }
             // There, only the new edges are left.
             self.fade.sample = present.step.end;
-            present = Present::new(&self.parts.all, &rewired, self.fade.sample, session);
-        }
+        };
         present.break_loops(&mut rewired);
 
-        let second = second(session);
-        let delays = || rewired.iter().map(|new| new.delay);
-        let begin = delays().min().unwrap_or(0);
-        let ends = rewired
-            .iter()
-            .map(|new| if new.waits { second } else { new.delay });
-        self.fades = begin..ends.max().unwrap_or(0) + length(session);
+        let begins = rewired.iter().map(|new| match new.gap {
+            Some(_) => before.lag(new.reader),
+            None => new.delay,
+        });
+        let ends = rewired.iter().map(Rewired::begin);
+        self.fades = begins.min().unwrap_or(0)..ends.max().unwrap_or(0) + length(session);
         // What an earlier edit has begun goes on until it is over.
         self.parts.over = self.parts.over.max(self.fade.sample + self.fades.end);
+        self.set_lags(before, &rewired);
         let (edit, end) = (self.fade.edit, self.parts.over);
         for slot in gone {
             let part = self.parts.all.get_mut(slot).expect("it was in the graph");
             Arc::make_mut(part).leaves = Some(Leaving { edit, end });
         }
         for rewired in rewired {
-            self.rewire(rewired, second);
+            let ends = before.lag(rewired.reader);
+            self.rewire(rewired, ends);
+        }
+    }
+
+    /// Lets each node hear the music later by as much as it has to from now on, beginning when the
+    /// sound of the edit's moment reaches it. If what leads there waits, so does that.
+    fn set_lags(&mut self, before: &Parts, rewired: &[Rewired]) {
+        let mut gaps = BTreeMap::new();
+        for new in rewired {
+            let gap = gaps.entry(new.reader).or_insert(0);
+            *gap = new.gap.unwrap_or(0).max(*gap);
+        }
+        for &slot in self.parts.nodes.values() {
+            let old = before.all.get(slot).map(|part| part.lag);
+            let lag = self.parts.all[slot].lag;
+            if old == Some(lag) {
+                continue;
+            }
+            let part = self.parts.all.get_mut(slot).expect("it is in the graph");
+            let lags = &mut Arc::make_mut(part).lags;
+            // If the node came with another edit at the same time, it is as if it came with this one.
+            let sample = self.fade.sample;
+            let came = lags.last().and_then(|last| last.coming);
+            let is_twin = came.is_some_and(|coming| {
+                coming.entrance == Entrance::WasThere && coming.fade.sample == sample
+            });
+            if is_twin {
+                lags.pop();
+            }
+            let is_new = old.is_none() || is_twin;
+            // Without latency, a new node hears the music as it is from its first step on.
+            let coming = (!is_new || lag > 0).then(|| Coming {
+                fade: self.fade,
+                delay: lag + gaps.get(&slot).copied().unwrap_or(0),
+                entrance: if is_new {
+                    Entrance::WasThere
+                } else {
+                    Entrance::Fades
+                },
+            });
+            lags.push(Lag {
+                samples: lag,
+                coming,
+            });
         }
     }
 
     /// Before the first graph there is no control step in which its nodes could run. So all sinks fade
-    /// in, whatever they hear, and a source does so with its first samples, which come one step late.
-    fn start_softly(&self, rewired: &mut [Rewired], session: &Session) {
+    /// in, whatever they hear.
+    fn start_softly(&self, rewired: &mut [Rewired]) {
         for new in rewired {
-            let from = new.way.as_ref().map(|way| &self.parts.all[way.from.node]);
-            if from.is_some_and(|from| from.kind == PartKind::Source) {
-                new.delay = step_of(session);
-            }
             if self.parts.all[new.reader].kind == PartKind::Sink {
                 new.entrance = Entrance::Fades;
             }
@@ -312,6 +360,7 @@ impl Edited {
     /// All places to which something else leads from now on.
     fn changes(
         &self,
+        before: &Parts,
         gone: &[Slot],
         checked: &Checked,
         edges_to: &[Vec<&CheckedEdge>],
@@ -327,14 +376,19 @@ impl Edited {
                     Some((way, entrance)) => (Some(way), entrance),
                     None => (None, Entrance::Fades),
                 };
-                if part.present(place) != way.as_ref() {
+                // If the lag falls, what was taken away before that ends earlier as well.
+                let last = part.link(place).and_then(|link| link.layers.last());
+                let ends_earlier = way.is_none()
+                    && part.lag < before.lag(reader)
+                    && last.is_some_and(|last| last.begin() > self.fade.sample + part.lag);
+                if part.present(place) != way.as_ref() || ends_earlier {
                     changes.push(Rewired {
                         reader,
                         place,
                         way,
                         entrance,
-                        delay: 0,
-                        waits: false,
+                        delay: part.lag,
+                        gap: None,
                     });
                 }
             }
@@ -355,8 +409,9 @@ impl Edited {
         changes
     }
 
-    /// Leads another edge, or none, to a place.
-    fn rewire(&mut self, new: Rewired, second: u64) {
+    /// Leads another edge, or none, to a place. If it has to wait, what is there begins to fade out
+    /// so many samples after the edit.
+    fn rewire(&mut self, new: Rewired, ends: u64) {
         let fade = self.fade;
         let part = self.parts.all.get_mut(new.reader);
         let part = Arc::make_mut(part.expect("it was found before"));
@@ -364,15 +419,15 @@ impl Edited {
         let coming = |delay, entrance| Coming {
             fade,
             delay,
-            is_second: delay == second,
             entrance,
         };
-        if new.waits {
+        let begin = new.begin();
+        if new.gap.is_some() {
             if !link.layers.is_empty() {
-                link.push(None, coming(0, Entrance::Fades));
+                link.push(None, coming(ends, Entrance::Fades));
             }
             if new.way.is_some() {
-                link.push(new.way, coming(second, Entrance::Begins));
+                link.push(new.way, coming(begin, Entrance::Begins));
             }
             return;
         }
@@ -386,13 +441,15 @@ impl Edited {
         } else {
             new.entrance
         };
-        link.push(new.way, coming(new.delay, entrance));
+        link.push(new.way, coming(begin, entrance));
     }
 }
 
 /// What is there when an edit begins, as far as the control side can tell.
 struct Present<'a> {
-    parts: &'a BySlot<Arc<Part>>,
+    /// With the nodes of the graph after the edit, but still with the edges before it.
+    after: &'a Parts,
+    before: &'a Parts,
     /// The places at which the edit changes something.
     changed: BTreeSet<(Slot, LinkPlace)>,
     /// The first sample of the edit, and the control step in which it lies.
@@ -400,11 +457,14 @@ struct Present<'a> {
     step: Range<u64>,
     /// How long a fade lasts.
     length: u64,
+    /// How long after the beginning of a fade what waits for it begins.
+    second: u64,
 }
 
 impl<'a> Present<'a> {
     fn new(
-        parts: &'a BySlot<Arc<Part>>,
+        after: &'a Parts,
+        before: &'a Parts,
         rewired: &[Rewired],
         moment: u64,
         session: &Session,
@@ -412,19 +472,25 @@ impl<'a> Present<'a> {
         let step = step_of(session);
         let start = moment - moment % step;
         Self {
-            parts,
+            after,
+            before,
             changed: rewired.iter().map(|new| (new.reader, new.place)).collect(),
             moment,
             step: start..start + step,
             length: length(session),
+            second: second(session),
         }
     }
 
     /// The stage of each layer at the beginning of the control step, from the last one to the first. An
-    /// old edge for notes is needed only until the end of the step, so for them it is that of the next
-    /// one.
-    fn stages<'l>(&self, link: &'l Link) -> impl Iterator<Item = (&'l Layer, Stage)> + use<'l> {
-        let sample = if link.is_for_notes() {
+    /// old edge for notes that ends at once is needed only until the end of the step, so for it this
+    /// is that of the next one.
+    fn stages<'l>(
+        &self,
+        reader: Slot,
+        link: &'l Link,
+    ) -> impl Iterator<Item = (&'l Layer, Stage)> + use<'l> {
+        let sample = if self.ends_at_once(reader, link) {
             self.step.end
         } else {
             self.step.start
@@ -436,14 +502,28 @@ impl<'a> Present<'a> {
         self.changed.contains(&(reader, link.place))
     }
 
+    /// By how many samples a node hears the music later, before the edit and after it.
+    fn lags(&self, reader: Slot) -> [u64; 2] {
+        [self.before, self.after].map(|parts| parts.lag(reader))
+    }
+
+    /// Whether an edge for notes ends at the moment of the edit if that takes it away.
+    fn ends_at_once(&self, reader: Slot, link: &Link) -> bool {
+        link.is_for_notes() && self.lags(reader) == [0, 0]
+    }
+
     /// The nodes that a link still hears.
     fn heard(&self, reader: Slot, link: &Link) -> impl Iterator<Item = Slot> {
         let is_changed = self.is_changed(reader, link);
-        let layers = self.stages(link).filter(move |(layer, stage)| {
+        let ends_at_once = self.ends_at_once(reader, link);
+        let next = self.moment + self.lags(reader).into_iter().max().unwrap_or(0);
+        let layers = self.stages(reader, link).filter(move |(layer, stage)| {
+            // Of another edit at the same time. The place of what it brings is taken before that
+            // begins.
             let is_twin = layer
                 .coming
-                .is_some_and(|coming| coming.fade.sample == self.moment);
-            let stays = !is_changed || !link.is_for_notes() && !is_twin;
+                .is_some_and(|coming| coming.fade.sample == self.moment && coming.begin() >= next);
+            let stays = !is_changed || !ends_at_once && !is_twin;
             *stage != Stage::Gone && stays
         });
         layers.filter_map(|(layer, _)| Some(layer.way.as_ref()?.from.node))
@@ -456,7 +536,7 @@ impl<'a> Present<'a> {
             part.leaves
                 .is_none_or(|leaves| leaves.end > self.step.start)
         };
-        for (reader, part) in self.parts.iter().filter(|(_, part)| is_there(part)) {
+        for (reader, part) in self.after.all.iter().filter(|(_, part)| is_there(part)) {
             let links = part.links.iter();
             let from = links.flat_map(|link| self.heard(reader, link));
             edges.extend(from.map(|from| (from, reader)));
@@ -470,29 +550,31 @@ impl<'a> Present<'a> {
     /// take their places both are needed, so there would be no order in which it can be computed.
     fn has_loop_of_notes(&self, rewired: &[Rewired]) -> bool {
         let mut old = Vec::new();
-        for (reader, part) in self.parts.iter() {
-            for link in part.links.iter().filter(|link| link.is_for_notes()) {
+        for (reader, part) in self.after.all.iter() {
+            let links = part.links.iter();
+            for link in links.filter(|link| self.ends_at_once(reader, link)) {
                 let is_changed = self.is_changed(reader, link);
                 if link.layers.len() == 1 && !is_changed {
                     continue;
                 }
                 let stages = link.stages(self.step.clone(), self.length);
-                for ((layer, now), (_, next)) in stages.zip(self.stages(link)) {
-                    let ends = is_changed || next == Stage::Gone;
-                    if ends && now != Stage::Gone && layer.begin() < self.moment {
+                for ((layer, now), (_, next)) in stages.zip(self.stages(reader, link)) {
+                    let has_given = layer.begin() < self.moment && self.moment > self.step.start;
+                    let ends = is_changed && has_given || next == Stage::Gone;
+                    if ends && now != Stage::Gone {
                         old.extend(layer.way.as_ref().map(|way| (way.from.node, reader)));
                     }
                 }
             }
         }
-        if old.is_empty() || self.moment == self.step.start {
+        if old.is_empty() {
             return false;
         }
-        let places = self.parts.iter().map(|(slot, _)| slot).zip(0..);
+        let places = self.after.all.iter().map(|(slot, _)| slot).zip(0..);
         let places: BySlot<usize> = places.collect();
         let edges = self.edges(rewired).into_iter().chain(old.iter().copied());
         let edges: Vec<_> = edges.map(|(from, to)| (places[from], places[to])).collect();
-        let clusters = clusters(self.parts.iter().count(), &edges);
+        let clusters = clusters(self.after.all.iter().count(), &edges);
         let is_on_loop = |(from, to): &(Slot, Slot)| {
             let [from, to] = [from, to].map(|slot| clusters[places[*slot]]);
             from.is_some() && from == to
@@ -503,10 +585,22 @@ impl<'a> Present<'a> {
     /// Finds the loops that old and new edges form together, and lets all that changes on them or
     /// behind them come only when the old edges have faded out. That also goes for what earlier edits
     /// have changed there, if it has not come yet.
+    ///
+    /// Before the edit, each node hears the music later by its old lag, and after it by its new one.
+    /// So its old edges end one after the other as the last sound comes through, and its new ones
+    /// begin as the first sound does. All that waits on one loop does so for the same gap. It is as
+    /// long as it takes until no node has a new edge while its old ones can still be heard:
+    ///
+    /// Suppose that some edges form a loop at one moment. Then the loop has an old edge, followed by
+    /// some that stay or none, and then by a new one. Behind an old edge that can still be heard the
+    /// old edges can be heard all along the loop, as lags only grow along the edges of one graph. So
+    /// they can still be heard at the node where the new one comes from. This one's own new edges
+    /// have not begun, and those behind it begin no earlier. So nobody hears the new edge yet, and
+    /// there is no such loop.
     fn break_loops(&self, rewired: &mut Vec<Rewired>) {
         // Another node under the same id takes the place of the one before it on a loop.
         let mut numbers = BTreeMap::new();
-        let nodes = self.parts.iter().map(|(slot, part)| {
+        let nodes = self.after.all.iter().map(|(slot, part)| {
             let next = numbers.len();
             (slot, *numbers.entry(part.id).or_insert(next))
         });
@@ -515,44 +609,70 @@ impl<'a> Present<'a> {
         let edges: Vec<_> = edges.map(|(from, to)| (nodes[from], nodes[to])).collect();
         let clusters = clusters(numbers.len(), &edges);
         let cluster = |slot: Slot| clusters[nodes[slot]];
+        let mut gaps = BTreeMap::new();
+        for (id, number) in &numbers {
+            let Some(cluster) = clusters[*number] else {
+                continue;
+            };
+            let gap = gaps.entry(cluster).or_insert(self.second);
+            let lags = [self.before, self.after].map(|parts| Some(parts.node(*id)?.lag));
+            if let [Some(old), Some(new)] = lags {
+                *gap = (old.saturating_sub(new) + self.second).max(*gap);
+            }
+        }
+        let gap = |loops: &[usize]| loops.iter().map(|cluster| gaps[cluster]).max();
 
         let mut touched = BTreeSet::new();
         for new in &mut *rewired {
-            let link = self.parts[new.reader].link(new.place);
+            let link = self.after.all[new.reader].link(new.place);
             let from = new.way.as_ref().map(|way| way.from.node);
             let ends = link
                 .into_iter()
                 .flat_map(|link| self.heard(new.reader, link));
             let ends = ends.chain(from).chain([new.reader]);
             let loops: Vec<_> = ends.filter_map(cluster).collect();
-            if !loops.is_empty() {
-                new.waits = true;
-                touched.extend(loops);
-            }
+            new.gap = gap(&loops);
+            touched.extend(loops);
         }
         if touched.is_empty() {
             return;
         }
-        for (reader, part) in self.parts.iter().filter(|(_, part)| part.leaves.is_none()) {
+        let mut others = Vec::new();
+        let stay = self.after.all.iter();
+        for (reader, part) in stay.filter(|(_, part)| part.leaves.is_none()) {
             for link in &part.links {
-                let last = self.stages(link).next();
+                let last = self.stages(reader, link).next();
                 if self.is_changed(reader, link)
                     || last.is_some_and(|(_, stage)| stage == Stage::Whole)
                 {
                     continue;
                 }
-                let mut ends = self.heard(reader, link).chain([reader]);
-                if ends.any(|end| cluster(end).is_some_and(|own| touched.contains(&own))) {
-                    rewired.push(Rewired {
-                        reader,
-                        place: link.place,
-                        way: part.present(link.place).cloned(),
-                        entrance: Entrance::Begins,
-                        delay: 0,
-                        waits: true,
-                    });
-                }
+                let ends = self.heard(reader, link).chain([reader]);
+                let loops: Vec<_> = ends.filter_map(cluster).collect();
+                others.push((reader, part, link.place, loops));
             }
+        }
+        // One that leads from a loop to another one touches that as well.
+        loop {
+            let is_touched = |own: &usize| touched.contains(own);
+            let (next, rest): (Vec<_>, Vec<_>) = others
+                .into_iter()
+                .partition(|(.., loops)| loops.iter().any(is_touched));
+            if next.is_empty() {
+                break;
+            }
+            for (reader, part, place, loops) in next {
+                rewired.push(Rewired {
+                    reader,
+                    place,
+                    way: part.present(place).cloned(),
+                    entrance: Entrance::Begins,
+                    delay: part.lag,
+                    gap: gap(&loops),
+                });
+                touched.extend(loops);
+            }
+            others = rest;
         }
     }
 }
@@ -565,10 +685,17 @@ struct Rewired {
     /// `None` if nothing leads there any more.
     way: Option<Way>,
     entrance: Entrance,
-    /// How many samples after the edit it begins.
+    /// How many samples after the edit the sound of its moment reaches the place.
     delay: u64,
-    /// Whether it begins only once what was there has faded out.
-    waits: bool,
+    /// How many samples after that it begins, if it has to wait until what was there has faded out.
+    gap: Option<u64>,
+}
+
+impl Rewired {
+    /// How many samples after the edit it begins.
+    fn begin(&self) -> u64 {
+        self.delay + self.gap.unwrap_or(0)
+    }
 }
 
 /// How an edge of a graph begins to be heard, whose nodes are partly new.
@@ -610,6 +737,8 @@ impl Parts {
             layout: checked.layout(edge).cloned(),
             gain: gain.slot,
             action: edge.action,
+            delay: edge.delay,
+            lag: checked.lags[edge.to],
         }
     }
 }

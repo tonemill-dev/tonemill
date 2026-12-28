@@ -64,6 +64,6 @@ Here both sides of the core are on one thread. With a device, `audio` goes to it
 - Everything is sent with a time on the clock, so how far ahead makes no difference to the sound.
 - Every sound is almost as loud in mono as in stereo. A pad with more spread would not be.
 - The bell has a partial that is no harmonic: a minor third above the note, and almost as loud. So its notes are chosen by how that fits the chord, and it stays behind the others.
-- There is no limiter, as it has latency, and the core refuses nodes with latency. A comment in `graph.rs` says where it belongs. The levels leave room for the loudest place instead.
+- There is no limiter, as the levels leave room for the loudest place. A comment in `graph.rs` says where one belongs.
 
 `tests/piece.rs` checks the sound in mono, that the time of sending makes no difference, and that the whole piece plays without a condition and does not clip. It also checks that meters and tempos are where the music says. Nothing checks the notes, or how the bell fits the chords: that takes ears.

@@ -12,15 +12,17 @@ use crate::graph::{
     Target,
 };
 use crate::layouts::{ConflictKind, Sender, Taker, Way, find};
+use crate::live::Stand;
 use crate::node::{
     Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::parts::{LinkPlace, PartKind};
+use crate::past::{events_for, steps_for};
 use crate::registry::{Make, Registry, TypeError};
-use crate::schedule::{self, GAIN};
+use crate::schedule::{self, GAIN, NotePlace};
 use crate::unit::Unit;
-use crate::{Layout, Layouts, Sample};
+use crate::{Layout, Layouts, NoteEvent, Sample};
 
 /// Changes of a graph that belong together: all of them are made, or none.
 ///
@@ -454,13 +456,14 @@ pub enum Refusal {
     },
     /// Edges lead from these nodes back to them, each to the next one, without a loop delay.
     LoopWithoutDelay(Vec<NodeId>),
-    /// A node has latency, for which the core cannot make up.
+    /// To line up all paths takes more memory than the session
+    /// [allows](Session::with_delay_memory).
     #[non_exhaustive]
-    Latency {
-        /// The node.
-        id: NodeId,
-        /// Its latency in samples.
-        samples: usize,
+    DelayMemory {
+        /// About what the graph needs. `None` if a latency is too long to count that.
+        bytes: Option<usize>,
+        /// The most that there can be.
+        most: usize,
     },
 }
 
@@ -518,8 +521,12 @@ impl fmt::Display for Refusal {
                 f.write_str("a loop without a loop delay:")?;
                 nodes.iter().try_for_each(|id| write!(f, " {id}"))
             }
-            Self::Latency { id, samples } => {
-                write!(f, "node {id}: a latency of {samples} samples")
+            Self::DelayMemory { bytes, most } => {
+                match bytes {
+                    Some(bytes) => write!(f, "it takes about {bytes} bytes")?,
+                    None => f.write_str("it takes more bytes than can be counted")?,
+                }
+                write!(f, " to line up all paths, and there are {most}")
             }
         }
     }
@@ -563,6 +570,9 @@ pub(crate) struct Checked {
     pub(crate) edges: Vec<CheckedEdge>,
     /// The places of the nodes in the order in which they run.
     pub(crate) order: Vec<usize>,
+    /// By how many samples each node hears the music [later](schedule::lags), in the order of their
+    /// ids.
+    pub(crate) lags: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -590,6 +600,8 @@ pub(crate) struct CheckedEdge {
     pub(crate) action: CvAction,
     pub(crate) gain: CheckedValue,
     pub(crate) gain_unit: Unit,
+    /// How many samples it waits for others that lead to the same node.
+    pub(crate) delay: u64,
 }
 
 impl Checked {
@@ -643,7 +655,6 @@ impl Checked {
                 refusals.push(Refusal::SecondEdge { id, other });
             }
         }
-        refusals.extend(nodes.iter().filter_map(refuse_latency));
         let pairs = edges.iter().map(|edge| (edge.from, edge.to));
         let order = schedule::order(nodes.len(), pairs).unwrap_or_else(|loops| {
             let ids = |places: Vec<usize>| places.into_iter().map(|node| nodes[node].id).collect();
@@ -658,13 +669,94 @@ impl Checked {
                 Vec::new()
             }
         };
-        let checked = Self {
+        let mut checked = Self {
             nodes,
             layouts,
             edges,
             order,
+            lags: Vec::new(),
         };
+        checked.line_up();
+        let (bytes, most) = (checked.delay_memory::<S>(session), session.delay_memory());
+        if bytes.is_none_or(|bytes| bytes > most) {
+            let refusal = Refusal::DelayMemory { bytes, most };
+            Refusals::unless_empty(vec![refusal])?;
+        }
         Ok((checked, makes))
+    }
+
+    /// Finds out how much later each node hears the music, and how long each edge waits. All sinks are
+    /// lined up with each other.
+    fn line_up(&mut self) {
+        let latencies = self.nodes.iter().map(|node| node.description.latency());
+        let latencies: Vec<_> = latencies.map(|samples| samples as u64).collect();
+        let edges = self.edges.iter().map(|edge| (edge.from, edge.to));
+        let sinks = self.nodes.iter().enumerate();
+        let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
+        let sinks = sinks.map(|(place, _)| place);
+        self.lags = schedule::lags(&self.order, &latencies, edges, sinks);
+        for edge in &mut self.edges {
+            let given = self.lags[edge.from].saturating_add(latencies[edge.from]);
+            edge.delay = self.lags[edge.to].saturating_sub(given);
+        }
+    }
+
+    /// How many bytes it takes to keep all that somebody hears later. `None` if a latency is too long
+    /// to count that.
+    fn delay_memory<S: Sample>(&self, session: &Session) -> Option<usize> {
+        let step = session.step().samples() as u64;
+        // So the audio side can add latencies to its times, also that of a node that nobody hears. The
+        // limit is half a day, and the same where a `usize` has 32 bits.
+        for (node, lag) in self.nodes.iter().zip(&self.lags) {
+            let given = lag.checked_add(node.description.latency() as u64)?;
+            i32::try_from(given).ok()?;
+        }
+        let sample: usize = size_of::<S>();
+        let steps = |delay: u64| usize::try_from(steps_for(delay, step)).ok();
+        let events = |delay: u64| events_for(session.note_events(), delay, step).checked_add(1);
+        let mut outputs = BTreeMap::new();
+        let mut heard = vec![0_usize; self.nodes.len()];
+        for edge in self.edges.iter().filter(|edge| edge.delay > 0) {
+            let kind = match edge.signal {
+                Signal::Audio => 0,
+                Signal::Cv(_) => 1,
+                Signal::Notes => 2,
+            };
+            let known = outputs.entry((edge.from, kind, edge.output));
+            let (delay, _) = known.or_insert((0, edge));
+            *delay = edge.delay.max(*delay);
+            if edge.signal == Signal::Notes {
+                heard[edge.to] = heard[edge.to].checked_add(events(edge.delay)?)?;
+            }
+        }
+        // All that is kept for one node can arrive together, and the nodes run one after the other.
+        let heard = heard.into_iter().max().unwrap_or(0);
+        let mut sum = heard.checked_mul(size_of::<NoteEvent>() + size_of::<NotePlace>())?;
+        for &(delay, edge) in outputs.values() {
+            let (count, each) = match edge.signal {
+                Signal::Audio => {
+                    let channels = self
+                        .layout(edge)
+                        .map_or(0, |layout| layout.channels().len());
+                    let frames = session.step().samples();
+                    let frames = channels * frames;
+                    (steps(delay)?, frames * sample)
+                }
+                Signal::Cv(_) => (steps(delay)?, sample),
+                Signal::Notes => (events(delay)?, size_of::<NoteEvent>()),
+            };
+            sum = sum.checked_add(count.checked_mul(each)?)?;
+        }
+        let gains = self.edges.iter().map(|edge| (self.lags[edge.to], 1));
+        let parameters = self.nodes.iter().zip(&self.lags).map(|(node, lag)| {
+            let parameters = node.description.parameters();
+            (*lag, parameters.all_places().count())
+        });
+        for (lag, count) in gains.chain(parameters) {
+            let values = steps(lag)?.checked_mul(count)?;
+            sum = sum.checked_add(values.checked_mul(size_of::<Stand>())?)?;
+        }
+        Some(sum)
     }
 
     /// The layout that an edge brings. `None` if it brings no sound.
@@ -809,14 +901,6 @@ fn find_layouts<S: Sample>(
     Ok(of_nodes(&found))
 }
 
-/// Refuses latency, as paths are not lined up. That of a source stays: it comes from how the
-/// application is called, and all sources have the same.
-fn refuse_latency(node: &CheckedNode) -> Option<Refusal> {
-    let (id, samples) = (node.id, node.description.latency());
-    let is_refused = samples > 0 && node.kind != PartKind::Source;
-    is_refused.then_some(Refusal::Latency { id, samples })
-}
-
 fn check_node<S: Sample>(
     id: NodeId,
     spec: &NodeSpec,
@@ -913,6 +997,7 @@ impl<'a> Ends<'a> {
             action,
             gain: gain.ok()?,
             gain_unit,
+            delay: 0,
         })
     }
 

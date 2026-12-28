@@ -14,3 +14,10 @@
 | 10 | An instrument that already hums above -100 dB loses the attack of a note at the moment of the edit | edits | Nothing tells its hum from its note. Without a fade the hum would begin with a click |
 | 11 | A sink fades in at the start of a core, but follows the rule for edges when an edit adds it | edits | Two paths that are exchanged with their sinks would otherwise dip |
 | 12 | Effects that come one behind the other with an edit for each let the sound dip, by 2.5 dB for two at the same sample | edits | Each hears the one before it fade in. In one edit nothing dips, and that is what an application should send |
+| 13 | What waits for a later reader is kept once, at its output | latency | Readers share it, and one that looks back further finds what is already there |
+| 14 | A sent note keeps its place in the queue until its node hears it or goes | latency | The queue bounds the memory, and a full one refuses instead of dropping |
+| 15 | The number of note events for each output belongs to the session | latency | The check of a graph counts the memory for them |
+| 16 | A graph that needs more memory for its delays than the session allows is refused | latency | One wrong number in a node could take all memory |
+| 17 | Events of 16 full control steps, and 256 changes of the transport, can wait behind latency | latency | Room for every step to be full would take far more, and hardly any music needs it |
+| 18 | An event outside the time that a node was asked for goes to the nearest sample, and is reported | latency | No end of a note is lost, and the author learns of it |
+| 19 | Effects that change places leave one gap for each loop, not for each edit | latency | Exchanges that have nothing to do with the loop stay without a gap |

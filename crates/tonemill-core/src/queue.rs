@@ -12,7 +12,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::condition::{Condition, Recipient};
 use crate::curve::Curve;
 use crate::edit::EditNumber;
-use crate::exchange::Transition;
+use crate::exchange::{Pasts, Transition};
 use crate::graph::{EdgeId, NodeId};
 use crate::parameter::{CheckedCurve, CheckedValue};
 use crate::parts::Name;
@@ -142,6 +142,8 @@ pub(crate) enum Back<S> {
     Applied { edit: EditNumber, sample: u64 },
     /// The fades of an edit are over.
     Over(Box<Transition<S>>),
+    /// Memory that an edit has left behind, as somebody could still look back to it.
+    Past(Box<Pasts<S>>),
     /// An edit was withdrawn.
     Unused(Box<Transition<S>>),
     /// Edits were withdrawn. The number is that of the last one from there on that had applied.
@@ -184,8 +186,9 @@ impl Eq for Waiting {}
 /// What both sides can see at any time.
 #[derive(Debug, Default)]
 struct Shared {
-    /// Everything that was sent and has not done its work, but for withdrawals. Curves and edits are
-    /// among it until their memory is back, so that there is always room for their way back.
+    /// Everything that was sent and has not done its work, but for withdrawals. Notes are among it until
+    /// their nodes hear them. Curves and edits are until their memory is back, so that there is always
+    /// room for their way back.
     used: AtomicUsize,
     /// Withdrawals that the audio side has not taken in.
     withdrawals: AtomicUsize,
@@ -197,8 +200,8 @@ struct Shared {
 pub(crate) fn queue<S>(size: usize) -> (ControlEnd<S>, AudioEnd<S>) {
     let most = size.saturating_add(WITHDRAWALS);
     let (messages, sent) = RingBuffer::new(most);
-    // An edit comes back in two parts. The first graph does so as well, although nobody sent it.
-    let (back, returned) = RingBuffer::new(2 * most + 2);
+    // An edit comes back in three parts. The first graph does so as well, although nobody sent it.
+    let (back, returned) = RingBuffer::new(3 * most + 3);
     let (conditions, reported) = RingBuffer::new(CONDITIONS);
     let shared = Arc::new(Shared::default());
     let control = ControlEnd {
@@ -433,16 +436,20 @@ impl<S: Sample> AudioEnd<S> {
         self.waiting.push(waiting);
     }
 
-    /// Makes room for another message.
+    /// Makes room for another message, unless this one goes on to need its own: the memory of a curve
+    /// has to come back first, and a note has to be [heard](Self::make_room).
     pub(crate) fn take_out(&self, waiting: Waiting) -> Message {
-        // The memory of a curve has to come back first.
-        if !matches!(waiting.message.content, Content::Curve(..)) {
+        if !matches!(
+            waiting.message.content,
+            Content::Curve(..) | Content::Note(..)
+        ) {
             self.make_room();
         }
         waiting.message
     }
 
-    fn make_room(&self) {
+    /// Makes room for another message, as one has done its work.
+    pub(crate) fn make_room(&self) {
         self.shared.used.fetch_sub(1, Memory::Release);
     }
 

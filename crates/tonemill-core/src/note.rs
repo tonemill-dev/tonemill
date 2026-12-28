@@ -187,8 +187,9 @@ impl fmt::Display for ChordError {
 
 impl std::error::Error for ChordError {}
 
-/// Something that a note signal says, and the sample at which it happens.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Something that a note signal says, and the sample at which it happens. Two are equal if all that is
+/// to be seen of them is.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct NoteEvent {
     /// The sample on the clock.
@@ -198,6 +199,15 @@ pub struct NoteEvent {
     /// How it came to the node that reads it. The graph fills this in, and who sends an event
     /// leaves it alone.
     pub origin: NoteOrigin,
+    /// How many samples later than in the music it comes, as all latency before it adds up.
+    pub(crate) late: u64,
+}
+
+impl PartialEq for NoteEvent {
+    fn eq(&self, other: &Self) -> bool {
+        let seen = |event: &Self| (event.sample, event.action, event.origin);
+        seen(self) == seen(other)
+    }
 }
 
 impl NoteEvent {
@@ -208,7 +218,32 @@ impl NoteEvent {
             sample,
             action,
             origin: NoteOrigin::Application,
+            late: 0,
         }
+    }
+
+    /// The same so many samples later, for somebody who hears the music later. With a chord, the time
+    /// at which the next one begins moves along.
+    ///
+    /// A node with [latency](crate::node::NodeDescription::with_latency) gives each event like this.
+    #[must_use]
+    pub fn later(self, samples: u64, rate: SampleRate) -> Self {
+        if samples == 0 {
+            return self;
+        }
+        let mut event = Self {
+            sample: self.sample.saturating_add(samples),
+            late: self.late.saturating_add(samples),
+            ..self
+        };
+        if let NoteAction::Chord {
+            next: Some((_, time)),
+            ..
+        } = &mut event.action
+        {
+            *time = *time + Flicks::from_sample(samples, rate);
+        }
+        event
     }
 
     /// The event behind an edge, whose gain scales how hard notes are struck.
@@ -312,6 +347,8 @@ pub struct NoteBuffer {
     /// The place of the event that ends all, instead of ends that found no room.
     end_of_all: Option<usize>,
     dropped: usize,
+    /// Events that were given for samples of other stretches.
+    misplaced: usize,
 }
 
 impl NoteBuffer {
@@ -323,6 +360,7 @@ impl NoteBuffer {
             most,
             end_of_all: None,
             dropped: 0,
+            misplaced: 0,
         }
     }
 
@@ -330,7 +368,7 @@ impl NoteBuffer {
     pub fn push(&mut self, event: NoteEvent) {
         let event = NoteEvent::new(event.sample, event.action);
         if self.events.len() < self.most {
-            self.insert(event);
+            self.insert(&event);
             return;
         }
         self.dropped += 1;
@@ -340,16 +378,36 @@ impl NoteBuffer {
                 Some(place) => self.events.remove(place).sample.max(event.sample),
                 None => event.sample,
             };
-            self.end_of_all = Some(self.insert(NoteEvent::new(sample, NoteAction::AllEnd)));
+            self.end_of_all = Some(self.insert(&NoteEvent::new(sample, NoteAction::AllEnd)));
         }
     }
 
-    fn insert(&mut self, event: NoteEvent) -> usize {
+    /// Adds an event that a node gives in these samples. One for another sample comes at the nearest
+    /// one, so that no end of a note is lost.
+    pub(crate) fn push_within(&mut self, [first, last]: [u64; 2], event: &NoteEvent) {
+        let sample = event.sample.clamp(first, last);
+        self.misplaced += usize::from(sample != event.sample);
+        self.push(NoteEvent::new(sample, event.action));
+    }
+
+    /// Events since the last [`clear`](Self::clear) that did not come at their own samples.
+    pub(crate) const fn misplaced(&self) -> usize {
+        self.misplaced
+    }
+
+    fn insert(&mut self, event: &NoteEvent) -> usize {
         let place = self
             .events
             .partition_point(|other| other.sample <= event.sample);
-        self.events.insert(place, event);
+        self.events.insert(place, *event);
         place
+    }
+
+    /// Says of each event how many samples later than in the music it comes.
+    pub(crate) fn set_late(&mut self, late: impl Fn(u64) -> u64) {
+        for event in &mut self.events {
+            event.late = late(event.sample);
+        }
     }
 
     /// All events, in the order of time.
@@ -369,6 +427,7 @@ impl NoteBuffer {
         self.events.clear();
         self.end_of_all = None;
         self.dropped = 0;
+        self.misplaced = 0;
     }
 }
 
@@ -386,6 +445,8 @@ pub struct Note {
     origin: NoteOrigin,
     velocity: Amount,
     start: u64,
+    /// How many samples later than in the music it starts.
+    late: u64,
     pitch: Way,
     pressure: Way,
     timbre: Way,
@@ -408,6 +469,7 @@ impl Note {
             origin: event.origin,
             velocity,
             start: event.sample,
+            late: event.late,
             pitch: Way::still(pitch.0),
             pressure: Way::still(Amount::ZERO.0),
             timbre: Way::still(Amount::HALF.0),
@@ -450,7 +512,8 @@ impl Note {
     }
 
     /// What tells it from every other note that a node hears, for its [chance](crate::chance::Chance):
-    /// where it came from, its id and its first sample.
+    /// where it came from, its id and its first sample in the music. That is before all latency, so
+    /// that a node with latency before an instrument changes nothing in its notes.
     pub(crate) fn names(&self) -> [u64; 3] {
         // Each origin has a number of its own, far above those by which a node calls its own things.
         let origin = match self.origin {
@@ -459,7 +522,7 @@ impl Note {
                 1 << 49 | u64::from(input) << 32 | u64::from(number)
             }
         };
-        [origin, self.id.0, self.start]
+        [origin, self.id.0, self.start.saturating_sub(self.late)]
     }
 
     /// The name of the note.

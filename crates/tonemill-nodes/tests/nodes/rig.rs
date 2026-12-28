@@ -1,8 +1,7 @@
 //! Runs one node in a graph, between sources and sinks.
 //!
-//! The core does not line up paths yet, and refuses a node with latency. So the node runs within
-//! another one that keeps this latency to itself, and [`Rig::latency`] tells it. The other one can
-//! also cut control steps, and leave the node out while it rests, as the core may do.
+//! The node runs within another one, which can cut control steps, and leave the node out while it
+//! rests, as the core may do.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -238,11 +237,21 @@ impl<S: Sample> Rig<S> {
         self.description().latency()
     }
 
-    /// Control steps of silence before the test begins. In them the sources fade in for the node, and
-    /// then the sinks, as they always do at the start. Each takes 10 ms, and the sources one step more.
-    fn lead(&self) -> usize {
+    /// The control step in which the test begins to send, after steps of silence. In them the sources
+    /// fade in for the node, and then the sinks, as they always do at the start. Each takes 10 ms and
+    /// one step more: the sources for the step in which they join, and the sinks because a source is a
+    /// step late. What comes out while the sinks still wait for a node with latency is from this
+    /// silence.
+    fn first(&self) -> usize {
         let hz = usize::try_from(self.session.rate().hz()).expect("a small number");
-        (2 * hz.div_ceil(100)).div_ceil(self.step()) + 2
+        (2 * hz.div_ceil(100)).div_ceil(self.step()) + 3
+    }
+
+    /// The control step from which on the test listens. A source gives everything one step later, and
+    /// the core lets the node hear what is sent as late. Without a source nothing is late, and what is
+    /// sent is heard one step after this one, as it is behind a source.
+    fn lead(&self) -> usize {
+        self.first() - usize::from(self.inputs().is_empty())
     }
 
     /// The channels of each sound that the node hears. An input that repeats does so three times.
@@ -364,7 +373,8 @@ impl<S: Sample> Rig<S> {
                 Edge::new(End::new(CHANCE, one.output), to)
             }));
         }
-        let begin = self.lead() * self.step();
+        // One step earlier, so that something has moved by the first sound.
+        let begin = (self.first() - 1) * self.step();
         types.insert(Chance { moved, begin }).expect("a new name");
         graph.nodes.insert(CHANCE, NodeSpec::new("chance"));
         graph.edges = (1_000..).map(EdgeId::new).zip(edges).collect();
@@ -397,7 +407,7 @@ impl<S: Sample> Rig<S> {
         mut measure: impl FnMut(&mut dyn FnMut()),
     ) -> Heard<S> {
         let step = self.step();
-        let lead = self.lead();
+        let (lead, first) = (self.lead(), self.first());
         let samples = inputs
             .first()
             .map_or(self.steps * step, |sound| sound[0].len())
@@ -422,10 +432,9 @@ impl<S: Sample> Rig<S> {
         for (sound, channels) in device.outputs.iter_mut().zip(counts) {
             sound.extend((0..channels).map(|_| Vec::with_capacity(samples + (lead + 1) * step)));
         }
-        // The source gives everything one control step later.
         for number in 0..=lead + samples / step {
             device.place = number.checked_sub(lead).map(|number| number * step);
-            if let Some(number) = number.checked_sub(lead + 1) {
+            if let Some(number) = number.checked_sub(first) {
                 let time = audio.time();
                 if let Some(line) = self.tempo.filter(|_| number == 0) {
                     let meter = Meter::new(4, 4).expect("a valid meter");
@@ -782,7 +791,7 @@ impl<S: Sample> Node<S> for CvReaderNode {
     }
 }
 
-/// The type of a node, called in some [`Way`] and without its latency.
+/// The type of a node, called in some [`Way`].
 struct Within<T> {
     inner: T,
     way: Way,
@@ -822,7 +831,7 @@ impl<T: NodeType> NodeType for Within<T> {
         settings: &T::Settings,
         session: &Session,
     ) -> Result<NodeDescription, NodeError> {
-        let description = self.inner.describe(settings, session)?.with_latency(0);
+        let description = self.inner.describe(settings, session)?;
         Ok(match self.way {
             Way::CutAndSkipped => description.with_note_input(CUTS, "The notes that it hears."),
             Way::Whole | Way::Awake => description,

@@ -246,17 +246,22 @@ pub struct Session {
     rate: SampleRate,
     step: ControlStep,
     profile: Profile,
+    note_events: usize,
+    delay_memory: usize,
 }
 
 impl Session {
-    /// A session with this rate, the [usual control step](ControlStep::for_rate) and the profile
-    /// *render*.
+    /// A session with this rate, the [usual control step](ControlStep::for_rate), the profile
+    /// *render*, 64 [events for notes](Self::with_note_events) and up to 256 MiB of
+    /// [memory for delays](Self::with_delay_memory).
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
             step: ControlStep::for_rate(rate),
             profile: Profile::render(),
+            note_events: 64,
+            delay_memory: 256 << 20,
         }
     }
 
@@ -270,6 +275,48 @@ impl Session {
     #[must_use]
     pub fn with_profile(self, profile: Profile) -> Self {
         Self { profile, ..self }
+    }
+
+    /// The same with another number of events that a note output can give in one control step.
+    ///
+    /// Behind [latency](NodeDescription::latency), 16 times as many can be on their way from an output
+    /// to whoever hears it later. What comes on top of that is lost, which a
+    /// [condition](crate::condition::Condition::NotesDropped) reports.
+    #[must_use]
+    pub fn with_note_events(self, note_events: usize) -> Self {
+        Self {
+            note_events,
+            ..self
+        }
+    }
+
+    /// The same with another limit for the memory, in bytes, with which the core lines up paths of
+    /// different [latency](NodeDescription::latency). It takes no more than a graph needs, and refuses
+    /// a graph that needs more than this.
+    ///
+    /// What a graph needs is counted closely, but not to the byte. After an edit, the memory of the
+    /// graph before it is there as well for as long as somebody can look back to it, which is about as
+    /// long as the latency. That is not counted, for none of the edits that are still on their way. So
+    /// many edits that change long delays in a short time can take several times as much as this
+    /// allows, and more time in each control step than one of them.
+    #[must_use]
+    pub fn with_delay_memory(self, bytes: usize) -> Self {
+        Self {
+            delay_memory: bytes,
+            ..self
+        }
+    }
+
+    /// How many events a note output can give in one control step.
+    #[must_use]
+    pub const fn note_events(&self) -> usize {
+        self.note_events
+    }
+
+    /// The most memory for delays, in bytes.
+    #[must_use]
+    pub const fn delay_memory(&self) -> usize {
+        self.delay_memory
     }
 
     /// The sample rate.
@@ -830,7 +877,59 @@ impl NodeDescription {
         Self { layouts, ..self }
     }
 
-    /// The same for a node whose sound comes so many samples later than what it hears.
+    /// The same for a node whose sound comes so many samples later than what it hears, and its CV and
+    /// notes as well.
+    ///
+    /// The core delays every path that arrives early by as much as it has to, so that all of them
+    /// meet as if there were no latency. What is sent to the nodes behind it, the transport and edits
+    /// reach them as much later as their sound does.
+    ///
+    /// The node itself holds everything back for so long. Two things are easy to miss:
+    ///
+    /// - A note event waits until the stretch that has its sample, as an output takes none for others. It
+    ///   is then given [later](NoteEvent::later), which also moves the time of the next chord.
+    /// - CV goes in a straight line through each control step. Unless the latency is a whole number of
+    ///   these, the value at the end of one lies between two that the node has heard.
+    ///
+    /// This node gives notes and a value later than it hears them:
+    ///
+    /// ```
+    /// # use tonemill_core::node::{CvInput, CvOutput, Node, NoteOutput, Place, Stretch};
+    /// # use tonemill_core::unit::Plain;
+    /// # use tonemill_core::{NoteEvent, Sample};
+    /// use std::collections::VecDeque;
+    ///
+    /// struct Later {
+    ///     latency: usize,
+    ///     notes_out: Place<NoteOutput>,
+    ///     value: Place<CvInput<Plain>>,
+    ///     value_out: Place<CvOutput<Plain>>,
+    ///     /// Those on their way, with room for all that there can be.
+    ///     events: VecDeque<NoteEvent>,
+    ///     /// The values at the ends of control steps: as many as fit into the latency, and one more.
+    ///     values: VecDeque<f64>,
+    /// }
+    ///
+    /// impl<S: Sample> Node<S> for Later {
+    ///     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+    ///         let (rate, frames) = (stretch.session().rate(), stretch.frames());
+    ///         for event in stretch.notes() {
+    ///             self.events.push_back(event.later(self.latency as u64, rate));
+    ///         }
+    ///         let end = stretch.sample() + frames as u64;
+    ///         while self.events.front().is_some_and(|event| event.sample < end) {
+    ///             let event = self.events.pop_front().expect("it was seen");
+    ///             stretch.send_note(self.notes_out, event);
+    ///         }
+    ///
+    ///         self.values.push_back(stretch.cv(self.value).now.0);
+    ///         let before = self.values.pop_front().expect("one was added");
+    ///         let back = (self.latency % frames) as f64 / frames as f64;
+    ///         let value = self.values[0] + (before - self.values[0]) * back;
+    ///         stretch.set_cv(self.value_out, Plain(value));
+    ///     }
+    /// }
+    /// ```
     #[must_use]
     pub fn with_latency(self, latency: usize) -> Self {
         Self { latency, ..self }
@@ -1527,15 +1626,16 @@ impl<'a, S: Sample> Stretch<'a, S> {
         output.line = Line::new(output.line.start(), value, self.heard.session.step);
     }
 
-    /// Sends a note event. One with a sample outside the stretch comes at the nearest one in it.
+    /// Sends a note event for a sample of the stretch. One for another sample comes at the nearest one in
+    /// the stretch, and the application [learns](crate::condition::Condition::NotesMisplaced) of that. What
+    /// is to come later waits in the node, as [`NodeDescription::with_latency`] shows.
     ///
     /// An output takes a limited number of events in one control step, as
     /// [`NoteBuffer`] says.
-    pub fn send_note(&mut self, place: Place<NoteOutput>, mut event: NoteEvent) {
+    pub fn send_note(&mut self, place: Place<NoteOutput>, event: NoteEvent) {
         let first = self.sample();
         let last = first.saturating_add(self.heard.frames as u64 - 1);
-        event.sample = event.sample.clamp(first, last);
-        self.notes[place.index].push(event);
+        self.notes[place.index].push_within([first, last], &event);
     }
 
     /// Cuts the stretch wherever notes or the transport change, for nodes that make sound.

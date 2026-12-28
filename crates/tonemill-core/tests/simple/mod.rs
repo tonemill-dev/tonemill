@@ -3,6 +3,8 @@
 //! What they compute follows from the clock and from what reaches them, sample by sample, so that a
 //! test can compute the same without a graph.
 
+use std::collections::VecDeque;
+
 use tonemill_core::node::{
     Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvInputs, CvOutput,
     MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteInputs, NoteOutput, Place,
@@ -32,6 +34,7 @@ pub(crate) fn registry<S: Sample>() -> Registry<S> {
     types.insert(Follower).expect("a new name");
     types.insert(ToAudio).expect("a new name");
     types.insert(Swing).expect("a new name");
+    types.insert(Late).expect("a new name");
     types
 }
 
@@ -59,6 +62,8 @@ pub(crate) const SECONDS: Key<NoteOutput> = Key::new("second notes");
 pub(crate) const LAYOUT: Key<Layout> = Key::new("layout");
 pub(crate) const SUPPORTS: Key<Supported> = Key::new("supports");
 pub(crate) const CARRIES: Key<Carried> = Key::new("carries");
+/// Of a [`Late`].
+pub(crate) const BY: Key<By> = Key::new("by");
 
 pub(crate) const LEVEL: Key<Ratio> = Key::new("level");
 pub(crate) const WIDE: Key<bool> = Key::new("wide");
@@ -159,6 +164,48 @@ impl Supported {
             Self::FromStereo => Layouts::only([stereo]).and_every_surround(),
             Self::Large => Layouts::only([Layout::surround_5_1()]),
             Self::MonoAndLarge => Layouts::only([mono, Layout::surround_5_1()]),
+        }
+    }
+}
+
+/// By how many samples a node gives everything later, as a setting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum By {
+    One,
+    Twenty,
+    TwoSteps,
+    Hundred,
+    MoreThanAFade,
+}
+
+impl Choice for By {
+    const ALL: &'static [Self] = &[
+        Self::One,
+        Self::Twenty,
+        Self::TwoSteps,
+        Self::Hundred,
+        Self::MoreThanAFade,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::One => "1",
+            Self::Twenty => "20",
+            Self::TwoSteps => "64",
+            Self::Hundred => "100",
+            Self::MoreThanAFade => "530",
+        }
+    }
+}
+
+impl By {
+    pub(crate) const fn samples(self) -> usize {
+        match self {
+            Self::One => 1,
+            Self::Twenty => 20,
+            Self::TwoSteps => 64,
+            Self::Hundred => 100,
+            Self::MoreThanAFade => 530,
         }
     }
 }
@@ -520,8 +567,10 @@ impl<S: Sample> Node<S> for HarmonyNode {
             stretch.send_note(self.output, *event);
             if let Some(second) = harmony(event) {
                 stretch.send_note(self.output, second);
-                let later = NoteEvent::new(second.sample + LATER, second.action);
-                stretch.send_note(self.seconds, later);
+                // This one has no latency, so it cannot be later than its own control step.
+                let last = stretch.sample() + stretch.frames() as u64 - 1;
+                let sample = last.min(second.sample + LATER);
+                stretch.send_note(self.seconds, NoteEvent::new(sample, second.action));
             }
         }
     }
@@ -780,6 +829,122 @@ impl<S: Sample> Node<S> for SwingNode<S> {
             channel.copy_from_slice(&way[..channel.len()]);
         }
     }
+}
+
+/// Gives everything that it hears so many samples later, and says so: sound with a level, notes, and
+/// CV on its straight lines.
+pub(crate) struct Late;
+
+impl NodeType for Late {
+    type Settings = By;
+
+    fn name(&self) -> &'static str {
+        "late"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let by = Description::choice(BY, "By", By::Hundred)?;
+        Ok(Descriptions::settings([by])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<By, NodeError> {
+        Ok(settings.get(BY)?)
+    }
+
+    fn describe(&self, by: &By, _: &Session) -> Result<NodeDescription, NodeError> {
+        let mono = || Channels::Fixed(Layout::mono());
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, "The sound that it hears.", mono())
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_cv_input(PLAIN_CV, "The value that it hears.")
+            .with_audio_output(OUT, "The sound that it gives.", mono())
+            .with_note_output(NOTES_OUT, "The notes that it gives.")
+            .with_cv_output(PLAIN_CV_OUT, "The value that it gives.")
+            .with_parameters(Descriptions::parameters([ratio(LEVEL)?])?)
+            .with_latency(by.samples()))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Late {
+    fn make(&self, by: &By, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        let by = by.samples();
+        Ok(LateNode {
+            input: start.place(IN)?,
+            cv: start.place(PLAIN_CV)?,
+            output: start.place(OUT)?,
+            notes_out: start.place(NOTES_OUT)?,
+            cv_out: start.place(PLAIN_CV_OUT)?,
+            level: start.place(LEVEL)?,
+            sound: std::iter::repeat_n(S::ZERO, by).collect(),
+            values: std::iter::repeat_n(S::ZERO, by).collect(),
+            events: VecDeque::with_capacity(4096),
+            by,
+            has_begun: false,
+        })
+    }
+}
+
+struct LateNode<S> {
+    input: Place<AudioInput>,
+    cv: Place<CvInput<Plain>>,
+    output: Place<AudioOutput>,
+    notes_out: Place<NoteOutput>,
+    cv_out: Place<CvOutput<Plain>>,
+    level: Place<Ratio>,
+    /// All that is on its way. There is never room for more.
+    sound: VecDeque<S>,
+    values: VecDeque<S>,
+    events: VecDeque<NoteEvent>,
+    by: usize,
+    has_begun: bool,
+}
+
+impl<S: Sample> Node<S> for LateNode<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let level = line(stretch, stretch.parameter(self.level));
+        let mut cv = stretch.cv(self.cv);
+        if !std::mem::replace(&mut self.has_begun, true) {
+            // What there is at the end of its first control step has always been there.
+            cv.before = cv.now;
+            self.values
+                .iter_mut()
+                .for_each(|value| *value = S::from_f64(cv.now.0));
+        }
+        let values = line(stretch, cv);
+        let mut last = S::ZERO;
+        for value in &values[..stretch.frames()] {
+            last = go_through(&mut self.values, *value);
+        }
+        stretch.set_cv(self.cv_out, Plain(last.into()));
+        let input = stretch.input(self.input);
+        let mut output = stretch.output(self.output);
+        let [output] = output.channel_array_mut().expect("mono");
+        let [input] = input.channel_array().expect("mono");
+        for ((output, input), level) in output.iter_mut().zip(input).zip(level) {
+            *output = go_through(&mut self.sound, level * *input);
+        }
+        let (by, rate) = (self.by as u64, stretch.session().rate());
+        for event in stretch.notes() {
+            assert!(self.events.len() < 4096, "a test has fewer");
+            self.events.push_back(event.later(by, rate));
+        }
+        let end = stretch.sample() + stretch.frames() as u64;
+        while self.events.front().is_some_and(|event| event.sample < end) {
+            let event = self.events.pop_front().expect("it was seen");
+            stretch.send_note(self.notes_out, event);
+        }
+    }
+}
+
+/// Puts one behind all others, and takes the first one out.
+fn go_through<S: Sample>(all: &mut VecDeque<S>, one: S) -> S {
+    let first = all.pop_front().expect("there is always one");
+    all.push_back(one);
+    first
 }
 
 /// See [`PACE`].

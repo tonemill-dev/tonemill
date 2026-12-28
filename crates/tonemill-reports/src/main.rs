@@ -4,7 +4,6 @@
 //! same: `cargo run --release -p tonemill-reports -- equalizer bode frequency=12000`.
 
 mod analog;
-mod hidden;
 mod measure;
 mod music;
 #[cfg(test)]

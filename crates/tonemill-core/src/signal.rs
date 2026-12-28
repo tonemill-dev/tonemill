@@ -261,6 +261,13 @@ impl<S: Sample> Line<S> {
         Self::new(self.to, self.to, self.step)
     }
 
+    /// The value at a sample of the control step.
+    pub(crate) fn at(self, sample: usize) -> S {
+        let mut value = [self.to];
+        self.write(sample, &mut value);
+        value[0]
+    }
+
     /// Whether the value stands still, so that a node can leave out the work of following it.
     #[must_use]
     pub fn is_still(self) -> bool {

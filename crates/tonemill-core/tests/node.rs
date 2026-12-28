@@ -441,8 +441,9 @@ fn a_node_that_rests_is_only_called_when_something_reaches_it() {
         let times = begun.swap(0, Ordering::Relaxed);
         called.extend((0..times).map(|_| step));
     }
-    // At first, nobody knows whether it rests.
-    assert_eq!(called, [0, 3, 6, 9]);
+    // At first, nobody knows whether it rests. It hears everything a control step later, as it does
+    // the source: the start of the music as well, and what was sent before the steps 6 and 9.
+    assert_eq!(called, [0, 1, 3, 7, 10]);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use reference::{Reference, Sent, Sounds, Stopped, What, layouts_of};
-use simple::{Carried, Supported, registry};
+use simple::{By, Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
@@ -29,11 +29,14 @@ use tonemill_core::{
 };
 
 /// The length of one test in samples.
-const SAMPLES: usize = 2048;
+const SAMPLES: usize = 3072;
 /// In flicks.
 const FIVE_MS: u64 = Flicks::PER_SECOND / 200;
 /// How long a source has sound.
 const SOURCE: u64 = 1400;
+/// For how many samples after that the device has too little. The core tells it of every source in each
+/// control step, and more of that would leave no room for other conditions in one long call.
+const MISSED: u64 = 400;
 
 /// Numbers from which a graph and everything that happens to it follow.
 #[derive(Debug, Clone)]
@@ -58,6 +61,7 @@ struct Chosen {
     layout: Layout,
     supported: Supported,
     carried: Carried,
+    by: By,
 }
 
 /// The application takes back what it sent ahead, and sends it again.
@@ -206,11 +210,12 @@ fn chosen() -> impl Strategy<Value = Chosen> {
         1 => Just(Layout::surround_7_1()),
     ];
     let supported = prop_oneof![4 => Just(Supported::Every), 1 => select(Supported::ALL)];
-    let carried = select(Carried::ALL);
-    (layout, supported, carried).prop_map(|(layout, supported, carried)| Chosen {
+    let (carried, by) = (select(Carried::ALL), select(By::ALL));
+    (layout, supported, carried, by).prop_map(|(layout, supported, carried, by)| Chosen {
         layout,
         supported,
         carried,
+        by,
     })
 }
 
@@ -319,8 +324,12 @@ fn change() -> impl Strategy<Value = Turn> {
 }
 
 /// The types of the nodes. Those that connect others are there more often.
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 22] = [
     source::NAME,
+    "late",
+    "late",
+    "late",
+    "late",
     "mix",
     "level",
     "level",
@@ -341,8 +350,11 @@ const KINDS: [&str; 18] = [
 ];
 
 /// The types that edits add: as above, and also other ways out.
-const EDITED: [&str; 14] = [
+const EDITED: [&str; 17] = [
     source::NAME,
+    "late",
+    "late",
+    "late",
     sink::NAME,
     "mix",
     "level",
@@ -379,7 +391,7 @@ impl Case {
     fn new(recipe: &Recipe) -> Self {
         let rate = SampleRate::new(recipe.rate).expect("a valid rate");
         let step = ControlStep::new(recipe.step).expect("a power of two");
-        let session = Session::new(rate).with_step(step);
+        let session = Session::new(rate).with_step(step).with_note_events(2048);
         let mut graph = Graph::default();
         // Edges lead only from one to a later one, so that there are no loops. The ids are in
         // another order.
@@ -392,6 +404,7 @@ impl Case {
             layout,
             supported: Supported::Every,
             carried: Carried::Plain,
+            by: By::Hundred,
         };
         let givers = [(3, source::NAME), (6, "harmony"), (4, "tone"), (5, "wave")];
         let givers = givers.map(|(id, kind)| (id, kind, usual(Layout::stereo()), 0.5));
@@ -454,7 +467,7 @@ impl Case {
     /// Plays the graph in a core that is asked for so many samples at a time, over and over. Gives
     /// what the sinks gave, all that was accepted, and how much of it found nobody.
     fn play<S: Sample>(&self, calls: &[usize], ahead: u64) -> (Sounds<S>, Vec<Sent>, u64) {
-        let core = Core::new(self.session.clone(), registry::<S>()).with_note_events(2048);
+        let core = Core::new(self.session.clone(), registry::<S>());
         let (control, audio) = core.start(&self.graph).expect("a graph that makes sense");
         let mut player = Player {
             case: self,
@@ -839,17 +852,21 @@ impl<S: Sample> Device<S> {
 impl<S: Sample> AudioIo<S> for Device<S> {
     fn read(&mut self, source: NodeId, first: usize, sound: &mut AudioMut<'_, S>) -> usize {
         let first = (self.first + first) as u64;
+        let is_silent = first >= SOURCE + MISSED;
         for (channel, samples) in sound.channels_mut().enumerate() {
             for (sample, at) in samples.iter_mut().zip(first..) {
                 // What lies behind the end is not to be heard.
-                let is_there = at < SOURCE;
-                let value = if is_there {
-                    sound_of_source(source, channel, at)
-                } else {
+                let is_missed = !is_silent && at >= SOURCE;
+                let value = if is_missed {
                     99.0
+                } else {
+                    sound_of_source(source, channel, at)
                 };
                 *sample = S::from_f64(value);
             }
+        }
+        if is_silent {
+            return sound.frames();
         }
         usize::try_from(SOURCE.saturating_sub(first)).expect("a short sound")
     }
@@ -997,6 +1014,9 @@ fn node_spec(
     }
     if settings.get(simple::CARRIES.name()).is_some() {
         spec = spec.with_setting(simple::CARRIES, chosen.carried);
+    }
+    if settings.get(simple::BY.name()).is_some() {
+        spec = spec.with_setting(simple::BY, chosen.by);
     }
     let description = types.describe(kind, &spec.settings, session);
     let description = description.expect("the type is right");
@@ -1480,7 +1500,8 @@ proptest! {
         }
         let (sound, sent, lost) = case.play::<f64>(&odd, ahead);
         let (expected, expected_lost) = case.reference::<f64>(&sent);
-        prop_assert_eq!(first_difference(&sound, &expected), None);
+        let story = || format!("in f64, in calls of {odd:?}, {}", case.story(&sent));
+        prop_assert_eq!(first_difference(&sound, &expected), None, "{}", story());
         prop_assert_eq!(lost, expected_lost);
     }
 }

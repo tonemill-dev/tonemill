@@ -1,5 +1,7 @@
 //! What chance promises: the same numbers each time, and nothing in common between them.
 
+use std::collections::VecDeque;
+
 use tonemill_core::audio::AudioIo;
 use tonemill_core::chance::Chance;
 use tonemill_core::condition::Condition;
@@ -258,14 +260,14 @@ impl<S: Sample> Node<S> for DiceNode {
     }
 }
 
-/// Hands on the notes that it hears.
-struct Relay;
+/// Hands on the notes that it hears, so many samples later.
+struct Relay(usize);
 
 impl NodeType for Relay {
     type Settings = ();
 
     fn name(&self) -> &'static str {
-        "relay"
+        if self.0 == 0 { "relay" } else { "late relay" }
     }
 
     fn text(&self) -> &'static str {
@@ -279,22 +281,37 @@ impl NodeType for Relay {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
             .with_note_input(NOTES, "The notes that it hears.")
-            .with_note_output(NOTES_OUT, "The notes that it gives."))
+            .with_note_output(NOTES_OUT, "The notes that it gives.")
+            .with_latency(self.0))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Relay {
     fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
-        Ok(RelayNode(start.place(NOTES_OUT)?))
+        Ok(RelayNode {
+            output: start.place(NOTES_OUT)?,
+            by: self.0 as u64,
+            events: VecDeque::new(),
+        })
     }
 }
 
-struct RelayNode(Place<NoteOutput>);
+struct RelayNode {
+    output: Place<NoteOutput>,
+    by: u64,
+    /// The notes on their way, each with its new sample.
+    events: VecDeque<NoteEvent>,
+}
 
 impl<S: Sample> Node<S> for RelayNode {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        for event in stretch.notes() {
-            stretch.send_note(self.0, *event);
+        let rate = stretch.session().rate();
+        let later = |event: &NoteEvent| event.later(self.by, rate);
+        self.events.extend(stretch.notes().iter().map(later));
+        let end = stretch.sample() + stretch.frames() as u64;
+        while self.events.front().is_some_and(|event| event.sample < end) {
+            let event = self.events.pop_front().expect("it was seen");
+            stretch.send_note(self.output, event);
         }
     }
 }
@@ -360,7 +377,8 @@ const TIMES: [usize; 2] = [1_005, 3_000];
 fn play<S: Sample>(graph: &Graph, seed: Option<u64>, call: usize, edit: Option<Change>) -> Heard {
     let mut types = Registry::<S>::new();
     types.insert(Dice).expect("a new name");
-    types.insert(Relay).expect("a new name");
+    types.insert(Relay(0)).expect("a new name");
+    types.insert(Relay(LATER)).expect("a new name");
     let mut core = Core::new(Session::new(rate()), types);
     if let Some(seed) = seed {
         core = core.with_seed(seed);
@@ -452,6 +470,42 @@ fn notes_with_the_same_id_are_different_things() {
     }
     // While a note sounds, its chance stays.
     assert_eq!(drawn(TIMES[0]), drawn(TIMES[1] - 1));
+}
+
+/// The latency of a late relay.
+const LATER: usize = 100;
+
+#[test]
+fn a_note_keeps_its_chance_behind_latency() {
+    let [_, without, _] = play::<f32>(&graph(), None, 32, None).0;
+    let mut late = graph();
+    late.nodes.insert(RELAY, NodeSpec::new("late relay"));
+    // Its own notes hear this latency as well, as they sound together with those behind the relay.
+    let [_, late, _] = play::<f32>(&late, None, 32, None).0;
+    for (without, late) in without.iter().zip(&late).take(3) {
+        assert_eq!(without[START..SAMPLES - LATER], late[START + LATER..]);
+        assert!(without[START..].iter().any(|share| *share != 0.0));
+    }
+}
+
+/// A node without latency that hears the music later gives its notes later as well.
+#[test]
+fn a_note_keeps_its_chance_through_a_node_behind_latency() {
+    let before = NodeId::new(4);
+    let mut graph = graph();
+    graph.edges.insert(
+        EdgeId::new(200),
+        Edge::new((before, NOTES_OUT), (RELAY, NOTES)),
+    );
+    let [without, late] = ["relay", "late relay"].map(|name| {
+        graph.nodes.insert(before, NodeSpec::new(name));
+        let [_, notes, _] = play::<f32>(&graph, None, 32, None).0;
+        notes
+    });
+    for (without, late) in without.iter().zip(&late).take(3) {
+        assert_eq!(without[START..SAMPLES - LATER], late[START + LATER..]);
+        assert!(without[START..].iter().any(|share| *share != 0.0));
+    }
 }
 
 #[test]

@@ -45,6 +45,9 @@ impl Chance {
 
     /// The chance of something that belongs to this one, by its name, such as a channel, a sample or
     /// what the number is for. For a note there is [`of_note`](Self::of_note).
+    ///
+    /// A sample as a name is that of the clock. So noise from it is another one when an edit changes the
+    /// latency before the node, while the chance of a note stays the same.
     #[must_use]
     #[inline]
     pub const fn of(self, name: u64) -> Self {
@@ -59,8 +62,9 @@ impl Chance {
     /// The chance of a note.
     ///
     /// It follows from the id of the note, from its [origin](crate::NoteOrigin) and from the sample
-    /// at which it starts. The id alone would not do: the same one from two inputs names two notes,
-    /// and a key can use its own again and again.
+    /// at which it starts in the music. Where latency lets the node hear the music later, that is the
+    /// sample at which it would start without any. The id alone would not do: the same one from two
+    /// inputs names two notes, and a key can use its own again and again.
     #[must_use]
     pub fn of_note(self, note: &Note) -> Self {
         note.names().into_iter().fold(self, Self::of)

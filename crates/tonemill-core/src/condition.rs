@@ -55,13 +55,31 @@ pub enum Condition {
         /// The last one of them that had applied before, and so remains with those before it.
         applied: Option<EditNumber>,
     },
-    /// A node gave more note events in a control step than an output takes. If the end of a note was
-    /// among them, all notes of the output end.
+    /// A node gave more note events than there is room for: in a control step more than an output takes,
+    /// or more than are kept for those that hear them later. If the end of a note was among them, all
+    /// notes of the output end.
     #[non_exhaustive]
     NotesDropped {
         /// The node.
         node: NodeId,
         /// How many events were dropped.
+        count: u64,
+    },
+    /// A node gave note events for samples outside the stretch in which it did, which is a fault of the
+    /// node. Each came at the nearest sample in that stretch.
+    #[non_exhaustive]
+    NotesMisplaced {
+        /// The node.
+        node: NodeId,
+        /// How many events there were.
+        count: u64,
+    },
+    /// More than 256 changes of the transport were on their way to nodes that hear the music later, which
+    /// is more than there is room for. Such nodes did not hear the oldest ones, and heard early what
+    /// holds after them.
+    #[non_exhaustive]
+    TransportSkipped {
+        /// How many changes there were.
         count: u64,
     },
     /// An output of a node gives values that are not numbers, or the gain of an edge makes such
@@ -156,7 +174,8 @@ impl Conditions {
     /// Adds a condition to what is there of its kind. The names are for the log.
     pub(crate) fn add(&mut self, condition: Condition, names: &Names) {
         use Condition::{
-            EditApplied, EditOver, Held, Late, NotANumber, NotFound, NotesDropped, SourceTooShort,
+            EditApplied, EditOver, Held, Late, NotANumber, NotFound, NotesDropped, NotesMisplaced,
+            SourceTooShort, TransportSkipped,
         };
 
         // The end of what lasts was not told yet, and it goes on.
@@ -221,6 +240,20 @@ impl Conditions {
                     true
                 }
                 (
+                    NotesMisplaced { node, count },
+                    NotesMisplaced {
+                        node: other,
+                        count: more,
+                    },
+                ) if *node == other => {
+                    *count += more;
+                    true
+                }
+                (TransportSkipped { count }, TransportSkipped { count: more }) => {
+                    *count += more;
+                    true
+                }
+                (
                     SourceTooShort { source, samples },
                     SourceTooShort {
                         source: other,
@@ -263,6 +296,12 @@ fn log(condition: Condition, names: &Names) {
         }
         Condition::NotesDropped { node, count } => {
             warn!(%node, count, "note events were dropped");
+        }
+        Condition::NotesMisplaced { node, count } => {
+            warn!(%node, count, "a node gave note events for other samples than its own");
+        }
+        Condition::TransportSkipped { count } => {
+            warn!(count, "too many changes of the transport for the latency");
         }
         Condition::NotANumber { node, phase } => {
             warn!(%node, ?phase, "an output gives values that are not numbers");

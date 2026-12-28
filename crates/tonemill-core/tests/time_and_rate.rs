@@ -764,6 +764,54 @@ fn cv_in_another_unit_is_refused_and_told_what_fits() {
     }
 }
 
+/// CV of half a quarter note on a rate in hertz, which has nothing to do with the tempo itself. The
+/// oscillator has latency beside it.
+fn started_behind_latency() -> (ControlSide<f64>, AudioSide<f64>) {
+    let mut graph = steered(Carried::QuarterNotes, 0.5, replaces(RATE));
+    let spec = NodeSpec::new("swing").with_value(RATE, Hertz(3.0).into());
+    graph.nodes.insert(SWING, spec);
+    let late = NodeId::new(20);
+    graph.nodes.insert(late, NodeSpec::new("late"));
+    let target = Target::parameter(WAVE, DEPTH, CvAction::Moves);
+    let edge = Edge::new((late, PLAIN_CV_OUT), target);
+    graph.edges.insert(EdgeId::new(12), edge);
+    let (control, audio) = started(&graph);
+    assert!(control.latency_of(SWING).is_some_and(|latency| latency > 0));
+    (control, audio)
+}
+
+#[test]
+fn cv_in_quarter_notes_follows_the_tempo_behind_latency() {
+    let (mut control, mut audio) = started_behind_latency();
+    // By now it has stood still for long.
+    assert_eq!(play(&mut audio, 100 * STEP)[1], 4.0);
+    let slower = transport().with_tempo(audio.time(), bpm(60));
+    control.send_transport(slower).expect("room");
+    assert_eq!(play(&mut audio, 100 * STEP)[1], 2.0);
+}
+
+/// Wherever in a control step the tempo begins to move, and also right after something else.
+#[test]
+fn cv_in_quarter_notes_follows_a_moving_tempo_behind_latency() {
+    let (mut control, mut audio) = started_behind_latency();
+    for begin in 0..4 * STEP as u64 {
+        let plays = transport().started(audio.time());
+        control.send_transport(plays).expect("room");
+        let begin = audio.time() + Flicks::from_sample(begin, rate());
+        let line = TempoLine {
+            from: bpm(120),
+            to: bpm(240),
+            over: Flicks::from_sample(8 * STEP as u64, rate()),
+        };
+        let faster = plays.with_tempo(begin, line);
+        control.send_transport(faster).expect("room");
+        assert_eq!(play(&mut audio, 40 * STEP)[1], 8.0, "from {begin:?}");
+        let before = transport().with_tempo(audio.time(), bpm(120));
+        control.send_transport(before).expect("room");
+        assert_eq!(play(&mut audio, 40 * STEP)[1], 4.0);
+    }
+}
+
 /// When times or rates of the oscillator were held, and no longer.
 fn held(control: &mut ControlSide<f64>) -> Vec<Phase> {
     let conditions = control.take_conditions().into_iter();
@@ -948,6 +996,27 @@ fn a_cycle_keeps_its_length_while_cv_fades_in() {
     }
     assert!(on_the_way > 3, "{on_the_way}");
     assert_close(before, end);
+}
+
+/// At 0 Hz a cycle is as long as a number can be. While CV that leads there fades in, each length on the
+/// way is a number as well.
+#[test]
+fn a_cycle_is_a_number_while_cv_that_stops_it_fades_in() {
+    let mut graph = steered(Carried::Octaves, 1.0, moves(RATE));
+    let way = Edge::new((SWING, PACE), (SINK, sink::IN));
+    graph.edges.insert(WAY, way);
+    let id = EdgeId::new(11);
+    let edge = graph.edges.remove(&id).expect("the CV");
+    let edge = edge.with_gain(Ratio(-5000.0));
+    let (mut control, mut audio) = started(&graph);
+    let group = None;
+    send_edit(&mut control, [Change::AddEdge { id, edge, group }]);
+    let mut pace = 1.0;
+    for _ in 0..2 * FADE / STEP {
+        pace = play(&mut audio, STEP)[0];
+        assert!(pace > 0.0, "a cycle without an end");
+    }
+    assert!(pace < 1e-300);
 }
 
 #[test]
