@@ -8,7 +8,7 @@
 
 use tonemill_core::parameter::Choice;
 
-use super::recipe::{Body, Drop, Plate, Recipe, Skin, Trill};
+use super::recipe::{Body, Drop, Plate, Recipe, Single, Skin, Trill};
 use crate::tools::{Blow, Strokes};
 
 /// The kit of General MIDI, with the MIDI pitch and the sound of each place. It stays as it is when
@@ -732,8 +732,7 @@ impl Sound {
     }
 }
 
-/// The pitch of each partial in hertz, its level, and the seconds in which it falls by 60 dB.
-type Tones = &'static [(f64, f64, f64)];
+type Tones = &'static [Single];
 
 /// What noises have that say nothing else. It is silent itself.
 const NOISE: Blow = Blow {
@@ -1023,99 +1022,399 @@ const CUICA: Recipe = Recipe {
 /// The modes of a snare drum, about as T. D. Rossing has measured them: those in which both skins move
 /// with or against each other, at 180 and 330 Hz, and two series above them.
 const SNARE_SKINS: Tones = &[
-    (180.0, 1.0, 0.2),
-    (330.0, 0.8, 0.16),
-    (286.0, 0.3, 0.12),
-    (335.0, 0.25, 0.12),
-    (411.0, 0.25, 0.1),
-    (436.0, 0.2, 0.1),
-    (520.0, 0.2, 0.09),
-    (550.0, 0.15, 0.09),
-    (627.0, 0.12, 0.08),
+    Single {
+        hertz: 180.0,
+        level: 1.0,
+        seconds: 0.2,
+    },
+    Single {
+        hertz: 330.0,
+        level: 0.8,
+        seconds: 0.16,
+    },
+    Single {
+        hertz: 286.0,
+        level: 0.3,
+        seconds: 0.12,
+    },
+    Single {
+        hertz: 335.0,
+        level: 0.25,
+        seconds: 0.12,
+    },
+    Single {
+        hertz: 411.0,
+        level: 0.25,
+        seconds: 0.1,
+    },
+    Single {
+        hertz: 436.0,
+        level: 0.2,
+        seconds: 0.1,
+    },
+    Single {
+        hertz: 520.0,
+        level: 0.2,
+        seconds: 0.09,
+    },
+    Single {
+        hertz: 550.0,
+        level: 0.15,
+        seconds: 0.09,
+    },
+    Single {
+        hertz: 627.0,
+        level: 0.12,
+        seconds: 0.08,
+    },
 ];
-const ELECTRIC_SNARE: Tones = &[(205.0, 1.0, 0.16), (370.0, 0.6, 0.12)];
+const ELECTRIC_SNARE: Tones = &[
+    Single {
+        hertz: 205.0,
+        level: 1.0,
+        seconds: 0.16,
+    },
+    Single {
+        hertz: 370.0,
+        level: 0.6,
+        seconds: 0.12,
+    },
+];
 /// The rim and the shell under a stick that lies on the skin.
 const SIDE_STICK: Tones = &[
-    (430.0, 0.4, 0.05),
-    (1_050.0, 0.8, 0.05),
-    (1_720.0, 1.0, 0.055),
-    (2_600.0, 0.5, 0.04),
-    (3_900.0, 0.3, 0.03),
+    Single {
+        hertz: 430.0,
+        level: 0.4,
+        seconds: 0.05,
+    },
+    Single {
+        hertz: 1_050.0,
+        level: 0.8,
+        seconds: 0.05,
+    },
+    Single {
+        hertz: 1_720.0,
+        level: 1.0,
+        seconds: 0.055,
+    },
+    Single {
+        hertz: 2_600.0,
+        level: 0.5,
+        seconds: 0.04,
+    },
+    Single {
+        hertz: 3_900.0,
+        level: 0.3,
+        seconds: 0.03,
+    },
 ];
 const COWBELL: Tones = &[
-    (560.0, 1.0, 0.45),
-    (835.0, 0.9, 0.4),
-    (1_610.0, 0.4, 0.2),
-    (2_420.0, 0.4, 0.2),
-    (3_480.0, 0.2, 0.15),
-    (4_700.0, 0.2, 0.12),
+    Single {
+        hertz: 560.0,
+        level: 1.0,
+        seconds: 0.45,
+    },
+    Single {
+        hertz: 835.0,
+        level: 0.9,
+        seconds: 0.4,
+    },
+    Single {
+        hertz: 1_610.0,
+        level: 0.4,
+        seconds: 0.2,
+    },
+    Single {
+        hertz: 2_420.0,
+        level: 0.4,
+        seconds: 0.2,
+    },
+    Single {
+        hertz: 3_480.0,
+        level: 0.2,
+        seconds: 0.15,
+    },
+    Single {
+        hertz: 4_700.0,
+        level: 0.2,
+        seconds: 0.12,
+    },
 ];
 const HIGH_AGOGO: Tones = &[
-    (1_175.0, 1.0, 0.7),
-    (2_830.0, 0.5, 0.4),
-    (4_410.0, 0.3, 0.25),
-    (6_900.0, 0.2, 0.15),
+    Single {
+        hertz: 1_175.0,
+        level: 1.0,
+        seconds: 0.7,
+    },
+    Single {
+        hertz: 2_830.0,
+        level: 0.5,
+        seconds: 0.4,
+    },
+    Single {
+        hertz: 4_410.0,
+        level: 0.3,
+        seconds: 0.25,
+    },
+    Single {
+        hertz: 6_900.0,
+        level: 0.2,
+        seconds: 0.15,
+    },
 ];
 const LOW_AGOGO: Tones = &[
-    (784.0, 1.0, 0.8),
-    (1_890.0, 0.5, 0.45),
-    (2_950.0, 0.3, 0.3),
-    (4_600.0, 0.2, 0.18),
+    Single {
+        hertz: 784.0,
+        level: 1.0,
+        seconds: 0.8,
+    },
+    Single {
+        hertz: 1_890.0,
+        level: 0.5,
+        seconds: 0.45,
+    },
+    Single {
+        hertz: 2_950.0,
+        level: 0.3,
+        seconds: 0.3,
+    },
+    Single {
+        hertz: 4_600.0,
+        level: 0.2,
+        seconds: 0.18,
+    },
 ];
 /// Hard wood, whose overtones are not tuned.
-const CLAVES: Tones = &[(2_500.0, 1.0, 0.11), (6_890.0, 0.2, 0.04)];
+const CLAVES: Tones = &[
+    Single {
+        hertz: 2_500.0,
+        level: 1.0,
+        seconds: 0.11,
+    },
+    Single {
+        hertz: 6_890.0,
+        level: 0.2,
+        seconds: 0.04,
+    },
+];
 const HIGH_BLOCK: Tones = &[
-    (1_180.0, 1.0, 0.09),
-    (1_900.0, 0.4, 0.06),
-    (3_250.0, 0.3, 0.04),
+    Single {
+        hertz: 1_180.0,
+        level: 1.0,
+        seconds: 0.09,
+    },
+    Single {
+        hertz: 1_900.0,
+        level: 0.4,
+        seconds: 0.06,
+    },
+    Single {
+        hertz: 3_250.0,
+        level: 0.3,
+        seconds: 0.04,
+    },
 ];
 const LOW_BLOCK: Tones = &[
-    (790.0, 1.0, 0.11),
-    (1_270.0, 0.4, 0.07),
-    (2_180.0, 0.3, 0.05),
+    Single {
+        hertz: 790.0,
+        level: 1.0,
+        seconds: 0.11,
+    },
+    Single {
+        hertz: 1_270.0,
+        level: 0.4,
+        seconds: 0.07,
+    },
+    Single {
+        hertz: 2_180.0,
+        level: 0.3,
+        seconds: 0.05,
+    },
 ];
 /// A bent bar of steel, struck so that no tone stands out.
 const TRIANGLE: Tones = &[
-    (1_620.0, 0.25, 3.5),
-    (2_410.0, 0.3, 3.2),
-    (3_890.0, 0.7, 3.0),
-    (5_230.0, 1.0, 2.8),
-    (6_740.0, 0.6, 2.2),
-    (8_380.0, 0.8, 1.8),
-    (9_910.0, 0.4, 1.4),
-    (12_600.0, 0.4, 1.0),
-    (15_300.0, 0.2, 0.7),
+    Single {
+        hertz: 1_620.0,
+        level: 0.25,
+        seconds: 3.5,
+    },
+    Single {
+        hertz: 2_410.0,
+        level: 0.3,
+        seconds: 3.2,
+    },
+    Single {
+        hertz: 3_890.0,
+        level: 0.7,
+        seconds: 3.0,
+    },
+    Single {
+        hertz: 5_230.0,
+        level: 1.0,
+        seconds: 2.8,
+    },
+    Single {
+        hertz: 6_740.0,
+        level: 0.6,
+        seconds: 2.2,
+    },
+    Single {
+        hertz: 8_380.0,
+        level: 0.8,
+        seconds: 1.8,
+    },
+    Single {
+        hertz: 9_910.0,
+        level: 0.4,
+        seconds: 1.4,
+    },
+    Single {
+        hertz: 12_600.0,
+        level: 0.4,
+        seconds: 1.0,
+    },
+    Single {
+        hertz: 15_300.0,
+        level: 0.2,
+        seconds: 0.7,
+    },
 ];
 const MUTE_TRIANGLE: Tones = &[
-    (1_620.0, 0.25, 0.16),
-    (2_410.0, 0.3, 0.15),
-    (3_890.0, 0.7, 0.14),
-    (5_230.0, 1.0, 0.13),
-    (6_740.0, 0.6, 0.11),
-    (8_380.0, 0.8, 0.09),
-    (9_910.0, 0.4, 0.08),
-    (12_600.0, 0.4, 0.06),
+    Single {
+        hertz: 1_620.0,
+        level: 0.25,
+        seconds: 0.16,
+    },
+    Single {
+        hertz: 2_410.0,
+        level: 0.3,
+        seconds: 0.15,
+    },
+    Single {
+        hertz: 3_890.0,
+        level: 0.7,
+        seconds: 0.14,
+    },
+    Single {
+        hertz: 5_230.0,
+        level: 1.0,
+        seconds: 0.13,
+    },
+    Single {
+        hertz: 6_740.0,
+        level: 0.6,
+        seconds: 0.11,
+    },
+    Single {
+        hertz: 8_380.0,
+        level: 0.8,
+        seconds: 0.09,
+    },
+    Single {
+        hertz: 9_910.0,
+        level: 0.4,
+        seconds: 0.08,
+    },
+    Single {
+        hertz: 12_600.0,
+        level: 0.4,
+        seconds: 0.06,
+    },
 ];
 /// A plate that holds the sound of teeth that rattle.
-const VIBRASLAP: Tones = &[(2_350.0, 1.0, 0.5), (3_120.0, 0.6, 0.35)];
+const VIBRASLAP: Tones = &[
+    Single {
+        hertz: 2_350.0,
+        level: 1.0,
+        seconds: 0.5,
+    },
+    Single {
+        hertz: 3_120.0,
+        level: 0.6,
+        seconds: 0.35,
+    },
+];
 /// It does not fall by itself while somebody blows.
-const WHISTLE_TONES: Tones = &[(2_310.0, 1.0, 30.0), (4_620.0, 0.12, 30.0)];
+const WHISTLE_TONES: Tones = &[
+    Single {
+        hertz: 2_310.0,
+        level: 1.0,
+        seconds: 30.0,
+    },
+    Single {
+        hertz: 4_620.0,
+        level: 0.12,
+        seconds: 30.0,
+    },
+];
 const CUICA_TONES: Tones = &[
-    (520.0, 1.0, 2.0),
-    (1_040.0, 0.5, 1.5),
-    (1_560.0, 0.35, 1.0),
-    (2_080.0, 0.15, 0.7),
-    (2_600.0, 0.1, 0.5),
+    Single {
+        hertz: 520.0,
+        level: 1.0,
+        seconds: 2.0,
+    },
+    Single {
+        hertz: 1_040.0,
+        level: 0.5,
+        seconds: 1.5,
+    },
+    Single {
+        hertz: 1_560.0,
+        level: 0.35,
+        seconds: 1.0,
+    },
+    Single {
+        hertz: 2_080.0,
+        level: 0.15,
+        seconds: 0.7,
+    },
+    Single {
+        hertz: 2_600.0,
+        level: 0.1,
+        seconds: 0.5,
+    },
 ];
 const RIDE_DOME: Tones = &[
-    (690.0, 0.5, 2.6),
-    (1_130.0, 0.6, 2.8),
-    (1_810.0, 0.9, 2.6),
-    (2_670.0, 1.0, 2.4),
-    (3_620.0, 0.8, 2.0),
-    (4_870.0, 0.7, 1.6),
-    (6_300.0, 0.5, 1.2),
-    (8_100.0, 0.4, 0.8),
+    Single {
+        hertz: 690.0,
+        level: 0.5,
+        seconds: 2.6,
+    },
+    Single {
+        hertz: 1_130.0,
+        level: 0.6,
+        seconds: 2.8,
+    },
+    Single {
+        hertz: 1_810.0,
+        level: 0.9,
+        seconds: 2.6,
+    },
+    Single {
+        hertz: 2_670.0,
+        level: 1.0,
+        seconds: 2.4,
+    },
+    Single {
+        hertz: 3_620.0,
+        level: 0.8,
+        seconds: 2.0,
+    },
+    Single {
+        hertz: 4_870.0,
+        level: 0.7,
+        seconds: 1.6,
+    },
+    Single {
+        hertz: 6_300.0,
+        level: 0.5,
+        seconds: 1.2,
+    },
+    Single {
+        hertz: 8_100.0,
+        level: 0.4,
+        seconds: 0.8,
+    },
 ];
 /// Pairs of small discs.
 const JINGLES: Plate = Plate {

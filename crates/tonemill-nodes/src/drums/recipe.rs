@@ -58,10 +58,18 @@ pub(super) struct Trill {
 pub(super) enum Body {
     /// Nothing but noise.
     None,
-    /// Single tones: the pitch of each in hertz, its level, and the seconds in which it falls by 60 dB.
-    Tones(&'static [(f64, f64, f64)]),
+    Tones(&'static [Single]),
     Skin(Skin),
     Plate(Plate),
+}
+
+/// A single tone.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Single {
+    pub(super) hertz: f64,
+    pub(super) level: f64,
+    /// The seconds in which it falls by 60 dB.
+    pub(super) seconds: f64,
 }
 
 /// A round skin.
@@ -153,11 +161,11 @@ impl Body {
         match *self {
             Self::None => Vec::new(),
             Self::Tones(tones) => (tones.iter())
-                .map(|(hertz, level, seconds)| Mode {
-                    hertz: *hertz,
-                    octaves: math::log2(hertz / tones[0].0),
-                    level: *level,
-                    seconds: *seconds,
+                .map(|tone| Mode {
+                    hertz: tone.hertz,
+                    octaves: math::log2(tone.hertz / tones[0].hertz),
+                    level: tone.level,
+                    seconds: tone.seconds,
                     rise: 0.0,
                 })
                 .collect(),
