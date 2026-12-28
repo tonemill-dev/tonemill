@@ -131,17 +131,22 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
     pub(crate) fn finish(&mut self, place: usize) {
         let (sound, stage) = &mut self.all[place];
         let Stage::Fading(fade) = stage else { return };
-        let one = parts(&mut self.one, self.fades.step.samples());
-        Tail::add_rest(&mut self.tails, one, |mut one| {
+        let samples = self.fades.step.samples();
+        let mut later = 0;
+        while !fade.is_over() {
+            let mut one = parts(&mut self.one, samples);
             silence(&mut one);
             sound.add_rest(
                 one.each_mut().map(|one| &mut **one),
-                parts(&mut self.memory, self.fades.step.samples()),
+                parts(&mut self.memory, samples),
             );
-            let [levels, ..] = parts(&mut self.memory, self.fades.step.samples());
+            let [levels, ..] = parts(&mut self.memory, samples);
             self.fades.process(fade, one, levels);
-            !fade.is_over()
-        });
+            for (one, tail) in self.one.iter().zip(&mut self.tails) {
+                tail.add(later, one);
+            }
+            later += samples;
+        }
     }
 
     /// Computes the sum of so many samples of all voices, for both channels, and gives it with memory

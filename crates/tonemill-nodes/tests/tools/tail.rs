@@ -56,40 +56,6 @@ fn every_end_plays_at_its_time() {
 }
 
 #[test]
-fn the_rest_of_a_fade_follows_in_all_channels() {
-    let fade = |channel: usize, place: usize| {
-        if place < 100 {
-            [1.0, 2.0][channel]
-        } else {
-            0.0
-        }
-    };
-    // One that tells when it is over, and one that never does.
-    for (is_endless, parts) in [(false, 4), (true, 8)] {
-        let mut tails = [(); 2].map(|()| Tail::<f64>::new(rate(48_000)));
-        let mut memory = [[0.0; 32]; 2];
-        let mut computed = 0;
-        let [one, other] = &mut memory;
-        Tail::add_rest(&mut tails, [one, other], |sound| {
-            for (channel, sound) in sound.into_iter().enumerate() {
-                for (index, sample) in sound.iter_mut().enumerate() {
-                    *sample = fade(channel, 32 * computed + index);
-                }
-            }
-            computed += 1;
-            is_endless || 32 * computed < 100
-        });
-        assert_eq!(computed, parts);
-        for (channel, tail) in tails.iter_mut().enumerate() {
-            let mut sound = [0.0; FADE];
-            tail.add_to(&mut sound);
-            let wanted: Vec<_> = (0..FADE).map(|place| fade(channel, place)).collect();
-            assert_eq!(sound[..], wanted);
-        }
-    }
-}
-
-#[test]
 fn it_ends_and_forgets() {
     let mut tail = Tail::<f32>::new(rate(48_000));
     assert!(tail.end_step());
