@@ -349,14 +349,22 @@ impl NodeType for Hum {
         "hum"
     }
 
+    fn text(&self) -> &'static str {
+        "A tone that is always there, and a click for each note."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_note_input(NOTES)
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_note_input(NOTES, "Notes that add a click.")
+            .with_audio_output(
+                OUT,
+                "The tone and the clicks.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
