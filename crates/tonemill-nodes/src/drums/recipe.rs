@@ -1,9 +1,10 @@
 //! How a sound of the kit is made, and what follows from that.
 
+use tonemill_core::chance::Chance;
 use tonemill_core::math;
 
 use crate::strike::heard;
-use crate::tools::{Blow, chance, number, scatter};
+use crate::tools::{Blow, number};
 
 /// The mean level of what rings at full velocity, before the level of the sound itself.
 const LOUD: f64 = 0.11;
@@ -181,7 +182,8 @@ impl Body {
 impl Plate {
     fn modes(&self) -> Vec<Mode> {
         let mode = |place: u8| {
-            let share = |what: u64| 0.5 + 0.5 * varied(self.key, 3 * u64::from(place) + what);
+            let chance = Chance::new(self.key).of(u64::from(place));
+            let share = |what: u64| chance.of(what).share();
             // Each somewhere in a part of the band of its own.
             let part = (f64::from(place) + share(0)) / f64::from(self.count);
             let [first, last] = self.seconds;
@@ -199,9 +201,4 @@ impl Plate {
         };
         (0..self.count).map(mode).collect()
     }
-}
-
-/// A number from -1 to 1 for each thing that varies, which follows from a key.
-pub(super) fn varied(key: u64, what: u64) -> f64 {
-    chance(scatter(what) ^ key)
 }

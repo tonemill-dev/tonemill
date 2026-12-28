@@ -431,7 +431,7 @@ fn check_burst<S: Sample>() -> (String, u64) {
         },
     };
     let mut burst = Burst::new(rate(44_100), step());
-    burst.strike(3, &blow, blow.band);
+    burst.strike(Chance::new(3), &blow, blow.band);
     let run = |burst: &mut Burst, place, sound: &[S], result: &mut Vec<S>| {
         // It moves in every other step.
         if place % (2 * STEP) == 0 {

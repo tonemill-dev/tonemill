@@ -33,7 +33,6 @@ pub use level::{MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
 pub use memory::{Memory, QUIETEST, settle};
 pub use noise::{Noise, NoiseColour};
-pub(crate) use noise::{chance, scatter};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };

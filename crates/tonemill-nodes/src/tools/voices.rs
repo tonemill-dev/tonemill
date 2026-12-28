@@ -292,12 +292,6 @@ impl Voice {
         self.held.first_pitch
     }
 
-    /// The sample at which it began to sound.
-    #[must_use]
-    pub const fn start(&self) -> u64 {
-        self.start
-    }
-
     /// Whether the note is still held. A voice that fades in a spare place has none any more.
     #[must_use]
     pub const fn is_held(&self) -> bool {

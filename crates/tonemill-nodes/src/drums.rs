@@ -17,14 +17,14 @@ mod recipe;
 
 pub use self::kit::Sound;
 use self::kit::{PLACE_COUNT, STANDARD_KIT};
-use self::recipe::{Mode, NOISES, Recipe, varied};
+use self::recipe::{Mode, NOISES, Recipe};
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
-use crate::common::{key_of, level, line, ratio, semitones};
+use crate::common::{level, line, ratio, semitones};
 use crate::strike::{Strike, Strikes, audible, phase, pressed, seconds, tilted};
 use crate::tools::{
     Blow, Burst, GivingWay, Memory, Partial, Partials, Playing, TIMES, Tone, Voice, VoiceAction,
-    Voices, number, scatter,
+    Voices, number,
 };
 
 /// The name of the type.
@@ -248,7 +248,6 @@ impl<S: Sample> MakeNode<S> for Drums {
             Ok(KitPlace {
                 pitch: f64::from(assigned.pitch),
                 choke_group: start.place(CHOKE_GROUP.at(place))?,
-                key: scatter(u64::from(place)),
                 modes: recipe.modes(),
                 recipe,
                 tuning: start.place(TUNING.at(place))?,
@@ -295,8 +294,6 @@ struct Kit {
 struct KitPlace {
     pitch: f64,
     choke_group: Place<u32>,
-    /// Tells its chance from that of the others.
-    key: u64,
     recipe: Recipe,
     modes: Box<[Mode]>,
     tuning: Place<Semitones>,
@@ -487,22 +484,24 @@ impl<S: Sample> Ring<S> {
         let Ratio(variation) = controls.parameter(kit.variation).now;
         let Ratio(velocity) = controls.parameter(kit.velocity).now;
         // Without variation, every strike is the same.
-        let key = if variation > 0.0 {
-            key_of(voice) ^ place.key
+        let chance = controls.chance().of(self.place as u64);
+        let chance = if variation > 0.0 {
+            chance.of_note(note)
         } else {
-            place.key
+            chance
         };
-        let varied = |what: u64, most: f64| variation * most * varied(key, what);
+        let varied =
+            |what: u64, most: f64| variation * most * (2.0 * chance.of(what).share() - 1.0);
         let hard = note.velocity().get();
-        self.higher = varied(1, 0.25);
-        self.brighter = velocity * 0.9 * (hard - 0.7) + varied(2, 0.15);
+        self.higher = varied(0, 0.25);
+        self.brighter = velocity * 0.9 * (hard - 0.7) + varied(1, 0.15);
         // The stretch of a skin goes with the energy of the strike.
         self.drops = if recipe.drop.follows {
             math::powf(hard, 2.0 * velocity)
         } else {
             1.0
         };
-        let level = math::powf(hard, 1.6 * velocity) * math::db_to_gain(varied(3, 1.2));
+        let level = math::powf(hard, 1.6 * velocity) * math::db_to_gain(varied(2, 1.2));
         let loudness = recipe.gain() * level;
         self.age = 0;
         self.is_stopped = false;
@@ -537,13 +536,13 @@ impl<S: Sample> Ring<S> {
             );
         }
         self.bursts.iter_mut().for_each(Burst::reset);
-        for ((burst, blow), other) in self.bursts.iter_mut().zip(recipe.noises).zip(1..) {
+        for ((burst, blow), other) in self.bursts.iter_mut().zip(recipe.noises).zip(3..) {
             let blow = Blow {
                 level: blow.level * loudness,
                 ..*blow
             };
             let band = self.touch.band(blow.band);
-            burst.strike(scatter(key ^ other), &blow, band);
+            burst.strike(chance.of(other), &blow, band);
             burst.go_to(band, self.touch.decay, self.touch.damped);
         }
 

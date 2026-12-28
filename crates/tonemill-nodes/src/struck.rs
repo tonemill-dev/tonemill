@@ -1,5 +1,6 @@
 //! An instrument that is struck or plucked: bells, mallets, strings, a simple piano.
 
+use tonemill_core::chance::Chance;
 use tonemill_core::data::{Content, Data, DataId};
 use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
@@ -14,10 +15,10 @@ mod modes;
 
 use self::modes::{Mode, Modes};
 pub use crate::common::{NOTES, OUT};
-use crate::common::{key_of, level, ratio, semitones};
+use crate::common::{level, ratio, semitones};
 use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
 use crate::tools::{
-    Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, Voice, VoiceAction, Voices,
+    Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, VoiceAction, Voices,
 };
 
 /// The name of the type.
@@ -481,8 +482,7 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Starts a note at a sample.
-    fn strike(&mut self, voice: &Voice, own: &[Mode], now: &Now, sample: u64) {
-        let note = voice.note();
+    fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, chance: Chance, sample: u64) {
         let recipe = now.material.recipe();
         let key = note.pitch(sample).semitones();
         self.stretched = (recipe.stretch + now.stretch) * (key - 69.0) / 12.0;
@@ -562,7 +562,7 @@ impl<S: Sample> Sound<S> {
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
         let band = [low, high * brighter];
         self.burst.strike(
-            key_of(voice),
+            chance,
             &Blow {
                 band,
                 rise: 0.000_1,
@@ -682,7 +682,7 @@ struct Running<S> {
 
 impl<S: Sample> Running<S> {
     /// Does what the events of a sample lead to.
-    fn hear(&mut self, sample: u64, events: &[NoteEvent]) {
+    fn hear(&mut self, chance: Chance, sample: u64, events: &[NoteEvent]) {
         let (now, own) = (&self.now, &self.own);
         self.voices.hear(
             sample,
@@ -692,7 +692,10 @@ impl<S: Sample> Running<S> {
             Strikes::level,
             |sounds, action| match action {
                 VoiceAction::Start { place, voice } => {
-                    sounds.begin(place).strike(&voice, own, now, sample);
+                    let note = voice.note();
+                    sounds
+                        .begin(place)
+                        .strike(note, own, now, chance.of_note(note), sample);
                 }
                 VoiceAction::Release { place, .. } => {
                     let sound = sounds.get(place);
@@ -728,7 +731,7 @@ impl<S: Sample> Node<S> for Running<S> {
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
             if !piece.notes().is_empty() {
-                self.hear(piece.sample(), piece.notes());
+                self.hear(piece.chance(), piece.sample(), piece.notes());
             }
             let ([middle, side], [widths, levels, ..]) =
                 self.sounds

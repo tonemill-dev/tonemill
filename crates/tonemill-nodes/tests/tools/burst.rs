@@ -1,5 +1,6 @@
 //! When a burst of noise is heard, and how loud.
 
+use tonemill_core::chance::Chance;
 use tonemill_core::{ControlStep, SampleRate, math};
 use tonemill_nodes::tools::{Blow, Burst, Memory, Strokes};
 
@@ -36,7 +37,7 @@ fn it_is_as_loud_as_told_and_falls_in_its_time_at_every_rate() {
         let mut mean = vec![0.0; 100];
         for key in 0..200 {
             let mut burst = burst(rate(hz));
-            burst.strike(key, &BLOW, BLOW.band);
+            burst.strike(Chance::new(key), &BLOW, BLOW.band);
             for (mean, level) in mean.iter_mut().zip(levels(&mut burst, hz, 100)) {
                 *mean += math::db_to_gain(2.0 * level) / 200.0;
             }
@@ -58,7 +59,7 @@ fn it_stays_in_its_band() {
     let mut burst = burst(rate(48_000));
     let mut power = [0.0; 3];
     for key in 0..20 {
-        burst.strike(key, &blow, blow.band);
+        burst.strike(Chance::new(key), &blow, blow.band);
         let mut sound = vec![0.0; 4_096];
         burst.add_to(&mut sound);
         for (bin, line) in spectrum(&sound).into_iter().enumerate() {
@@ -87,7 +88,7 @@ fn each_stroke_is_heard_by_itself() {
         ..BLOW
     };
     let mut burst = burst(rate(48_000));
-    burst.strike(1, &blow, blow.band);
+    burst.strike(Chance::new(1), &blow, blow.band);
     let levels = levels(&mut burst, 48_000, 100);
     for start in [0, 10, 20] {
         assert!(levels[start] > -30.0, "{levels:?}");
@@ -103,7 +104,7 @@ fn each_stroke_is_heard_by_itself() {
 fn it_is_damped_and_ends() {
     let steps = |decay: f64, damped: f64| {
         let mut burst = burst(rate(48_000));
-        burst.strike(1, &BLOW, BLOW.band);
+        burst.strike(Chance::new(1), &BLOW, BLOW.band);
         burst.go_to(BLOW.band, decay, damped);
         let mut sound = [0.0_f32; 32];
         let mut is_over = |burst: &mut Burst| {
@@ -129,7 +130,7 @@ fn it_keeps_no_number_next_to_nothing() {
         ..BLOW
     };
     let mut burst = burst(rate(48_000));
-    burst.strike(1, &blow, blow.band);
+    burst.strike(Chance::new(1), &blow, blow.band);
     for _ in 0..1_500 {
         burst.add_to(&mut [0.0_f64; 32]);
         burst.end_step();

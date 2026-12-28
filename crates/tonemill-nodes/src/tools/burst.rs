@@ -61,10 +61,11 @@ fn level_in([low, high]: [f64; 2], level: f64) -> f64 {
 
 /// White noise in a band, which rises and falls, as of a stick, wires or beads.
 ///
-/// It follows from a key and is as loud at every sample rate. Its band and its falls can move while it
-/// sounds.
+/// It follows from its [`Chance`] and is as loud at every sample rate. Its band and its falls can move
+/// while it sounds.
 ///
 /// ```
+/// # use tonemill_core::chance::Chance;
 /// # use tonemill_core::{ControlStep, SampleRate};
 /// # use tonemill_nodes::tools::{Blow, Burst, Memory, Strokes};
 /// let rate = SampleRate::new(48_000).expect("a valid rate");
@@ -76,7 +77,8 @@ fn level_in([low, high]: [f64; 2], level: f64) -> f64 {
 ///     level: 0.1,
 ///     strokes: Strokes { count: 3, apart: 0.01, fall: 0.02, together: f64::INFINITY },
 /// };
-/// burst.strike(0x5EED, &clap, clap.band); // In a node, the key comes from its chance.
+/// let chance = Chance::new(7); // In a node, `stretch.chance().of_note(voice.note())`.
+/// burst.strike(chance, &clap, clap.band);
 /// let mut sound = [0.0_f32; 32];
 /// burst.add_to(&mut sound);
 ///
@@ -151,10 +153,10 @@ impl Burst {
         }
     }
 
-    /// Begins at the next sample, with a noise that follows from a key. Its band can be another one
+    /// Begins at the next sample, with a noise that follows from chance. Its band can be another one
     /// than that of the blow.
-    pub fn strike(&mut self, key: u64, blow: &Blow, band: [f64; 2]) {
-        self.noise = Noise::new(Chance::new(key), NoiseColour::White, self.rate);
+    pub fn strike(&mut self, chance: Chance, blow: &Blow, band: [f64; 2]) {
+        self.noise = Noise::new(chance, NoiseColour::White, self.rate);
         self.blow = *blow;
         self.usual = level_in(blow.band, blow.level);
         self.from = band;

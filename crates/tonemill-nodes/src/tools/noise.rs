@@ -80,19 +80,6 @@ impl Noise {
     }
 }
 
-/// Spreads any change of a number over all of its bits.
-pub(crate) const fn scatter(number: u64) -> u64 {
-    Chance::new(number).bits()
-}
-
-/// A number from -1 to 1 that follows from another one, and has nothing in common with those of the
-/// numbers beside it.
-#[inline]
-pub(crate) fn chance(number: u64) -> f64 {
-    let [a, b, c, d, ..] = scatter(number).to_be_bytes();
-    f64::from(i32::from_be_bytes([a, b, c, d])) / 2_147_483_648.0
-}
-
 /// Pairs of a bend down and a bend up again, at most.
 const BENDS: usize = 16;
 

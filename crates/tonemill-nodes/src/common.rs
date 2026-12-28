@@ -12,7 +12,7 @@ use tonemill_core::{
     Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
 };
 
-use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand, Voice, scatter};
+use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
@@ -92,13 +92,6 @@ fn that_steer(channels: &[Channel]) -> Box<[usize]> {
     let places = channels.iter().enumerate();
     let places = places.filter(|(_, one)| !one.is_for_low_effects());
     places.map(|(place, _)| place).collect()
-}
-
-/// What the chance of a voice follows from: the id of its note and the sample at which it began to
-/// sound, scattered so that ids and times that are close to each other have nothing in common. Two
-/// instruments that play the same notes get the same.
-pub(crate) const fn key_of(voice: &Voice) -> u64 {
-    scatter(scatter(voice.note().id().0) ^ voice.start())
 }
 
 /// Describes a level from silence up.
