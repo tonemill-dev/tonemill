@@ -108,7 +108,7 @@ An edge that carries CV can lead to any parameter that is a number. The graph sa
 
 For a signal without a unit, the gain of its edge is the depth, in the unit by which the parameter is moved. So the depth can be automated as every gain. A sum of several signals takes a mix node.
 
-When an edge comes, goes or changes the way it acts, the value fades from one result to the other in the time that edits take, about 5 ms. The gain of the edge does not fade, as that would sweep through the bottom of the range. The base moves on underneath, and shows where it stands by then.
+When an edge comes, goes or changes the way it acts, the value fades from one result to the other in the time that edits take, about 5 ms, and in the unit in which the parameter moves: a frequency by semitones. The gain of the edge does not fade, as that would sweep through the bottom of the range. The base moves on underneath, and shows where it stands by then.
 
 A value that leaves the range stays at its end. This gives no condition, because deep modulation does it all the time.
 
