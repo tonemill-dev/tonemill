@@ -1,7 +1,8 @@
-//! Noise that follows from a key.
+//! Noise that follows from chance.
 
 use std::f64::consts::{PI, TAU};
 
+use tonemill_core::chance::Chance;
 use tonemill_core::{Sample, SampleRate, math};
 
 use super::{number, whole};
@@ -18,8 +19,8 @@ pub enum NoiseColour {
 
 /// Noise for one channel of one note.
 ///
-/// It follows from its key and nothing else: the same key gives the same noise, and different keys
-/// give noises that have nothing in common, however close the keys are. A copy goes on as the
+/// It follows from its [`Chance`] and nothing else: the same one gives the same noise, and different
+/// ones give noises that have nothing in common, however close their names are. A copy goes on as the
 /// original does.
 ///
 /// An octave is as strong at one sample rate as at any other, and at 1 kHz both colours are equally
@@ -30,10 +31,11 @@ pub enum NoiseColour {
 ///
 /// ```
 /// # use tonemill_core::SampleRate;
+/// # use tonemill_core::chance::Chance;
 /// # use tonemill_nodes::tools::{Noise, NoiseColour};
 /// let rate = SampleRate::new(48_000).expect("a valid rate");
-/// let (left, right) = (0x5EED, 0x5EEE); // In a node, from its chance.
-/// let mut noises = [left, right].map(|key| Noise::new(key, NoiseColour::Pink, rate));
+/// let chance = Chance::new(7); // In a node, `stretch.chance().of_note(voice.note())`.
+/// let mut noises = [0, 1].map(|side| Noise::new(chance.of(side), NoiseColour::Pink, rate));
 /// let mut sound = [[0.0_f32; 32]; 2];
 /// for (noise, sound) in noises.iter_mut().zip(&mut sound) {
 ///     noise.process(sound);
@@ -41,21 +43,23 @@ pub enum NoiseColour {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Noise {
-    /// What the next number is computed from.
-    counter: u64,
+    chance: Chance,
+    /// The number of the next sample, by which its chance is called.
+    next: u64,
     gain: f64,
     pink: Option<Pink>,
 }
 
 impl Noise {
-    /// The noise of a key, from its beginning.
+    /// The noise of a chance, from its beginning.
     #[must_use]
-    pub fn new(key: u64, colour: NoiseColour, rate: SampleRate) -> Self {
+    pub fn new(chance: Chance, colour: NoiseColour, rate: SampleRate) -> Self {
         let pink = (colour == NoiseColour::Pink).then(|| Pink::new(rate));
         // White noise shares its power among all pitches up to Nyquist.
         let gain = (f64::from(rate.hz()) / 48_000.0).sqrt();
         Self {
-            counter: scatter(key),
+            chance,
+            next: 0,
             gain: gain / pink.map_or(1.0, |pink| pink.gain(1_000.0, rate)),
             pink,
         }
@@ -63,12 +67,9 @@ impl Noise {
 
     /// Writes the next samples.
     pub fn process<S: Sample>(&mut self, sound: &mut [S]) {
-        /// Odd, and without a pattern in its bits.
-        const STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
-
         for sample in sound {
-            self.counter = self.counter.wrapping_add(STRIDE);
-            let [a, b, c, d, ..] = scatter(self.counter).to_be_bytes();
+            let [a, b, c, d, ..] = self.chance.of(self.next).bits().to_be_bytes();
+            self.next = self.next.wrapping_add(1);
             let white = f64::from(i32::from_be_bytes([a, b, c, d])) / 2_147_483_648.0;
             let noise = match &mut self.pink {
                 Some(pink) => pink.next(white),
@@ -77,14 +78,6 @@ impl Noise {
             *sample = S::from_f64(noise * self.gain);
         }
     }
-}
-
-/// Spreads any change of a number over all of its bits, as the generator `SplitMix64` does. Each
-/// result comes from one number only.
-const fn scatter(number: u64) -> u64 {
-    let number = (number ^ (number >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    let number = (number ^ (number >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    number ^ (number >> 31)
 }
 
 /// Pairs of a bend down and a bend up again, at most.

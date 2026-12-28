@@ -449,6 +449,19 @@ impl Note {
         }
     }
 
+    /// What tells it from every other note that a node hears, for its [chance](crate::chance::Chance):
+    /// where it came from, its id and its first sample.
+    pub(crate) fn names(&self) -> [u64; 3] {
+        // Each origin has a number of its own, far above those by which a node calls its own things.
+        let origin = match self.origin {
+            NoteOrigin::Application => 1 << 48,
+            NoteOrigin::Input { input, number } => {
+                1 << 49 | u64::from(input) << 32 | u64::from(number)
+            }
+        };
+        [origin, self.id.0, self.start]
+    }
+
     /// The name of the note.
     #[must_use]
     pub const fn id(&self) -> NoteId {

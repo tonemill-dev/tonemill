@@ -2,7 +2,7 @@
 
 The core of [Tonemill](https://github.com/tonemill-dev/tonemill), an audio engine. Applications usually depend on the crate `tonemill`, which re-exports everything.
 
-It is at a very early stage. So far it plays graphs of nodes that an application gives it, with audio, CV, notes, a transport with tempo and meter, and any layout of channels, which each node takes from what reaches it. The graph can change while it plays: what goes fades out within 10 ms from the exact sample on, and what was silent before begins there with its whole attack. A graph cannot have loops, and there are no nodes yet but those through which sound comes in and goes out. The module `control` has an example, and the module `node` says how to write a node.
+It is at a very early stage. So far it plays graphs of nodes that an application gives it, with audio, CV, notes, a transport with tempo and meter, chance that comes out the same each time, and any layout of channels, which each node takes from what reaches it. The graph can change while it plays: what goes fades out within 10 ms from the exact sample on, and what was silent before begins there with its whole attack. A graph cannot have loops, and there are no nodes yet but those through which sound comes in and goes out. The module `control` has an example, and the module `node` says how to write a node.
 
 Time is kept in whole numbers, so that every computer places a beat on the same sample:
 

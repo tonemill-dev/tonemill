@@ -94,7 +94,9 @@ use std::error::Error;
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::chance::Chance;
 use crate::data::{DataHandle, DataId, DataStore};
+use crate::graph::NodeId;
 use crate::parameter::{
     DescriptionError, Descriptions, Key, Name, ParameterType, Reading, Repeats, ValueError, Values,
     is_blank,
@@ -1213,6 +1215,13 @@ impl<'a, S: Sample> Controls<'a, S> {
         self.heard.session
     }
 
+    /// The chance of the node, which follows from the seed of the core and the id of the node. It is
+    /// always the same, also after the node was cleared or another one took its place.
+    #[must_use]
+    pub const fn chance(&self) -> Chance {
+        self.heard.chance.of(self.heard.node.get())
+    }
+
     /// The first sample for which this holds, on the clock: that at which the control step begins, or
     /// the stretch.
     #[must_use]
@@ -1297,6 +1306,9 @@ impl<'a, S: Sample> Controls<'a, S> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Heard<'a, S> {
     pub(crate) session: &'a Session,
+    /// That of the core.
+    pub(crate) chance: Chance,
+    pub(crate) node: NodeId,
     pub(crate) inputs: &'a Inputs<S>,
     pub(crate) buffers: &'a [AudioBuffer<S>],
     pub(crate) parameters: &'a [Playing],
@@ -1356,6 +1368,13 @@ impl<'a, S: Sample> Stretch<'a, S> {
     #[must_use]
     pub const fn session(&self) -> &'a Session {
         self.heard.session
+    }
+
+    /// The chance of the node, as [`Controls::chance`] gives it. It is the same in every stretch, so
+    /// what differs from sample to sample takes the [sample](Self::sample) as a name.
+    #[must_use]
+    pub const fn chance(&self) -> Chance {
+        self.controls().chance()
     }
 
     /// The transport at its first sample.

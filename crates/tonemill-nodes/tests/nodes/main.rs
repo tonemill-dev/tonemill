@@ -1,6 +1,7 @@
 //! What the nodes promise, measured through a graph.
 
 mod basic;
+mod chance;
 mod compressor;
 mod delay;
 mod equalizer;

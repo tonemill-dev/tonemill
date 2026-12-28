@@ -142,7 +142,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 |---|---|
 | Audio inputs | Samples in the layout that the input got, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
 | CV inputs | The value at the end of the control step and the one before, in the unit that the key names. Decibels become factors in the same way as for parameters, and a line from or to silence is a fade |
-| Chance | Numbers that follow from the seed, the id of the node and what the node names, such as a note or a sample |
+| Chance | Numbers that follow from the seed, the id of the node and what the node names, such as a note or a sample. A note is named by its id, where it came from and the sample at which it starts. The seed is given to the core at the start, and is 0 otherwise. Another node under the same id has the same chance |
 | Notes, and changes of the transport | A list with the sample of each, in the order of time, and where it came from: the application, or an input, with its number if it repeats. The same id from two places means two notes. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
 | Parameters | As in [Parameters and CV](04-parameters-and-cv.md) |
 | Outputs | Memory to fill completely. One that the node does not ask for is silent |

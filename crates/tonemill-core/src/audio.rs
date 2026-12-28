@@ -3,6 +3,7 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::chance::Chance;
 use crate::condition::{Condition, Phase};
 use crate::curve::blend;
 use crate::exchange::Transition;
@@ -78,6 +79,8 @@ pub trait AudioIo<S: Sample> {
 /// It belongs to the thread on which a device asks for sound, or to whoever writes a file.
 pub struct AudioSide<S> {
     session: Session,
+    /// That of the seed.
+    chance: Chance,
     schedule: Schedule<S>,
     queue: AudioEnd<S>,
     transports: TransportBuffer,
@@ -95,6 +98,7 @@ pub struct AudioSide<S> {
 /// The control step that is being computed.
 struct Step<'a> {
     session: &'a Session,
+    chance: Chance,
     transports: Transports<'a>,
     /// Its first sample.
     start: u64,
@@ -107,6 +111,7 @@ impl<S: Sample> AudioSide<S> {
     /// `edits` are ever on their way.
     pub(crate) fn new(
         session: Session,
+        chance: Chance,
         mut first: Box<Transition<S>>,
         queue: AudioEnd<S>,
         transport: Transport,
@@ -124,6 +129,7 @@ impl<S: Sample> AudioSide<S> {
             lost: None,
             hands: Hands::new(HandSize::default(), &session),
             session,
+            chance,
         };
         first.arrive(&mut audio.schedule, &mut audio.hands);
         let transport = audio.transports.present();
@@ -252,6 +258,7 @@ impl<S: Sample> AudioSide<S> {
 
         let step = Step {
             session: &self.session,
+            chance: self.chance,
             transports: self.transports.read(frames),
             start,
             end: Flicks::from_sample(self.next_step - 1, rate),
@@ -651,6 +658,8 @@ impl<S: Sample> Running<S> {
         let transports = gone.as_ref().unwrap_or(&step.transports);
         let heard = Heard {
             session: step.session,
+            chance: step.chance,
+            node: self.id,
             inputs: &self.wiring.inputs,
             buffers: &memory.buffers,
             parameters: memory.values.all.all(self.parameters),

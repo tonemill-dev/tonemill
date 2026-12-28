@@ -3,6 +3,7 @@
 //! Time and signals are at the root. Every other subject has a module of its own.
 
 pub mod audio;
+pub mod chance;
 pub mod condition;
 pub mod control;
 mod crossing;

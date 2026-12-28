@@ -8,6 +8,7 @@ use std::sync::{Arc, PoisonError};
 use tracing::{debug, info, trace};
 
 use crate::audio::AudioSide;
+use crate::chance::Chance;
 use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
 use crate::crossing::{Edited, Fitted, Touched};
 use crate::curve::Curve;
@@ -73,6 +74,7 @@ use crate::{Flicks, Meter, NoteAction, Sample, SampleRate, Tempo, Transport};
 pub struct Core<S> {
     workshop: Workshop<S>,
     limits: Limits,
+    seed: u64,
 }
 
 /// What it takes to check a graph and to make its nodes.
@@ -201,6 +203,7 @@ impl<S: Sample> Core<S> {
                 messages: 1024,
                 note_events: 64,
             },
+            seed: 0,
         }
     }
 
@@ -214,6 +217,14 @@ impl<S: Sample> Core<S> {
     /// The data that settings can name.
     pub fn data_mut(&mut self) -> &mut DataStore {
         &mut self.workshop.data
+    }
+
+    /// The same with another seed than 0, from which all [chance](crate::chance) in its nodes
+    /// follows. With the same seed, a graph with the same ids sounds the same each time.
+    #[must_use]
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
     }
 
     /// The same with room for so many messages that wait, instead of 1,024. A curve and an edit
@@ -244,6 +255,10 @@ impl<S: Sample> Core<S> {
     ///
     /// If the graph does not make sense, with all reasons, or if a node cannot be made. The error
     /// gives the core back.
+    #[expect(
+        clippy::result_large_err,
+        reason = "it moves a core once, and in a box the application would have to take it out"
+    )]
     pub fn start(self, graph: &Graph) -> Result<(ControlSide<S>, AudioSide<S>), StartError<S>> {
         let (mut graph, mut made) = (graph.clone(), BTreeMap::new());
         let checked = self.workshop.check(&graph).and_then(|(checked, makes)| {
@@ -260,13 +275,18 @@ impl<S: Sample> Core<S> {
                 return Err(StartError { core, refusals });
             }
         };
-        let Self { workshop, limits } = self;
+        let Self {
+            workshop,
+            limits,
+            seed,
+        } = self;
         let session = workshop.session.clone();
         info!(
             nodes = checked.nodes.len(),
             edges = checked.edges.len(),
             rate = session.rate().hz(),
             step = session.step().samples(),
+            seed,
             "started"
         );
         let transport = standing(&session);
@@ -299,7 +319,7 @@ impl<S: Sample> Core<S> {
         let edits = limits.messages;
         Ok((
             control,
-            AudioSide::new(session, first, audio, transport, edits),
+            AudioSide::new(session, Chance::new(seed), first, audio, transport, edits),
         ))
     }
 }
