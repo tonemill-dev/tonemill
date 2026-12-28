@@ -24,3 +24,6 @@
 | 20 | Breath is bent, and its range ends at -10 dB | synthesizer | The edges of a saw would otherwise leap far above the note. A range can grow later, but not shrink |
 | 21 | The width of breath follows the pitch, with a second low pass at the pitch | synthesizer | A low, dark tone hides no hiss far above it, and the breath then sounds like a bad recording |
 | 22 | Notes with frequency modulation or a ring begin in a movement without a constant part | synthesizer | A high-pass turns a sudden constant part into a thump, and one fixed start would make repeated notes the same |
+| 23 | Each movement is a parameter of its own, named by what moves and what is moved | synthesizer | Each has a unit, a range and a sentence. A free list of sources and targets takes more parameters, and none of them says what it does |
+| 24 | The filter envelope also moves modulation and oscillators, and there is no third envelope | synthesizer | A strike that settles does so in all of its parts at about the same time |
+| 25 | Noise does not go past the filter | synthesizer | Breath lies behind the filter already, and a hiss at the strike would need an envelope of its own |
