@@ -260,8 +260,7 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        self.ensemble.end_step(&mut self.voices);
-        activity(self.voices.end_step() && self.ensemble.is_silent())
+        activity(self.ensemble.end_step(&mut self.voices))
     }
 }
 
@@ -580,39 +579,33 @@ impl<S: Sample> Ensemble<S> {
         }
     }
 
-    fn end_step(&mut self, voices: &mut Voices) {
-        for used in self.stages_in_use().into_iter().flatten() {
+    /// Ends a control step, and tells whether nothing is left that sounds.
+    fn end_step(&mut self, voices: &mut Voices) -> bool {
+        let in_use = self.stages_in_use();
+        for used in in_use.into_iter().flatten() {
             self.stages[used.stage].end_step();
-            for slot in 0..voices.places() {
-                if voices.voice(slot).is_none() {
-                    continue;
-                }
+        }
+        let is_without_voices = voices.end_step_with(|slot| {
+            for used in in_use.into_iter().flatten() {
                 if let Some(sound) = &mut self.states[used.states][slot] {
                     sound.end_step();
                 }
             }
-        }
-        for slot in 0..voices.places() {
             let sound = &self.states[self.now.states][slot];
-            let is_over = sound.as_ref().is_none_or(Sound::is_over);
-            if voices.voice(slot).is_some() && is_over {
-                voices.free(slot);
-            }
-        }
+            sound.as_ref().is_none_or(Sound::is_over)
+        });
         self.swing.end_step();
+        let mut stages = in_use.into_iter().flatten();
+        let is_silent = is_without_voices && stages.all(|used| self.stages[used.stage].is_silent);
         // While it rests nothing here counts on, so it must not make a difference.
-        if voices.sounding().next().is_none() {
+        if is_without_voices {
             self.swing.reset();
-            if self.is_silent() {
-                self.before = None;
-                self.calm = 0;
-            }
         }
-    }
-
-    fn is_silent(&self) -> bool {
-        let mut stages = self.stages_in_use().into_iter().flatten();
-        stages.all(|used| self.stages[used.stage].is_silent)
+        if is_silent {
+            self.before = None;
+            self.calm = 0;
+        }
+        is_silent
     }
 }
 

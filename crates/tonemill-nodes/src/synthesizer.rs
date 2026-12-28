@@ -37,8 +37,7 @@ mod waves;
 
 use tonemill_core::data::{Content, Data, DataId};
 use tonemill_core::node::{
-    AudioInput, Channels, MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, Session,
-    Start,
+    AudioInput, Channels, MakeNode, Node, NodeDescription, NodeError, NodeType, Session, Start,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{
@@ -47,14 +46,13 @@ use tonemill_core::unit::{
 use tonemill_core::{Layout, Sample};
 
 use crate::choices::names;
-pub use crate::common::OUT;
+pub use crate::common::{NOTES, OUT};
+use crate::common::{level, ratio, semitones};
 use crate::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 use instrument::Running;
 
 /// The name of the type.
 pub const NAME: &str = "synthesizer";
-/// The notes that it plays.
-pub const NOTES: Key<NoteInput> = Key::new("notes");
 /// Mono sound that modulates the frequency of all voices, as far as [`INPUT_MODULATION`] lets it.
 pub const MODULATION: Key<AudioInput> = Key::new("modulation");
 /// The setting for how many notes sound at once, from 1 to 64. It begins at 16. Notes that give way
@@ -387,18 +385,6 @@ impl NodeType for Synthesizer {
 
 type Described = Result<Vec<Description>, NodeError>;
 
-/// A level down to silence.
-fn level(
-    key: Key<Decibels>,
-    text: &'static str,
-    highest: f64,
-    default: f64,
-) -> Result<Description, NodeError> {
-    let range = Decibels(f64::NEG_INFINITY)..=Decibels(highest);
-    let level = Description::number(key, text, range, Decibels(default))?;
-    Ok(level.in_steps_of(Decibels(0.1))?)
-}
-
 /// A number of decibels from 0 on.
 fn decibels(
     key: Key<Decibels>,
@@ -411,17 +397,6 @@ fn decibels(
     Ok(number.in_steps_of(Decibels(0.1))?)
 }
 
-fn ratio(
-    key: Key<Ratio>,
-    text: &'static str,
-    range: [f64; 2],
-    default: f64,
-) -> Result<Description, NodeError> {
-    let range = Ratio(range[0])..=Ratio(range[1]);
-    let number = Description::number(key, text, range, Ratio(default))?;
-    Ok(number.in_steps_of(Ratio(0.01))?)
-}
-
 fn octaves(
     key: Key<Octaves>,
     text: &'static str,
@@ -431,18 +406,6 @@ fn octaves(
     let range = Octaves(range[0])..=Octaves(range[1]);
     let number = Description::number(key, text, range, Octaves(default))?;
     Ok(number.in_steps_of(Octaves(0.1))?)
-}
-
-fn semitones(
-    key: Key<Semitones>,
-    text: &'static str,
-    range: [f64; 2],
-    step: f64,
-    default: f64,
-) -> Result<Description, NodeError> {
-    let range = Semitones(range[0])..=Semitones(range[1]);
-    let number = Description::number(key, text, range, Semitones(default))?;
-    Ok(number.in_steps_of(Semitones(step))?)
 }
 
 fn seconds(
