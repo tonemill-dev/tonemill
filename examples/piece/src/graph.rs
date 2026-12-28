@@ -6,6 +6,7 @@ use tonemill::nodes::compressor;
 use tonemill::nodes::delay;
 use tonemill::nodes::drums;
 use tonemill::nodes::equalizer::{self, Kind};
+use tonemill::nodes::limiter;
 use tonemill::nodes::reverb;
 use tonemill::nodes::sink;
 use tonemill::nodes::synthesizer;
@@ -47,6 +48,8 @@ pub const KICK: NodeId = NodeId::from_name("kick");
 pub const DUCKER: NodeId = NodeId::from_name("ducker");
 /// Holds the mix together.
 pub const GLUE: NodeId = NodeId::from_name("glue");
+/// Catches the highest peaks of the mix.
+pub const LIMITER: NodeId = NodeId::from_name("limiter");
 /// The way out.
 pub const SPEAKERS: NodeId = NodeId::from_name("speakers");
 /// How much of the plucked string goes to the echo.
@@ -233,6 +236,7 @@ pub fn build() -> Graph {
         (KICK, bands([(Kind::HighCut24, 90.0, 0.0)])),
         (DUCKER, ducker()),
         (GLUE, glue()),
+        (LIMITER, limiter()),
         (SPEAKERS, NodeSpec::new(sink::NAME)),
     ]);
 
@@ -277,13 +281,21 @@ pub fn build() -> Graph {
         (MAIN, mix::OUT).into(),
         (GLUE, compressor::IN).into(),
     );
-    // A limiter would have its place between these two.
     connect(
-        "glue to speakers",
-        (GLUE, compressor::OUT).into(),
+        "limiter to speakers",
+        (LIMITER, limiter::OUT).into(),
         (SPEAKERS, sink::IN).into(),
     );
 
+    // This makes the whole piece louder, by so much that the limiter has something to do at the
+    // loudest places alone.
+    send(
+        &mut graph,
+        "glue to limiter",
+        (GLUE, compressor::OUT),
+        (LIMITER, limiter::IN),
+        3.5,
+    );
     // The echo sounds in the same room.
     send(
         &mut graph,
@@ -369,6 +381,11 @@ fn glue() -> NodeSpec {
         .with_value(compressor::RELEASE, Seconds(0.25))
         .with_value(compressor::SIDECHAIN_LOW_CUT, Hertz(90.0))
         .with_value(compressor::MAKE_UP, Decibels(3.0))
+}
+
+/// Holds the few highest peaks 1 dB below full scale, and leaves all else alone.
+fn limiter() -> NodeSpec {
+    NodeSpec::new(limiter::NAME).with_value(limiter::CEILING, Decibels(-1.0))
 }
 
 /// Adds an edge under the id of its name.

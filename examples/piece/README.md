@@ -52,6 +52,8 @@ assert!(left.0.iter().any(|sample| *sample != 0.0));
 
 Here both sides of the core are on one thread. With a device, `audio` goes to its thread, and the loop runs with `control` and the time that `control.time()` gives. As that core already runs, the plan has to start some time after its present one, not at zero.
 
+The limiter looks ahead, so all sound comes a little later than the time for which it was sent. `control.latency()` says by how many samples. Who writes a file leaves out as many at its beginning and computes as many more at its end. Who shows a position subtracts them from the time of the core.
+
 ## Adding a ninth instrument
 
 1. In `sounds.rs`, write a function that gives a `NodeSpec`: the name of an instrument, and a value for each parameter that should differ from its default. The module of each instrument in `tonemill::nodes` lists them.
@@ -64,6 +66,6 @@ Here both sides of the core are on one thread. With a device, `audio` goes to it
 - Everything is sent with a time on the clock, so how far ahead makes no difference to the sound.
 - Every sound is almost as loud in mono as in stereo. A pad with more spread would not be.
 - The bell has a partial that is no harmonic: a minor third above the note, and almost as loud. So its notes are chosen by how that fits the chord, and it stays behind the others.
-- There is no limiter, as the levels leave room for the loudest place. A comment in `graph.rs` says where one belongs.
+- The limiter has something to do at the loudest places alone, where it takes about 2 dB. How loud the piece is follows from the level at which the mix goes into it, in `build` in `graph.rs`. A strip that gets louder makes it work more.
 
-`tests/piece.rs` checks the sound in mono, that the time of sending makes no difference, and that the whole piece plays without a condition and does not clip. It also checks that meters and tempos are where the music says. Nothing checks the notes, or how the bell fits the chords: that takes ears.
+`tests/piece.rs` checks the sound in mono, that the time of sending makes no difference, that the whole piece plays without a condition and does not clip, and that the limiter changes nothing but the highest peaks. It also checks that meters and tempos are where the music says. Nothing checks the notes, or how the bell fits the chords: that takes ears.

@@ -175,6 +175,7 @@ fn meters_and_tempos_are_where_the_piece_says() {
     assert!(three_minutes.contains(&plan.end()));
 }
 
+/// One test for all of it, as it takes long to play.
 #[test]
 fn the_whole_piece_plays_without_a_condition() {
     let mut graph = graph::build();
@@ -186,20 +187,31 @@ fn the_whole_piece_plays_without_a_condition() {
     for (number, edge) in (1..).zip(edges) {
         listen(&mut graph, number, edge);
     }
-    let mut peaks = Peaks::default();
-    play(&graph, &HOW, &mut peaks);
+    let into_limiter = |edge: &&Edge| edge.to.end().of == Owner::Node(graph::LIMITER);
+    let edge = graph.edges.values().find(into_limiter).cloned();
+    listen(&mut graph, BEFORE_LIMITER, edge.expect("the mix"));
+    let mut whole = Whole::default();
+    play(&graph, &HOW, &mut whole);
+    let Whole { peaks, limited } = whole;
 
     let loudest = |blocks: &[f32]| blocks.iter().copied().fold(0.0, larger);
     let mix = &peaks.0[&graph::SPEAKERS];
-    let peak = loudest(mix);
-    assert!((0.5..0.95).contains(&peak), "peak {peak}");
+    let peak = decibels(loudest(mix));
+    assert!((-1.1..-0.95).contains(&peak), "peak {peak} dB");
     let tail = loudest(&mix[mix.len() - USUAL as usize / HOW.frames..]);
     assert!(tail < 0.001, "it still sounds: {tail}");
-    assert_eq!(peaks.0.len(), 11);
+    assert_eq!(peaks.0.len(), 12);
     for (sink, blocks) in &peaks.0 {
         let peak = loudest(blocks);
         assert!(peak > 0.02, "what sink {sink} hears of the mix: {peak}");
     }
+
+    // The sound before the limiter comes to its sink as late as the sound after it. So both are the
+    // same, to the last bit, wherever the limiter has nothing to do.
+    let deepest = decibels(limited.least);
+    assert!((-3.0..-1.0).contains(&deepest), "{deepest} dB");
+    let [same, all] = [limited.same, limited.all].map(f64::from);
+    assert!(same > 0.9 * all, "{same} samples of {all} pass as they are");
 }
 
 #[test]
@@ -381,29 +393,102 @@ impl AudioIo<f32> for Peaks {
     }
 }
 
+/// What the test of the whole piece looks at.
+#[derive(Default)]
+struct Whole {
+    peaks: Peaks,
+    limited: Limited,
+}
+
+impl AudioIo<f32> for Whole {
+    fn write(&mut self, sink: NodeId, first: usize, sound: Audio<'_, f32>) {
+        self.peaks.write(sink, first, sound);
+        self.limited.write(sink, first, sound);
+    }
+}
+
+/// The number of the sink that hears what the limiter does.
+const BEFORE_LIMITER: u64 = 11;
+
+/// What the limiter does to the samples that it hears.
+struct Limited {
+    heard: Vec<f32>,
+    given: Vec<f32>,
+    all: u32,
+    /// How many it leaves as they are.
+    same: u32,
+    /// The least that is left of a loud sample, as a gain.
+    least: f32,
+}
+
+impl Default for Limited {
+    fn default() -> Self {
+        Self {
+            heard: Vec::new(),
+            given: Vec::new(),
+            all: 0,
+            same: 0,
+            least: 1.0,
+        }
+    }
+}
+
+impl AudioIo<f32> for Limited {
+    fn write(&mut self, sink: NodeId, _: usize, sound: Audio<'_, f32>) {
+        let own = if sink == graph::SPEAKERS {
+            &mut self.given
+        } else if sink == NodeId::new(BEFORE_LIMITER) {
+            &mut self.heard
+        } else {
+            return;
+        };
+        own.extend(sound.channels().flatten());
+        // Both sinks get the same stretch, one after the other.
+        if self.heard.len() != self.given.len() {
+            return;
+        }
+        for (heard, given) in self.heard.drain(..).zip(self.given.drain(..)) {
+            self.all += 1;
+            self.same += u32::from(heard.to_bits() == given.to_bits());
+            if heard.abs() > 0.5 {
+                self.least = -larger(-self.least, -given / heard);
+            }
+        }
+    }
+}
+
+fn decibels(gain: f32) -> f64 {
+    20.0 * f64::from(gain).log10()
+}
+
 fn larger(one: f32, other: f32) -> f32 {
     if one > other { one } else { other }
 }
 
-/// Plays the piece from its start. The core must have nothing to report.
-fn play(graph: &Graph, how: &How, io: &mut impl AudioIo<f32>) {
+/// Plays the piece from its start. The core must have nothing to report. Gives the latency, by which
+/// the sound comes later than the music.
+fn play(graph: &Graph, how: &How, io: &mut impl AudioIo<f32>) -> usize {
     let core = core(how.rate, how.queue);
     let (mut control, mut audio) = core.start(graph).expect("the graph is accepted");
     let mut player = Player::new(Plan::new(rate(how.rate), Flicks::ZERO));
     let ring_out = Flicks::from_seconds(10);
     let until = how.until.unwrap_or(player.plan().end() + ring_out);
+    let latency = control.latency();
+    let until = until + Flicks::from_sample(latency as u64, rate(how.rate));
     while audio.time() < until {
         let sent = player.send_until(&mut control, audio.time() + how.ahead);
         sent.expect("nothing is refused");
         audio.compute(how.frames, io);
         assert_eq!(control.take_conditions(), []);
     }
+    latency
 }
 
-/// What one sink takes when the piece is played up to a time.
+/// What one sink takes of the music from its start up to a time.
 fn hear(graph: &Graph, how: &How, sink: NodeId) -> Vec<[f32; 2]> {
     let mut heard = Heard(sink, Vec::new());
-    play(graph, how, &mut heard);
+    let latency = play(graph, how, &mut heard);
+    heard.1.drain(..latency);
     let until = how.until.expect("a time");
     heard.1.truncate(frames(until, how.rate));
     heard.1
