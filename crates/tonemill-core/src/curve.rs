@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::unit::{Quantity, Unit};
+use crate::unit::{Movement, Quantity, Unit};
 use crate::{Flicks, math};
 
 /// The way of a number through several points.
@@ -35,6 +35,8 @@ pub struct Curve {
     unit: Unit,
     start: Flicks,
     points: Box<[Point]>,
+    /// Where it stops on its way, if what is left of it was withdrawn.
+    end: Option<Flicks>,
 }
 
 /// A point of a [`Curve`], and the way to it from the point before.
@@ -174,6 +176,7 @@ impl Curve {
             unit,
             start,
             points,
+            end: None,
         })
     }
 
@@ -199,6 +202,7 @@ impl Curve {
     /// time: then it leaves out the points that have passed, and arrives at the next one in time.
     #[must_use]
     pub fn value_at(&self, begin: TimedValue, time: Flicks) -> f64 {
+        let time = self.end.map_or(time, |end| time.min(end));
         match self.way_at(begin, time) {
             Some((from, to)) => to.arrive(from, time),
             None => self.points.last().map_or(begin.value, |last| last.value),
@@ -216,9 +220,15 @@ impl Curve {
         Some((from, self.points.get(next)?))
     }
 
-    /// Whether the last point has been reached.
+    /// Lets it stop at a time, unless it does so before.
+    pub(crate) fn end_at(&mut self, time: Flicks) {
+        self.end = Some(self.end.map_or(time, |end| end.min(time)));
+    }
+
+    /// Whether it has reached the last point, or stopped.
     pub(crate) fn is_over(&self, time: Flicks) -> bool {
-        self.points.last().is_none_or(|last| last.time <= time)
+        self.end.is_some_and(|end| end <= time)
+            || self.points.last().is_none_or(|last| last.time <= time)
     }
 
     /// Whether the way on which it begins is linear instead of exponential, because there is no
@@ -261,10 +271,7 @@ impl Point {
                 let values = [from.value, first.value, second.value, self.value];
                 return or_as_ratios(values, |values| bezier(values, along));
             }
-            Shape::Exponential if have_ratio(from.value, self.value) => {
-                let octaves = math::log2(self.value.abs()) - math::log2(from.value.abs());
-                from.value * math::exp2(done * octaves)
-            }
+            Shape::Exponential if have_ratio(from.value, self.value) => by_ratio(ends, done),
             Shape::Linear | Shape::Exponential => {
                 or_as_ratios(ends, |[from, to]| from * left + to * done)
             }
@@ -286,6 +293,23 @@ fn have_ratio(from: f64, to: f64) -> bool {
     (from > 0.0 && to > 0.0) || (from < 0.0 && to < 0.0)
 }
 
+/// Goes so far from one number to another that equal ways are equal ratios.
+fn by_ratio([from, to]: [f64; 2], done: f64) -> f64 {
+    let octaves = math::log2(to.abs()) - math::log2(from.abs());
+    from * math::exp2(done * octaves)
+}
+
+/// A share of 1 of one number and the rest of another, by equal steps in the unit in which this
+/// movement counts. Between two equal numbers there is nothing else, to the last digit.
+pub(crate) fn blend(movement: Movement, ends: [f64; 2], share: f64) -> f64 {
+    match movement {
+        Movement::Semitones | Movement::Octaves if have_ratio(ends[0], ends[1]) => {
+            by_ratio(ends, share)
+        }
+        _ => or_as_ratios(ends, |[from, to]| from + (to - from) * share),
+    }
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "exact below 147 days, and close beyond"
@@ -295,7 +319,10 @@ fn quotient(part: u64, whole: u64) -> f64 {
 }
 
 /// Computes with levels as they are, or with their ratios if one of them is silence.
-fn or_as_ratios<const N: usize>(values: [f64; N], compute: impl Fn([f64; N]) -> f64) -> f64 {
+pub(crate) fn or_as_ratios<const N: usize>(
+    values: [f64; N],
+    compute: impl Fn([f64; N]) -> f64,
+) -> f64 {
     if values.iter().any(|value| value.is_infinite()) {
         math::gain_to_db(compute(values.map(math::db_to_gain)))
     } else {
@@ -304,7 +331,7 @@ fn or_as_ratios<const N: usize>(values: [f64; N], compute: impl Fn([f64; N]) -> 
 }
 
 /// From 0 to 1 with level ends. The results for a number and for one minus it add up to 1.
-fn s_shape(x: f64) -> f64 {
+pub(crate) fn s_shape(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 

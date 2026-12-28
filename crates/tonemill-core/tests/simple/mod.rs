@@ -1,0 +1,578 @@
+//! The simplest nodes that use everything that a stretch offers.
+//!
+//! What they compute follows from the clock and from what reaches them, sample by sample, so that a
+//! test can compute the same without a graph.
+
+use tonemill_core::node::{
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvInputs, CvOutput,
+    MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteInputs, NoteOutput, Place,
+    Session, Start, Stretch,
+};
+use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Reading, Values};
+use tonemill_core::registry::Registry;
+use tonemill_core::unit::{AnyQuantity, Hertz, Plain, Ratio, Unit};
+use tonemill_core::{
+    Flicks, Note, NoteAction, NoteEvent, NoteId, Pitch, Sample, SampleRate, Transport,
+};
+
+/// All of them.
+pub(crate) fn registry<S: Sample>() -> Registry<S> {
+    let mut types = Registry::new();
+    types.insert(Level).expect("a new name");
+    types.insert(Mix).expect("a new name");
+    types.insert(Split).expect("a new name");
+    types.insert(Tone).expect("a new name");
+    types.insert(Harmony).expect("a new name");
+    types.insert(Beats).expect("a new name");
+    types.insert(Wave).expect("a new name");
+    types.insert(CvMix).expect("a new name");
+    types.insert(Follower).expect("a new name");
+    types.insert(ToAudio).expect("a new name");
+    types
+}
+
+pub(crate) const IN: Key<AudioInput> = Key::new("in");
+pub(crate) const INS: Key<AudioInputs> = Key::new("ins");
+pub(crate) const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
+pub(crate) const OUT: Key<AudioOutput> = Key::new("out");
+pub(crate) const SIDE: Key<AudioOutput> = Key::new("side");
+/// These carry what a setting says.
+pub(crate) const CV: Key<CvInput<f64>> = Key::new("cv");
+pub(crate) const CVS: Key<CvInputs<f64>> = Key::new("cvs");
+pub(crate) const CV_OUT: Key<CvOutput<f64>> = Key::new("cv out");
+pub(crate) const TURNED: Key<CvOutput<f64>> = Key::new("turned");
+/// The same names where the unit is certain.
+pub(crate) const PLAIN_CV: Key<CvInput<Plain>> = Key::new("cv");
+pub(crate) const PLAIN_CV_OUT: Key<CvOutput<Plain>> = Key::new("cv out");
+pub(crate) const NOTES: Key<NoteInput> = Key::new("notes");
+pub(crate) const QUIET: Key<NoteInputs> = Key::new("quiet notes");
+pub(crate) const NOTES_OUT: Key<NoteOutput> = Key::new("notes out");
+pub(crate) const SECONDS: Key<NoteOutput> = Key::new("second notes");
+
+pub(crate) const LAYOUT: Key<Channels> = Key::new("layout");
+pub(crate) const CARRIES: Key<Carried> = Key::new("carries");
+
+pub(crate) const LEVEL: Key<Ratio> = Key::new("level");
+pub(crate) const WIDE: Key<bool> = Key::new("wide");
+pub(crate) const PITCH: Key<Hertz> = Key::new("pitch");
+pub(crate) const DEPTH: Key<Ratio> = Key::new("depth");
+pub(crate) const HEIGHT: Key<Ratio> = Key::new("height");
+
+/// What a CV signal carries, as a setting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Carried {
+    Plain,
+    Semitones,
+    Hertz,
+}
+
+impl Choice for Carried {
+    const ALL: &'static [Self] = &[Self::Plain, Self::Semitones, Self::Hertz];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Semitones => "semitones",
+            Self::Hertz => "hertz",
+        }
+    }
+}
+
+impl Carried {
+    const fn unit(self) -> Unit {
+        match self {
+            Self::Plain => Unit::Plain,
+            Self::Semitones => Unit::Semitones,
+            Self::Hertz => Unit::Hertz,
+        }
+    }
+}
+
+fn layout() -> Result<Descriptions, NodeError> {
+    let layout = Description::choice(LAYOUT, "Layout", Channels::Project)?;
+    Ok(Descriptions::settings([layout])?)
+}
+
+fn carries() -> Result<Descriptions, NodeError> {
+    let carries = Description::choice(CARRIES, "Carries", Carried::Plain)?;
+    Ok(Descriptions::settings([carries])?)
+}
+
+/// A ratio from -2 to 2 that begins at 1.
+fn ratio(key: Key<Ratio>) -> Result<Description, NodeError> {
+    Ok(Description::number(
+        key,
+        "",
+        Ratio(-2.0)..=Ratio(2.0),
+        Ratio(1.0),
+    )?)
+}
+
+/// The way of a parameter or of CV through a stretch. No control step of the tests is longer.
+fn line<S: Sample, Q: AnyQuantity>(stretch: &Stretch<'_, S>, reading: Reading<Q>) -> [S; 64] {
+    let mut values = [S::ZERO; 64];
+    assert!(stretch.frames() <= values.len());
+    stretch.write_line(reading, &mut values);
+    values
+}
+
+/// Declares a node type whose nodes are made of its places, with names for what the compiler does
+/// not need to be told each time.
+macro_rules! node_type {
+    (
+        $(#[$doc:meta])*
+        $name:ident as $text:literal, $settings:ty: $list:expr, $read:expr;
+        $describe:expr;
+        $running:ident { $($field:ident: $kind:ty = $key:expr,)* }
+    ) => {
+        $(#[$doc])*
+        pub(crate) struct $name;
+
+        impl NodeType for $name {
+            type Settings = $settings;
+
+            fn name(&self) -> &'static str {
+                $text
+            }
+
+            fn settings(&self) -> Result<Descriptions, NodeError> {
+                $list
+            }
+
+            fn read(&self, settings: &Values) -> Result<$settings, NodeError> {
+                let read: fn(&Values) -> Result<$settings, NodeError> = $read;
+                read(settings)
+            }
+
+            fn describe(
+                &self,
+                settings: &$settings,
+                _: &Session,
+            ) -> Result<NodeDescription, NodeError> {
+                let describe: fn($settings) -> Result<NodeDescription, NodeError> = $describe;
+                describe(*settings)
+            }
+        }
+
+        impl<S: Sample> MakeNode<S> for $name {
+            type Node = $running;
+
+            fn make(&self, _: &$settings, start: &Start<'_>) -> Result<$running, NodeError> {
+                Ok($running { $($field: start.place($key)?,)* })
+            }
+        }
+
+        pub(crate) struct $running {
+            $($field: Place<$kind>,)*
+        }
+    };
+}
+
+node_type! {
+    /// An effect: its input with a level.
+    Level as "level", Channels: layout(), |settings| Ok(settings.get(LAYOUT)?);
+    |channels| {
+        let description = NodeDescription::new()
+            .with_audio_input(IN, channels)
+            .with_audio_output(OUT, channels);
+        Ok(description.with_parameters(Descriptions::parameters([ratio(LEVEL)?])?))
+    };
+    LevelNode { input: AudioInput = IN, output: AudioOutput = OUT, level: Ratio = LEVEL, }
+}
+
+impl<S: Sample> Node<S> for LevelNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let input = stretch.input(self.input);
+        let level = line(stretch, stretch.parameter(self.level));
+        // It fills its output with zeros where a silent input could spare it that, which must make
+        // no difference.
+        for (output, input) in stretch
+            .output(self.output)
+            .channels_mut()
+            .zip(input.channels())
+        {
+            for ((output, input), level) in output.iter_mut().zip(input).zip(level) {
+                *output = level * *input;
+            }
+        }
+        Activity::Sounding
+    }
+}
+
+node_type! {
+    /// The sum of its inputs, each of which counts by its number as well.
+    Mix as "mix", Channels: layout(), |settings| Ok(settings.get(LAYOUT)?);
+    |channels| Ok(NodeDescription::new()
+        .with_audio_inputs(INS, channels)
+        .with_audio_output(OUT, channels));
+    MixNode { inputs: AudioInputs = INS, output: AudioOutput = OUT, }
+}
+
+impl<S: Sample> Node<S> for MixNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let mut inputs = stretch.sounding(self.inputs).peekable();
+        if inputs.peek().is_none() {
+            return Activity::Resting;
+        }
+        let mut output = stretch.output(self.output);
+        output.silence();
+        for (number, input) in inputs {
+            let weight = weight(number);
+            for (output, input) in output.channels_mut().zip(input.channels()) {
+                for (output, input) in output.iter_mut().zip(input) {
+                    *output += *input * weight;
+                }
+            }
+        }
+        Activity::Sounding
+    }
+}
+
+/// By how much an input with this number counts in a mix.
+pub(crate) fn weight<S: Sample>(number: u32) -> S {
+    S::ONE / S::from_f64(f64::from(number) + 1.0)
+}
+
+node_type! {
+    /// The sum of left and right, and beside it their difference if that is wanted.
+    Split as "split", (): Ok(Descriptions::default()), |_| Ok(());
+    |()| Ok(NodeDescription::new()
+        .with_audio_input(IN, Channels::Stereo)
+        .with_audio_output(OUT, Channels::Mono)
+        .with_audio_output(SIDE, Channels::Mono)
+        .with_parameters(Descriptions::parameters([Description::switch(WIDE, "", false)])?));
+    SplitNode {
+        input: AudioInput = IN,
+        sum: AudioOutput = OUT,
+        side: AudioOutput = SIDE,
+        wide: bool = WIDE,
+    }
+}
+
+impl<S: Sample> Node<S> for SplitNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        if stretch.is_silent(self.input) {
+            return Activity::Resting;
+        }
+        let input = stretch.input(self.input);
+        let [left, right] = input.channel_array().expect("stereo");
+        let pairs = left.iter().zip(right);
+        if stretch.parameter(self.wide).now {
+            let [mut side, mut sum] = stretch.outputs([self.side, self.sum]);
+            let [side] = side.channel_array_mut().expect("mono");
+            let [sum] = sum.channel_array_mut().expect("mono");
+            for ((side, sum), (left, right)) in side.iter_mut().zip(sum).zip(pairs) {
+                (*side, *sum) = (*left - *right, *left + *right);
+            }
+        } else {
+            let mut sum = stretch.output(self.sum);
+            let [sum] = sum.channel_array_mut().expect("mono");
+            for (sum, (left, right)) in sum.iter_mut().zip(pairs) {
+                *sum = *left + *right;
+            }
+        }
+        Activity::Sounding
+    }
+}
+
+/// An instrument: every note that sounds gives a wave with corners. Those through one of its inputs
+/// are quieter, and all are where there is sound in the sidechain.
+pub(crate) struct Tone;
+
+/// Notes that a [`Tone`] can play at the same time. Further ones are left out.
+const VOICES: usize = 16;
+
+impl NodeType for Tone {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "tone"
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        let range = Hertz(20.0)..=Hertz(20_000.0);
+        let pitch = Description::number(PITCH, "", range, Hertz(440.0))?;
+        Ok(NodeDescription::new()
+            .with_note_input(NOTES)
+            .with_note_inputs(QUIET)
+            .with_listening_input(SIDECHAIN, Channels::Mono)
+            .with_audio_output(OUT, Channels::Stereo)
+            .with_parameters(Descriptions::parameters([pitch])?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Tone {
+    type Node = ToneNode;
+
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<ToneNode, NodeError> {
+        Ok(ToneNode {
+            output: start.place(OUT)?,
+            notes: start.place(NOTES)?,
+            quiet: start.place(QUIET)?,
+            sidechain: start.place(SIDECHAIN)?,
+            pitch: start.place(PITCH)?,
+            voices: Voices::new(),
+        })
+    }
+}
+
+pub(crate) struct ToneNode {
+    output: Place<AudioOutput>,
+    notes: Place<NoteInput>,
+    quiet: Place<NoteInputs>,
+    sidechain: Place<AudioInput>,
+    pitch: Place<Hertz>,
+    voices: Voices,
+}
+
+impl<S: Sample> Node<S> for ToneNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let (rate, step) = (stretch.session().rate(), stretch.session().step());
+        let pitch = stretch.parameter(self.pitch);
+        let quiet = self.quiet.origin(3);
+        assert_ne!(self.notes.origin(), quiet);
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            assert_eq!(piece.time(), Flicks::from_sample(piece.sample(), rate));
+            for event in piece.notes() {
+                assert_eq!(event.sample, piece.sample());
+                self.voices.hear(event, event.origin == quiet, rate, step);
+            }
+            if self.voices.0.is_empty() {
+                continue;
+            }
+            let (pitch, sample) = (line(&piece, pitch), piece.sample());
+            let sidechain = piece.input(self.sidechain);
+            let [sidechain] = sidechain.channel_array().expect("mono");
+            let mut output = piece.output(self.output);
+            let [left, right] = output.channel_array_mut().expect("stereo");
+            let waves = (sample..).zip(sidechain).map(|(sample, sidechain)| {
+                S::from_f64(self.voices.at(sample)) * (S::ONE - *sidechain)
+            });
+            for (((left, right), wave), pitch) in left.iter_mut().zip(right).zip(waves).zip(pitch) {
+                *right = wave;
+                *left = pitch * wave;
+            }
+        }
+        // Also in the step in which the last note ends, up to which it is to be heard.
+        if self.voices.0.is_empty() {
+            Activity::Resting
+        } else {
+            Activity::Sounding
+        }
+    }
+}
+
+/// The notes that sound, in the order in which they began.
+pub(crate) struct Voices(Vec<(Note, u64, f64)>);
+
+impl Voices {
+    pub(crate) fn new() -> Self {
+        Self(Vec::with_capacity(VOICES))
+    }
+
+    pub(crate) fn hear(
+        &mut self,
+        event: &NoteEvent,
+        is_quiet: bool,
+        rate: SampleRate,
+        step: tonemill_core::ControlStep,
+    ) {
+        self.0
+            .retain_mut(|(note, ..)| note.hear(event, rate, step).is_none());
+        if self.0.len() < VOICES {
+            let level = if is_quiet { 0.25 } else { 1.0 };
+            self.0
+                .extend(Note::start(event).map(|note| (note, event.sample, level)));
+        }
+    }
+
+    /// The sound at a sample.
+    pub(crate) fn at(&self, sample: u64) -> f64 {
+        let voices = self.0.iter().map(|(note, start, level)| {
+            let wave = f64::from(u8::try_from((sample - start) % 23).expect("below 23")) / 23.0;
+            let pitch = note.pitch(sample).semitones() / 128.0;
+            level * note.velocity().get() * (wave + pitch + note.pressure(sample).get())
+        });
+        voices.sum()
+    }
+}
+
+node_type! {
+    /// Hands on what it hears, and gives each note a second one above it. The second ones come once
+    /// more on their own and later, as far as the control step goes.
+    Harmony as "harmony", (): Ok(Descriptions::default()), |_| Ok(());
+    |()| Ok(NodeDescription::new().with_note_input(NOTES).with_note_output(NOTES_OUT).with_note_output(SECONDS));
+    HarmonyNode { output: NoteOutput = NOTES_OUT, seconds: NoteOutput = SECONDS, }
+}
+
+impl<S: Sample> Node<S> for HarmonyNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        for event in stretch.notes() {
+            stretch.send_note(self.output, *event);
+            if let Some(second) = harmony(event) {
+                stretch.send_note(self.output, second);
+                let later = NoteEvent::new(second.sample + LATER, second.action);
+                stretch.send_note(self.seconds, later);
+            }
+        }
+        Activity::Resting
+    }
+}
+
+/// By how many samples the second notes on their own are later.
+pub(crate) const LATER: u64 = 5;
+
+/// What happens to the second note, if anything.
+pub(crate) fn harmony(event: &NoteEvent) -> Option<NoteEvent> {
+    let other = |id: NoteId| NoteId(!id.0);
+    let mut second = *event;
+    match &mut second.action {
+        NoteAction::Start { id, pitch, .. } => {
+            *id = other(*id);
+            *pitch = Pitch::new(pitch.semitones() + 7.0)?;
+        }
+        NoteAction::End { id, .. } | NoteAction::Change { id, .. } => *id = other(*id),
+        _ => return None,
+    }
+    Some(second)
+}
+
+node_type! {
+    /// A click on every beat and wherever the music jumps, over a level that says where it is. Notes
+    /// cut its stretch and do nothing else.
+    Beats as "beats", (): Ok(Descriptions::default()), |_| Ok(());
+    |()| Ok(NodeDescription::new().with_note_input(NOTES).with_audio_output(OUT, Channels::Mono));
+    BeatsNode { output: AudioOutput = OUT, }
+}
+
+impl<S: Sample> Node<S> for BeatsNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            let (first, transport) = (piece.sample(), piece.transport());
+            let changes = piece.transports().changes;
+            assert!(changes.iter().all(|change| change.sample == first));
+            let (jumps, frames) = (piece.begins_with_jump(), piece.frames());
+            let mut output = piece.output(self.output);
+            let [output] = output.channel_array_mut().expect("mono");
+            assert_eq!(output.len(), frames);
+            let end = first + frames as u64;
+            for (output, sample) in output.iter_mut().zip(first..) {
+                *output = S::from_f64(place(transport, sample));
+            }
+            output[0] += if jumps { S::ONE } else { S::ZERO };
+            for (_, sample) in transport.beats(first..end) {
+                let frame = usize::try_from(sample - first).expect("within the piece");
+                output[frame] += S::ONE;
+            }
+        }
+        Activity::Sounding
+    }
+}
+
+/// Where the music is at a sample, as a small number.
+pub(crate) fn place(transport: Transport, sample: u64) -> f64 {
+    let time = Flicks::from_sample(sample, transport.rate());
+    transport.position(time).as_quarter_notes_f64() / 1024.0
+}
+
+node_type! {
+    /// CV that goes up and down with the clock, and beside it the same upside down.
+    Wave as "wave", Carried: carries(), |settings| Ok(settings.get(CARRIES)?);
+    |carried| Ok(NodeDescription::new()
+        .with_cv_output_in(carried.unit(), CV_OUT)
+        .with_cv_output_in(carried.unit(), TURNED)
+        .with_parameters(Descriptions::parameters([ratio(DEPTH)?, ratio(HEIGHT)?])?));
+    WaveNode {
+        output: CvOutput<f64> = CV_OUT,
+        turned: CvOutput<f64> = TURNED,
+        depth: Ratio = DEPTH,
+        height: Ratio = HEIGHT,
+    }
+}
+
+impl<S: Sample> Node<S> for WaveNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let depth = stretch.parameter(self.depth).now;
+        let height = stretch.parameter(self.height).now;
+        let step = stretch.sample() / stretch.session().step().samples() as u64;
+        if let Some(value) = wave(step) {
+            let value = value * depth.0 + height.0;
+            stretch.set_cv(self.output, value);
+            stretch.set_cv(self.turned, -value);
+        }
+        Activity::Sounding
+    }
+}
+
+/// The value at the end of a control step. In some it stays where it was.
+pub(crate) fn wave(step: u64) -> Option<f64> {
+    let place = u8::try_from(step % 11).expect("below 11");
+    (place != 4).then(|| f64::from(place) - 5.0)
+}
+
+node_type! {
+    /// The sum of its inputs, each of which counts by its number as well.
+    CvMix as "cv mix", Carried: carries(), |settings| Ok(settings.get(CARRIES)?);
+    |carried| Ok(NodeDescription::new()
+        .with_cv_input_in(carried.unit(), CV)
+        .with_cv_inputs_in(carried.unit(), CVS)
+        .with_cv_output_in(carried.unit(), CV_OUT));
+    CvMixNode { input: CvInput<f64> = CV, inputs: CvInputs<f64> = CVS, output: CvOutput<f64> = CV_OUT, }
+}
+
+impl<S: Sample> Node<S> for CvMixNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let mut sum = S::from_f64(stretch.cv(self.input).now);
+        for (number, value) in stretch.cvs(self.inputs) {
+            sum += S::from_f64(value.now) * weight(number);
+        }
+        stretch.set_cv(self.output, sum.into());
+        Activity::Sounding
+    }
+}
+
+node_type! {
+    /// CV with the sum of a control step of sound.
+    Follower as "follower", (): Ok(Descriptions::default()), |_| Ok(());
+    |()| Ok(NodeDescription::new()
+        .with_audio_input(IN, Channels::Mono)
+        .with_cv_output(PLAIN_CV_OUT));
+    FollowerNode { input: AudioInput = IN, output: CvOutput<Plain> = PLAIN_CV_OUT, }
+}
+
+impl<S: Sample> Node<S> for FollowerNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let input = stretch.input(self.input);
+        let mut sum = S::ZERO;
+        for sample in input.channels().flatten() {
+            sum += *sample;
+        }
+        stretch.set_cv(self.output, Plain(sum.into()));
+        Activity::Sounding
+    }
+}
+
+node_type! {
+    /// The straight lines of CV as sound.
+    ToAudio as "to audio", (): Ok(Descriptions::default()), |_| Ok(());
+    |()| Ok(NodeDescription::new()
+        .with_cv_input(PLAIN_CV)
+        .with_audio_output(OUT, Channels::Mono));
+    ToAudioNode { input: CvInput<Plain> = PLAIN_CV, output: AudioOutput = OUT, }
+}
+
+impl<S: Sample> Node<S> for ToAudioNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let line = line(stretch, stretch.cv(self.input));
+        for channel in stretch.output(self.output).channels_mut() {
+            channel.copy_from_slice(&line[..channel.len()]);
+        }
+        Activity::Sounding
+    }
+}

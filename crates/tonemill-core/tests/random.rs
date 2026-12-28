@@ -1,0 +1,1332 @@
+//! Random graphs in which much happens, and which are edited meanwhile, give the same samples however
+//! the device asks for them: those of a [reference](reference) that computes the same in the most
+//! obvious way.
+
+mod reference;
+mod simple;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::{Index, select};
+use reference::{Reference, Sent, Sounds, Stopped, What};
+use simple::{Carried, registry};
+use tonemill_core::audio::{AudioIo, AudioSide};
+use tonemill_core::condition::Condition;
+use tonemill_core::control::{ControlSide, Core, Selection, SendError};
+use tonemill_core::curve::{Curve, Point, Shape};
+use tonemill_core::edit::{Change, Edit, EditNumber};
+use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
+use tonemill_core::node::{Channels, NodeDescription, Session, Signal};
+use tonemill_core::nodes::{sink, source};
+use tonemill_core::parameter::{Description, Kind, Number, Value};
+use tonemill_core::unit::Unit;
+use tonemill_core::{
+    Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
+    NoteId, Pitch, Position, Sample, SampleRate, Tempo, TempoLine, Transport,
+};
+
+/// The length of one test in samples.
+const SAMPLES: usize = 1024;
+/// In flicks.
+const FIVE_MS: u64 = Flicks::PER_SECOND / 200;
+/// How long a source has sound.
+const SOURCE: u64 = 700;
+
+/// Numbers from which a graph and everything that happens to it follow.
+#[derive(Debug, Clone)]
+struct Recipe {
+    rate: u32,
+    /// Samples in a control step.
+    step: usize,
+    layout: Layout,
+    nodes: Vec<(u64, usize, Channels, Carried, f64)>,
+    /// Each says for one input or parameter what leads there: which of the outputs that fit, by
+    /// which gain, and by how much its number is higher than the one before. Without an index,
+    /// nothing does.
+    edges: Vec<(u64, Option<Index>, u32, f64)>,
+    events: Vec<Event>,
+    withdrawal: Option<Withdrawal>,
+}
+
+/// The application takes back what it sent ahead, and sends it again.
+#[derive(Debug, Clone)]
+struct Withdrawal {
+    /// When it does so, in thousandths of the whole time.
+    time: u64,
+    /// From how many flicks after that on.
+    after: u64,
+    kind: Taken,
+    place: Index,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Taken {
+    Everything,
+    Node,
+    Parameter,
+    Gain,
+    Edits,
+}
+
+#[derive(Debug, Clone)]
+struct Event {
+    /// In thousandths of the whole time.
+    time: u64,
+    /// By how many samples it is sent too late, if it is.
+    late: Option<u64>,
+    /// Which of all things of this kind it is about.
+    place: Index,
+    kind: Happening,
+}
+
+#[derive(Debug, Clone)]
+#[expect(clippy::large_enum_variant, reason = "there are only a few")]
+enum Happening {
+    Note(NoteAction),
+    Value(f64),
+    /// Each with its distance from the point before in flicks.
+    Curve(Vec<(u64, f64, bool)>),
+    Transport(Turn),
+    Edit(Vec<Step>),
+}
+
+/// A change of the graph, or some that belong together.
+#[derive(Debug, Clone)]
+struct Step {
+    kind: StepKind,
+    /// What it is about.
+    places: [Index; 2],
+    /// The number of something that is added.
+    id: u64,
+    node: (usize, Channels, Carried, f64),
+    gain: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StepKind {
+    /// With an edge that leads there, and one that leads away.
+    AddNode,
+    ReplaceNode,
+    ChangeSettings,
+    ClearNode,
+    RemoveNode,
+    AddEdge,
+    /// It comes from somewhere else.
+    ReplaceEdge,
+    RemoveEdge,
+    /// Two nodes that follow each other change places.
+    Swap,
+}
+
+#[derive(Debug, Clone)]
+enum Turn {
+    Start,
+    Stop,
+    Move(i32),
+    /// In beats a minute, and how long it takes to get there in flicks.
+    Tempo(u32, u64),
+    Meter(u8),
+}
+
+/// Whether there is to be little else than edits, most of which lead edges elsewhere.
+fn mostly_edits() -> bool {
+    match std::env::var("TONEMILL_RANDOM") {
+        Ok(wanted) => {
+            assert_eq!(wanted, "edits", "there are no other weights");
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 80 cases, unless the environment says how many.
+fn config() -> ProptestConfig {
+    let config = ProptestConfig::default();
+    match std::env::var_os("PROPTEST_CASES") {
+        Some(_) => config,
+        None => ProptestConfig {
+            cases: 80,
+            ..config
+        },
+    }
+}
+
+fn recipe() -> impl Strategy<Value = Recipe> {
+    let layouts = [Layout::mono(), Layout::stereo(), Layout::surround_5_1()];
+    let channels = select(vec![Channels::Mono, Channels::Stereo, Channels::Project]);
+    let carries = select(vec![Carried::Plain, Carried::Semitones, Carried::Hertz]);
+    // More of what makes sound and passes it on.
+    let kind = 0..KINDS.len();
+    let node = (id(), kind, channels, carries, -1.0..1.0);
+    let gain = prop_oneof![4 => Just(1.0), 1 => Just(0.0), 4 => -2.0..2.0];
+    let output = proptest::option::weighted(0.9, any::<Index>());
+    let edge = (id(), output, 1u32..4, gain);
+    (
+        (select(vec![44_100, 48_000]), select(vec![8, 32, 64])),
+        select(layouts.to_vec()),
+        vec(node, 2..7),
+        vec(edge, 80),
+        vec(event(), if mostly_edits() { 5..30 } else { 0..40 }),
+        proptest::option::weighted(0.8, withdrawal()),
+    )
+        .prop_map(
+            |((rate, step), layout, nodes, edges, events, withdrawal)| Recipe {
+                rate,
+                step,
+                layout,
+                nodes,
+                edges,
+                events,
+                withdrawal,
+            },
+        )
+}
+
+fn withdrawal() -> impl Strategy<Value = Withdrawal> {
+    // What is for one thing often finds nothing that waits.
+    let kind = prop_oneof![
+        3 => Just(Taken::Everything),
+        1 => Just(Taken::Node),
+        1 => Just(Taken::Parameter),
+        1 => Just(Taken::Gain),
+        3 => Just(Taken::Edits),
+    ];
+    let after = prop_oneof![Just(0), 0..FIVE_MS * 2];
+    (0..1000u64, after, kind, any::<Index>()).prop_map(|(time, after, kind, place)| Withdrawal {
+        time,
+        after,
+        kind,
+        place,
+    })
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let [add, clear, remove, other_way, swap] = if mostly_edits() {
+        [1, 3, 2, 6, 6]
+    } else {
+        [3, 1, 1, 3, 3]
+    };
+    let kinds = prop_oneof![
+        add => Just(StepKind::AddNode),
+        2 => Just(StepKind::ReplaceNode),
+        1 => Just(StepKind::ChangeSettings),
+        clear => Just(StepKind::ClearNode),
+        remove => Just(StepKind::RemoveNode),
+        2 => Just(StepKind::AddEdge),
+        other_way => Just(StepKind::ReplaceEdge),
+        1 => Just(StepKind::RemoveEdge),
+        swap => Just(StepKind::Swap),
+    ];
+    let channels = select(vec![Channels::Mono, Channels::Stereo, Channels::Project]);
+    let carries = select(vec![Carried::Plain, Carried::Semitones, Carried::Hertz]);
+    let node = (0..EDITED.len(), channels, carries, -1.0..1.0);
+    let gain = prop_oneof![2 => Just(1.0), 1 => -2.0..2.0];
+    (kinds, any::<[Index; 2]>(), id(), node, gain).prop_map(|(kind, places, id, node, gain)| Step {
+        kind,
+        places,
+        id,
+        node,
+        gain,
+    })
+}
+
+/// They stay as they are when a failure is made smaller. Otherwise two of them would become equal.
+fn id() -> impl Strategy<Value = u64> {
+    any::<u64>().no_shrink()
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    let edits = if mostly_edits() { 40 } else { 3 };
+    let kind = prop_oneof![
+        4 => note().prop_map(Happening::Note),
+        // A half is where a gain changes nothing, which has a shorter way.
+        2 => prop_oneof![3 => -1.0..1.0, 1 => Just(0.5)].prop_map(Happening::Value),
+        // Some last until the end.
+        4 => vec((0..FIVE_MS * 2, -1.0..1.0, any::<bool>()), 1..4).prop_map(Happening::Curve),
+        2 => change().prop_map(Happening::Transport),
+        edits => vec(step(), 1..5).prop_map(Happening::Edit),
+    ];
+    // Now and then at the same time as others.
+    let time = prop_oneof![0..1000u64, select(vec![0, 250, 500])];
+    let late = proptest::option::weighted(0.1, 0..300u64);
+    (time, late, any::<Index>(), kind).prop_map(|(time, late, place, kind)| Event {
+        time,
+        late,
+        place,
+        kind,
+    })
+}
+
+fn note() -> impl Strategy<Value = NoteAction> {
+    let id = (0..3u64).prop_map(NoteId);
+    let amount = || (0.0..=1.0).prop_map(Amount::clamped);
+    let pitch = || (0.0..127.0).prop_map(|pitch| Pitch::new(pitch).expect("in range"));
+    let to = prop_oneof![
+        pitch().prop_map(NoteChange::Pitch),
+        amount().prop_map(NoteChange::Pressure),
+    ];
+    let over = (0..FIVE_MS).prop_map(Flicks::new);
+    prop_oneof![
+        3 => (id.clone(), pitch(), amount())
+            .prop_map(|(id, pitch, velocity)| NoteAction::Start { id, pitch, velocity }),
+        1 => (id.clone(), to, over).prop_map(|(id, to, over)| NoteAction::Change { id, to, over }),
+        1 => (id, amount()).prop_map(|(id, velocity)| NoteAction::End { id, velocity }),
+        1 => Just(NoteAction::AllEnd),
+    ]
+}
+
+fn change() -> impl Strategy<Value = Turn> {
+    prop_oneof![
+        3 => Just(Turn::Start),
+        1 => Just(Turn::Stop),
+        1 => (-4..4).prop_map(Turn::Move),
+        1 => (20u32..2000, 0..FIVE_MS).prop_map(|(tempo, over)| Turn::Tempo(tempo, over)),
+        1 => (1u8..8).prop_map(Turn::Meter),
+    ]
+}
+
+/// The types of the nodes. Those that connect others are there more often.
+const KINDS: [&str; 16] = [
+    source::NAME,
+    "mix",
+    "level",
+    "level",
+    "mix",
+    "mix",
+    "split",
+    "tone",
+    "harmony",
+    "harmony",
+    "beats",
+    "wave",
+    "cv mix",
+    "follower",
+    "follower",
+    "to audio",
+];
+
+/// The types that edits add: as above, and also other ways out.
+const EDITED: [&str; 12] = [
+    source::NAME,
+    sink::NAME,
+    "mix",
+    "level",
+    "level",
+    "split",
+    "tone",
+    "harmony",
+    "wave",
+    "cv mix",
+    "follower",
+    "to audio",
+];
+
+/// A graph, a session and all that is sent.
+struct Case {
+    session: Session,
+    graph: Graph,
+    /// In the order of time.
+    planned: Vec<Planned>,
+    withdrawal: Option<Withdrawal>,
+}
+
+/// Something that is to be sent.
+#[derive(Debug, Clone)]
+struct Planned {
+    time: Flicks,
+    late: Option<u64>,
+    what: What,
+}
+
+impl Case {
+    fn new(recipe: &Recipe) -> Self {
+        let rate = SampleRate::new(recipe.rate).expect("a valid rate");
+        let step = ControlStep::new(recipe.step).expect("a power of two");
+        let session = Session::new(rate, recipe.layout.clone()).with_step(step);
+        let mut graph = Graph::default();
+        // Edges lead only from one to a later one, so that there are no loops. The ids are in
+        // another order.
+        let mut nodes: Vec<(NodeId, NodeDescription)> = Vec::new();
+        let wanted = recipe.nodes.iter();
+        let wanted = wanted.map(|&(id, kind, channels, carried, value)| {
+            (id, KINDS[kind], channels, carried, value)
+        });
+        // Something that sounds comes first, and two ways out at the end.
+        let givers = [(3, source::NAME), (6, "harmony"), (4, "tone"), (5, "wave")];
+        let givers = givers.map(|(id, kind)| (id, kind, Channels::Stereo, Carried::Plain, 0.5));
+        let sinks = [(1, Channels::Mono), (2, Channels::Project)];
+        let sinks = sinks.map(|(id, channels)| (id, sink::NAME, channels, Carried::Plain, 0.0));
+        for (id, kind, channels, carried, value) in givers.into_iter().chain(wanted).chain(sinks) {
+            let id = NodeId::new(id);
+            let (spec, description) = node_spec(kind, channels, carried, value, &session);
+            graph.nodes.insert(id, spec);
+            nodes.push((id, description));
+        }
+        let mut picks = recipe.edges.iter();
+        for place in 0..nodes.len() {
+            let mut number = 0;
+            for (target, signals) in targets(&nodes[place]) {
+                let Some(&(id, output, distance, gain)) = picks.next() else {
+                    break;
+                };
+                let outputs = outputs(&nodes[..place], &signals);
+                let Some(output) = output.filter(|_| !outputs.is_empty()) else {
+                    continue;
+                };
+                let mut edge = Edge::new(output.get(&outputs).clone(), target);
+                edge.gain = Value::Number {
+                    number: gain,
+                    unit: unit_of_gain(&edge, &nodes),
+                };
+                if let Target::Input { number: own, .. } = &mut edge.to {
+                    // The numbers of one input go up, with gaps.
+                    number = if *own == 0 { 0 } else { number + distance };
+                    *own = number;
+                }
+                if graph
+                    .edges
+                    .values()
+                    .all(|other| place_of(other) != place_of(&edge))
+                {
+                    graph.edges.insert(EdgeId::new(id), edge);
+                }
+            }
+        }
+        let planned = plan(&recipe.events, &graph, &session);
+        Self {
+            session,
+            graph,
+            planned,
+            withdrawal: recipe.withdrawal.clone(),
+        }
+    }
+
+    /// Plays the graph in a core that is asked for so many samples at a time, over and over. Gives
+    /// what the sinks gave, all that was accepted, and how much of it found nobody.
+    fn play<S: Sample>(&self, calls: &[usize], ahead: u64) -> (Sounds<S>, Vec<Sent>, u64) {
+        let core = Core::new(self.session.clone(), registry::<S>()).with_note_events(2048);
+        let (control, audio) = core.start(&self.graph).expect("a graph that makes sense");
+        let mut player = Player {
+            case: self,
+            control,
+            audio,
+            device: Device::new(),
+            graphs: vec![Known {
+                first: 0,
+                arrives: 0,
+                number: None,
+                graph: self.graph.clone(),
+            }],
+            sent: Vec::new(),
+        };
+        let mut waiting: Vec<_> = self.planned.iter().collect();
+        let mut withdrawal = self.withdrawal.as_ref();
+        let step = self.session.step().samples();
+        for frames in calls.iter().cycle() {
+            let first = player.device.first;
+            let frames = (*frames).min(SAMPLES - first);
+            if frames == 0 {
+                break;
+            }
+            // What applies in a control step has to be there before the core computes the step.
+            let end = (first + frames).next_multiple_of(step) as u64 + ahead;
+            let mut is_edit_kept = false;
+            waiting.retain(|planned| {
+                let sample = planned.time.sample(self.session.rate());
+                let is_due = match planned.late {
+                    Some(late) => sample + late <= first as u64,
+                    None => sample < end,
+                };
+                // An edit builds on those before it.
+                let is_edit = matches!(planned.what, What::Edit(_));
+                if !is_due || is_edit && is_edit_kept {
+                    is_edit_kept |= is_edit;
+                    return true;
+                }
+                player.send(planned.time, &planned.what);
+                false
+            });
+            let is_now = |withdrawal: &&Withdrawal| {
+                withdrawal.time * SAMPLES as u64 / 1000 < (first + frames) as u64
+            };
+            if let Some(now) = withdrawal.filter(is_now) {
+                withdrawal = None;
+                player.withdraw(now);
+            }
+            player.compute(frames);
+        }
+        player.finish()
+    }
+
+    /// What a failure is about, shorter than the numbers from which it follows.
+    fn story(&self, sent: &[Sent]) -> String {
+        let mut story = format!("steps of {:?}\n", self.session.step());
+        let nodes = self.graph.nodes.iter();
+        story.extend(nodes.map(|(id, node)| format!("node {id}: {node:?}\n")));
+        let edges = self.graph.edges.iter();
+        story.extend(edges.map(|(id, edge)| format!("edge {id}: {edge:?}\n")));
+        let sent = sent.iter().map(|sent| {
+            let sample = sent.time.sample(self.session.rate());
+            format!("{sample}, in step {}: {:?}\n", sent.arrives, sent.what)
+        });
+        story.extend(sent);
+        story
+    }
+
+    fn reference<S: Sample>(&self, sent: &[Sent]) -> (Sounds<S>, u64) {
+        let types = registry();
+        let reference = Reference {
+            types: &types,
+            session: &self.session,
+            transport: at_the_start(self.session.rate()),
+            source: sound_of_source,
+            steps: SAMPLES / self.session.step().samples(),
+        };
+        reference.compute(&self.graph, sent)
+    }
+}
+
+/// An application that plays a case.
+struct Player<'a, S> {
+    case: &'a Case,
+    control: ControlSide<S>,
+    audio: AudioSide<S>,
+    device: Device<S>,
+    /// The graph after each edit.
+    graphs: Vec<Known>,
+    sent: Vec<Sent>,
+}
+
+struct Known {
+    /// The first sample for which it holds.
+    first: u64,
+    /// The control step in which its edit applies.
+    arrives: usize,
+    number: Option<EditNumber>,
+    graph: Graph,
+}
+
+impl<S: Sample> Player<'_, S> {
+    fn compute(&mut self, frames: usize) {
+        // The counter has to come to its end after a panic too, of which there are many while a
+        // failure is made smaller.
+        let mut done = Ok(());
+        let used = allocation_counter::measure(|| {
+            let compute = AssertUnwindSafe(|| self.audio.compute(frames, &mut self.device));
+            done = catch_unwind(compute);
+        });
+        done.unwrap_or_else(|panic| resume_unwind(panic));
+        // `free` is counted by neither of the others if as much was taken.
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        self.device.first += frames;
+    }
+
+    /// The first control step that is not computed yet.
+    fn next_step(&self) -> usize {
+        self.device
+            .first
+            .div_ceil(self.case.session.step().samples())
+    }
+
+    /// The control step in which something applies that is sent at present.
+    fn arrives(&self, time: Flicks) -> usize {
+        let step = self.sample(time) / self.case.session.step().samples() as u64;
+        self.next_step()
+            .max(usize::try_from(step).expect("a short time"))
+    }
+
+    fn sample(&self, time: Flicks) -> u64 {
+        time.sample(self.case.session.rate())
+    }
+
+    /// The graph that something reaches at a time, as far as anybody can know when it is sent.
+    fn graph_at(&self, time: Flicks) -> &Graph {
+        let (sample, next) = (self.sample(time), self.next_step());
+        let mut graphs = self.graphs.iter().rev();
+        // What comes late cannot come before an edit that has applied.
+        let found = graphs.find(|known| known.first <= sample || known.arrives < next);
+        &found
+            .expect("the first graph is there from the start")
+            .graph
+    }
+
+    /// Sends something, and notes whether it was accepted.
+    fn send(&mut self, time: Flicks, what: &What) {
+        let accepted = match what {
+            What::Edit(edit) => {
+                let last = self.graphs.last().expect("there is a first one");
+                let mut graph = last.graph.clone();
+                let expected = edit.apply(&mut graph).and_then(|()| {
+                    let (types, session) = (self.control.types(), self.control.session());
+                    graph.check(types, session)
+                });
+                let ready = self.control.preparer().expect("all has come back");
+                let prepared = ready.prepare(edit.clone());
+                assert_eq!(
+                    prepared.as_ref().map(drop).map_err(|e| &e.refusals),
+                    expected.as_ref().map(drop)
+                );
+                let Ok(prepared) = prepared else { return };
+                let number = self.control.send_edit(prepared, time).expect("in order");
+                let sample = self.sample(time);
+                let first = sample - sample % self.case.session.step().samples() as u64;
+                self.graphs.push(Known {
+                    first,
+                    arrives: self.arrives(time),
+                    number: Some(number),
+                    graph,
+                });
+                Ok(())
+            }
+            What::Note(id, action) => self.control.send_note(*id, time, *action),
+            What::Value(id, name, value) => {
+                self.control.send_value_by_name(*id, name, 0, time, value)
+            }
+            What::Curve(id, name, curve) => self.control.send_curve_by_name(*id, name, 0, curve),
+            What::Gain(id, value) => self.control.send_gain(*id, time, value.clone()),
+            What::GainCurve(id, curve) => self.control.send_gain_curve(*id, curve),
+            What::Transport(transport) => self.control.send_transport(*transport),
+            What::Stop(_) => panic!("it is withdrawn"),
+        };
+        if let Err(error) = accepted {
+            // Only because what it is for is not there.
+            let graph = self.graph_at(time);
+            let is_right = match error {
+                SendError::NoNode(id) => !graph.nodes.contains_key(&id),
+                SendError::NoEdge(id) => !graph.edges.contains_key(&id),
+                SendError::Value { .. } | SendError::NoNotes(_) => {
+                    !can_take(graph, what, &self.case.session)
+                }
+                _ => false,
+            };
+            assert!(is_right, "{error}: {what:?}");
+            return;
+        }
+        self.sent.push(Sent {
+            time,
+            arrives: self.arrives(time),
+            what: what.clone(),
+        });
+    }
+
+    fn withdraw(&mut self, withdrawal: &Withdrawal) {
+        let step = self.case.session.step().samples();
+        let from = Flicks::from_sample((self.next_step() * step) as u64, self.case.session.rate());
+        let from = from + Flicks::new(withdrawal.after);
+        if withdrawal.kind == Taken::Edits {
+            self.withdraw_edits(from);
+            return;
+        }
+        let graph = self.graph_at(from);
+        let nodes: Vec<_> = graph.nodes.keys().copied().collect();
+        let edges: Vec<_> = graph.edges.keys().copied().collect();
+        let parameters = ["level", "pitch", "depth", "height", "wide"];
+        let node = (!nodes.is_empty()).then(|| *withdrawal.place.get(&nodes));
+        let edge = (!edges.is_empty()).then(|| *withdrawal.place.get(&edges));
+        let name = *withdrawal.place.get(&parameters);
+        let (what, selection) = match (withdrawal.kind, node, edge) {
+            (Taken::Node, Some(id), _) => (Stopped::Node(id), Selection::Node(id)),
+            (Taken::Parameter, Some(node), _) => (
+                Stopped::Parameter(node, name.to_owned()),
+                Selection::Parameter {
+                    node,
+                    name,
+                    place: 0,
+                },
+            ),
+            (Taken::Gain, _, Some(id)) => (Stopped::Gain(id), Selection::Gain(id)),
+            _ => (Stopped::Everything, Selection::Everything),
+        };
+        self.control
+            .withdraw(selection, from)
+            .expect("there is room");
+        let is_taken = |sent: &Sent| sent.time >= from && what.has(&sent.what);
+        let (taken, rest) = std::mem::take(&mut self.sent)
+            .into_iter()
+            .partition(is_taken);
+        self.sent = rest;
+        self.sent.push(Sent {
+            time: from,
+            arrives: self.next_step(),
+            what: What::Stop(what),
+        });
+        let taken: Vec<Sent> = taken;
+        for sent in taken {
+            self.send(sent.time, &sent.what);
+        }
+    }
+
+    /// Takes back all edits from a time on, and sends them again.
+    fn withdraw_edits(&mut self, from: Flicks) {
+        let sample = self.sample(from);
+        let first = self.graphs.iter().find(|known| known.first >= sample);
+        let Some(number) = first.and_then(|known| known.number) else {
+            return;
+        };
+        self.control.withdraw_edits(number).expect("there is room");
+        self.compute(0);
+        let conditions = self.control.take_conditions();
+        let is_answer = |condition: &Condition| match condition {
+            Condition::EditsWithdrawn { from, applied, .. } => *from == number && applied.is_none(),
+            _ => false,
+        };
+        assert!(conditions.iter().any(is_answer), "{conditions:?}");
+        self.device.conditions.extend(conditions);
+        self.graphs.retain(|known| known.first < sample);
+        let step = self.case.session.step().samples() as u64;
+        let rate = self.case.session.rate();
+        let is_taken = |sent: &Sent| {
+            let first = sent.time.sample(rate) / step * step;
+            matches!(sent.what, What::Edit(_)) && first >= sample
+        };
+        let (taken, rest) = std::mem::take(&mut self.sent)
+            .into_iter()
+            .partition(is_taken);
+        self.sent = rest;
+        let taken: Vec<Sent> = taken;
+        for sent in taken {
+            self.send(sent.time, &sent.what);
+        }
+    }
+
+    fn finish(mut self) -> (Sounds<S>, Vec<Sent>, u64) {
+        self.device
+            .conditions
+            .extend(self.control.take_conditions());
+        let mut lost = 0;
+        let is_late = self
+            .case
+            .planned
+            .iter()
+            .any(|planned| planned.late.is_some());
+        for condition in &self.device.conditions {
+            match condition {
+                Condition::NotFound { count, .. } => lost += count,
+                Condition::Late { .. } => assert!(is_late, "{condition:?}"),
+                Condition::NotesDropped { .. } | Condition::NotANumber { .. } => {
+                    panic!("{condition:?}")
+                }
+                _ => {}
+            }
+        }
+        // Everything comes back when an edit is over.
+        (self.device.sinks, self.sent, lost)
+    }
+}
+
+/// What an application with a sound card does, which here has all of its sound in memory.
+struct Device<S> {
+    /// The first sample of the present call.
+    first: usize,
+    sinks: Sounds<S>,
+    conditions: Vec<Condition>,
+}
+
+impl<S: Sample> Device<S> {
+    fn new() -> Self {
+        Self {
+            first: 0,
+            sinks: BTreeMap::new(),
+            conditions: Vec::new(),
+        }
+    }
+}
+
+impl<S: Sample> AudioIo<S> for Device<S> {
+    fn read(&mut self, source: NodeId, first: usize, sound: &mut AudioMut<'_, S>) -> usize {
+        let first = (self.first + first) as u64;
+        for (channel, samples) in sound.channels_mut().enumerate() {
+            for (sample, at) in samples.iter_mut().zip(first..) {
+                // What lies behind the end is not to be heard.
+                let is_there = at < SOURCE;
+                let value = if is_there {
+                    sound_of_source(source, channel, at)
+                } else {
+                    99.0
+                };
+                *sample = S::from_f64(value);
+            }
+        }
+        usize::try_from(SOURCE.saturating_sub(first)).expect("a short sound")
+    }
+
+    fn write(&mut self, sink: NodeId, first: usize, sound: Audio<'_, S>) {
+        let first = self.first + first;
+        let count = sound.channels().len();
+        // The counter of allocations is not to see what only the test needs.
+        allocation_counter::opt_out(|| {
+            let channels = self.sinks.entry((sink, count)).or_default();
+            channels.resize(count, vec![S::ZERO; SAMPLES]);
+        });
+        let channels = self.sinks.get_mut(&(sink, count)).expect("it was added");
+        for (all, samples) in channels.iter_mut().zip(sound.channels()) {
+            for (sum, sample) in all[first..].iter_mut().zip(samples) {
+                *sum += *sample;
+            }
+        }
+    }
+}
+
+fn sound_of_source(id: NodeId, channel: usize, sample: u64) -> f64 {
+    if sample >= SOURCE {
+        return 0.0;
+    }
+    let place = (id.get() % 100 + channel as u64 * 7 + sample * 13) % 101;
+    f64::from(u32::try_from(place).expect("below 101")) / 101.0 - 0.5
+}
+
+/// A core begins with music that stands still.
+fn at_the_start(rate: SampleRate) -> Transport {
+    let tempo = Tempo::from_bpm(120).expect("not 0");
+    Transport::new(rate, tempo, Meter::new(4, 4).expect("not 0"))
+}
+
+/// A number from -1 to 1 as a value in the range of a parameter.
+fn within(kind: &Kind, value: f64) -> Value {
+    match kind {
+        Kind::Number(number) => Value::Number {
+            number: in_range(number, value),
+            unit: number.unit,
+        },
+        Kind::Switch => Value::Switch(value > 0.0),
+        other => panic!("no simple node has {other:?}"),
+    }
+}
+
+fn in_range(number: &Number, value: f64) -> f64 {
+    let half = (number.high - number.low) / 2.0;
+    number.low + half + half * value
+}
+
+/// What only one edge can have.
+fn place_of(edge: &Edge) -> (&End, u32) {
+    match &edge.to {
+        Target::Input { end, number } => (end, *number),
+        Target::Parameter { end, place, .. } => (end, *place),
+    }
+}
+
+/// Everything of a node to which an edge can lead, with the signals that fit. An input that repeats
+/// is there three times.
+fn targets((id, node): &(NodeId, NodeDescription)) -> Vec<(Target, Vec<Signal>)> {
+    let mut targets = Vec::new();
+    for input in node.inputs() {
+        let signals = match input.signal {
+            Signal::Audio(_) => vec![
+                Signal::Audio(Channels::Mono),
+                Signal::Audio(Channels::Stereo),
+                Signal::Audio(Channels::Project),
+            ],
+            other => vec![other],
+        };
+        for number in 0..if input.repeats { 3 } else { 1 } {
+            let end = End::new(*id, input.name);
+            targets.push((Target::Input { end, number }, signals.clone()));
+        }
+    }
+    for parameter in node.parameters() {
+        if let Kind::Number(number) = parameter.kind() {
+            let end = End::new(*id, parameter.name());
+            let moves = [Signal::Cv(number.moved_by), Signal::Cv(Unit::Plain)];
+            let replaces = [Signal::Cv(number.unit)];
+            // The nodes before it decide which of them is possible.
+            let mut ways = [
+                (CvAction::Moves, moves.to_vec()),
+                (CvAction::Replaces, replaces.to_vec()),
+            ];
+            // The first one that is possible takes the place.
+            if id.get() % 2 == 0 {
+                ways.reverse();
+            }
+            targets.extend(ways.map(|(action, signals)| {
+                let end = end.clone();
+                (
+                    Target::Parameter {
+                        end,
+                        place: 0,
+                        action,
+                    },
+                    signals,
+                )
+            }));
+        }
+    }
+    targets
+}
+
+/// The outputs of these nodes that carry one of these signals.
+fn outputs(nodes: &[(NodeId, NodeDescription)], signals: &[Signal]) -> Vec<End> {
+    let all = nodes.iter().flat_map(|(id, node)| {
+        let outputs = node
+            .outputs()
+            .filter(|output| signals.contains(&output.signal));
+        outputs.map(|output| End::new(*id, output.name))
+    });
+    // Only the last ones, so that long paths come about.
+    let mut all: Vec<_> = all.collect();
+    all.split_off(all.len().saturating_sub(5))
+}
+
+/// A node of a type with all that the type asks for, and what it has.
+fn node_spec(
+    kind: &str,
+    channels: Channels,
+    carried: Carried,
+    value: f64,
+    session: &Session,
+) -> (NodeSpec, NodeDescription) {
+    let types = registry::<f32>();
+    let mut spec = NodeSpec::new(kind);
+    let settings = types.settings(kind).expect("it is registered");
+    if settings.get(simple::LAYOUT.name()).is_some() {
+        spec = spec.with_setting(simple::LAYOUT, channels);
+    }
+    if settings.get(simple::CARRIES.name()).is_some() {
+        spec = spec.with_setting(simple::CARRIES, carried);
+    }
+    let description = types.describe(kind, &spec.settings, session);
+    let description = description.expect("the type is right");
+    for parameter in description.parameters() {
+        let value = within(parameter.kind(), value);
+        spec.values.insert_by_name(parameter.name(), 0, value);
+    }
+    (spec, description)
+}
+
+type Described = Vec<(NodeId, NodeDescription)>;
+
+fn describe(graph: &Graph, session: &Session) -> Described {
+    let types = registry::<f32>();
+    let nodes = graph.nodes.iter().map(|(&id, spec)| {
+        let description = types.describe(&spec.type_name, &spec.settings, session);
+        (id, description.expect("the graph makes sense"))
+    });
+    nodes.collect()
+}
+
+fn pick<T: Clone>(place: Index, all: &[T]) -> Option<T> {
+    (!all.is_empty()).then(|| place.get(all).clone())
+}
+
+/// An edge that nothing else is in the way of, from an output to one of these nodes.
+fn edge_to(from: &(End, Signal), readers: &Described, place: Index, graph: &Graph) -> Option<Edge> {
+    let targets = readers.iter().flat_map(targets);
+    let fitting = targets.filter(|(_, signals)| signals.contains(&from.1));
+    let edges = fitting.map(|(target, _)| Edge::new(from.0.clone(), target));
+    let is_free = |edge: &Edge| {
+        graph
+            .edges
+            .values()
+            .all(|other| place_of(other) != place_of(edge))
+    };
+    pick(place, &edges.filter(is_free).collect::<Vec<_>>())
+}
+
+fn all_outputs(nodes: &Described) -> Vec<(End, Signal)> {
+    let outputs = nodes.iter().flat_map(|(id, node)| {
+        let outputs = node.outputs();
+        outputs.map(|output| (End::new(*id, output.name), output.signal))
+    });
+    outputs.collect()
+}
+
+/// The changes for one step of an edit. They can make a graph that the core refuses.
+#[expect(clippy::too_many_lines, reason = "one case for each kind of step")]
+fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>> {
+    let [first, second] = step.places;
+    let nodes = describe(graph, session);
+    let ids: Vec<_> = graph.nodes.keys().copied().collect();
+    let edges: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|(id, edge)| (*id, edge.clone()))
+        .collect();
+    let (kind, channels, carried, value) = step.node;
+    let with_gain = |mut edge: Edge, nodes: &Described| {
+        edge.gain = Value::Number {
+            number: step.gain,
+            unit: unit_of_gain(&edge, nodes),
+        };
+        edge
+    };
+    let id = NodeId::new(step.id);
+    let another = |id: &NodeId| {
+        let kind = &graph.nodes[id].type_name;
+        node_spec(kind, channels, carried, value, session).0
+    };
+    let changes = match step.kind {
+        StepKind::AddNode => {
+            let (node, description) = node_spec(EDITED[kind], channels, carried, value, session);
+            let own = vec![(id, description)];
+            let mut changes = vec![Change::AddNode {
+                id,
+                node,
+                group: None,
+            }];
+            let all: Described = nodes.iter().chain(&own).cloned().collect();
+            let to = pick(first, &all_outputs(&nodes));
+            let to = to.and_then(|from| edge_to(&from, &own, second, graph));
+            let from = pick(second, &all_outputs(&own));
+            let from = from.and_then(|from| edge_to(&from, &nodes, first, graph));
+            for (edge, number) in to.into_iter().chain(from).zip(1..) {
+                changes.push(Change::AddEdge {
+                    id: EdgeId::new(step.id.wrapping_add(number)),
+                    edge: with_gain(edge, &all),
+                    group: None,
+                });
+            }
+            changes
+        }
+        StepKind::ReplaceNode => {
+            let id = pick(first, &ids)?;
+            let node = another(&id);
+            vec![Change::ReplaceNode { id, node }]
+        }
+        StepKind::ChangeSettings => {
+            let id = pick(first, &ids)?;
+            let settings = another(&id).settings;
+            vec![Change::ChangeSettings { id, settings }]
+        }
+        StepKind::ClearNode => vec![Change::ClearNode {
+            id: pick(first, &ids)?,
+        }],
+        StepKind::RemoveNode => vec![Change::RemoveNode {
+            id: pick(first, &ids)?,
+        }],
+        StepKind::AddEdge => {
+            let from = pick(first, &all_outputs(&nodes))?;
+            let edge = edge_to(&from, &nodes, second, graph)?;
+            vec![Change::AddEdge {
+                id: EdgeId::new(step.id),
+                edge: with_gain(edge, &nodes),
+                group: None,
+            }]
+        }
+        StepKind::ReplaceEdge => {
+            let (id, mut edge) = pick(first, &edges)?;
+            let own = targets(
+                nodes
+                    .iter()
+                    .find(|(id, _)| edge.to.end().of == (*id).into())?,
+            );
+            let is_own = |(target, _): &&(Target, Vec<Signal>)| match (target, &edge.to) {
+                (Target::Input { end, .. }, Target::Input { end: own, .. }) => end == own,
+                (target, own) => target == own,
+            };
+            let signals = own.iter().find(is_own)?.1.clone();
+            let mut from = all_outputs(&nodes);
+            from.retain(|(end, signal)| signals.contains(signal) && *end != edge.from);
+            edge.from = pick(second, &from)?.0;
+            let edge = with_gain(edge, &nodes);
+            vec![Change::ReplaceEdge { id, edge }]
+        }
+        StepKind::RemoveEdge => vec![Change::RemoveEdge {
+            id: pick(first, &edges)?.0,
+        }],
+        StepKind::Swap => {
+            let outputs = all_outputs(&nodes);
+            // The first output of a node that gives sound, or the first that gives CV.
+            let gives = |end: &End, is_audio: bool| {
+                let first = outputs.iter().find(|(output, signal)| {
+                    let is_it = match signal {
+                        Signal::Audio(_) => is_audio,
+                        Signal::Cv(_) => !is_audio,
+                        Signal::Notes => false,
+                    };
+                    output.of == end.of && is_it
+                });
+                first.map(|(output, _)| output.clone())
+            };
+            let kind_of = |edge: &Edge| {
+                let is_it =
+                    |is_audio: &bool| gives(&edge.from, *is_audio).as_ref() == Some(&edge.from);
+                [true, false].into_iter().find(is_it)
+            };
+            // Each edge between two nodes that both have some to give, and one that leads there.
+            let pairs = edges.iter().filter_map(|(id, edge)| {
+                let kind = kind_of(edge)?;
+                let end = gives(edge.to.end(), kind)?;
+                let before = edges.iter().find(|(_, other)| {
+                    other.to.end().of == edge.from.of && kind_of(other) == Some(kind)
+                })?;
+                Some((*id, edge.clone(), before.clone(), end))
+            });
+            let (id, mut edge, (before_id, mut before), end) =
+                pick(first, &pairs.collect::<Vec<_>>())?;
+            let others = edges.iter().filter(|(_, other)| other.from == end);
+            let mut changes: Vec<_> = others
+                .map(|(id, other)| {
+                    let mut other = other.clone();
+                    other.from = edge.from.clone();
+                    (*id, other)
+                })
+                .collect();
+            std::mem::swap(&mut edge.from, &mut before.from);
+            before.from = end;
+            changes.extend([(id, edge), (before_id, before)]);
+            let changes = changes.into_iter();
+            changes
+                .map(|(id, edge)| Change::ReplaceEdge { id, edge })
+                .collect()
+        }
+    };
+    Some(changes)
+}
+
+/// What the events of a recipe are for this graph, in the order of time.
+#[expect(clippy::too_many_lines, reason = "one case for each kind of event")]
+fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
+    let rate = session.rate();
+    let types = registry::<f32>();
+    let whole = Flicks::from_sample((SAMPLES) as u64, rate).get();
+    let mut events: Vec<_> = events
+        .iter()
+        .map(|event| (Flicks::new(whole * event.time / 1000), event))
+        .collect();
+    events.sort_by_key(|(time, _)| *time);
+
+    // First all edits, as what is sent can be for something that is there only for a while.
+    let mut graphs = vec![graph.clone()];
+    let mut edits = Vec::new();
+    for (time, event) in &events {
+        let Happening::Edit(steps) = &event.kind else {
+            continue;
+        };
+        let mut graph = graphs.last().expect("there is a first one").clone();
+        let mut edit = Edit::default();
+        let mut refused = Vec::new();
+        for step in steps {
+            let Some(changes) = changes(step, &graph, session) else {
+                continue;
+            };
+            let next = Edit::new(changes);
+            let mut edited = graph.clone();
+            let applied = next.apply(&mut edited);
+            if applied.is_ok() && edited.check(&types, session).is_ok() {
+                edit.changes.extend(next.changes);
+                graph = edited;
+            } else {
+                refused.push(next);
+            }
+        }
+        let planned = |edit| Planned {
+            time: *time,
+            late: event.late,
+            what: What::Edit(edit),
+        };
+        edits.extend(refused.into_iter().take(1).map(planned));
+        edits.push(planned(edit));
+        graphs.push(graph);
+    }
+
+    let mut known = BTreeSet::new();
+    let (mut listeners, mut values) = (Vec::new(), Vec::new());
+    for graph in &graphs {
+        let nodes = describe(graph, session);
+        let is_new = |(id, _): &&(NodeId, NodeDescription)| !known.contains(&id.get());
+        for (id, node) in nodes.iter().filter(is_new) {
+            if node.inputs().any(|input| input.signal == Signal::Notes) {
+                listeners.push(*id);
+            }
+            // Everything with a value that can move, and how it is described.
+            let parameters = node.parameters().iter().map(|parameter| {
+                let name = parameter.name().to_owned();
+                (Ok((*id, name)), parameter.kind().clone())
+            });
+            values.extend(parameters);
+        }
+        for (id, edge) in &graph.edges {
+            if !known.contains(&id.get()) {
+                let unit = unit_of_gain(edge, &nodes);
+                let gain = Description::number_in(unit, "gain", "", -2.0..=2.0, 1.0);
+                values.push((Err(*id), gain.expect("a valid range").kind().clone()));
+            }
+        }
+        known.extend(graph.nodes.keys().map(|id| id.get()));
+        known.extend(graph.edges.keys().map(|id| id.get()));
+    }
+
+    let mut transport = at_the_start(rate);
+    let sent = events.into_iter().filter_map(|(time, event)| {
+        let what = match &event.kind {
+            // These are there already.
+            Happening::Edit(_) => return None,
+            Happening::Note(action) => {
+                let to = (!listeners.is_empty()).then(|| *event.place.get(&listeners))?;
+                What::Note(to, *action)
+            }
+            Happening::Value(value) => {
+                let (to, kind) = (!values.is_empty()).then(|| event.place.get(&values))?;
+                let value = within(kind, *value);
+                match to {
+                    Ok((id, name)) => What::Value(*id, name.clone(), value),
+                    Err(id) => What::Gain(*id, value),
+                }
+            }
+            Happening::Curve(points) => {
+                let (to, kind) = (!values.is_empty()).then(|| event.place.get(&values))?;
+                let Kind::Number(number) = kind else {
+                    return None;
+                };
+                let mut at = time;
+                let points = points.iter().map(|(distance, value, linear)| {
+                    at = at + Flicks::new(*distance);
+                    let shape = if *linear {
+                        Shape::Linear
+                    } else {
+                        Shape::SShaped
+                    };
+                    Point::new(at, in_range(number, *value), shape)
+                });
+                let points: Vec<_> = points.collect();
+                let curve = Curve::new_in(number.unit, time, points).expect("a possible curve");
+                match to {
+                    Ok((id, name)) => What::Curve(*id, name.clone(), curve),
+                    Err(id) => What::GainCurve(*id, curve),
+                }
+            }
+            Happening::Transport(change) => {
+                transport = match *change {
+                    Turn::Start => transport.started(time),
+                    Turn::Stop => transport.stopped(time),
+                    Turn::Move(beat) => {
+                        transport.moved_to(time, Position::from_quarter_notes(beat))
+                    }
+                    Turn::Tempo(bpm, over) => {
+                        let tempo = |bpm| Tempo::from_bpm(bpm).expect("not 0");
+                        let line = TempoLine {
+                            from: tempo(120),
+                            to: tempo(bpm),
+                            over: Flicks::new(over),
+                        };
+                        transport.with_tempo(time, line)
+                    }
+                    Turn::Meter(beats) => {
+                        let meter = Meter::new(beats, 4).expect("not 0");
+                        transport.with_bars(time, Bars::from(meter))
+                    }
+                };
+                What::Transport(transport)
+            }
+        };
+        // The transport stays in time: when a jump that is late shows is no matter of the graph.
+        let late = event.late.filter(|_| !matches!(what, What::Transport(_)));
+        Some(Planned { time, late, what })
+    });
+    let mut planned: Vec<_> = sent.chain(edits).collect();
+    planned.sort_by_key(|planned| planned.time);
+    // An edit that is late can have an earlier time than one that has applied.
+    for planned in &mut planned {
+        if let (What::Edit(_), Some(late)) = (&planned.what, &mut planned.late) {
+            let sample = planned.time.sample(rate);
+            planned.time = Flicks::from_sample(sample.saturating_sub(*late), rate);
+            *late += sample - planned.time.sample(rate);
+        }
+    }
+    planned
+}
+
+/// Whether what something is sent to has an input or a value for it. All values are in range, as
+/// parameters with the same name have the same.
+fn can_take(graph: &Graph, what: &What, session: &Session) -> bool {
+    let nodes = describe(graph, session);
+    let find = |id: &NodeId| {
+        let node = nodes.iter().find(|(other, _)| other == id);
+        &node.expect("it is there").1
+    };
+    let has_unit = |id, unit| unit == unit_of_gain(&graph.edges[id], &nodes);
+    match what {
+        What::Note(id, _) => find(id).inputs().any(|input| input.signal == Signal::Notes),
+        What::Value(id, name, _) | What::Curve(id, name, _) => {
+            find(id).parameters().get(name).is_some()
+        }
+        What::Gain(id, Value::Number { unit, .. }) => has_unit(id, *unit),
+        What::GainCurve(id, curve) => has_unit(id, curve.unit()),
+        other => panic!("it is not for a node or an edge: {other:?}"),
+    }
+}
+
+/// A signal without a unit that moves a parameter has a gain in the unit that moves it.
+fn unit_of_gain(edge: &Edge, nodes: &[(NodeId, NodeDescription)]) -> Unit {
+    let Target::Parameter {
+        end,
+        action: CvAction::Moves,
+        ..
+    } = &edge.to
+    else {
+        return Unit::Ratio;
+    };
+    let find = |end: &End| {
+        let node = nodes.iter().find(|(id, _)| end.of == (*id).into());
+        &node.expect("it is there").1
+    };
+    let mut outputs = find(&edge.from).outputs();
+    let output = outputs
+        .find(|output| output.name == edge.from.name)
+        .expect("it is there");
+    match find(end)
+        .parameters()
+        .get(&end.name)
+        .expect("it is there")
+        .kind()
+    {
+        Kind::Number(number) if output.signal == Signal::Cv(Unit::Plain) => number.moved_by,
+        _ => Unit::Ratio,
+    }
+}
+
+/// The sink, the channel and the sample at which two sounds begin to differ, with both samples.
+fn first_difference<S: Sample>(
+    sounds: &Sounds<S>,
+    expected: &Sounds<S>,
+) -> Option<(NodeId, usize, usize, S, S)> {
+    assert!(sounds.keys().eq(expected.keys()));
+    let channels = sounds
+        .iter()
+        .zip(expected.values())
+        .flat_map(|((key, a), b)| {
+            let channels = a.iter().zip(b).enumerate();
+            channels.map(move |(channel, both)| (key.0, channel, both))
+        });
+    let samples = channels.flat_map(|(sink, channel, (a, b))| {
+        let samples = a.iter().zip(b).enumerate();
+        samples.map(move |(at, (a, b))| (sink, channel, at, *a, *b))
+    });
+    let differing = samples.filter(|(.., a, b)| a != b);
+    differing.min_by_key(|(_, _, at, ..)| *at)
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn a_graph_sounds_the_same_however_the_device_asks_for_it(
+        recipe in recipe(),
+        odd in vec(1usize..150, 1..6),
+        // Much of what is sent long before its time can be withdrawn.
+        ahead in prop_oneof![0u64..100, 100..800u64],
+    ) {
+        let case = Case::new(&recipe);
+        let mut known = Vec::new();
+        for calls in [&[SAMPLES][..], &[32], &odd] {
+            let (sound, sent, lost) = case.play::<f32>(calls, ahead);
+            // What comes in time gives the same whenever it was sent.
+            let place = known.iter().position(|(known, _)| *known == sent);
+            let place = place.unwrap_or_else(|| {
+                known.push((sent.clone(), case.reference(&sent)));
+                known.len() - 1
+            });
+            let (expected, expected_lost) = &known[place].1;
+            let story = || format!("in calls of {calls:?}, {}", case.story(&sent));
+            prop_assert_eq!(first_difference(&sound, expected), None, "{}", story());
+            prop_assert_eq!(lost, *expected_lost, "{}", story());
+        }
+        let (sound, sent, lost) = case.play::<f64>(&odd, ahead);
+        let (expected, expected_lost) = case.reference::<f64>(&sent);
+        prop_assert_eq!(first_difference(&sound, &expected), None);
+        prop_assert_eq!(lost, expected_lost);
+    }
+}

@@ -135,26 +135,40 @@ impl Movement {
 /// A number whose unit the compiler knows, such as [`Hertz`].
 ///
 /// The core implements it for each [`Unit`], and nobody else can.
-pub trait Quantity:
-    sealed::Quantity
-    + ParameterType
-    + fmt::Debug
-    + PartialOrd
-    + Send
-    + Sync
-    + 'static
-    + From<f64>
-    + Into<f64>
-{
+pub trait Quantity: AnyQuantity + ParameterType {
     /// The unit of the number.
     const UNIT: Unit;
 }
 
+/// A [`Quantity`], or an `f64` for a number whose unit is found out while the program runs, as when
+/// a setting decides it.
+pub trait AnyQuantity:
+    sealed::AnyQuantity + Copy + fmt::Debug + PartialOrd + Send + Sync + 'static + From<f64> + Into<f64>
+{
+}
+
 mod sealed {
+    use super::Unit;
+
     #[expect(unnameable_types, reason = "a name would let others implement it")]
-    pub trait Quantity {
+    pub trait AnyQuantity {
+        /// Whether it counts this.
+        fn counts(unit: Unit) -> bool;
+
         /// The number as it moves in a straight line: a level as a ratio, all others as they are.
         fn on_line(self) -> f64;
+    }
+}
+
+impl AnyQuantity for f64 {}
+
+impl sealed::AnyQuantity for f64 {
+    fn counts(_: Unit) -> bool {
+        true
+    }
+
+    fn on_line(self) -> f64 {
+        self
     }
 }
 
@@ -167,6 +181,8 @@ macro_rules! quantities {
         impl Quantity for $name {
             const UNIT: Unit = Unit::$name;
         }
+
+        impl AnyQuantity for $name {}
 
         impl From<f64> for $name {
             fn from(number: f64) -> Self {
@@ -184,7 +200,11 @@ macro_rules! quantities {
 
 macro_rules! straight {
     ($($name:ident)*) => {$(
-        impl sealed::Quantity for $name {
+        impl sealed::AnyQuantity for $name {
+            fn counts(unit: Unit) -> bool {
+                unit == Self::UNIT
+            }
+
             fn on_line(self) -> f64 {
                 self.0
             }
@@ -194,7 +214,11 @@ macro_rules! straight {
 
 straight! { Plain Hertz Seconds QuarterNotes Semitones Octaves Degrees Ratio }
 
-impl sealed::Quantity for Decibels {
+impl sealed::AnyQuantity for Decibels {
+    fn counts(unit: Unit) -> bool {
+        unit == Self::UNIT
+    }
+
     fn on_line(self) -> f64 {
         math::db_to_gain(self.0)
     }

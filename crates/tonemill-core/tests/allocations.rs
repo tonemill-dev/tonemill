@@ -1,9 +1,13 @@
-//! Nothing on the audio side takes or gives back memory.
+//! Nothing on the audio side takes or gives back memory, and a graph takes no more than it needs.
 
+mod simple;
+
+use tonemill_core::control::Core;
+use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
+use tonemill_core::node::Session;
 use tonemill_core::{
-    Amount, AudioBuffer, Bars, Blocks, ControlStep, Conversion, CvBuffer, Flicks, InputDelay,
-    Layout, Meter, Note, NoteAction, NoteBuffer, NoteEvent, NoteId, Pitch, Position, SampleRate,
-    Tempo, Transport, TransportBuffer, pieces,
+    Amount, AudioBuffer, Bars, ControlStep, Conversion, Flicks, Layout, Meter, NoteAction,
+    NoteBuffer, NoteEvent, NoteId, Pitch, Position, SampleRate, Tempo, Transport, TransportBuffer,
 };
 
 /// Runs this and checks that it leaves the memory alone.
@@ -23,10 +27,7 @@ fn what_the_audio_side_does_with_its_buffers_takes_no_memory() {
 
     let mut transports = TransportBuffer::new(step, start);
     let mut notes = NoteBuffer::new(8);
-    let mut delay = InputDelay::<f32>::new(step);
-    let mut blocks = Blocks::new(step, 2 * STEP).expect("two steps");
-    let (mut mono, mut all) = (AudioBuffer::<f32>::new(1, STEP), AudioBuffer::new(6, STEP));
-    let mut cv = CvBuffer::<f32>::new(1, step, 0.0);
+    let (mono, mut all) = (AudioBuffer::<f32>::new(1, STEP), AudioBuffer::new(6, STEP));
     let conversion = Conversion::new(&Layout::mono(), &Layout::surround_5_1());
 
     without_allocations(|| {
@@ -54,36 +55,37 @@ fn what_the_audio_side_does_with_its_buffers_takes_no_memory() {
                 notes.push(NoteEvent::new(sample, action));
             }
 
-            blocks.next_part(STEP);
-            delay.read(
-                &mut &[0.5; 40][..],
-                mono.write(0..STEP).channel_mut(0).expect("mono"),
-            );
-            delay.keep(&[0.5; 100]);
-            cv.next_block(1);
-            cv.set(0, 1.0);
-
-            let mut output = mono.write(0..STEP);
-            let mut note = None;
-            for piece in pieces(first, STEP, transports.read(0..STEP), notes.events()) {
-                for event in piece.notes {
-                    if note
-                        .as_mut()
-                        .is_some_and(|note: &mut Note| note.hear(event, rate, step).is_some())
-                    {
-                        note = None;
-                    }
-                    note = Note::start(event).or(note);
-                }
-                let end = piece.sample + piece.frames.len() as u64;
-                assert!(piece.transport.beats(piece.sample..end).count() <= 1);
-                let mut output = output.slice_mut(piece.frames.clone());
-                let [output] = output.channel_array_mut().expect("mono");
-                cv.line(0).write(piece.frames.start, output);
-            }
             conversion.apply(mono.read(0..STEP), &mut all.write(0..STEP));
         }
     });
     assert!(notes.dropped() > 900);
     assert_eq!(transports.read(0..STEP).changes.len(), 26);
+}
+
+#[test]
+fn a_long_chain_needs_no_more_memory_for_sound_than_a_short_one() {
+    let step = ControlStep::new(1024).expect("a power of two");
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let bytes = |length: u64| {
+        let mut graph = Graph::default();
+        for place in 0..length {
+            let id = NodeId::new(place);
+            graph.nodes.insert(id, NodeSpec::new("level"));
+            if place > 0 {
+                let from = (NodeId::new(place - 1), simple::OUT);
+                let edge = Edge::new(from, (id, simple::IN));
+                graph.edges.insert(EdgeId::new(length + place), edge);
+            }
+        }
+        let session = Session::new(rate, Layout::surround_5_1()).with_step(step);
+        let core = Core::<f64>::new(session, simple::registry());
+        let mut started = None;
+        let used = allocation_counter::measure(|| started = Some(core.start(&graph)));
+        started.expect("it ran").expect("a right graph");
+        used.bytes_current
+    };
+    // The sound of one output.
+    let buffer = i64::try_from(size_of::<f64>() * 6 * step.samples()).expect("a small number");
+    assert!(bytes(3) > buffer);
+    assert!(bytes(30) - bytes(3) < 27 * buffer / 4);
 }

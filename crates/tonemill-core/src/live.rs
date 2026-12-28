@@ -3,7 +3,7 @@
 //! This is the work of the audio side. Nothing here allocates or frees: a curve comes with its
 //! memory, and whoever ends it gets it back.
 
-use crate::curve::{Curve, TimedValue};
+use crate::curve::{Curve, TimedValue, blend};
 use crate::parameter::{CheckedCurve, CheckedValue, Description, Kind, Reading};
 use crate::unit::Movement;
 use crate::{Flicks, math};
@@ -85,6 +85,49 @@ impl LiveValue {
         live
     }
 
+    /// What is in a place where there is no value.
+    pub(crate) const fn vacant() -> Self {
+        let zero = 0.0;
+        Self {
+            begin: TimedValue::new(Flicks::new(0), zero),
+            curve: None,
+            low: zero,
+            high: zero,
+            movement: None,
+            reading: Reading {
+                before: zero,
+                now: zero,
+            },
+            still: true,
+        }
+    }
+
+    /// Goes on as another one would from this time on. That one gives its curve away, and stands
+    /// still where it is.
+    pub(crate) fn take_over(&mut self, other: &mut Self, time: Flicks) {
+        let begin = other.begin;
+        self.curve = other.stop(time);
+        self.begin = begin;
+        self.start(time, None);
+    }
+
+    /// Lets this CV be there from the beginning, before the first step is computed.
+    pub(crate) fn join(&mut self, cv: Option<Cv>) {
+        self.reading.now = self.under(self.reading.now, cv);
+        self.still = false;
+    }
+
+    /// Lets the curve in progress stop at a time.
+    pub(crate) fn end_at(&mut self, time: Flicks) {
+        if let Some(curve) = &mut self.curve {
+            curve.end_at(time);
+        }
+    }
+
+    pub(crate) const fn has_curve(&self) -> bool {
+        self.curve.is_some()
+    }
+
     /// Jumps to the value that base and CV give at a time, as if it had always been there. For a
     /// node that joins the graph at this time.
     pub fn start(&mut self, time: Flicks, cv: Option<Cv>) {
@@ -143,16 +186,47 @@ impl LiveValue {
     }
 
     fn move_on(&mut self, end: Flicks, cv: Option<Cv>) -> Option<Curve> {
-        self.reading = Reading {
-            before: self.reading.now,
-            now: self.value_at(end, cv),
-        };
-        let over = match &self.curve {
-            Some(curve) if curve.is_over(end) => self.stop(end),
-            _ => None,
-        };
+        let over = self.move_to(self.value_at(end, cv), end);
         self.still = cv.is_none() && self.curve.is_none() && self.reading.is_still();
         over
+    }
+
+    /// Computes the control step that ends at this time, while one CV after the other takes the
+    /// place of what was there before, each by its share if it is not all there. The first of all is
+    /// the base. The value goes in the unit in which CV moves it, so that a frequency falls as evenly
+    /// as it rises.
+    pub(crate) fn step_through(
+        &mut self,
+        end: Flicks,
+        ways: impl Iterator<Item = (Option<Cv>, Option<f64>)>,
+    ) -> Option<Curve> {
+        let value = ways.fold(self.value_at(end, None), |value, (cv, share)| {
+            let next = self.value_at(end, cv);
+            let Some(share) = share else {
+                return next;
+            };
+            // What takes no CV has only its base.
+            let movement = self.movement.unwrap_or(Movement::Sum);
+            blend(movement, [value, next], share)
+        });
+        self.still = false;
+        self.move_to(value, end)
+    }
+
+    fn move_to(&mut self, now: f64, end: Flicks) -> Option<Curve> {
+        self.reading = Reading {
+            before: self.reading.now,
+            now,
+        };
+        match &self.curve {
+            Some(curve) if curve.is_over(end) => self.stop(end),
+            _ => None,
+        }
+    }
+
+    /// Whether it needs no further step until something is sent. It never does under CV.
+    pub(crate) const fn is_settled(&self) -> bool {
+        self.still
     }
 
     /// The value for the step that was computed last. [`Key::read`](crate::parameter::Key::read)
@@ -177,12 +251,21 @@ impl LiveValue {
     }
 
     fn value_at(&self, time: Flicks, cv: Option<Cv>) -> f64 {
-        let base = self.base_at(time);
+        // The base can come from another node, where the range was wider.
+        self.under(self.within(self.base_at(time)), cv)
+    }
+
+    /// What CV makes of a base.
+    fn under(&self, base: f64, cv: Option<Cv>) -> f64 {
         let value = match (cv, self.movement) {
             (Some(Cv::Replaces(value)), Some(_)) if !value.is_nan() => value,
             (Some(Cv::Moves(amount)), Some(movement)) => movement.apply(base, amount),
             _ => base,
         };
+        self.within(value)
+    }
+
+    fn within(&self, value: f64) -> f64 {
         // In this order, what is not a number ends at the lowest value. That takes a curve that was
         // checked for another parameter.
         math::min(math::max(value, self.low), self.high)

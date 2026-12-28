@@ -1,0 +1,758 @@
+//! Changes of a graph as data, and why the core refuses a graph.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
+use std::sync::Arc;
+
+use tracing::debug;
+
+use crate::Sample;
+use crate::fade::{LinkPlace, PartKind};
+use crate::graph::{
+    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, Index, NodeId, NodeSpec,
+    Target,
+};
+use crate::node::{NodeDescription, Session, Signal};
+use crate::parameter::{CheckedValue, Kind, ValueError, Values, ValuesError};
+use crate::registry::{Make, Registry, TypeError};
+use crate::schedule::{self, GAIN};
+use crate::unit::Unit;
+
+/// Changes of a graph that belong together: all of them are made, or none.
+///
+/// ```
+/// use tonemill_core::edit::{Change, Edit};
+/// use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+///
+/// let id = NodeId::new(0x5bd1_e995_9d1b_54a3);
+/// let edit = Edit::new([Change::AddNode { id, node: NodeSpec::new("sink"), group: None }]);
+/// let mut graph = Graph::default();
+/// edit.apply(&mut graph)?;
+/// // The id is in use, and the graph stays as it is.
+/// assert!(edit.apply(&mut graph).is_err());
+/// assert_eq!(graph.nodes.len(), 1);
+/// # Ok::<(), tonemill_core::edit::Refusals>(())
+/// ```
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Edit {
+    /// What changes, one after the other.
+    pub changes: Vec<Change>,
+}
+
+/// Which edit it is, of those that were sent to a core. A later one has a higher number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EditNumber(u64);
+
+impl EditNumber {
+    /// That of the edit that leads to the first graph. The application knows nothing of it.
+    pub(crate) const FIRST: Self = Self(0);
+
+    pub(crate) const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+
+    /// The number.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for EditNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// One change of a graph.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Change {
+    /// Adds a node.
+    AddNode {
+        /// Its id.
+        id: NodeId,
+        /// What it is.
+        node: NodeSpec,
+        /// The group that is to hold it, if any.
+        group: Option<GroupId>,
+    },
+    /// Puts another node in the place of one, with the values that it brings. The edges stay.
+    ReplaceNode {
+        /// The id of both.
+        id: NodeId,
+        /// What it is from here on.
+        node: NodeSpec,
+    },
+    /// Removes a node, the edges that lead to it or from it, and the names that groups give to
+    /// what it has.
+    RemoveNode {
+        /// Its id.
+        id: NodeId,
+    },
+    /// Gives a node these settings instead of all that it had. It keeps the present values of its
+    /// parameters.
+    ChangeSettings {
+        /// The node.
+        id: NodeId,
+        /// All its settings. What is missing takes its default.
+        settings: Values,
+    },
+    /// Lets a node start again from silence. It keeps its settings and the present values of its
+    /// parameters.
+    ClearNode {
+        /// The node.
+        id: NodeId,
+    },
+    /// Adds an edge.
+    AddEdge {
+        /// Its id.
+        id: EdgeId,
+        /// What it is.
+        edge: Edge,
+        /// The group that is to hold it, if any.
+        group: Option<GroupId>,
+    },
+    /// Puts another edge in the place of one.
+    ReplaceEdge {
+        /// The id of both.
+        id: EdgeId,
+        /// What it is from here on.
+        edge: Edge,
+    },
+    /// Removes an edge.
+    RemoveEdge {
+        /// Its id.
+        id: EdgeId,
+    },
+    /// Adds a group with all that it holds.
+    AddGroup {
+        /// Its id.
+        id: GroupId,
+        /// What it is.
+        group: Group,
+        /// The group that is to hold it, if any.
+        parent: Option<GroupId>,
+    },
+    /// Puts another group in the place of one, with all that it holds. The edges outside stay.
+    ReplaceGroup {
+        /// The id of both.
+        id: GroupId,
+        /// What it is from here on.
+        group: Group,
+    },
+    /// Removes a group with all that it holds, and what leads there as for a node.
+    RemoveGroup {
+        /// Its id.
+        id: GroupId,
+    },
+}
+
+impl Edit {
+    /// These changes, one after the other.
+    #[must_use]
+    pub fn new(changes: impl Into<Vec<Change>>) -> Self {
+        Self {
+            changes: changes.into(),
+        }
+    }
+
+    /// Applies the changes to a graph, as the core does. Whether the graph then makes sense, only
+    /// [`Graph::check`] knows.
+    ///
+    /// # Errors
+    ///
+    /// If something is to be added under an id that is in use, or if something that is to change
+    /// is not there. The error has all reasons, and the graph stays as it is.
+    pub fn apply(&self, graph: &mut Graph) -> Result<(), Refusals> {
+        *graph = self.applied(graph)?;
+        Ok(())
+    }
+
+    /// The graph that comes of another one.
+    pub(crate) fn applied(&self, graph: &Graph) -> Result<Graph, Refusals> {
+        let mut edited = graph.clone();
+        let refusals = self.changes.iter().flat_map(|change| {
+            let refused = change.apply(&mut edited).err();
+            refused.into_iter().flatten()
+        });
+        Refusals::unless_empty(refusals.collect())?;
+        Ok(edited)
+    }
+}
+
+impl Change {
+    fn apply(&self, graph: &mut Graph) -> Result<(), Vec<Refusal>> {
+        match self {
+            Self::AddNode { id, node, group } => {
+                check_unused(graph, [Id::Node(*id)])?;
+                inside(graph, *group)?.nodes.insert(*id, node.clone());
+            }
+            Self::ReplaceNode { id, node } => *node_mut(graph, *id)? = node.clone(),
+            Self::ChangeSettings { id, settings } => {
+                node_mut(graph, *id)?.settings = settings.clone();
+            }
+            // The graph says nothing of what a node holds while it plays.
+            Self::ClearNode { id } => {
+                node_mut(graph, *id)?;
+            }
+            Self::RemoveNode { id } => {
+                let edges = edges_at(graph, &BTreeSet::from([*id]));
+                holder(graph, Id::Node(*id))?.nodes.remove(id);
+                forget(graph, &edges);
+            }
+            Self::AddEdge { id, edge, group } => {
+                check_unused(graph, [Id::Edge(*id)])?;
+                inside(graph, *group)?.edges.insert(*id, edge.clone());
+            }
+            Self::ReplaceEdge { id, edge } => {
+                holder(graph, Id::Edge(*id))?
+                    .edges
+                    .insert(*id, edge.clone());
+            }
+            Self::RemoveEdge { id } => {
+                holder(graph, Id::Edge(*id))?.edges.remove(id);
+            }
+            Self::AddGroup { id, group, parent } => {
+                check_unused(graph, group.graph.ids().chain([Id::Group(*id)]))?;
+                inside(graph, *parent)?.groups.insert(*id, group.clone());
+            }
+            Self::ReplaceGroup { id, group } => {
+                // It goes first, as its ids can come back in the other one.
+                *group_mut(graph, *id)? = Group::default();
+                check_unused(graph, group.graph.ids())?;
+                *group_mut(graph, *id)? = group.clone();
+            }
+            Self::RemoveGroup { id } => {
+                let inside = group_mut(graph, *id)?.graph.all_nodes();
+                let nodes = inside.into_keys().collect();
+                let edges = edges_at(graph, &nodes);
+                holder(graph, Id::Group(*id))?.groups.remove(id);
+                forget(graph, &edges);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_unused(graph: &Graph, ids: impl IntoIterator<Item = Id>) -> Result<(), Vec<Refusal>> {
+    let used = ids.into_iter().filter(|id| graph.uses(id.get()));
+    let refusals: Vec<_> = used.map(Refusal::IdInUse).collect();
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(refusals)
+    }
+}
+
+/// The graph that itself holds something.
+fn holder(graph: &mut Graph, id: Id) -> Result<&mut Graph, Vec<Refusal>> {
+    let holder = graph.holder_mut(id);
+    holder.ok_or_else(|| vec![Refusal::NotThere(id)])
+}
+
+fn node_mut(graph: &mut Graph, id: NodeId) -> Result<&mut NodeSpec, Vec<Refusal>> {
+    let node = holder(graph, Id::Node(id))?.nodes.get_mut(&id);
+    Ok(node.expect("this is the graph that holds it"))
+}
+
+fn group_mut(graph: &mut Graph, id: GroupId) -> Result<&mut Group, Vec<Refusal>> {
+    let group = holder(graph, Id::Group(id))?.groups.get_mut(&id);
+    Ok(group.expect("this is the graph that holds it"))
+}
+
+/// The graph of a group, or the whole graph.
+fn inside(graph: &mut Graph, group: Option<GroupId>) -> Result<&mut Graph, Vec<Refusal>> {
+    match group {
+        Some(id) => Ok(&mut group_mut(graph, id)?.graph),
+        None => Ok(graph),
+    }
+}
+
+/// The edges that lead to these nodes or from them, also through the names of groups.
+fn edges_at(graph: &Graph, nodes: &BTreeSet<NodeId>) -> BTreeSet<EdgeId> {
+    let index = Index::new(graph);
+    let is_at = |end, kind| {
+        let node = index.resolve(end, kind);
+        node.is_some_and(|(id, _)| nodes.contains(&id))
+    };
+    let edges = index.edges.iter().filter(|(_, edge)| {
+        is_at(&edge.from, EndKind::Output) || is_at(edge.to.end(), edge.to.kind())
+    });
+    edges.map(|(&id, _)| id).collect()
+}
+
+/// Removes these edges, and the names of groups that lead nowhere.
+fn forget(graph: &mut Graph, edges: &BTreeSet<EdgeId>) {
+    graph.visit_mut(&mut |graph| {
+        graph.edges.retain(|id, _| !edges.contains(id));
+        for group in graph.groups.values_mut() {
+            group.forget_lost_names();
+        }
+    });
+}
+
+/// Every reason why the core refuses a graph or an edit, of which there is at least one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusals(Vec<Refusal>);
+
+impl Refusals {
+    pub(crate) fn unless_empty(refusals: Vec<Refusal>) -> Result<(), Self> {
+        if refusals.is_empty() {
+            return Ok(());
+        }
+        for reason in &refusals {
+            debug!(reason = %Chain(reason), "refused");
+        }
+        Err(Self(refusals))
+    }
+
+    /// The reasons.
+    #[must_use]
+    pub fn reasons(&self) -> &[Refusal] {
+        &self.0
+    }
+}
+
+/// All reasons with their causes. An error has only one [source](Error::source), and here each reason
+/// can have one.
+impl fmt::Display for Refusals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, refusal) in self.0.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "; " };
+            write!(f, "{separator}{}", Chain(refusal))?;
+        }
+        Ok(())
+    }
+}
+
+impl Error for Refusals {}
+
+/// Writes an error with its causes.
+pub(crate) struct Chain<'a>(pub(crate) &'a dyn Error);
+
+impl fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.0, f)?;
+        let source = self.0.source();
+        source.map_or(Ok(()), |source| write!(f, ": {}", Chain(source)))
+    }
+}
+
+/// A reason why the core refuses a graph or an edit.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// There is something else with the number of this id.
+    IdInUse(Id),
+    /// Nothing with this id is there to be changed.
+    NotThere(Id),
+    /// There can be no such node.
+    #[non_exhaustive]
+    Node {
+        /// The node.
+        id: NodeId,
+        /// Why.
+        error: TypeError,
+    },
+    /// First values do not fit the parameters of a node.
+    #[non_exhaustive]
+    Values {
+        /// The node.
+        id: NodeId,
+        /// All that do not fit.
+        error: ValuesError,
+    },
+    /// A name that a group gives leads nowhere.
+    #[non_exhaustive]
+    Name {
+        /// The group.
+        id: GroupId,
+        /// Where the name is to lead.
+        end: End,
+    },
+    /// An edge has an end that is not there.
+    #[non_exhaustive]
+    NoEnd {
+        /// The edge.
+        id: EdgeId,
+        /// The end.
+        end: End,
+    },
+    /// An edge names a number or a place that its target does not have. An input that does not
+    /// repeat has only number 0.
+    #[non_exhaustive]
+    NoPlace {
+        /// The edge.
+        id: EdgeId,
+        /// The number or the place.
+        place: u32,
+    },
+    /// Two edges lead to the same input or parameter.
+    #[non_exhaustive]
+    SecondEdge {
+        /// The one with the higher id.
+        id: EdgeId,
+        /// The other one.
+        other: EdgeId,
+    },
+    /// An edge leads from one kind of signal to another, or from one unit to another.
+    #[non_exhaustive]
+    Signals {
+        /// The edge.
+        id: EdgeId,
+        /// What it reads.
+        from: Signal,
+        /// What its target takes.
+        to: Signal,
+    },
+    /// An edge leads to a parameter that is not a number, which nothing can move.
+    NotANumber(EdgeId),
+    /// The gain of an edge has another unit, or is more than a sample can hold.
+    #[non_exhaustive]
+    Gain {
+        /// The edge.
+        id: EdgeId,
+        /// Why it does not fit.
+        error: ValueError,
+    },
+    /// Edges lead from these nodes back to them, each to the next one, without a loop delay.
+    LoopWithoutDelay(Vec<NodeId>),
+    /// A node has latency, for which the core cannot make up.
+    #[non_exhaustive]
+    Latency {
+        /// The node.
+        id: NodeId,
+        /// Its latency in samples.
+        samples: usize,
+    },
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IdInUse(id) => write!(f, "the id of {id} is in use"),
+            Self::NotThere(id) => write!(f, "there is no {id}"),
+            Self::Node { id, .. } => write!(f, "node {id} is not possible"),
+            Self::Values { id, .. } => write!(f, "first values do not fit node {id}"),
+            Self::Name { id, end } => write!(
+                f,
+                "group {id} gives a name to {end}, which it does not have"
+            ),
+            Self::NoEnd { id, end } => write!(f, "edge {id}: there is no {end}"),
+            Self::NoPlace { id, place } => write!(f, "edge {id}: its target has no place {place}"),
+            Self::SecondEdge { id, other } => {
+                write!(f, "edge {id}: edge {other} leads to the same place")
+            }
+            Self::Signals { id, from, to } => write!(f, "edge {id}: it leads from {from} to {to}"),
+            Self::NotANumber(id) => write!(f, "edge {id}: its parameter is not a number"),
+            Self::Gain { id, .. } => write!(f, "the gain of edge {id} does not fit"),
+            Self::LoopWithoutDelay(nodes) => {
+                f.write_str("a loop without a loop delay:")?;
+                nodes.iter().try_for_each(|id| write!(f, " {id}"))
+            }
+            Self::Latency { id, samples } => {
+                write!(f, "node {id}: a latency of {samples} samples")
+            }
+        }
+    }
+}
+
+impl Error for Refusal {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Node { error, .. } => Some(error),
+            Self::Values { error, .. } => Some(error),
+            Self::Gain { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl Graph {
+    /// Whether a core with these node types would play the graph in this session. Only that every
+    /// node can be made is not known before the core starts.
+    ///
+    /// # Errors
+    ///
+    /// If it would refuse the graph, with all reasons.
+    pub fn check<S: Sample>(&self, types: &Registry<S>, session: &Session) -> Result<(), Refusals> {
+        Checked::new::<S>(self, types, session).map(drop)
+    }
+}
+
+/// A graph that makes sense, without groups and names, ready for a schedule.
+#[derive(Debug, Default)]
+pub(crate) struct Checked {
+    /// In the order of their ids.
+    pub(crate) nodes: Vec<CheckedNode>,
+    /// In the order of their ids.
+    pub(crate) edges: Vec<CheckedEdge>,
+    /// The places of the nodes in the order in which they run.
+    pub(crate) order: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub(crate) struct CheckedNode {
+    pub(crate) id: NodeId,
+    pub(crate) kind: PartKind,
+    pub(crate) description: Arc<NodeDescription>,
+    /// The first values of all parameters.
+    pub(crate) values: Values,
+}
+
+#[derive(Debug)]
+pub(crate) struct CheckedEdge {
+    pub(crate) id: EdgeId,
+    /// The node that it reads, by its place in the list.
+    pub(crate) from: usize,
+    /// The output, by its place among those that carry the same.
+    pub(crate) output: usize,
+    pub(crate) signal: Signal,
+    /// The node to which it leads.
+    pub(crate) to: usize,
+    /// Where it leads there. Only one edge can lead to one place.
+    pub(crate) place: LinkPlace,
+    /// Counts only for a parameter.
+    pub(crate) action: CvAction,
+    pub(crate) gain: CheckedValue,
+    pub(crate) gain_unit: Unit,
+}
+
+impl Checked {
+    /// Checks a graph, and says how to make each of its nodes.
+    pub(crate) fn new<S: Sample>(
+        graph: &Graph,
+        types: &Registry<S>,
+        session: &Session,
+    ) -> Result<(Self, Vec<Make<S>>), Refusals> {
+        let mut refusals = Vec::new();
+        let mut known = BTreeSet::new();
+        let twice = graph.ids().filter(|id| !known.insert(id.get()));
+        refusals.extend(twice.map(Refusal::IdInUse));
+
+        let index = Index::new(graph);
+        let (mut nodes, mut makes) = (Vec::new(), Vec::new());
+        for (&id, spec) in &index.nodes {
+            match check_node(id, spec, types, session) {
+                Ok((node, make)) => {
+                    nodes.push(node);
+                    makes.push(make);
+                }
+                Err(refusal) => refusals.push(refusal),
+            }
+        }
+        let places = nodes.iter().zip(0..).map(|(node, place)| (node.id, place));
+        let ends = Ends {
+            places: places.collect(),
+            index: &index,
+            nodes: &nodes,
+        };
+        for (&id, group) in &index.groups {
+            for kind in [EndKind::Input, EndKind::Output, EndKind::Parameter] {
+                for (name, end) in group.names(kind) {
+                    if ends.find(group.resolve(name, kind), kind) == Found::Nothing {
+                        let end = end.clone();
+                        refusals.push(Refusal::Name { id, end });
+                    }
+                }
+            }
+        }
+        let mut edges = Vec::new();
+        for (&id, edge) in &index.edges {
+            edges.extend(ends.check(id, edge, &mut refusals));
+        }
+        let mut taken = BTreeMap::new();
+        for edge in &edges {
+            let other = *taken.entry((edge.to, edge.place)).or_insert(edge.id);
+            if other != edge.id {
+                let id = edge.id;
+                refusals.push(Refusal::SecondEdge { id, other });
+            }
+        }
+        refusals.extend(nodes.iter().filter_map(refuse_latency));
+        let pairs = edges.iter().map(|edge| (edge.from, edge.to));
+        let order = schedule::order(nodes.len(), pairs).unwrap_or_else(|loops| {
+            let ids = |places: Vec<usize>| places.into_iter().map(|node| nodes[node].id).collect();
+            refusals.extend(loops.into_iter().map(ids).map(Refusal::LoopWithoutDelay));
+            Vec::new()
+        });
+        Refusals::unless_empty(refusals)?;
+        let checked = Self {
+            nodes,
+            edges,
+            order,
+        };
+        Ok((checked, makes))
+    }
+}
+
+/// Refuses latency, as paths are not lined up. That of a source stays: it comes from how the
+/// application is called, and all sources have the same.
+fn refuse_latency(node: &CheckedNode) -> Option<Refusal> {
+    let (id, samples) = (node.id, node.description.latency());
+    let is_refused = samples > 0 && !matches!(node.kind, PartKind::Source(_));
+    is_refused.then_some(Refusal::Latency { id, samples })
+}
+
+fn check_node<S: Sample>(
+    id: NodeId,
+    spec: &NodeSpec,
+    types: &Registry<S>,
+    session: &Session,
+) -> Result<(CheckedNode, Make<S>), Refusal> {
+    let ready = types.read(&spec.type_name, &spec.settings, session);
+    let ready = ready.map_err(|error| Refusal::Node { id, error })?;
+    let values = ready.description.parameters().complete(&spec.values);
+    // A source has nothing but its output, and a sink nothing but its input.
+    let own = || {
+        let mut ends = ready
+            .description
+            .inputs()
+            .chain(ready.description.outputs());
+        let channels = ends.find_map(|end| end.signal.channels());
+        channels.expect("the core describes its own types")
+    };
+    let node = CheckedNode {
+        id,
+        values: values.map_err(|error| Refusal::Values { id, error })?,
+        kind: match ready.make {
+            Make::Source => PartKind::Source(own()),
+            Make::Sink => PartKind::Sink(own()),
+            Make::Node(_) => PartKind::Node,
+        },
+        description: Arc::new(ready.description),
+    };
+    Ok((node, ready.make))
+}
+
+/// Finds what is at the ends of edges.
+struct Ends<'a> {
+    index: &'a Index<'a>,
+    nodes: &'a [CheckedNode],
+    places: BTreeMap<NodeId, usize>,
+}
+
+/// What is behind an end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Found<'a> {
+    /// The node, by its place in the list, and the name at the node.
+    Node(usize, &'a str),
+    /// A node that was refused, so nobody knows what it has.
+    Refused,
+    Nothing,
+}
+
+impl<'a> Ends<'a> {
+    fn find(&self, end: Option<(NodeId, &'a str)>, kind: EndKind) -> Found<'a> {
+        let Some((node, name)) = end else {
+            return Found::Nothing;
+        };
+        let Some(&node) = self.places.get(&node) else {
+            return Found::Refused;
+        };
+        let description = &self.nodes[node].description;
+        let is_there = match kind {
+            EndKind::Input => description.input(name).is_some(),
+            EndKind::Output => description.output(name).is_some(),
+            EndKind::Parameter => description.parameters().get(name).is_some(),
+        };
+        if is_there {
+            Found::Node(node, name)
+        } else {
+            Found::Nothing
+        }
+    }
+
+    /// The edge with what is at its ends. `None` if it is refused, or if one of its nodes is.
+    fn check(
+        &self,
+        id: EdgeId,
+        edge: &'a Edge,
+        refusals: &mut Vec<Refusal>,
+    ) -> Option<CheckedEdge> {
+        let mut find = |end: &'a End, kind| match self.find(self.index.resolve(end, kind), kind) {
+            Found::Node(node, name) => Some((node, name)),
+            Found::Refused => None,
+            Found::Nothing => {
+                let end = end.clone();
+                refusals.push(Refusal::NoEnd { id, end });
+                None
+            }
+        };
+        let from = find(&edge.from, EndKind::Output);
+        let to = find(edge.to.end(), edge.to.kind());
+        let ((from, output), (to, name)) = (from?, to?);
+        let &(output, ref source) = self.nodes[from].description.output(output)?;
+        let signal = source.signal;
+
+        let target = self.check_target(id, signal, to, name, &edge.to);
+        let (place, action, gain_unit) = target.map_err(|refusal| refusals.push(refusal)).ok()?;
+        let gain = schedule::describe_gain(gain_unit).check(GAIN, 0, &edge.gain);
+        let gain = gain.map_err(|error| refusals.push(Refusal::Gain { id, error }));
+        Some(CheckedEdge {
+            id,
+            from,
+            output,
+            signal,
+            to,
+            place,
+            action,
+            gain: gain.ok()?,
+            gain_unit,
+        })
+    }
+
+    /// Where an edge with this signal leads at a node, and the unit of its gain.
+    fn check_target(
+        &self,
+        id: EdgeId,
+        from: Signal,
+        node: usize,
+        name: &str,
+        target: &Target,
+    ) -> Result<(LinkPlace, CvAction, Unit), Refusal> {
+        let description = &self.nodes[node].description;
+        match *target {
+            Target::Input { number, .. } => {
+                let input = description.input(name);
+                let &(input, ref end) = input.expect("it was found before");
+                let to = end.signal;
+                let place = match (from, to) {
+                    (Signal::Audio(_), Signal::Audio(_)) => LinkPlace::Audio { input, number },
+                    (Signal::Cv(from), Signal::Cv(to)) if from == to => {
+                        LinkPlace::Cv { input, number }
+                    }
+                    (Signal::Notes, Signal::Notes) => LinkPlace::Notes { input, number },
+                    _ => return Err(Refusal::Signals { id, from, to }),
+                };
+                if number > 0 && !end.repeats {
+                    return Err(Refusal::NoPlace { id, place: number });
+                }
+                Ok((place, CvAction::Replaces, Unit::Ratio))
+            }
+            Target::Parameter { place, action, .. } => {
+                let parameters = description.parameters();
+                let kind = parameters.get(name).expect("it was found before").kind();
+                let &Kind::Number(kind) = kind else {
+                    return Err(Refusal::NotANumber(id));
+                };
+                let (unit, gain_unit) = match action {
+                    CvAction::Replaces => (kind.unit, Unit::Ratio),
+                    CvAction::Moves if from == Signal::Cv(Unit::Plain) => {
+                        (Unit::Plain, kind.moved_by)
+                    }
+                    CvAction::Moves => (kind.moved_by, Unit::Ratio),
+                };
+                let to = Signal::Cv(unit);
+                if from != to {
+                    return Err(Refusal::Signals { id, from, to });
+                }
+                let parameter = parameters.position_by_name(name, place);
+                let parameter = parameter.ok_or(Refusal::NoPlace { id, place })?;
+                Ok((LinkPlace::Parameter(parameter), action, gain_unit))
+            }
+        }
+    }
+}

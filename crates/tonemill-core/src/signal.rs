@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::{ControlStep, Sample};
+use crate::{ControlStep, Sample, math};
 
 /// Memory for the sound of one output: the samples of each channel next to each other.
 ///
@@ -44,6 +44,11 @@ impl<S: Sample> AudioBuffer<S> {
             samples: &mut self.samples,
             stride: self.frames,
         }
+    }
+
+    /// The samples of all channels, one channel after the other.
+    pub(crate) fn samples_mut(&mut self) -> &mut [S] {
+        &mut self.samples
     }
 
     fn all(&self) -> Stretch {
@@ -222,53 +227,6 @@ impl<S: Sample> AudioMut<'_, S> {
     }
 }
 
-/// Memory for the values of a CV output: one for each control step of a block, and the last one of
-/// the block before.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CvBuffer<S> {
-    /// The value before the block, and then one for each step.
-    values: Vec<S>,
-    step: ControlStep,
-}
-
-impl<S: Sample> CvBuffer<S> {
-    /// A signal that has stood at `value` until now, for blocks of up to so many steps.
-    #[must_use]
-    pub fn new(steps: usize, step: ControlStep, value: S) -> Self {
-        Self {
-            values: vec![value; steps + 1],
-            step,
-        }
-    }
-
-    /// Goes on to the next block, after one of so many steps, or of all if there are not so many.
-    /// Until something else is set, the signal stays at its last value.
-    pub fn next_block(&mut self, steps: usize) {
-        let last = self.values[steps.min(self.values.len() - 1)];
-        self.values.fill(last);
-    }
-
-    /// Sets the value at the end of a step of this block, counted from 0. The steps after the last
-    /// one do not exist, and setting them does nothing.
-    pub fn set(&mut self, step: usize, value: S) {
-        if let Some(place) = self.values.iter_mut().skip(1).nth(step) {
-            *place = value;
-        }
-    }
-
-    /// The way of the signal through a step of this block, counted from 0. After the last one it
-    /// stands still.
-    #[must_use]
-    pub fn line(&self, step: usize) -> Line<S> {
-        let last = self.values.len() - 1;
-        Line {
-            from: self.values[step.min(last)],
-            to: self.values[step.saturating_add(1).min(last)],
-            step: self.step,
-        }
-    }
-}
-
 /// The straight line on which a CV signal or a parameter goes through one control step.
 ///
 /// The value of a step holds at its last sample, and the first sample is already on the way there.
@@ -298,6 +256,11 @@ impl<S: Sample> Line<S> {
         self.to
     }
 
+    /// The line that stands where this one ends.
+    pub(crate) const fn still(self) -> Self {
+        Self::new(self.to, self.to, self.step)
+    }
+
     /// Whether the value stands still, so that a node can leave out the work of following it.
     #[must_use]
     pub fn is_still(self) -> bool {
@@ -309,15 +272,35 @@ impl<S: Sample> Line<S> {
     ///
     /// Each value follows from its place in the step alone, so it makes no difference how the step
     /// is cut.
+    ///
+    /// Decibels are silent at minus infinity, from where no straight line leads anywhere. If one end
+    /// is there, the ratio goes in a straight line instead, which is a fade without a click. If both
+    /// are, all values are.
     pub fn write(self, first: usize, values: &mut [S]) {
-        let step = self.step.samples();
-        let (on_way, arrived) =
-            values.split_at_mut(values.len().min((step - 1).saturating_sub(first)));
-        // Exact, as the step is a power of two.
-        let slope = (self.to - self.from) / S::from_f64(self.step.get().into());
+        let on_way = if self.is_still() {
+            0
+        } else {
+            let before_end = (self.step.samples() - 1).saturating_sub(first);
+            values.len().min(before_end)
+        };
+        let (on_way, arrived) = values.split_at_mut(on_way);
+        let length = S::from_f64(self.step.get().into());
         let first = u32::try_from(first).unwrap_or(u32::MAX);
-        for (value, sample) in on_way.iter_mut().zip(first..) {
-            *value = self.from + slope * S::from_f64(f64::from(sample) + 1.0);
+        let samples = (first..).map(|sample| S::from_f64(f64::from(sample) + 1.0));
+        let on_way = on_way.iter_mut().zip(samples);
+        let silence = S::from_f64(f64::NEG_INFINITY);
+        // The divisions by the length are exact, as the step is a power of two.
+        if self.from == silence {
+            on_way.for_each(|(value, sample)| {
+                *value = self.to + math::gain_to_db(sample / length);
+            });
+        } else if self.to == silence {
+            on_way.for_each(|(value, sample)| {
+                *value = self.from + math::gain_to_db(S::ONE - sample / length);
+            });
+        } else {
+            let slope = (self.to - self.from) / length;
+            on_way.for_each(|(value, sample)| *value = self.from + slope * sample);
         }
         // Not left to rounding, which could miss it by a little.
         arrived.fill(self.to);

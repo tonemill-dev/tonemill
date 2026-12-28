@@ -210,6 +210,15 @@ impl NoteEvent {
             origin: NoteOrigin::Application,
         }
     }
+
+    /// The event behind an edge, whose gain scales how hard notes are struck.
+    pub(crate) fn through(self, origin: NoteOrigin, gain: f64) -> Self {
+        let mut event = Self { origin, ..self };
+        if let NoteAction::Start { velocity, .. } = &mut event.action {
+            *velocity = velocity.scaled(gain);
+        }
+        event
+    }
 }
 
 /// How an event came to the node that reads it.
@@ -221,8 +230,13 @@ pub enum NoteOrigin {
     /// The application sent it to the node.
     #[default]
     Application,
-    /// It came through the note input in this place, counted from 0.
-    Input(u32),
+    /// It came through a note input. [`Place::origin`](crate::node::Place::origin) says which.
+    Input {
+        /// The place of the input among those for notes, counted from 0.
+        input: u16,
+        /// The number that the application chose, if the input repeats, and 0 otherwise.
+        number: u32,
+    },
 }
 
 /// What a note signal says. A change or an end for a note that does not sound has no effect.

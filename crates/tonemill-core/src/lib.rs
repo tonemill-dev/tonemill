@@ -2,15 +2,27 @@
 //!
 //! Time and signals are at the root. Every other subject has a module of its own.
 
+pub mod audio;
+pub mod condition;
+pub mod control;
 pub mod curve;
 pub mod data;
+pub mod edit;
+mod fade;
+pub mod graph;
 mod layout;
 pub mod live;
 pub mod math;
 mod meter;
+pub mod node;
+pub mod nodes;
 mod note;
 pub mod parameter;
+pub mod profile;
+mod queue;
+pub mod registry;
 mod sample;
+mod schedule;
 mod signal;
 mod steps;
 mod tempo;
@@ -25,8 +37,8 @@ pub use note::{
     NoteOrigin, Pitch, PitchClass,
 };
 pub use sample::Sample;
-pub use signal::{Audio, AudioBuffer, AudioMut, CvBuffer, Line};
-pub use steps::{Blocks, ControlStep, InputDelay, Part, Piece, pieces};
+pub use signal::{Audio, AudioBuffer, AudioMut, Line};
+pub use steps::ControlStep;
 pub use tempo::{Position, Tempo, TempoLine};
 pub use time::{Flicks, SampleRate};
 pub use transport::{Transport, TransportBuffer, TransportChange, Transports};

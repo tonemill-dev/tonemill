@@ -1,0 +1,1124 @@
+//! What the audio side works on: every node in its place, the order in which they run, and the memory
+//! that they share.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Index, IndexMut, Range};
+use std::sync::Arc;
+
+use crate::fade::{Arrival, Coming, Fade, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
+use crate::graph::{CvAction, EdgeId, NodeId};
+use crate::live::LiveValue;
+use crate::node::{Channels, Node, Session, Signal};
+use crate::parameter::{Description, Descriptions};
+use crate::unit::Unit;
+use crate::{AudioBuffer, Conversion, Flicks, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample};
+
+/// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
+/// of the node that is heard and the one that hears it.
+///
+/// What a node hears comes right before it where possible, so that few buffers are in use at the
+/// same time.
+///
+/// # Errors
+///
+/// If there are loops, with the nodes of each one that was found.
+pub(crate) fn order(
+    count: usize,
+    edges: impl IntoIterator<Item = (usize, usize)>,
+) -> Result<Vec<usize>, Vec<Vec<usize>>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        OnPath,
+        Done,
+    }
+
+    let mut heard = vec![BTreeSet::new(); count];
+    let mut is_heard = vec![false; count];
+    for (from, to) in edges {
+        heard[to].insert(from);
+        is_heard[from] = true;
+    }
+    let mut heard: Vec<_> = heard.into_iter().map(BTreeSet::into_iter).collect();
+    let mut marks = vec![Mark::New; count];
+    let (mut order, mut loops) = (Vec::with_capacity(count), Vec::new());
+    // Against the edges, from the nodes that nobody hears. What these do not reach is in a loop or
+    // leads into one.
+    let ends = (0..count).filter(|&node| !is_heard[node]);
+    for end in ends.chain(0..count) {
+        if marks[end] != Mark::New {
+            continue;
+        }
+        marks[end] = Mark::OnPath;
+        let mut path = vec![end];
+        while let Some(&node) = path.last() {
+            let Some(before) = heard[node].next() else {
+                marks[node] = Mark::Done;
+                order.push(node);
+                path.pop();
+                continue;
+            };
+            match marks[before] {
+                Mark::New => {
+                    marks[before] = Mark::OnPath;
+                    path.push(before);
+                }
+                Mark::OnPath => {
+                    let back = path.iter().rev().copied();
+                    let back = back.take_while(|&node| node != before);
+                    loops.push(back.chain([before]).collect());
+                }
+                Mark::Done => {}
+            }
+        }
+    }
+    if loops.is_empty() {
+        Ok(order)
+    } else {
+        Err(loops)
+    }
+}
+
+/// Says for each of so many nodes to which cluster it belongs, or `None` if it is on no loop. Two
+/// nodes are in the same one if edges lead from each of them to the other, by whatever way.
+pub(crate) fn clusters(count: usize, edges: &[(usize, usize)]) -> Vec<Option<usize>> {
+    let mut next = vec![Vec::new(); count];
+    let mut before = vec![Vec::new(); count];
+    for &(from, to) in edges {
+        next[from].push(to);
+        before[to].push(from);
+    }
+    // First the order in which the ways out of each node end. Then, from the last of them, whatever
+    // leads there and is not taken yet belongs to it.
+    let (mut is_seen, mut ended) = (vec![false; count], Vec::with_capacity(count));
+    for start in 0..count {
+        let mut path = Vec::new();
+        if !std::mem::replace(&mut is_seen[start], true) {
+            path.push((start, 0));
+        }
+        while let Some((node, place)) = path.last_mut() {
+            let node = *node;
+            let Some(&to) = next[node].get(*place) else {
+                ended.push(node);
+                path.pop();
+                continue;
+            };
+            *place += 1;
+            if !std::mem::replace(&mut is_seen[to], true) {
+                path.push((to, 0));
+            }
+        }
+    }
+    let mut clusters = vec![usize::MAX; count];
+    for &start in ended.iter().rev() {
+        let mut left = vec![start];
+        while let Some(node) = left.pop() {
+            if clusters[node] == usize::MAX {
+                clusters[node] = start;
+                left.extend(&before[node]);
+            }
+        }
+    }
+    let mut sizes = vec![0; count];
+    for &cluster in &clusters {
+        sizes[cluster] += 1;
+    }
+    let is_loop = |cluster: &usize| sizes[*cluster] > 1;
+    let clusters = clusters.into_iter();
+    clusters
+        .map(|cluster| Some(cluster).filter(is_loop))
+        .collect()
+}
+
+/// How much there is room for, as an application chooses it at the start.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Messages that wait.
+    pub(crate) messages: usize,
+    /// Events of one note output in one control step.
+    pub(crate) note_events: usize,
+}
+
+/// A place that nothing else takes for as long as something is in it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Slot {
+    segment: u32,
+    index: u32,
+}
+
+/// Places next to each other.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Slots {
+    first: Slot,
+    count: u32,
+}
+
+impl Slots {
+    pub(crate) fn iter(self) -> impl Iterator<Item = Slot> {
+        let Slot { segment, index } = self.first;
+        (index..index + self.count).map(move |index| Slot { segment, index })
+    }
+
+    /// One of them, counted from 0.
+    pub(crate) fn at(self, place: usize) -> Slot {
+        let place = u32::try_from(place)
+            .ok()
+            .filter(|&place| place < self.count);
+        Slot {
+            segment: self.first.segment,
+            index: self.first.index + place.expect("within what was taken"),
+        }
+    }
+}
+
+/// Something for each of some places, for the control side.
+#[derive(Debug, Clone)]
+pub(crate) struct BySlot<T>(Vec<Vec<Option<T>>>);
+
+impl<T> Default for BySlot<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> BySlot<T> {
+    pub(crate) fn get(&self, slot: Slot) -> Option<&T> {
+        let segment = self.0.get(slot.segment as usize)?;
+        segment.get(slot.index as usize)?.as_ref()
+    }
+
+    pub(crate) fn get_mut(&mut self, slot: Slot) -> Option<&mut T> {
+        let segment = self.0.get_mut(slot.segment as usize)?;
+        segment.get_mut(slot.index as usize)?.as_mut()
+    }
+
+    pub(crate) fn insert(&mut self, slot: Slot, value: T) {
+        let (segment, index) = (slot.segment as usize, slot.index as usize);
+        if self.0.len() <= segment {
+            self.0.resize_with(segment + 1, Vec::new);
+        }
+        if self.0[segment].len() <= index {
+            self.0[segment].resize_with(index + 1, || None);
+        }
+        self.0[segment][index] = Some(value);
+    }
+
+    pub(crate) fn remove(&mut self, slot: Slot) {
+        let segment = self.0.get_mut(slot.segment as usize);
+        if let Some(place) = segment.and_then(|segment| segment.get_mut(slot.index as usize)) {
+            *place = None;
+        }
+    }
+
+    /// In the order of the places.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Slot, &T)> {
+        self.0.iter().zip(0..).flat_map(|(all, segment)| {
+            let all = all.iter().zip(0..);
+            all.filter_map(move |(value, index)| Some((Slot { segment, index }, value.as_ref()?)))
+        })
+    }
+}
+
+impl<T> Index<Slot> for BySlot<T> {
+    type Output = T;
+
+    fn index(&self, slot: Slot) -> &T {
+        self.get(slot).expect("something is there")
+    }
+}
+
+impl<T> FromIterator<(Slot, T)> for BySlot<T> {
+    fn from_iter<I: IntoIterator<Item = (Slot, T)>>(values: I) -> Self {
+        let mut all = Self::default();
+        for (slot, value) in values {
+            all.insert(slot, value);
+        }
+        all
+    }
+}
+
+/// What is in such places. When there have to be more, nothing that is there moves, as that would
+/// take the audio side long in a large graph.
+#[derive(Debug)]
+pub(crate) struct Places<T> {
+    segments: Vec<Vec<T>>,
+}
+
+/// Each segment is at least as large as all before it, so there are never more.
+const SEGMENTS: usize = 40;
+
+impl<T> Places<T> {
+    pub(crate) fn new() -> Self {
+        let mut segments = Vec::with_capacity(SEGMENTS);
+        // For what has no places.
+        segments.push(Vec::new());
+        Self { segments }
+    }
+
+    /// Takes in more places. Allocates nothing.
+    pub(crate) fn grow(&mut self, segments: &mut Vec<Vec<T>>) {
+        debug_assert!(self.segments.len() + segments.len() <= SEGMENTS);
+        self.segments.append(segments);
+    }
+
+    pub(crate) fn all(&self, slots: Slots) -> &[T] {
+        let first = slots.first.index as usize;
+        &self.segments[slots.first.segment as usize][first..first + slots.count as usize]
+    }
+
+    /// Puts something in each of these places, and keeps what was there instead.
+    pub(crate) fn exchange(&mut self, others: &mut [(Slot, T)]) {
+        for (slot, other) in others {
+            std::mem::swap(&mut self[*slot], other);
+        }
+    }
+}
+
+impl<T> Index<Slot> for Places<T> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, slot: Slot) -> &T {
+        &self.segments[slot.segment as usize][slot.index as usize]
+    }
+}
+
+impl<T> IndexMut<Slot> for Places<T> {
+    #[inline]
+    fn index_mut(&mut self, slot: Slot) -> &mut T {
+        &mut self.segments[slot.segment as usize][slot.index as usize]
+    }
+}
+
+/// Which places are free, as the control side keeps account of them. A place is free again when what
+/// was in it has come back.
+#[derive(Debug, Default)]
+pub(crate) struct Room {
+    /// Places of all segments together.
+    total: u32,
+    /// What nobody has used in the last segment.
+    unused: Slots,
+    /// By how many there are next to each other.
+    free: BTreeMap<u32, Vec<Slot>>,
+    /// The sizes of the segments that the audio side does not have yet.
+    grown: Vec<u32>,
+}
+
+impl Room {
+    const LEAST: u32 = 16;
+
+    /// Makes room for so many in a row, so that what comes together lies together.
+    pub(crate) fn make(&mut self, count: usize) {
+        let count = u32::try_from(count).expect("fewer than 2^32 of a kind");
+        if self.unused.count >= count {
+            return;
+        }
+        let rest = std::mem::take(&mut self.unused);
+        self.free.entry(1).or_default().extend(rest.iter());
+        let size = count.max(self.total).max(Self::LEAST);
+        self.total = self.total.checked_add(size).expect("fewer than 2^32");
+        self.unused = Slots {
+            first: Slot {
+                segment: rest.first.segment + 1,
+                index: 0,
+            },
+            count: size,
+        };
+        self.grown.push(size);
+    }
+
+    /// Takes so many places next to each other.
+    pub(crate) fn take(&mut self, count: usize) -> Slots {
+        if count == 0 {
+            return Slots::default();
+        }
+        let wanted = u32::try_from(count).expect("fewer than 2^32 of a kind");
+        if let Some(first) = self.free.get_mut(&wanted).and_then(Vec::pop) {
+            return Slots {
+                first,
+                count: wanted,
+            };
+        }
+        self.make(count);
+        let first = self.unused.first;
+        self.unused.first.index += wanted;
+        self.unused.count -= wanted;
+        Slots {
+            first,
+            count: wanted,
+        }
+    }
+
+    pub(crate) fn take_one(&mut self) -> Slot {
+        self.take(1).first
+    }
+
+    pub(crate) fn give(&mut self, slots: Slots) {
+        if slots.count > 0 {
+            let free = self.free.entry(slots.count).or_default();
+            free.push(slots.first);
+        }
+    }
+
+    pub(crate) fn give_one(&mut self, slot: Slot) {
+        self.free.entry(1).or_default().push(slot);
+    }
+
+    pub(crate) const fn total(&self) -> usize {
+        self.total as usize
+    }
+
+    /// The sizes of the segments that the audio side does not have yet.
+    pub(crate) fn grown(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.grown)
+    }
+}
+
+/// Everything that the audio side needs to run a graph.
+pub(crate) struct Schedule<S> {
+    pub(crate) nodes: Places<Running<S>>,
+    pub(crate) plan: Plan,
+    pub(crate) book: Book,
+    pub(crate) memory: Memory<S>,
+}
+
+/// The order in which nodes run, and on which buffers.
+///
+/// What a node was heard by can be gone before the plan that no longer names it: such a place is
+/// left out.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    pub(crate) turns: Vec<Turn>,
+    /// For each node a buffer for each edge that brings it sound, and then one for each of its
+    /// outputs for audio.
+    pub(crate) buffers: Vec<usize>,
+    pub(crate) sources: Vec<Slot>,
+    pub(crate) sinks: Vec<Slot>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Turn {
+    pub(crate) node: Slot,
+    /// The place of its first buffer in the list of the plan.
+    pub(crate) buffers: usize,
+}
+
+/// Which node and which gain messages reach at present. A message says for whom it is, and finds its
+/// way only when it applies.
+#[derive(Debug, Default)]
+pub(crate) struct Book {
+    /// In the order of their ids.
+    pub(crate) nodes: Vec<(NodeId, Slot)>,
+    /// In the order of their ids.
+    pub(crate) gains: Vec<(EdgeId, Unit, Slot)>,
+}
+
+impl Book {
+    pub(crate) fn new(parts: &Parts) -> Self {
+        let nodes = parts.nodes.iter().map(|(&id, &slot)| (id, slot));
+        let gains = parts.edges.iter();
+        Self {
+            nodes: nodes.collect(),
+            gains: gains
+                .map(|(&id, gain)| (id, gain.unit, gain.slot))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn node(&self, id: NodeId) -> Option<Slot> {
+        let place = self.nodes.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+        Some(self.nodes[place].1)
+    }
+
+    /// The gain of an edge, if it counts in this unit.
+    pub(crate) fn gain(&self, id: EdgeId, unit: Unit) -> Option<Slot> {
+        let gains = &self.gains;
+        let place = gains.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
+        let (_, own, slot) = gains[place];
+        (own == unit).then_some(slot)
+    }
+
+    /// The gain of an edge in whatever unit.
+    pub(crate) fn any_gain(&self, id: EdgeId) -> Option<Slot> {
+        let place = self.gains.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
+        Some(self.gains[place].2)
+    }
+}
+
+impl<S: Sample> Schedule<S> {
+    /// One without places, for the first transition to fill. So many edits can fade at the same time.
+    pub(crate) fn new(session: &Session, edits: usize) -> Self {
+        Self {
+            nodes: Places::new(),
+            plan: Plan::default(),
+            book: Book::default(),
+            memory: Memory {
+                buffers: Vec::new(),
+                outputs: Places::new(),
+                values: LiveValues {
+                    all: Places::new(),
+                    moving: Vec::new(),
+                },
+                silence: Silence::new(session),
+                fades: Fades::new(session, edits),
+            },
+        }
+    }
+}
+
+/// What the nodes of a schedule share.
+pub(crate) struct Memory<S> {
+    /// For the sound of one control step each. Several outputs can use one after the other.
+    pub(crate) buffers: Vec<AudioBuffer<S>>,
+    /// The outputs of each node, in the place that the node has.
+    pub(crate) outputs: Places<Outputs<S>>,
+    /// The parameters of all nodes and the gains of all edges.
+    pub(crate) values: LiveValues,
+    pub(crate) silence: Silence<S>,
+    pub(crate) fades: Fades<S>,
+}
+
+pub(crate) struct Running<S> {
+    pub(crate) id: NodeId,
+    pub(crate) role: Role<S>,
+    pub(crate) wiring: Wiring<S>,
+    pub(crate) hears_notes: bool,
+    /// Its places among all values.
+    pub(crate) parameters: Slots,
+    /// By which of its parameters messages find it.
+    pub(crate) names: Arc<[Name]>,
+    /// Whether it has not run yet.
+    pub(crate) is_new: bool,
+    /// The notes that were sent to it for the present control step.
+    pub(crate) sent: Range<usize>,
+    /// Note events that found no room, and of which the application was not told yet.
+    pub(crate) dropped: u64,
+    /// Set while there are values that are not numbers, and for a second after the last one.
+    pub(crate) fault: Option<Fault>,
+}
+
+/// What is in a place that no node has taken.
+impl<S> Default for Running<S> {
+    fn default() -> Self {
+        Self {
+            id: NodeId::new(0),
+            role: Role::Vacant,
+            wiring: Wiring::default(),
+            hears_notes: false,
+            parameters: Slots::default(),
+            names: Arc::default(),
+            is_new: false,
+            sent: 0..0,
+            dropped: 0,
+            fault: None,
+        }
+    }
+}
+
+/// Values of a node that are not numbers.
+#[derive(Debug)]
+pub(crate) struct Fault {
+    /// The first sample of the last control step that had one.
+    pub(crate) last: u64,
+    /// Whether the application knows that they began.
+    pub(crate) is_told: bool,
+}
+
+/// Who does the work of a node.
+pub(crate) enum Role<S> {
+    Source(Gathered<S>),
+    Sink,
+    Node(Box<dyn Node<S>>),
+    /// There is no node.
+    Vacant,
+}
+
+/// What the application has brought for the next control step of a source.
+pub(crate) struct Gathered<S> {
+    pub(crate) buffer: AudioBuffer<S>,
+    pub(crate) sounds: bool,
+    /// Samples that were missing, and of which the application was not told yet.
+    pub(crate) missing: u64,
+}
+
+impl<S: Sample> Gathered<S> {
+    pub(crate) fn new(channels: Channels, session: &Session) -> Self {
+        Self {
+            buffer: buffer(channels, session),
+            sounds: false,
+            missing: 0,
+        }
+    }
+}
+
+/// What a node hears. An edit exchanges it as a whole.
+#[derive(Debug)]
+pub(crate) struct Wiring<S> {
+    pub(crate) inputs: Inputs<S>,
+    /// The parameters on which CV acts. Those edges that lead to the same one are next to each
+    /// other, the oldest first.
+    pub(crate) steered: Vec<Steered>,
+    /// The fade after which the node is of no use, if it is no longer in the graph.
+    pub(crate) leaves: Option<Fade>,
+}
+
+impl<S> Default for Wiring<S> {
+    fn default() -> Self {
+        Self {
+            inputs: Inputs {
+                audio: Vec::new(),
+                cv: Vec::new(),
+                notes: Vec::new(),
+            },
+            steered: Vec::new(),
+            leaves: None,
+        }
+    }
+}
+
+/// The inputs of a node.
+#[derive(Debug)]
+pub(crate) struct Inputs<S> {
+    pub(crate) audio: Vec<AudioIn>,
+    /// For each input its edges, in the order of their numbers. Of several with the same number, the
+    /// last one says what is heard.
+    pub(crate) cv: Vec<Vec<CvEdge<S>>>,
+    /// The edges of all inputs, in the order of these and of their numbers.
+    pub(crate) notes: Vec<NoteEdge>,
+}
+
+#[derive(Debug)]
+pub(crate) struct AudioIn {
+    pub(crate) channels: Channels,
+    /// In the order of their numbers. While one edge takes the place of another, both are there with
+    /// the same number, the oldest first. The last one says what is heard.
+    pub(crate) edges: Vec<AudioEdge>,
+    /// Whether an edge takes the place of another.
+    pub(crate) is_fading: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct AudioEdge {
+    pub(crate) number: u32,
+    /// `None` if there is silence from here on.
+    pub(crate) way: Option<AudioWay>,
+    pub(crate) arrival: Arrival,
+    /// The buffer that the reader hears in this control step. `None` if it is silent.
+    pub(crate) heard: Option<usize>,
+}
+
+#[derive(Debug)]
+pub(crate) struct AudioWay {
+    pub(crate) from: Output,
+    /// The gain, among all values.
+    pub(crate) gain: Slot,
+    pub(crate) conversion: Conversion,
+    /// Whether the reader can use the memory of the output while the gain is 1.
+    pub(crate) may_share: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct CvEdge<S> {
+    pub(crate) number: u32,
+    pub(crate) unit: Unit,
+    /// The output, and the gain, among all values. `None` if there is nothing from here on.
+    pub(crate) way: Option<(Output, Slot)>,
+    pub(crate) arrival: Arrival,
+    /// What the reader hears in this control step. `None` if another edge says so.
+    pub(crate) heard: Option<Line<S>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct NoteEdge {
+    pub(crate) from: Output,
+    /// The gain, among all values.
+    pub(crate) gain: Slot,
+    pub(crate) origin: NoteOrigin,
+    /// `None` if it has begun.
+    pub(crate) coming: Option<Coming>,
+}
+
+/// A parameter on which CV acts.
+#[derive(Debug)]
+pub(crate) struct Steered {
+    /// The parameter, among all values.
+    pub(crate) parameter: Slot,
+    /// `None` if nothing acts on it from here on.
+    pub(crate) way: Option<CvWay>,
+    pub(crate) arrival: Arrival,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CvWay {
+    pub(crate) from: Output,
+    /// The gain, among all values.
+    pub(crate) gain: Slot,
+    pub(crate) action: CvAction,
+}
+
+/// An output of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Output {
+    pub(crate) node: Slot,
+    /// Its place among the outputs of the node that carry the same.
+    pub(crate) place: usize,
+}
+
+/// What a node gives, for others to read while it does not run.
+#[derive(Debug)]
+pub(crate) struct Outputs<S> {
+    pub(crate) audio: Vec<AudioOut<S>>,
+    pub(crate) cv: Vec<CvOut<S>>,
+    pub(crate) notes: Vec<NoteBuffer>,
+}
+
+impl<S> Default for Outputs<S> {
+    fn default() -> Self {
+        Self {
+            audio: Vec::new(),
+            cv: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+}
+
+impl<S: Sample> Outputs<S> {
+    pub(crate) fn new(part: &Part, note_events: usize, session: &Session) -> Self {
+        let mut outputs = Self::default();
+        for output in part.description.outputs() {
+            match output.signal {
+                Signal::Audio(channels) => {
+                    outputs.audio.push(AudioOut::new(channels, session));
+                }
+                Signal::Cv(unit) => outputs.cv.push(CvOut::new(unit, session)),
+                Signal::Notes => outputs.notes.push(NoteBuffer::new(note_events)),
+            }
+        }
+        outputs
+    }
+}
+
+impl<S> Places<Outputs<S>> {
+    pub(crate) fn cv(&self, from: Output) -> &CvOut<S> {
+        &self[from.node].cv[from.place]
+    }
+
+    pub(crate) fn notes(&self, from: Output) -> &NoteBuffer {
+        &self[from.node].notes[from.place]
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AudioOut<S> {
+    /// Its place among the buffers in the present control step.
+    pub(crate) buffer: usize,
+    /// While the node runs, that buffer, as the node has to write to it and to read others.
+    pub(crate) taken: AudioBuffer<S>,
+    /// Whether the node asked for it in this control step, so that it may sound.
+    pub(crate) asked: bool,
+    pub(crate) silent: bool,
+}
+
+impl<S: Sample> AudioOut<S> {
+    fn new(channels: Channels, session: &Session) -> Self {
+        Self {
+            buffer: 0,
+            taken: AudioBuffer::new(channels.count(session), 1),
+            asked: false,
+            silent: true,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CvOut<S> {
+    /// Its way through the present control step.
+    pub(crate) line: Line<S>,
+    pub(crate) unit: Unit,
+}
+
+impl<S: Sample> CvOut<S> {
+    pub(crate) fn new(unit: Unit, session: &Session) -> Self {
+        let line = Line::new(S::ZERO, S::ZERO, session.step());
+        Self { line, unit }
+    }
+}
+
+/// What a silent input reads.
+#[derive(Debug)]
+pub(crate) struct Silence<S>([AudioBuffer<S>; 3]);
+
+impl<S: Sample> Silence<S> {
+    pub(crate) fn new(session: &Session) -> Self {
+        let all = [Channels::Mono, Channels::Stereo, Channels::Project];
+        Self(all.map(|channels| buffer(channels, session)))
+    }
+
+    pub(crate) const fn of(&self, channels: Channels) -> &AudioBuffer<S> {
+        let [mono, stereo, project] = &self.0;
+        match channels {
+            Channels::Mono => mono,
+            Channels::Stereo => stereo,
+            Channels::Project => project,
+        }
+    }
+}
+
+/// Silence for one control step.
+fn buffer<S: Sample>(channels: Channels, session: &Session) -> AudioBuffer<S> {
+    AudioBuffer::new(channels.count(session), session.step().samples())
+}
+
+/// Values, and which of them move.
+pub(crate) struct LiveValues {
+    pub(crate) all: Places<Playing>,
+    /// The places of those that have to be computed in the next control step, each once. Those on
+    /// which CV acts are not among them, as their nodes compute them.
+    pub(crate) moving: Vec<Slot>,
+}
+
+impl LiveValues {
+    /// Lets a value be computed from here on.
+    pub(crate) fn wake(&mut self, place: Slot) {
+        if !std::mem::replace(&mut self.all[place].is_moving, true) {
+            self.moving.push(place);
+        }
+    }
+
+    /// Puts other values in some places, and keeps those that were there instead.
+    pub(crate) fn exchange(&mut self, others: &mut [(Slot, Playing)]) {
+        for (slot, other) in others {
+            let place = &mut self.all[*slot];
+            // This belongs to the place, whatever is in it.
+            std::mem::swap(&mut place.is_moving, &mut other.is_moving);
+            std::mem::swap(place, other);
+            if self.all[*slot].is_there {
+                self.wake(*slot);
+            }
+        }
+    }
+
+    /// Lets one value go on where another one is, which stands still from here on.
+    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, time: Flicks) {
+        let mut old = std::mem::replace(&mut self.all[from].value, LiveValue::vacant());
+        self.all[to].value.take_over(&mut old, time);
+        self.all[from].value = old;
+        self.wake(from);
+    }
+}
+
+/// A value in its place.
+#[derive(Debug)]
+pub(crate) struct Playing {
+    pub(crate) value: LiveValue,
+    /// Whether CV acts on it, or has until now.
+    pub(crate) is_steered: bool,
+    /// Whether it is among those that move.
+    pub(crate) is_moving: bool,
+    /// Whether there is a value at all.
+    pub(crate) is_there: bool,
+}
+
+impl Playing {
+    pub(crate) const fn new(value: LiveValue, is_steered: bool) -> Self {
+        Self {
+            value,
+            is_steered,
+            is_moving: false,
+            is_there: true,
+        }
+    }
+}
+
+/// What is in a place without a value.
+impl Default for Playing {
+    fn default() -> Self {
+        Self {
+            is_there: false,
+            ..Self::new(LiveValue::vacant(), false)
+        }
+    }
+}
+
+/// Memory for the work on one node after the other.
+pub(crate) struct Hands<S> {
+    /// The notes that the application sent for this step, and the ends of notes behind edges that
+    /// are gone.
+    pub(crate) sent: Vec<SentNote>,
+    /// The notes that one node hears.
+    pub(crate) notes: Vec<NoteEvent>,
+    pub(crate) order: Vec<NotePlace>,
+    /// A gain that moves.
+    pub(crate) gains: Vec<S>,
+}
+
+/// Where to find an event that a node hears. The smaller of two comes first.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct NotePlace {
+    pub(crate) sample: u64,
+    /// The edge, or `None` for what the application sent.
+    pub(crate) edge: Option<usize>,
+    pub(crate) event: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct SentNote {
+    /// The node to which it was sent.
+    pub(crate) node: Slot,
+    pub(crate) order: usize,
+    pub(crate) event: NoteEvent,
+}
+
+/// How much one node can have to do with notes in one control step.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct HandSize {
+    /// Notes that are sent.
+    pub(crate) sent: usize,
+    /// Notes that come through the edges of one node.
+    pub(crate) heard: usize,
+}
+
+impl HandSize {
+    pub(crate) fn max(self, other: Self) -> Self {
+        Self {
+            sent: self.sent.max(other.sent),
+            heard: self.heard.max(other.heard),
+        }
+    }
+}
+
+impl<S> Hands<S> {
+    /// Gives a node something about notes in the present control step.
+    pub(crate) fn send(&mut self, node: Slot, event: NoteEvent) {
+        let order = self.sent.len();
+        self.sent.push(SentNote { node, order, event });
+    }
+}
+
+impl<S: Sample> Hands<S> {
+    pub(crate) fn new(size: HandSize, session: &Session) -> Self {
+        Self {
+            sent: Vec::with_capacity(size.sent),
+            notes: Vec::with_capacity(size.sent + size.heard),
+            order: Vec::with_capacity(size.sent + size.heard),
+            gains: vec![S::ZERO; session.step().samples()],
+        }
+    }
+}
+
+/// The name under which the gain of an edge is described.
+pub(crate) const GAIN: &str = "gain";
+
+/// The gain of an edge as a parameter, whose range is what every type of sample can hold.
+pub(crate) fn describe_gain(unit: Unit) -> Descriptions {
+    let most = f64::from(f32::MAX);
+    let gain = Description::number_in(unit, GAIN, "Gain", -most..=most, 0.0);
+    let gain = gain.expect("0 is in the range");
+    Descriptions::settings([gain]).expect("it is the only one")
+}
+
+/// Finds memory for sound that nobody needs any more.
+pub(crate) struct Pool<'a, S> {
+    session: &'a Session,
+    pub(crate) buffers: Vec<AudioBuffer<S>>,
+    /// The number of channels of each.
+    channels: Vec<usize>,
+    /// By their number of channels.
+    free: BTreeMap<usize, Vec<usize>>,
+}
+
+impl<'a, S: Sample> Pool<'a, S> {
+    pub(crate) const fn new(session: &'a Session) -> Self {
+        Self {
+            session,
+            buffers: Vec::new(),
+            channels: Vec::new(),
+            free: BTreeMap::new(),
+        }
+    }
+
+    fn take(&mut self, channels: Channels) -> usize {
+        let count = channels.count(self.session);
+        let free = self.free.get_mut(&count).and_then(Vec::pop);
+        free.unwrap_or_else(|| {
+            self.buffers.push(buffer(channels, self.session));
+            self.channels.push(count);
+            self.buffers.len() - 1
+        })
+    }
+
+    fn release(&mut self, buffer: usize) {
+        let count = self.channels[buffer];
+        self.free.entry(count).or_default().push(buffer);
+    }
+
+    /// Lets another plan use all that is there.
+    fn release_all(&mut self) {
+        self.free.clear();
+        for buffer in (0..self.buffers.len()).rev() {
+            self.release(buffer);
+        }
+    }
+}
+
+impl Plan {
+    /// Finds buffers for nodes that run in this order.
+    pub(crate) fn new<S: Sample>(
+        parts: &BySlot<Arc<Part>>,
+        order: &[Slot],
+        pool: &mut Pool<'_, S>,
+    ) -> Self {
+        struct Sound {
+            buffer: usize,
+            /// How many edges have still to read it.
+            readers: usize,
+        }
+
+        pool.release_all();
+        let outputs = |&slot: &Slot| {
+            let sounds = parts[slot].audio_outputs().map(|_| Sound {
+                buffer: 0,
+                readers: 0,
+            });
+            (slot, sounds.collect::<Vec<_>>())
+        };
+        let mut outputs: BySlot<_> = order.iter().map(outputs).collect();
+        for part in order.iter().map(|&slot| &parts[slot]) {
+            for Output { node, place } in part.sound().map(|way| way.from) {
+                if let Some(outputs) = outputs.get_mut(node) {
+                    outputs[place].readers += 1;
+                }
+            }
+        }
+        let mut plan = Self::default();
+        for &slot in order {
+            let part = &*parts[slot];
+            plan.turns.push(Turn {
+                node: slot,
+                buffers: plan.buffers.len(),
+            });
+            match part.kind {
+                PartKind::Source(_) => plan.sources.push(slot),
+                PartKind::Sink(_) => plan.sinks.push(slot),
+                PartKind::Node => {}
+            }
+            let own = plan.buffers.len();
+            plan.buffers
+                .extend(part.sound_layers().map(|channels| pool.take(channels)));
+            let mut over = own..plan.buffers.len();
+            if let PartKind::Sink(_) = part.kind {
+                // The application takes its sound after the whole step.
+                over = 0..0;
+            }
+            let mut unread = Vec::new();
+            for (channels, place) in part.audio_outputs().zip(0..) {
+                let buffer = pool.take(channels);
+                plan.buffers.push(buffer);
+                let output = &mut outputs.get_mut(slot).expect("it was added")[place];
+                output.buffer = buffer;
+                if output.readers == 0 {
+                    unread.push(buffer);
+                }
+            }
+            for own in over {
+                pool.release(plan.buffers[own]);
+            }
+            for buffer in unread {
+                pool.release(buffer);
+            }
+            for way in part.sound() {
+                let Some(outputs) = outputs.get_mut(way.from.node) else {
+                    continue;
+                };
+                let output = &mut outputs[way.from.place];
+                output.readers -= 1;
+                if output.readers == 0 {
+                    pool.release(output.buffer);
+                }
+            }
+        }
+        // What replaces a sink is written after it, whatever places they are in.
+        plan.sinks.sort_by_key(|slot| parts[*slot].serial);
+        plan
+    }
+}
+
+impl<S: Sample> Wiring<S> {
+    /// What the audio side needs of the links of a node.
+    pub(crate) fn new(part: &Part, session: &Session) -> Self {
+        let mut wiring = Self {
+            leaves: part.leaves.map(|leaves| leaves.fade),
+            ..Self::default()
+        };
+        for input in part.description.inputs() {
+            match input.signal {
+                Signal::Audio(channels) => wiring.inputs.audio.push(AudioIn {
+                    channels,
+                    edges: Vec::new(),
+                    is_fading: false,
+                }),
+                Signal::Cv(_) => wiring.inputs.cv.push(Vec::new()),
+                Signal::Notes => {}
+            }
+        }
+        for link in &part.links {
+            for layer in &link.layers {
+                wiring.add(part, link.place, layer, session);
+            }
+        }
+        wiring
+    }
+
+    fn add(&mut self, part: &Part, place: LinkPlace, layer: &Layer, session: &Session) {
+        let (way, coming) = (layer.way.as_ref(), layer.coming);
+        let arrival = Arrival::new(coming);
+        match place {
+            LinkPlace::Audio { input, number } => {
+                let input = &mut self.inputs.audio[input];
+                let to = input.channels.layout(session);
+                let way = way.map(|way| {
+                    let conversion = Conversion::new(&way.channels().layout(session), &to);
+                    AudioWay {
+                        from: way.from,
+                        gain: way.gain,
+                        may_share: conversion.is_unchanged()
+                            && !matches!(part.kind, PartKind::Sink(_)),
+                        conversion,
+                    }
+                });
+                input.is_fading |= coming.is_some();
+                input.edges.push(AudioEdge {
+                    number,
+                    way,
+                    arrival,
+                    heard: None,
+                });
+            }
+            LinkPlace::Cv { input, number } => self.inputs.cv[input].push(CvEdge {
+                number,
+                unit: part.unit_of(input),
+                way: way.map(|way| (way.from, way.gain)),
+                arrival,
+                heard: None,
+            }),
+            LinkPlace::Notes { input, number } => {
+                let input = u16::try_from(input).unwrap_or(u16::MAX);
+                self.inputs.notes.extend(way.map(|way| NoteEdge {
+                    from: way.from,
+                    gain: way.gain,
+                    origin: NoteOrigin::Input { input, number },
+                    coming,
+                }));
+            }
+            LinkPlace::Parameter(parameter) => self.steered.push(Steered {
+                parameter: part.parameters.at(parameter),
+                way: way.map(|way| CvWay {
+                    from: way.from,
+                    gain: way.gain,
+                    action: way.action,
+                }),
+                arrival,
+            }),
+        }
+    }
+}

@@ -234,6 +234,12 @@ impl Conversion {
         })
     }
 
+    /// Whether both layouts are the same.
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        self.0 == Way::Unchanged
+    }
+
     /// Converts a stretch. Both sides need the channels of their layout and the same length.
     pub fn apply<S: Sample>(&self, from: Audio<'_, S>, to: &mut AudioMut<'_, S>) {
         match &self.0 {
