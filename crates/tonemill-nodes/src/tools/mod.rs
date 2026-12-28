@@ -1,0 +1,67 @@
+//! What effects and instruments are made of: ordinary types that know nothing of graphs.
+//!
+//! Each tool allocates only when it is made. How sound is cut into stretches makes no difference to a
+//! single bit of it. The value of a tool is its whole state: a clone goes on exactly as the original
+//! does. Tools that remember sound share [`Memory`], whose `end_step` belongs at the end of each
+//! control step.
+//!
+//! Functions with slices or channels that have to fit each other, or the tool, panic if they do not.
+//! No sound and no value of a parameter makes them panic.
+
+mod channels;
+mod envelope;
+mod filter;
+mod halfband;
+mod level;
+mod line;
+mod memory;
+mod noise;
+mod oversampler;
+mod partials;
+mod past;
+mod saturation;
+mod tables;
+mod tail;
+mod voices;
+
+pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
+pub use filter::{Band, Filter, FilterKind, Response, ResponseLine};
+pub use level::{MeanLevel, PeakLevel, TruePeak};
+pub use line::{DelayLine, Interpolator};
+pub use memory::Memory;
+pub use noise::{Noise, NoiseColour};
+pub use oversampler::{ChangeOversampler, Factor, Lowerer, Oversampler, Raiser, Side};
+pub use partials::{Partial, Partials, Tone};
+pub use saturation::SoftSaturation;
+pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};
+pub use tail::Tail;
+pub use voices::{
+    GivingWay, Glide, GlideNotes, GlideTime, Playing, Voice, VoiceAction, VoiceMode, Voices,
+};
+
+/// Whether a tool takes its better or its faster way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Quality {
+    /// Faster, for listening while something is made.
+    Draft,
+    /// The best there is, for the result.
+    Render,
+}
+
+/// A count as a number, exact up to 2^53.
+#[expect(clippy::cast_precision_loss, reason = "no sound is that long")]
+#[inline]
+const fn number(count: usize) -> f64 {
+    count as f64
+}
+
+/// The whole part of a number. Below zero it is 0.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "it rounds towards zero, and never wraps"
+)]
+#[inline]
+const fn whole(number: f64) -> usize {
+    number as usize
+}

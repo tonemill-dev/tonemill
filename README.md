@@ -6,8 +6,9 @@ It is at a very early stage. So far it plays graphs of nodes for audio, control 
 
 | Crate | What it holds |
 |---|---|
-| [`tonemill`](crates/tonemill) | What applications use. It re-exports the crates below |
+| [`tonemill`](crates/tonemill) | What applications use. It re-exports the core |
 | [`tonemill-core`](crates/tonemill-core) | The core, without effects or instruments |
+| [`tonemill-nodes`](crates/tonemill-nodes) | Effects and instruments: so far the tools that they are made of |
 
 ## Build and test
 
