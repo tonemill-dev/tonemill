@@ -27,16 +27,26 @@ impl NodeType for Gain {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Makes sound louder or quieter, down to silence."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let range = Decibels(f64::NEG_INFINITY)..=Decibels(24.0);
-        let gain = Description::number(GAIN, "Gain", range, Decibels(0.0))?;
+        let gain = Description::number(
+            GAIN,
+            "More is louder, 0 leaves the sound as it is, and the lowest value is silence.",
+            range,
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to change.", Channels::OfNode)
+            .with_audio_output(OUT, "The louder or quieter sound.", Channels::OfNode)
             .with_parameters(Descriptions::parameters([gain])?))
     }
 }

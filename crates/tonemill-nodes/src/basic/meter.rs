@@ -48,9 +48,20 @@ impl NodeType for Meter {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Tells how loud sound is, and passes it on unchanged."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.01)..=Seconds(10.0);
-        let mean_time = Description::number(MEAN_TIME, "Mean over", range, Seconds(0.3))?;
+        let mean_time = Description::number(
+            MEAN_TIME,
+            "A longer time makes the average level calmer, and a shorter one lets it move \
+             faster.",
+            range,
+            Seconds(0.3),
+        )?
+        .in_steps_of(Seconds(0.01))?;
         Ok(Descriptions::settings([mean_time.logarithmic()?])?)
     }
 
@@ -62,12 +73,27 @@ impl NodeType for Meter {
 
     fn describe(&self, _: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let range = Seconds(0.1)..=Seconds(10.0);
-        let fall = Description::number(FALL, "Peak falls 20 dB in", range, Seconds(1.7))?;
+        let fall = Description::number(
+            FALL,
+            "How long the peak level takes to drop by 20 dB, which is easier to read when it \
+             is longer.",
+            range,
+            Seconds(1.7),
+        )?
+        .in_steps_of(Seconds(0.1))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
-            .with_cv_output_from(PEAK, SILENCE)
-            .with_cv_output_from(MEAN, SILENCE)
+            .with_audio_input(IN, "The sound to measure.", Channels::OfNode)
+            .with_audio_output(OUT, "The same sound, unchanged.", Channels::OfNode)
+            .with_cv_output_from(
+                PEAK,
+                "The highest level of all channels, which rises at once and falls slowly.",
+                SILENCE,
+            )
+            .with_cv_output_from(
+                MEAN,
+                "The average level of the loudest channel, which is close to how loud it seems.",
+                SILENCE,
+            )
             .with_parameters(Descriptions::parameters([fall.logarithmic()?])?))
     }
 }

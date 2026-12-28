@@ -29,6 +29,10 @@ impl NodeType for Combine {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Puts single channels together into one sound."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         parts::settings()
     }
@@ -40,12 +44,16 @@ impl NodeType for Combine {
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let layout = &settings.layout;
         let description = NodeDescription::new()
-            .with_audio_output(OUT, Channels::Fixed(layout.clone()))
+            .with_audio_output(
+                OUT,
+                "All channels as one sound.",
+                Channels::Fixed(layout.clone()),
+            )
             .with_layouts(Layouts::only([layout.clone()]));
         let parts = settings.parts().into_iter();
         Ok(parts.fold(description, |description, part| {
-            let layout = part.layout();
-            description.with_audio_input_named(part.name, layout)
+            let (text, layout) = (part.text(), part.layout());
+            description.with_audio_input_named(part.name, text, layout)
         }))
     }
 }

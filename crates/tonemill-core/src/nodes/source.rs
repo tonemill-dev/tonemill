@@ -25,8 +25,13 @@ impl NodeType for Source {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Brings sound into the graph, such as from a microphone or a file."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let layout = Description::layout(LAYOUT, "Layout", Layout::stereo());
+        let text = "The channels that come in, such as those of stereo or 5.1.";
+        let layout = Description::layout(LAYOUT, text, Layout::stereo());
         Ok(Descriptions::settings([layout])?)
     }
 
@@ -36,7 +41,11 @@ impl NodeType for Source {
 
     fn describe(&self, layout: &Layout, session: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, Channels::Fixed(layout.clone()))
+            .with_audio_output(
+                OUT,
+                "The sound that comes in, a moment late.",
+                Channels::Fixed(layout.clone()),
+            )
             .with_layouts(Layouts::only([layout.clone()]))
             .with_latency(session.step().samples()))
     }

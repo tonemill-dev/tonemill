@@ -16,7 +16,7 @@ use tonemill_core::node::{
     NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds, Semitones};
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 pub use crate::common::{IN, OUT};
@@ -167,6 +167,105 @@ fn first_frequency(band: u32, bands: u32) -> Hertz {
     Hertz(100.0 * math::powf(100.0, part))
 }
 
+/// What each of so many bands does to the sound.
+fn of_curve(bands: u32) -> Result<[Description; 5], DescriptionError> {
+    let kinds = (0..bands).map(|band| first_kind(band, bands));
+    let frequencies = (0..bands).map(|band| first_frequency(band, bands));
+    Ok([
+        Description::switch(ON, "When off, the band leaves the sound as it is.", true)
+            .repeated(bands),
+        Description::choice(
+            KIND,
+            "A bell changes what is around the frequency, a shelf changes all on one side of it, \
+             and a cut removes one side.",
+            Kind::default(),
+        )?
+        .repeated_with(kinds)?,
+        Description::number(
+            FREQUENCY,
+            "Where in the spectrum the band works, from bass to treble.",
+            Hertz(10.0)..=Hertz(40_000.0),
+            Hertz(1_000.0),
+        )?
+        .logarithmic()?
+        // Fine enough for a narrow bell.
+        .in_steps_of(Semitones(0.1))?
+        .repeated_with(frequencies)?,
+        Description::number(
+            GAIN,
+            "Above 0 the band makes its part louder, and below 0 quieter, while cuts ignore this.",
+            Decibels(-18.0)..=Decibels(18.0),
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?
+        .repeated(bands),
+        Description::number(
+            Q,
+            "More makes a bell narrower, and gives a shelf or a cut a bump at its edge.",
+            Plain(0.1)..=Plain(10.0),
+            Plain(FRAC_1_SQRT_2),
+        )?
+        .logarithmic()?
+        .in_steps_of(Plain(0.01))?
+        .repeated(bands),
+    ])
+}
+
+/// How each of so many bands reacts to level.
+fn of_reaction(bands: u32) -> Result<[Description; 6], DescriptionError> {
+    let time = |key, text, from, to, default| {
+        Description::number(key, text, Seconds(from)..=Seconds(to), Seconds(default))?
+            .logarithmic()?
+            .in_steps_of(Seconds(0.001))
+    };
+    let all = [
+        Description::number(
+            THRESHOLD,
+            "The band reacts when its part of the sound is louder than this, so less makes it \
+             react more often.",
+            Decibels(-80.0)..=Decibels(0.0),
+            Decibels(-24.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        Description::number(
+            RATIO,
+            "Above 1 loud sound is held down, below 1 it is pushed up, and at 1 the band does not \
+             react.",
+            Plain(0.5)..=Plain(20.0),
+            Plain(1.0),
+        )?
+        .logarithmic()?
+        .in_steps_of(Plain(0.1))?,
+        Description::number(
+            RANGE,
+            "How far the band can go at most when it reacts.",
+            Decibels(0.0)..=Decibels(HIGHEST_GAIN),
+            Decibels(HIGHEST_GAIN),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        time(
+            ATTACK,
+            "How long the band takes to react when the sound gets loud.",
+            0.001,
+            0.5,
+            0.01,
+        )?,
+        time(
+            RELEASE,
+            "How long the band takes to go back when the sound gets quieter.",
+            0.01,
+            5.0,
+            0.15,
+        )?,
+        Description::switch(
+            EXTERNAL,
+            "When on, the band reacts to the sidechain instead of the sound itself.",
+            false,
+        ),
+    ];
+    Ok(all.map(|one| one.repeated(bands)))
+}
+
 impl NodeType for Equalizer {
     type Settings = Settings;
 
@@ -174,8 +273,17 @@ impl NodeType for Equalizer {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Makes parts of the spectrum louder or quieter, from bass to treble."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let bands = Description::whole(BANDS, "Bands", 1..=32, 4)?;
+        let bands = Description::whole(
+            BANDS,
+            "How many parts of the spectrum can be changed, each with controls of its own.",
+            1..=32,
+            4,
+        )?;
         Ok(Descriptions::settings([bands])?)
     }
 
@@ -186,42 +294,16 @@ impl NodeType for Equalizer {
     }
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        let count = settings.bands;
-        let kinds = (0..count).map(|band| first_kind(band, count));
-        let frequencies = (0..count).map(|band| first_frequency(band, count));
-        let decibels = |key, text, from, to, default| -> Result<_, DescriptionError> {
-            let range = Decibels(from)..=Decibels(to);
-            Ok(Description::number(key, text, range, Decibels(default))?.repeated(count))
-        };
-        let plain = |key, text, from, to, default| -> Result<_, DescriptionError> {
-            let number = Description::number(key, text, Plain(from)..=Plain(to), Plain(default))?;
-            Ok(number.logarithmic()?.repeated(count))
-        };
-        let seconds = |key, text, from, to, default| -> Result<_, DescriptionError> {
-            let range = Seconds(from)..=Seconds(to);
-            let number = Description::number(key, text, range, Seconds(default))?;
-            Ok(number.logarithmic()?.repeated(count))
-        };
-        let hertz = Hertz(10.0)..=Hertz(40_000.0);
-        let parameters = [
-            Description::switch(ON, "On", true).repeated(count),
-            Description::choice(KIND, "Kind", Kind::default())?.repeated_with(kinds)?,
-            Description::number(FREQUENCY, "Frequency", hertz, Hertz(1_000.0))?
-                .logarithmic()?
-                .repeated_with(frequencies)?,
-            decibels(GAIN, "Gain", -18.0, 18.0, 0.0)?,
-            plain(Q, "Q", 0.1, 10.0, FRAC_1_SQRT_2)?,
-            decibels(THRESHOLD, "Threshold", -80.0, 0.0, -24.0)?,
-            plain(RATIO, "Ratio", 0.5, 20.0, 1.0)?,
-            decibels(RANGE, "Range", 0.0, HIGHEST_GAIN, HIGHEST_GAIN)?,
-            seconds(ATTACK, "Attack", 0.001, 0.5, 0.01)?,
-            seconds(RELEASE, "Release", 0.01, 5.0, 0.15)?,
-            Description::switch(EXTERNAL, "External", false).repeated(count),
-        ];
+        let bands = settings.bands;
+        let parameters = of_curve(bands)?.into_iter().chain(of_reaction(bands)?);
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_input(SIDECHAIN, Channels::Own)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to shape.", Channels::OfNode)
+            .with_audio_input(
+                SIDECHAIN,
+                "Another sound to which bands can react.",
+                Channels::Own,
+            )
+            .with_audio_output(OUT, "The shaped sound.", Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }

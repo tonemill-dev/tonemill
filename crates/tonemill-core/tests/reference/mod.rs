@@ -1265,7 +1265,8 @@ fn reached(leads: &BTreeMap<NodeId, BTreeSet<NodeId>>, from: NodeId) -> BTreeSet
 
 fn describe_gain(unit: Unit) -> Descriptions {
     let range = f64::MIN..=f64::MAX;
-    let gain = Description::number_in(unit, "gain", "", range, 1.0).expect("a valid range");
+    let gain =
+        Description::number_in(unit, "gain", "What it does.", range, 1.0).expect("a valid range");
     Descriptions::parameters([gain]).expect("one name")
 }
 

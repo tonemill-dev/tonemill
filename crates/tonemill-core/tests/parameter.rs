@@ -156,7 +156,7 @@ fn an_author_chooses_what_moves_a_number() {
 fn a_range_without_end_or_without_values_is_refused() {
     let number = |low, high, default| {
         let range = Decibels(low)..=Decibels(high);
-        Description::number(LEVEL, "", range, Decibels(default))
+        Description::number(LEVEL, "What it does.", range, Decibels(default))
     };
     let infinity = f64::INFINITY;
     assert!(number(-1.0, -1.0, -1.0).is_ok());
@@ -183,10 +183,10 @@ fn a_range_without_end_or_without_values_is_refused() {
 
     // Only a level has a silence.
     let range = Ratio(-infinity)..=Ratio(1.0);
-    let ratio = Description::number(Key::new("gain"), "", range, Ratio(1.0));
+    let ratio = Description::number(Key::new("gain"), "What it does.", range, Ratio(1.0));
     assert!(matches!(wrong(ratio), DescriptionErrorKind::Range { .. }));
 
-    let whole = |range, default| Description::whole(VOICES, "", range, default);
+    let whole = |range, default| Description::whole(VOICES, "What it does.", range, default);
     assert!(whole(3..=3, 3).is_ok());
     #[expect(clippy::reversed_empty_ranges, reason = "it is what is refused")]
     let empty = whole(4..=3, 3);
@@ -200,12 +200,12 @@ fn a_range_without_end_or_without_values_is_refused() {
 fn only_numbers_above_zero_have_a_logarithm() {
     let time = |low| {
         let range = Seconds(low)..=Seconds(2.0);
-        Description::number(Key::new("time"), "", range, Seconds(1.0))?.logarithmic()
+        Description::number(Key::new("time"), "What it does.", range, Seconds(1.0))?.logarithmic()
     };
     assert!(time(0.001).is_ok());
     let low = 0.0;
     assert_eq!(wrong(time(low)), DescriptionErrorKind::Logarithm { low });
-    let switch = Description::switch(MUTE, "", false);
+    let switch = Description::switch(MUTE, "What it does.", false);
     let only_for_numbers = DescriptionErrorKind::OnlyForNumbers;
     assert_eq!(wrong(switch.clone().logarithmic()), only_for_numbers);
     assert_eq!(wrong(switch.moved_by(Unit::Plain)), only_for_numbers);
@@ -227,7 +227,12 @@ fn a_node_can_suggest_a_step_in_a_unit_that_makes_sense() {
     let interval = cutoff().in_steps_of(Semitones(1.0)).expect("it fits");
     assert_eq!(steps(&interval), [Some((1.0, Unit::Semitones))]);
     // From silence, and from 0, there is room for every step.
-    let level = Description::number(LEVEL, "", SILENCE..=Decibels(6.0), Decibels(0.0));
+    let level = Description::number(
+        LEVEL,
+        "What it does.",
+        SILENCE..=Decibels(6.0),
+        Decibels(0.0),
+    );
     let level = level.and_then(|level| level.in_steps_of(Decibels(0.1)));
     let step = Some((0.1, Unit::Decibels));
     assert_eq!(steps(&level.expect("it fits")), [step]);
@@ -270,7 +275,12 @@ fn a_step_that_makes_no_sense_is_refused() {
     assert!(cutoff().in_steps_of(Semitones(119.0)).is_ok());
     let too_far = wrong(cutoff().in_steps_of(Semitones(120.0)));
     assert_eq!(too_far, refused(120.0, Unit::Semitones));
-    let endless = Description::number(LEVEL, "", SILENCE..=Decibels(6.0), Decibels(0.0));
+    let endless = Description::number(
+        LEVEL,
+        "What it does.",
+        SILENCE..=Decibels(6.0),
+        Decibels(0.0),
+    );
     let endless = endless.and_then(|level| level.in_steps_of(Decibels(f64::INFINITY)));
     assert!(matches!(wrong(endless), DescriptionErrorKind::Step { .. }));
 
@@ -280,7 +290,7 @@ fn a_step_that_makes_no_sense_is_refused() {
     let time = time(0.0, 0.0, Time::Seconds(1.0)).expect("valid ranges");
     let other_unit = wrong(time.in_steps_of(Hertz(1.0)));
     assert!(matches!(other_unit, DescriptionErrorKind::Movement { .. }));
-    let switch = Description::switch(MUTE, "", false).in_steps_of(Plain(1.0));
+    let switch = Description::switch(MUTE, "What it does.", false).in_steps_of(Plain(1.0));
     assert_eq!(wrong(switch), DescriptionErrorKind::OnlyForNumbers);
 }
 
@@ -372,7 +382,7 @@ fn a_time_and_a_rate_that_make_no_sense_are_refused() {
 
 #[test]
 fn a_name_means_one_thing() {
-    let twice = Description::choice(Key::new("careless"), "", Careless("noise"));
+    let twice = Description::choice(Key::new("careless"), "What it does.", Careless("noise"));
     assert_eq!(
         wrong(twice),
         DescriptionErrorKind::Choice("noise".to_owned())
@@ -382,6 +392,23 @@ fn a_name_means_one_thing() {
         (error.name.as_str(), error.kind),
         ("cutoff", DescriptionErrorKind::Name)
     );
+}
+
+#[test]
+fn what_does_not_explain_itself_is_refused() {
+    for text in ["", " \n"] {
+        let silent = || [cutoff(), Description::switch(MUTE, text, false)];
+        for all in [
+            Descriptions::settings(silent()),
+            Descriptions::parameters(silent()),
+        ] {
+            let error = all.expect_err("nothing to read");
+            assert_eq!(
+                (error.name.as_str(), error.kind),
+                ("mute", DescriptionErrorKind::Text)
+            );
+        }
+    }
 }
 
 #[test]
@@ -397,7 +424,11 @@ fn a_default_that_is_not_in_the_list_is_refused() {
         }
     }
 
-    let forgotten = Description::choice(Key::new("forgetful"), "", Forgetful("forgotten"));
+    let forgotten = Description::choice(
+        Key::new("forgetful"),
+        "What it does.",
+        Forgetful("forgotten"),
+    );
     let error = ValueErrorKind::Choice("forgotten".to_owned());
     assert_eq!(
         wrong(forgotten),
@@ -723,13 +754,13 @@ fn messages_name_what_is_wrong() {
     let message = |result: Result<Description, DescriptionError>| {
         result.expect_err("something is wrong").to_string()
     };
-    let range = Description::number(CUTOFF, "", Hertz(3.5)..=Hertz(2.5), Hertz(3.0));
+    let range = Description::number(CUTOFF, "What it does.", Hertz(3.5)..=Hertz(2.5), Hertz(3.0));
     contains(message(range), &["cutoff", "3.5", "2.5"]);
     let default = cutoff().repeated_with([Hertz(30.0), Hertz(1.5)]);
     contains(message(default), &["cutoff", "place 1", "1.5"]);
     let movement = cutoff().moved_by(Unit::Decibels);
     contains(message(movement), &["cutoff", "hertz", "decibels"]);
-    let twice = Description::choice(Key::new("careless"), "", Careless("noise"));
+    let twice = Description::choice(Key::new("careless"), "What it does.", Careless("noise"));
     contains(message(twice), &["careless", "noise"]);
     let setting = DescriptionError::from(values.get(MUTE).expect_err("missing"));
     contains(setting.to_string(), &["mute"]);

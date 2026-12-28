@@ -1259,7 +1259,7 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
         for (id, edge) in &graph.edges {
             if !known.contains(&id.get()) {
                 let unit = unit_of_gain(edge, &nodes);
-                let gain = Description::number_in(unit, "gain", "", -2.0..=2.0, 1.0);
+                let gain = Description::number_in(unit, "gain", "What it does.", -2.0..=2.0, 1.0);
                 values.push((Err(*id), gain.expect("a valid range").kind().clone()));
             }
         }

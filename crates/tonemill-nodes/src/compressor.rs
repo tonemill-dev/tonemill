@@ -4,8 +4,8 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, CvOutput, MakeNode, Node,
     NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
+use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{AudioBuffer, Sample, math};
 
 use crate::common::{Delayed, Steering, activity, count, cut, samples};
@@ -69,11 +69,12 @@ pub const SLOW_STAGE_RELEASE: Key<Seconds> = Key::new("slow stage release");
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Detector {
-    /// The mean power of the loudest channel but those for low effects, over about 5 ms. This is close to how loud something
-    /// seems.
+    /// The mean power of the loudest channel but those for low effects, over about 5 ms. This is
+    /// close to how loud something seems.
     #[default]
     MeanLevel,
-    /// The peaks of the loudest channel but those for low effects. Finding them takes some time, by which the sound is late.
+    /// The peaks of the loudest channel but those for low effects. Finding them takes some time, by
+    /// which the sound is late.
     Peaks,
 }
 
@@ -92,9 +93,9 @@ impl Choice for Detector {
 /// together.
 ///
 /// Every channel gets the same gain, so that the image does not move. One for low effects, as in 5.1,
-/// gets it too, but its own level counts for nothing, here as in a sidechain. Sound below the knee passes
-/// bit for bit, only later by the latency, as long as there is no make-up gain. Its defaults are
-/// gentle and not neutral.
+/// gets it too, but its own level counts for nothing, here as in a sidechain. Sound below the knee
+/// passes bit for bit, only later by the latency, as long as there is no make-up gain. Its defaults
+/// are gentle and not neutral.
 ///
 /// The gain bends sound as little as it can: with an attack of 1 ms and a ratio of 4, a steady tone
 /// or a burst leaves no false tone above -100 dB, but for one within 50 Hz of a tone at a quarter of
@@ -127,6 +128,109 @@ impl Settings {
     }
 }
 
+/// What can change while it plays.
+fn parameters() -> Result<Descriptions, DescriptionError> {
+    let decibels = |from, to| Decibels(from)..=Decibels(to);
+    let time = |key, text, from, to, default, step| {
+        Description::number(key, text, Seconds(from)..=Seconds(to), Seconds(default))?
+            .logarithmic()?
+            .in_steps_of(Seconds(step))
+    };
+    let threshold = decibels(-60.0, 0.0);
+    let ratio = Plain(1.0)..=Plain(20.0);
+    let low_cut = Hertz(5.0)..=Hertz(1_000.0);
+    Descriptions::parameters([
+        Description::number(
+            THRESHOLD,
+            "Sound that is louder than this is turned down, so less compresses more.",
+            threshold,
+            Decibels(-18.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        Description::number(
+            RATIO,
+            "More holds loud sound down more firmly, and 1 does nothing.",
+            ratio,
+            Plain(2.0),
+        )?
+        .logarithmic()?
+        .in_steps_of(Plain(0.1))?,
+        Description::number(
+            KNEE,
+            "More lets the compression set in more gently around the threshold.",
+            decibels(0.0, 24.0),
+            Decibels(6.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        time(
+            ATTACK,
+            "More lets the beginning of each stroke through before the sound is turned down.",
+            0.000_1,
+            0.5,
+            0.01,
+            0.000_1,
+        )?,
+        time(
+            RELEASE,
+            "More keeps the sound down for longer after a loud moment.",
+            0.01,
+            5.0,
+            0.1,
+            0.001,
+        )?,
+        Description::number(
+            MAKE_UP,
+            "More makes the result louder, to win back what was turned down.",
+            decibels(0.0, 24.0),
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        Description::number(
+            MIX,
+            "How much of the sound is compressed, while the rest stays as it came.",
+            Ratio(0.0)..=Ratio(1.0),
+            Ratio(1.0),
+        )?
+        .in_steps_of(Ratio(0.01))?,
+        Description::number(
+            SIDECHAIN_LOW_CUT,
+            "More keeps bass from causing the compression, while the bass itself stays in the \
+             sound.",
+            low_cut,
+            Hertz(5.0),
+        )?
+        .logarithmic()?
+        .in_steps_of(Semitones(1.0))?,
+        Description::switch(
+            EXTERNAL,
+            "When on, the sidechain causes the compression instead of the sound itself.",
+            false,
+        ),
+        Description::switch(
+            SLOW_STAGE,
+            "When on, a slower stage evens out long loud passages, so that the fast one has \
+             less to do.",
+            false,
+        ),
+        time(
+            SLOW_STAGE_ATTACK,
+            "More lets a loud passage last longer before the slow stage has taken over.",
+            0.1,
+            10.0,
+            1.5,
+            0.1,
+        )?,
+        time(
+            SLOW_STAGE_RELEASE,
+            "More lets the slow stage hold on for longer after a loud passage.",
+            0.1,
+            30.0,
+            12.0,
+            0.1,
+        )?,
+    ])
+}
+
 impl NodeType for Compressor {
     type Settings = Settings;
 
@@ -134,11 +238,27 @@ impl NodeType for Compressor {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Turns loud sound down, to even out levels or to make room for another sound."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let times = Seconds(0.0)..=Seconds(0.02);
         Ok(Descriptions::settings([
-            Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.0))?,
-            Description::choice(DETECTOR, "Detector", Detector::default())?,
+            Description::number(
+                LOOK_AHEAD,
+                "More turns the sound down before a loud moment comes, and makes everything later \
+                 by as much.",
+                times,
+                Seconds(0.0),
+            )?
+            .in_steps_of(Seconds(0.000_1))?,
+            Description::choice(
+                DETECTOR,
+                "Mean level goes by how loud the sound seems, and peaks also catches short \
+                 strokes.",
+                Detector::default(),
+            )?,
         ])?)
     }
 
@@ -154,35 +274,19 @@ impl NodeType for Compressor {
         settings: &Settings,
         session: &Session,
     ) -> Result<NodeDescription, NodeError> {
-        let decibels = |from, to| Decibels(from)..=Decibels(to);
-        let time = |key, name, from, to, default| {
-            Description::number(key, name, Seconds(from)..=Seconds(to), Seconds(default))?
-                .logarithmic()
-        };
-        let threshold = decibels(-60.0, 0.0);
-        let ratio = Plain(1.0)..=Plain(20.0);
-        let low_cut = Hertz(5.0)..=Hertz(1_000.0);
-        let parameters = [
-            Description::number(THRESHOLD, "Threshold", threshold, Decibels(-18.0))?,
-            Description::number(RATIO, "Ratio", ratio, Plain(2.0))?.logarithmic()?,
-            Description::number(KNEE, "Knee", decibels(0.0, 24.0), Decibels(6.0))?,
-            time(ATTACK, "Attack", 0.000_1, 0.5, 0.01)?,
-            time(RELEASE, "Release", 0.01, 5.0, 0.1)?,
-            Description::number(MAKE_UP, "Make-up", decibels(0.0, 24.0), Decibels(0.0))?,
-            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
-            Description::number(SIDECHAIN_LOW_CUT, "Sidechain low cut", low_cut, Hertz(5.0))?
-                .logarithmic()?,
-            Description::switch(EXTERNAL, "External", false),
-            Description::switch(SLOW_STAGE, "Slow stage", false),
-            time(SLOW_STAGE_ATTACK, "Slow stage attack", 0.1, 10.0, 1.5)?,
-            time(SLOW_STAGE_RELEASE, "Slow stage release", 0.1, 30.0, 12.0)?,
-        ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_input(SIDECHAIN, Channels::Own)
-            .with_audio_output(OUT, Channels::OfNode)
-            .with_cv_output(REDUCTION)
-            .with_parameters(Descriptions::parameters(parameters)?)
+            .with_audio_input(IN, "The sound to even out.", Channels::OfNode)
+            .with_audio_input(
+                SIDECHAIN,
+                "Another sound to react to, such as a kick that pushes a bass down.",
+                Channels::Own,
+            )
+            .with_audio_output(OUT, "The evened out sound.", Channels::OfNode)
+            .with_cv_output(
+                REDUCTION,
+                "How far the sound is turned down at the moment, where 0 is not at all.",
+            )
+            .with_parameters(parameters()?)
             .with_latency(settings.latency(session)))
     }
 }

@@ -32,8 +32,16 @@ impl NodeType for Convert {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Brings sound into another layout, such as 5.1 into stereo."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let layout = Description::layout(LAYOUT, "Layout", Layout::stereo());
+        let layout = Description::layout(
+            LAYOUT,
+            "The channels that come out, such as mono, stereo or 5.1.",
+            Layout::stereo(),
+        );
         Ok(Descriptions::settings([layout])?)
     }
 
@@ -49,8 +57,12 @@ impl NodeType for Convert {
             Layouts::only([mono, stereo, layout.clone()])
         };
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::Fixed(layout.clone()))
+            .with_audio_input(IN, "The sound in the layout that it has.", Channels::OfNode)
+            .with_audio_output(
+                OUT,
+                "The same sound in the chosen layout.",
+                Channels::Fixed(layout.clone()),
+            )
             .with_layouts(layouts))
     }
 }

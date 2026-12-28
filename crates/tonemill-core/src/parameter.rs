@@ -62,7 +62,8 @@ pub enum Value {
 /// }
 ///
 /// const WAVE: Key<Wave> = Key::new("wave");
-/// let wave = Description::choice(WAVE, "Wave", Wave::Saw)?;
+/// let text = "A saw sounds bright, and a square hollow.";
+/// let wave = Description::choice(WAVE, text, Wave::Saw)?;
 /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
 /// ```
 pub trait Choice: Copy + 'static {
@@ -685,9 +686,11 @@ pub enum Kind {
 ///
 /// fn parameters(settings: &Values) -> Result<Descriptions, DescriptionError> {
 ///     let longest = settings.get(LONGEST)?;
+///     let time = "How long after the sound its echo comes.";
+///     let damping = "The echo loses what lies above this, so less is darker.";
 ///     Descriptions::parameters([
-///         Description::number(TIME, "Time", Seconds(0.0)..=longest, longest)?,
-///         Description::number(DAMPING, "Damping", Hertz(20.0)..=Hertz(20_000.0), Hertz(6000.0))?
+///         Description::number(TIME, time, Seconds(0.0)..=longest, longest)?,
+///         Description::number(DAMPING, damping, Hertz(20.0)..=Hertz(20_000.0), Hertz(6000.0))?
 ///             .logarithmic()?,
 ///     ])
 /// }
@@ -740,7 +743,7 @@ impl Description {
         DescriptionError::new(&self.name, kind)
     }
 
-    /// A number, with a text for people. A control for it is linear, and it is moved by
+    /// A number, with a [text](Self::text) for people. A control for it is linear, and it is moved by
     /// [the usual unit](Unit::moved_by).
     ///
     /// # Errors
@@ -795,7 +798,8 @@ impl Description {
     /// let seconds = Seconds(0.001)..=Seconds(2.0);
     /// let quarter_notes = QuarterNotes(0.125)..=QuarterNotes(8.0);
     /// let default = Time::QuarterNotes(0.5);
-    /// let time = Description::time(TIME, "Time", seconds, quarter_notes, default)?;
+    /// let text = "How long after the sound its echo comes.";
+    /// let time = Description::time(TIME, text, seconds, quarter_notes, default)?;
     /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
     /// ```
     ///
@@ -968,7 +972,8 @@ impl Description {
     /// use tonemill_core::unit::{Hertz, Semitones};
     ///
     /// let range = Hertz(20.0)..=Hertz(20_000.0);
-    /// let cutoff = Description::number(Key::new("cutoff"), "Cutoff", range, Hertz(1_000.0))?
+    /// let text = "Sound above this gets quieter, so less is darker.";
+    /// let cutoff = Description::number(Key::new("cutoff"), text, range, Hertz(1_000.0))?
     ///     .logarithmic()?
     ///     .in_steps_of(Semitones(1.0))?;
     /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
@@ -1062,7 +1067,8 @@ impl Description {
         &self.name
     }
 
-    /// The text for people.
+    /// A sentence for people that says what one hears or gets when the value changes. An
+    /// application can show it as help, and the [name](Self::name) beside the control.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -1326,6 +1332,11 @@ impl CheckedCurve {
     }
 }
 
+/// Whether nobody could read anything in a text.
+pub(crate) fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 /// The first name that was there before.
 fn first_twice<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut known = BTreeSet::new();
@@ -1341,7 +1352,8 @@ impl Descriptions {
     ///
     /// # Errors
     ///
-    /// If a name appears twice, or one of them is data or a layout, which can only be settings.
+    /// If a name appears twice, if one of them has no text, or if one is data or a layout, which can
+    /// only be settings.
     pub fn parameters(
         descriptions: impl IntoIterator<Item = Description>,
     ) -> Result<Self, DescriptionError> {
@@ -1357,13 +1369,16 @@ impl Descriptions {
     ///
     /// # Errors
     ///
-    /// If a name appears twice.
+    /// If a name appears twice, or if one of them has no text.
     pub fn settings(
         descriptions: impl IntoIterator<Item = Description>,
     ) -> Result<Self, DescriptionError> {
         let descriptions: Vec<_> = descriptions.into_iter().collect();
-        match first_twice(descriptions.iter().map(Description::name)) {
-            Some(twice) => Err(DescriptionError::new(twice, DescriptionErrorKind::Name)),
+        if let Some(twice) = first_twice(descriptions.iter().map(Description::name)) {
+            return Err(DescriptionError::new(twice, DescriptionErrorKind::Name));
+        }
+        match descriptions.iter().find(|one| is_blank(&one.text)) {
+            Some(silent) => Err(silent.error(DescriptionErrorKind::Text)),
             None => Ok(Self(descriptions)),
         }
     }
@@ -1554,6 +1569,8 @@ pub enum DescriptionErrorKind {
     Choice(String),
     /// Another one has the same name.
     Name,
+    /// It has no text for people.
+    Text,
     /// A parameter cannot be data or a layout. Only a setting can.
     OnlyASetting,
     /// It depends on this setting, which could not be read.
@@ -1586,6 +1603,7 @@ impl fmt::Display for DescriptionError {
             }
             DescriptionErrorKind::Choice(name) => write!(f, "two choices are called \"{name}\""),
             DescriptionErrorKind::Name => f.write_str("the name appears twice"),
+            DescriptionErrorKind::Text => f.write_str("there is no text that says what it does"),
             DescriptionErrorKind::OnlyASetting => {
                 f.write_str("data and layouts can only be settings")
             }

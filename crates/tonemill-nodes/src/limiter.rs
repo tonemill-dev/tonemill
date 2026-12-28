@@ -68,9 +68,20 @@ impl NodeType for Limiter {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Holds peaks below a ceiling, so that nothing clips."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let times = Seconds(0.000_5)..=Seconds(0.02);
-        let look_ahead = Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.005))?;
+        let look_ahead = Description::number(
+            LOOK_AHEAD,
+            "More turns the sound down more gently before a peak, and makes everything later \
+             by as much.",
+            times,
+            Seconds(0.005),
+        )?
+        .in_steps_of(Seconds(0.000_1))?;
         Ok(Descriptions::settings([look_ahead.logarithmic()?])?)
     }
 
@@ -88,13 +99,38 @@ impl NodeType for Limiter {
         let ceiling = Decibels(-24.0)..=Decibels(0.0);
         let release = Seconds(0.01)..=Seconds(3.0);
         let parameters = [
-            Description::number(CEILING, "Ceiling", ceiling, Decibels(-1.0))?,
-            Description::number(RELEASE, "Release", release, Seconds(0.1))?.logarithmic()?,
+            Description::number(
+                CEILING,
+                "The highest level that comes out, so less holds more peaks down.",
+                ceiling,
+                Decibels(-1.0),
+            )?
+            .in_steps_of(Decibels(0.1))?,
+            Description::number(
+                RELEASE,
+                "More brings the level back more smoothly after a peak, and less keeps the sound \
+                 louder.",
+                release,
+                Seconds(0.1),
+            )?
+            .logarithmic()?
+            .in_steps_of(Seconds(0.001))?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
-            .with_cv_output(REDUCTION)
+            .with_audio_input(
+                IN,
+                "The sound whose peaks may be too high.",
+                Channels::OfNode,
+            )
+            .with_audio_output(
+                OUT,
+                "The sound with no peak above the ceiling.",
+                Channels::OfNode,
+            )
+            .with_cv_output(
+                REDUCTION,
+                "How far the sound is turned down at the moment, where 0 is not at all.",
+            )
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(settings.latency(session)))
     }

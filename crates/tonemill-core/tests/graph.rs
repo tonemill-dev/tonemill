@@ -321,16 +321,28 @@ impl NodeType for Alike {
         "alike"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_listening_input(SIDECHAIN, Channels::Own)
-            .with_listening_input(ONLY_STEREO, Channels::Fixed(Layout::stereo()))
-            .with_audio_output(OUT, Channels::OfNode))
+            .with_audio_input(IN, "The sound that it hears.", Channels::OfNode)
+            .with_listening_input(
+                SIDECHAIN,
+                "The sound to which it only listens.",
+                Channels::Own,
+            )
+            .with_listening_input(
+                ONLY_STEREO,
+                "The sound to which it only listens.",
+                Channels::Fixed(Layout::stereo()),
+            )
+            .with_audio_output(OUT, "The sound that it gives.", Channels::OfNode))
     }
 
     fn check_layouts(&self, (): &(), layouts: EndLayouts<'_>) -> Result<(), NodeError> {
@@ -720,6 +732,11 @@ enum Mistake {
     Instrument,
     Layouts,
     Refuses,
+    SilentType,
+    SilentSetting,
+    SilentParameter,
+    SilentInput,
+    SilentOutput,
 }
 
 impl NodeType for Wrong {
@@ -729,11 +746,22 @@ impl NodeType for Wrong {
         "wrong"
     }
 
+    fn text(&self) -> &'static str {
+        match self.0 {
+            Mistake::SilentType => " ",
+            _ => "Does what a test needs.",
+        }
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         match self.0 {
             Mistake::Settings => Err(NodeError::Other("it was a bad day".into())),
             Mistake::Refuses => {
-                let switch = Description::switch(WIDE, "", false).repeated(2);
+                let switch = Description::switch(WIDE, "What it does.", false).repeated(2);
+                Ok(Descriptions::settings([switch])?)
+            }
+            Mistake::SilentSetting => {
+                let switch = Description::switch(WIDE, "", false);
                 Ok(Descriptions::settings([switch])?)
             }
             _ => Ok(Descriptions::default()),
@@ -748,25 +776,47 @@ impl NodeType for Wrong {
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let description =
-            NodeDescription::new().with_audio_output(OUT, Channels::Fixed(Layout::mono()));
+        let description = NodeDescription::new().with_audio_output(
+            OUT,
+            "The sound that it gives.",
+            Channels::Fixed(Layout::mono()),
+        );
         Ok(match self.0 {
             Mistake::Late => description.with_latency(100),
             // The same name for sound and for CV would leave an edge with two ends.
-            Mistake::Twice => description.with_cv_output(Key::<CvOutput<Plain>>::new("out")),
+            Mistake::Twice => description.with_cv_output(
+                Key::<CvOutput<Plain>>::new("out"),
+                "The value that it gives.",
+            ),
             // Too large for the samples of this core.
-            Mistake::First => description.with_cv_output_from(Key::new("cv"), Plain(1e39)),
-            Mistake::OwnOutput => description.with_audio_output_named("other", Channels::Own),
+            Mistake::First => description.with_cv_output_from(
+                Key::new("cv"),
+                "The value that it gives.",
+                Plain(1e39),
+            ),
+            Mistake::OwnOutput => description.with_audio_output_named(
+                "other",
+                "The sound that it gives.",
+                Channels::Own,
+            ),
             // No sound reaches it that could give it one.
             Mistake::Instrument => description
-                .with_note_input(Key::new("notes"))
-                .with_audio_output_named("other", Channels::OfNode),
+                .with_note_input(Key::new("notes"), "The notes that it hears.")
+                .with_audio_output_named("other", "The sound that it gives.", Channels::OfNode),
             // Sound in stereo could become either.
             Mistake::Layouts => description.with_layouts(Layouts::only([
                 Layout::mono(),
                 Layout::surround_5_1(),
                 Layout::surround_7_1(),
             ])),
+            Mistake::SilentParameter => {
+                let switch = Description::switch(WIDE, "\n", false);
+                description.with_parameters(Descriptions::parameters([switch])?)
+            }
+            Mistake::SilentInput => description.with_note_input(Key::new("notes"), ""),
+            Mistake::SilentOutput => {
+                description.with_cv_output(Key::<CvOutput<Plain>>::new("cv"), " ")
+            }
             _ => description,
         })
     }
@@ -823,6 +873,15 @@ fn mistakes_of_a_type_are_refused() {
         check(Mistake::Layouts),
         format!("{start} is not possible: {layouts}")
     );
+    for (mistake, name) in [
+        (Mistake::SilentInput, "notes"),
+        (Mistake::SilentOutput, "cv"),
+    ] {
+        let silent = format!("the input or output \"{name}\" has no text that says what it is for");
+        assert_eq!(check(mistake), format!("{start} is not possible: {silent}"));
+    }
+    let silent = "\"wide\": there is no text that says what it does";
+    assert!(check(Mistake::SilentParameter).ends_with(silent));
     // No mistake, but refused in the same way.
     let refused = "\"wide\", place 1: it is too late for that";
     assert_eq!(
@@ -846,6 +905,14 @@ fn mistakes_of_a_type_are_refused() {
         chain(&error),
         "node type \"wrong\" is not possible: it was a bad day"
     );
+    let error = types(Mistake::SilentSetting).expect_err("wrong");
+    assert!(chain(&error).ends_with(silent));
+    let error = types(Mistake::SilentType).expect_err("wrong");
+    assert_eq!(error, RegistryError::Text("wrong"));
+    assert_eq!(
+        error.to_string(),
+        "node type \"wrong\" has no text that says what it does"
+    );
     let mut types = types(Mistake::Late).expect("its settings are right");
     let again = types.insert(Wrong(Mistake::Late));
     assert_eq!(again, Err(RegistryError::Name("wrong")));
@@ -853,6 +920,10 @@ fn mistakes_of_a_type_are_refused() {
         types.names().collect::<Vec<_>>(),
         ["sink", "source", "wrong"]
     );
+    // A program can show what a type does before it has a node of it.
+    assert_eq!(types.text("wrong"), Some("Does what a test needs."));
+    assert!(types.text("sink").is_some());
+    assert_eq!(types.text("other"), None);
 }
 
 /// The voice as a group in a group, with a sink outside.

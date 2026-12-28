@@ -48,9 +48,19 @@ impl NodeType for PureDelay {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Makes sound come later, and changes nothing else."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.001)..=Seconds(60.0);
-        let longest = Description::number(LONGEST, "Longest time", range, Seconds(1.0))?;
+        let longest = Description::number(
+            LONGEST,
+            "How far the sound can be held back at most, where more takes more memory.",
+            range,
+            Seconds(1.0),
+        )?
+        .in_steps_of(Seconds(0.01))?;
         Ok(Descriptions::settings([longest.logarithmic()?])?)
     }
 
@@ -63,11 +73,17 @@ impl NodeType for PureDelay {
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let seconds = Seconds(0.0)..=settings.longest;
         let quarter_notes = QuarterNotes(0.0)..=QuarterNotes(64.0);
-        let time = Description::time(TIME, "Time", seconds, quarter_notes, Time::Seconds(0.0))?
-            .in_steps_of(Seconds(0.001))?;
+        let time = Description::time(
+            TIME,
+            "How much later the sound comes.",
+            seconds,
+            quarter_notes,
+            Time::Seconds(0.0),
+        )?
+        .in_steps_of(Seconds(0.001))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to hold back.", Channels::OfNode)
+            .with_audio_output(OUT, "The same sound, only later.", Channels::OfNode)
             .with_parameters(Descriptions::parameters([time])?))
     }
 }

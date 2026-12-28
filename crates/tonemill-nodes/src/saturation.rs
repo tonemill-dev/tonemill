@@ -185,6 +185,10 @@ impl NodeType for Saturation {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Bends loud sound, for warmth and distortion."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
@@ -193,17 +197,58 @@ impl NodeType for Saturation {
         let drive = Decibels(0.0)..=Decibels(24.0);
         let tilt = Decibels(-12.0)..=Decibels(12.0);
         let parameters = [
-            Description::number(DRIVE, "Drive", drive, Decibels(0.0))?,
-            Description::choice(CURVE, "Curve", Curve::default())?,
-            Description::number(BIAS, "Bias", Plain(-1.0)..=Plain(1.0), Plain(0.0))?,
-            Description::number(TILT_BEFORE, "Tilt before", tilt.clone(), Decibels(0.0))?,
-            Description::number(TILT_AFTER, "Tilt after", tilt, Decibels(0.0))?,
-            Description::switch(KEEP_LEVEL, "Keep level", true),
-            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
+            Description::number(
+                DRIVE,
+                "More adds warmth at first, and then distortion.",
+                drive,
+                Decibels(0.0),
+            )?
+            .in_steps_of(Decibels(0.1))?,
+            Description::choice(
+                CURVE,
+                "Soft bends early, cubic bends late, and hard cuts peaks off, which is the \
+                 harshest.",
+                Curve::default(),
+            )?,
+            Description::number(
+                BIAS,
+                "Further from 0 there are more even harmonics, which make the sound fuller, as \
+                 long as there is some drive.",
+                Plain(-1.0)..=Plain(1.0),
+                Plain(0.0),
+            )?
+            .in_steps_of(Plain(0.01))?,
+            Description::number(
+                TILT_BEFORE,
+                "Above 0 the highs are bent more and the bass less, and below 0 it is the other \
+                 way round.",
+                tilt.clone(),
+                Decibels(0.0),
+            )?
+            .in_steps_of(Decibels(0.1))?,
+            Description::number(
+                TILT_AFTER,
+                "Above 0 the result is brighter, and below 0 it is darker.",
+                tilt,
+                Decibels(0.0),
+            )?
+            .in_steps_of(Decibels(0.1))?,
+            Description::switch(
+                KEEP_LEVEL,
+                "When on, the sound stays about as loud when it is driven harder.",
+                true,
+            ),
+            Description::number(
+                MIX,
+                "How much of the sound is bent, while the rest stays as it came.",
+                Ratio(0.0)..=Ratio(1.0),
+                Ratio(1.0),
+            )?
+            .in_steps_of(Ratio(0.01))?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to bend.", Channels::OfNode)
+            .with_audio_output(OUT, "The bent sound.", Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(latency::<f32>(session)))
     }

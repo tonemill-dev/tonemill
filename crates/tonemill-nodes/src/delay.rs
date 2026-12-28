@@ -21,7 +21,7 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
     NodeError, NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{
     Audio, AudioBuffer, AudioMut, ControlStep, Layout, Layouts, Line, Sample, math,
@@ -260,6 +260,128 @@ pub struct Settings {
     longest: Seconds,
 }
 
+/// What each tap has.
+fn of_taps(settings: &Settings) -> Result<[Description; 4], DescriptionError> {
+    let taps = settings.taps;
+    let first = |tap: u32| Time::QuarterNotes(0.5 * f64::from(tap));
+    let seconds = Seconds(SHORTEST)..=settings.longest;
+    let quarter_notes = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
+    let time = Description::time(
+        TIME,
+        "How long after the sound this echo comes.",
+        seconds,
+        quarter_notes,
+        first(1),
+    )?
+    .logarithmic()?
+    .in_steps_of(Seconds(0.001))?
+    .repeated_with((1..=taps).map(first))?;
+    let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
+    Ok([
+        Description::switch(
+            ON,
+            "When off, this echo is not heard, while the rhythm of the repeats stays.",
+            true,
+        )
+        .repeated(taps),
+        time,
+        Description::number(
+            LEVEL,
+            "More makes this echo louder, and the lowest value is silence.",
+            level,
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?
+        .repeated(taps),
+        Description::number(
+            PAN,
+            "Below 0 this echo moves to the left, and above 0 to the right.",
+            Plain(-1.0)..=Plain(1.0),
+            Plain(0.0),
+        )?
+        .in_steps_of(Plain(0.01))?
+        .repeated(taps),
+    ])
+}
+
+/// What all taps share.
+fn of_all() -> Result<[Description; 9], DescriptionError> {
+    let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
+    let low_cut = Hertz(NO_LOW_CUT)..=Hertz(2_000.0);
+    let high_cut = Hertz(200.0)..=Hertz(NO_HIGH_CUT);
+    let drive = Decibels(0.0)..=Decibels(HIGHEST_DRIVE);
+    let fade = Seconds(0.001)..=Seconds(2.0);
+    let bend = Seconds(SHORTEST_BEND)..=Seconds(10.0);
+    Ok([
+        Description::number(
+            FEEDBACK,
+            "More makes the echoes repeat for longer, and above 1 they grow until they \
+             distort.",
+            feedback,
+            Ratio(0.3),
+        )?
+        .in_steps_of(Ratio(0.01))?,
+        Description::switch(
+            PING_PONG,
+            "When on, the echoes jump from side to side.",
+            false,
+        ),
+        Description::number(
+            FEEDBACK_LOW_CUT,
+            "More takes bass away with each repeat, so that the echoes get thinner.",
+            low_cut,
+            Hertz(NO_LOW_CUT),
+        )?
+        .logarithmic()?
+        .in_steps_of(Semitones(1.0))?,
+        Description::number(
+            FEEDBACK_HIGH_CUT,
+            "Less takes highs away with each repeat, so that the echoes get darker.",
+            high_cut,
+            Hertz(NO_HIGH_CUT),
+        )?
+        .logarithmic()?
+        .in_steps_of(Semitones(1.0))?,
+        Description::number(
+            FEEDBACK_DRIVE,
+            "More makes loud repeats warmer, and then distorts them.",
+            drive,
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        Description::choice(
+            TIME_CHANGE,
+            "When the time of an echo changes, fade keeps the pitch, and bend slides it as a \
+             tape machine does.",
+            Change::default(),
+        )?,
+        Description::number(
+            FADE_TIME,
+            "How long the old time fades into the other one.",
+            fade,
+            Seconds(0.05),
+        )?
+        .logarithmic()?
+        .in_steps_of(Seconds(0.001))?,
+        Description::number(
+            BEND_TIME,
+            "How long the pitch slides until the other time is reached.",
+            bend,
+            Seconds(0.5),
+        )?
+        .logarithmic()?
+        .in_steps_of(Seconds(0.01))?,
+        Description::number(
+            MIX,
+            "More brings the echoes forward and the original back, until only echoes are left \
+             at 1.",
+            Ratio(0.0)..=Ratio(1.0),
+            Ratio(1.0),
+        )?
+        .in_steps_of(Ratio(0.01))?,
+    ])
+}
+
 impl NodeType for Delay {
     type Settings = Settings;
 
@@ -267,12 +389,32 @@ impl NodeType for Delay {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Repeats sound as echoes."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.01)..=Seconds(600.0);
-        let longest = Description::number(LONGEST, "Longest time", range, Seconds(5.0))?;
+        let longest = Description::number(
+            LONGEST,
+            "How late an echo can come at most, where more takes more memory.",
+            range,
+            Seconds(5.0),
+        )?
+        .in_steps_of(Seconds(0.1))?;
         Ok(Descriptions::settings([
-            Description::choice(OUTPUT_LAYOUT, "Output layout", OutputLayout::default())?,
-            Description::whole(TAPS, "Taps", 1..=16, 1)?,
+            Description::choice(
+                OUTPUT_LAYOUT,
+                "Stereo lets the echoes of mono sound come from both sides, and input keeps the \
+                 layout that arrives.",
+                OutputLayout::default(),
+            )?,
+            Description::whole(
+                TAPS,
+                "How many echoes there are before they all repeat, each with controls of its own.",
+                1..=16,
+                1,
+            )?,
             longest.logarithmic()?,
         ])?)
     }
@@ -286,64 +428,14 @@ impl NodeType for Delay {
     }
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        let taps = settings.taps;
-        let first = |tap: u32| Time::QuarterNotes(0.5 * f64::from(tap));
-        let seconds = Seconds(SHORTEST)..=settings.longest;
-        let quarter_notes = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
-        let time = Description::time(TIME, "Time", seconds, quarter_notes, first(1))?
-            .logarithmic()?
-            .in_steps_of(Seconds(0.001))?
-            .repeated_with((1..=taps).map(first))?;
-        let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
-        let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
-        let low_cut = Hertz(NO_LOW_CUT)..=Hertz(2_000.0);
-        let high_cut = Hertz(200.0)..=Hertz(NO_HIGH_CUT);
-        let drive = Decibels(0.0)..=Decibels(HIGHEST_DRIVE);
-        let fade = Seconds(0.001)..=Seconds(2.0);
-        let bend = Seconds(SHORTEST_BEND)..=Seconds(10.0);
-        let parameters = [
-            Description::switch(ON, "On", true).repeated(taps),
-            time,
-            Description::number(LEVEL, "Level", level, Decibels(0.0))?
-                .in_steps_of(Decibels(0.1))?
-                .repeated(taps),
-            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?
-                .in_steps_of(Plain(0.01))?
-                .repeated(taps),
-            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?
-                .in_steps_of(Ratio(0.01))?,
-            Description::switch(PING_PONG, "Ping-pong", false),
-            Description::number(
-                FEEDBACK_LOW_CUT,
-                "Feedback low cut",
-                low_cut,
-                Hertz(NO_LOW_CUT),
-            )?
-            .logarithmic()?
-            .in_steps_of(Semitones(1.0))?,
-            Description::number(
-                FEEDBACK_HIGH_CUT,
-                "Feedback high cut",
-                high_cut,
-                Hertz(NO_HIGH_CUT),
-            )?
-            .logarithmic()?
-            .in_steps_of(Semitones(1.0))?,
-            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?
-                .in_steps_of(Decibels(0.1))?,
-            Description::choice(TIME_CHANGE, "Time change", Change::default())?,
-            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?
-                .logarithmic()?
-                .in_steps_of(Seconds(0.001))?,
-            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?
-                .logarithmic()?
-                .in_steps_of(Seconds(0.01))?,
-            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?
-                .in_steps_of(Ratio(0.01))?,
-        ];
+        let parameters = of_taps(settings)?.into_iter().chain(of_all()?);
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to repeat.", Channels::OfNode)
+            .with_audio_output(
+                OUT,
+                "The echoes, with as much of the original as the mix leaves.",
+                Channels::OfNode,
+            )
             .with_layouts(settings.output.layouts())
             .with_parameters(Descriptions::parameters(parameters)?))
     }
