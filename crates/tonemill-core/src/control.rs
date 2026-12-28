@@ -724,9 +724,9 @@ impl<S: Sample> ControlSide<S> {
     /// Two kinds of edits do not have everything at their time. If nodes for notes change places, the
     /// whole edit applies at the beginning of the next control step. If effects change places, the
     /// old edges between them fade out before the new ones fade in, which leaves a gap of about 13 ms
-    /// in their sound. It is longer by the latency of those that came first, as what was still on its way
-    /// through them is lost. The [answer](SentEdit) gives the times. What has to come exactly at its time
-    /// goes into an edit of its own.
+    /// in their sound. It is longer by the latency of those that came first, as the last sound from before
+    /// the edit still comes through them. The [answer](SentEdit) gives the times. What has to come
+    /// exactly at its time goes into an edit of its own.
     ///
     /// No edit waits for the fades of another, and until they are over the audio side also computes
     /// all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41 times. Their
