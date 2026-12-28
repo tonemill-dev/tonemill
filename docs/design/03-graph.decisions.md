@@ -11,3 +11,5 @@
 | 7 | A fade counts as running until the audio side reports its end | design | So no edit is ever prepared for a graph that is no longer there |
 | 8 | Values that are not numbers are looked for in every output | design | Took 4 of 44 µs for 60 filters. One such value would silence a whole mix |
 | 9 | Resting is decided at the end of a control step | design | Decided at the end of a call, it changed the sound with the block |
+| 10 | An instrument that already hums above -100 dB loses the attack of a note at the moment of the edit | edits | Nothing tells its hum from its note. Without a fade the hum would begin with a click |
+| 11 | A sink fades in at the start of a core, but follows the rule for edges when an edit adds it | edits | Two paths that are exchanged with their sinks would otherwise dip |
