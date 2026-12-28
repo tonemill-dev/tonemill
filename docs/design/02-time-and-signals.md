@@ -82,7 +82,7 @@ In `crates/tonemill-core/src`:
 
 **Layouts.** A layout is a list of channels in any order. Each has the name of its place and may be the left or the right one there, so the channels of a pair, such as the rear, share a name. The pair in front is left and right. Each channel also has a position, as two angles in degrees from the listener: to the side, counted to the left as in ITU-R BS.2051, and upward. Only the channel for low effects has none. Two layouts are the same if all this is the same, except for the names.
 
-Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files and at the positions of that standard. An application can describe others, with a position and a role for each channel. Everything larger than stereo is called surround. A node says that it supports mono, stereo, every surround layout, or only certain ones.
+Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files and at the positions of that standard. An application can describe others, with a position and a role for each channel. The four above in 7.1.4 are 30 degrees up. Everything else than mono and stereo is called surround, also a pair at other angles. A node says that it supports mono, stereo, every surround layout, or only certain ones.
 
 With the positions, a node can place a sound in space, or compute a room in which all channels belong together, in any surround layout.
 
