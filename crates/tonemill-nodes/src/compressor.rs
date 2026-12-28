@@ -1,0 +1,487 @@
+//! An effect that evens out levels.
+
+use tonemill_core::node::{
+    Activity, AudioInput, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
+};
+use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
+use tonemill_core::{AudioBuffer, Sample, math};
+
+use crate::common::{Delayed, count, cut, describe_layout, ends_step, samples};
+pub use crate::common::{IN, LAYOUT, OUT};
+use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
+use crate::tools::{Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
+
+/// The name of the type.
+pub const NAME: &str = "compressor";
+/// Another sound that the compressor can listen to, in the same layout.
+pub const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
+/// The gain that the reduction takes, in decibels: 0 without any, and below it otherwise. The
+/// make-up gain and the mix are not in it.
+pub const REDUCTION: Key<CvOutput<Decibels>> = Key::new("reduction");
+/// The setting for how far ahead it hears the sound, from 0 to 20 ms. It begins at 0. The sound is
+/// late by as much. So a pad can make room before a kick begins.
+pub const LOOK_AHEAD: Key<Seconds> = Key::new("look ahead");
+/// The setting for the kind of level it goes by, which begins as [`Detector::MeanLevel`].
+pub const DETECTOR: Key<Detector> = Key::new("detector");
+/// The parameter for the level from which on sound is reduced, from -60 to 0 dB. It begins at -18.
+/// A sine at full scale has 0.
+pub const THRESHOLD: Key<Decibels> = Key::new("threshold");
+/// The parameter for how many decibels more have to come in for one more to come out, from 1 to 20.
+/// It begins at 2.
+pub const RATIO: Key<Plain> = Key::new("ratio");
+/// The parameter for the width of the bend around the threshold, from 0 to 24 dB. It begins at 6.
+pub const KNEE: Key<Decibels> = Key::new("knee");
+/// The parameter for the time in which 63% of a reduction is reached, from 0.1 to 500 ms. It begins
+/// at 10 ms.
+///
+/// The level that it goes by takes a while as well. At 0.1 ms, a tone of 1 kHz that begins is
+/// reduced by 63% after 2 ms with [`Detector::MeanLevel`], and after 0.5 ms with
+/// [`Detector::Peaks`]. Where the first moment of a stroke matters, as for drums that are mixed with
+/// a flattened copy, peaks are the right ones.
+pub const ATTACK: Key<Seconds> = Key::new("attack");
+/// The parameter for the time in which 63% of a reduction is gone, from 10 ms to 5 s. It begins at
+/// 100 ms.
+pub const RELEASE: Key<Seconds> = Key::new("release");
+/// The parameter for the gain that makes up for the reduction, from 0 to 24 dB. It begins at 0.
+pub const MAKE_UP: Key<Decibels> = Key::new("make-up");
+/// The parameter for how much of the sound is compressed. The rest stays as it came. It begins with
+/// all of it. Where another sound pushes this one down, it sets how deep: with half of it, never by
+/// more than 6 dB.
+pub const MIX: Key<Ratio> = Key::new("mix");
+/// The parameter for the frequency from which down it hears less, from 5 Hz, where it begins, to
+/// 1 kHz. What it gives out keeps its lows.
+pub const SIDECHAIN_LOW_CUT: Key<Hertz> = Key::new("sidechain low cut");
+/// The parameter that lets it listen to the [`SIDECHAIN`]. It begins switched off, also where
+/// something is connected there.
+pub const EXTERNAL: Key<bool> = Key::new("external");
+/// The parameter that adds a slow stage, which takes over what a lasting sound asks for. It begins
+/// switched off.
+pub const SLOW_STAGE: Key<bool> = Key::new("slow stage");
+/// The parameter for the time in which the slow stage takes over 63%, from 0.1 to 10 s. It begins
+/// at 1.5 s.
+pub const SLOW_STAGE_ATTACK: Key<Seconds> = Key::new("slow stage attack");
+/// The parameter for the time in which it lets go of 63%, from 0.1 to 30 s. It begins at 12 s.
+pub const SLOW_STAGE_RELEASE: Key<Seconds> = Key::new("slow stage release");
+
+/// What a compressor takes for the level of a sound.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Detector {
+    /// The mean power of the loudest channel, over about 5 ms. This is close to how loud something
+    /// seems.
+    #[default]
+    MeanLevel,
+    /// The peaks of the loudest channel. Finding them takes some time, by which the sound is late.
+    Peaks,
+}
+
+impl Choice for Detector {
+    const ALL: &'static [Self] = &[Self::MeanLevel, Self::Peaks];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::MeanLevel => "mean level",
+            Self::Peaks => "peaks",
+        }
+    }
+}
+
+/// Reduces loud sound, to even out levels, to make room for another sound, or to hold a mix
+/// together.
+///
+/// Every channel gets the same gain, so that the image does not move. Sound below the knee passes
+/// bit for bit, only later by the latency, as long as there is no make-up gain. Its defaults are
+/// gentle and not neutral.
+///
+/// The gain bends sound as little as it can: with an attack of 1 ms and a ratio of 4, a steady tone
+/// or a burst leaves no false tone above -100 dB, but for one within 50 Hz of a tone at a quarter of
+/// the rate, at -96 dB, if it listens to peaks. The shorter its times are, the more it bends bass.
+/// These are the strongest harmonics of a tone from 40 Hz on, in *draft* as in *render*:
+///
+/// | Attack | Release | Mean level | Peaks |
+/// |---|---|---|---|
+/// | 10 ms | 100 ms | -127 dB | -107 dB |
+/// | 1 ms | 100 ms | -115 dB | -94 dB |
+/// | 1 ms | 10 ms | -97 dB | -77 dB |
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Compressor;
+
+/// The settings of a [`Compressor`].
+#[derive(Debug, Clone)]
+pub struct Settings {
+    channels: Channels,
+    look_ahead: Seconds,
+    detector: Detector,
+}
+
+impl Settings {
+    /// By how many samples the sound is late.
+    fn latency(&self, session: &Session) -> usize {
+        // No level is late in another way for more channels.
+        let ear = Ear::<f32>::new(self.detector, 1, session);
+        samples(self.look_ahead, session.rate()) + ear.latency()
+    }
+}
+
+impl NodeType for Compressor {
+    type Settings = Settings;
+
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let times = Seconds(0.0)..=Seconds(0.02);
+        Ok(Descriptions::settings([
+            describe_layout()?,
+            Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.0))?,
+            Description::choice(DETECTOR, "Detector", Detector::default())?,
+        ])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
+        Ok(Settings {
+            channels: settings.get(LAYOUT)?,
+            look_ahead: settings.get(LOOK_AHEAD)?,
+            detector: settings.get(DETECTOR)?,
+        })
+    }
+
+    fn describe(
+        &self,
+        settings: &Settings,
+        session: &Session,
+    ) -> Result<NodeDescription, NodeError> {
+        let decibels = |from, to| Decibels(from)..=Decibels(to);
+        let time = |key, name, from, to, default| {
+            Description::number(key, name, Seconds(from)..=Seconds(to), Seconds(default))?
+                .logarithmic()
+        };
+        let threshold = decibels(-60.0, 0.0);
+        let ratio = Plain(1.0)..=Plain(20.0);
+        let low_cut = Hertz(5.0)..=Hertz(1_000.0);
+        let parameters = [
+            Description::number(THRESHOLD, "Threshold", threshold, Decibels(-18.0))?,
+            Description::number(RATIO, "Ratio", ratio, Plain(2.0))?.logarithmic()?,
+            Description::number(KNEE, "Knee", decibels(0.0, 24.0), Decibels(6.0))?,
+            time(ATTACK, "Attack", 0.000_1, 0.5, 0.01)?,
+            time(RELEASE, "Release", 0.01, 5.0, 0.1)?,
+            Description::number(MAKE_UP, "Make-up", decibels(0.0, 24.0), Decibels(0.0))?,
+            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
+            Description::number(SIDECHAIN_LOW_CUT, "Sidechain low cut", low_cut, Hertz(5.0))?
+                .logarithmic()?,
+            Description::switch(EXTERNAL, "External", false),
+            Description::switch(SLOW_STAGE, "Slow stage", false),
+            time(SLOW_STAGE_ATTACK, "Slow stage attack", 0.1, 10.0, 1.5)?,
+            time(SLOW_STAGE_RELEASE, "Slow stage release", 0.1, 30.0, 12.0)?,
+        ];
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, settings.channels)
+            .with_audio_input(SIDECHAIN, settings.channels)
+            .with_audio_output(OUT, settings.channels)
+            .with_cv_output(REDUCTION)
+            .with_parameters(Descriptions::parameters(parameters)?)
+            .with_latency(settings.latency(session)))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Compressor {
+    type Node = Running<S>;
+
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+        let session = start.session();
+        let (channels, step) = (count(settings.channels, session), session.step().samples());
+        let latency = settings.latency(session);
+        let ear = Ear::new(settings.detector, channels, session);
+        Ok(Running {
+            input: start.place(IN)?,
+            sidechain: start.place(SIDECHAIN)?,
+            output: start.place(OUT)?,
+            reduction: start.place(REDUCTION)?,
+            parameters: Parameters {
+                threshold: start.place(THRESHOLD)?,
+                ratio: start.place(RATIO)?,
+                knee: start.place(KNEE)?,
+                attack: start.place(ATTACK)?,
+                release: start.place(RELEASE)?,
+                make_up: start.place(MAKE_UP)?,
+                mix: start.place(MIX)?,
+                low_cut: start.place(SIDECHAIN_LOW_CUT)?,
+                external: start.place(EXTERNAL)?,
+                slow_stage: start.place(SLOW_STAGE)?,
+                slow_attack: start.place(SLOW_STAGE_ATTACK)?,
+                slow_release: start.place(SLOW_STAGE_RELEASE)?,
+            },
+            sound: Delayed::new(channels, latency, step),
+            low_cut: MovingBand::new(cut(FilterKind::LowCut, 5.0), session.rate(), session.step()),
+            filter: Filter::new(channels),
+            levels: vec![S::ZERO; step * ear.levels()].into(),
+            ear,
+            follower: Follower::default(),
+            begun: Begun::default(),
+            is_silent: true,
+            heard: AudioBuffer::new(channels, step),
+            gains: vec![S::ZERO; step].into(),
+            others: vec![S::ZERO; step].into(),
+        })
+    }
+}
+
+/// What finds the level.
+#[derive(Debug)]
+enum Ear<S> {
+    Mean(MeanLevel),
+    Peaks(PeakLevel<S>),
+}
+
+impl<S: Sample> Ear<S> {
+    fn new(detector: Detector, channels: usize, session: &Session) -> Self {
+        let rate = session.rate();
+        match detector {
+            Detector::MeanLevel => Self::Mean(MeanLevel::new(channels, rate, MEAN_TIME)),
+            Detector::Peaks => {
+                Self::Peaks(PeakLevel::new(channels, rate, session.profile().fidelity()))
+            }
+        }
+    }
+
+    /// By how many samples the level is late.
+    fn latency(&self) -> usize {
+        match self {
+            Self::Mean(_) => 0,
+            Self::Peaks(level) => level.latency(),
+        }
+    }
+
+    /// How many levels there are for each sample.
+    const fn levels(&self) -> usize {
+        match self {
+            Self::Mean(_) => 1,
+            Self::Peaks(_) => 2,
+        }
+    }
+
+    fn process<'a>(&mut self, sound: impl IntoIterator<Item = &'a [S]>, levels: &mut [S]) {
+        match self {
+            Self::Mean(level) => level.process(sound, levels),
+            Self::Peaks(level) => level.process(sound, levels),
+        }
+    }
+
+    /// The power that a level stands for.
+    fn power(&self, level: S) -> f64 {
+        let level = level.into();
+        match self {
+            Self::Mean(_) => level,
+            // That of a sine with this peak.
+            Self::Peaks(_) => 0.5 * level * level,
+        }
+    }
+}
+
+impl<S: Sample> Memory for Ear<S> {
+    fn reset(&mut self) {
+        match self {
+            Self::Mean(level) => level.reset(),
+            Self::Peaks(level) => level.reset(),
+        }
+    }
+
+    fn end_step(&mut self) -> bool {
+        match self {
+            Self::Mean(level) => level.end_step(),
+            Self::Peaks(level) => level.end_step(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Parameters {
+    threshold: Place<Decibels>,
+    ratio: Place<Plain>,
+    knee: Place<Decibels>,
+    attack: Place<Seconds>,
+    release: Place<Seconds>,
+    make_up: Place<Decibels>,
+    mix: Place<Ratio>,
+    low_cut: Place<Hertz>,
+    external: Place<bool>,
+    slow_stage: Place<bool>,
+    slow_attack: Place<Seconds>,
+    slow_release: Place<Seconds>,
+}
+
+/// What a control step does.
+#[derive(Debug, Default, Clone, Copy)]
+struct Begun {
+    pace: Pace,
+    /// At the end of the step before, and at that of this one.
+    thresholds: [Threshold; 2],
+    /// By how many decibels a sound is reduced for each one that it is too loud, likewise.
+    slopes: [f64; 2],
+    /// The highest power that is not too loud anywhere in the step.
+    quiet: f64,
+}
+
+/// A [`Compressor`] in a graph.
+#[derive(Debug)]
+pub struct Running<S> {
+    input: Place<AudioInput>,
+    sidechain: Place<AudioInput>,
+    output: Place<AudioOutput>,
+    reduction: Place<CvOutput<Decibels>>,
+    parameters: Parameters,
+    sound: Delayed<S>,
+    low_cut: MovingBand,
+    filter: Filter,
+    ear: Ear<S>,
+    follower: Follower,
+    begun: Begun,
+    is_silent: bool,
+    /// For a stretch: what the ear gets, its levels, the gains, and a parameter for each sample.
+    heard: AudioBuffer<S>,
+    levels: Box<[S]>,
+    gains: Box<[S]>,
+    others: Box<[S]>,
+}
+
+impl<S: Sample> Running<S> {
+    /// Works out where the parameters go in a control step.
+    fn begin(&mut self, stretch: &Stretch<'_, S>) {
+        let parameters = &self.parameters;
+        let (level, knee) = (
+            stretch.parameter(parameters.threshold),
+            stretch.parameter(parameters.knee),
+        );
+        let threshold = |level: Decibels, knee: Decibels| Threshold {
+            level: level.0,
+            knee: knee.0,
+        };
+        let thresholds = [
+            threshold(level.before, knee.before),
+            threshold(level.now, knee.now),
+        ];
+        let ratio = stretch.parameter(parameters.ratio);
+        let slopes = [ratio.before, ratio.now].map(|Plain(ratio)| 1.0 - 1.0 / ratio);
+        let [before, now] = thresholds.map(Threshold::quiet);
+
+        #[expect(clippy::cast_precision_loss, reason = "there are one or two")]
+        let rate = f64::from(stretch.session().rate().hz()) * self.ear.levels() as f64;
+        let pace = |place: Place<Seconds>| kept(stretch.parameter(place).now.0, rate);
+        let has_slow_stage = stretch.parameter(parameters.slow_stage).now;
+        let slow = [parameters.slow_attack, parameters.slow_release];
+        self.begun = Begun {
+            pace: Pace {
+                attack: pace(parameters.attack),
+                release: pace(parameters.release),
+                slow: has_slow_stage.then(|| slow.map(pace)),
+            },
+            thresholds,
+            slopes,
+            quiet: math::min(before, now),
+        };
+
+        let hertz = stretch.parameter(parameters.low_cut);
+        let [before, now] =
+            [hertz.before, hertz.now].map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
+        self.low_cut.begin(before, now);
+    }
+
+    /// Finds the reduction for each sample of a stretch, as a gain. The stretch begins at sample
+    /// `first` of its control step, which has `step` samples.
+    #[expect(clippy::cast_precision_loss, reason = "a control step is short")]
+    fn reduce(&mut self, first: usize, step: usize, frames: usize) {
+        let Begun {
+            pace,
+            thresholds: [threshold_before, threshold],
+            slopes: [slope_before, slope],
+            quiet,
+        } = self.begun;
+        let count = self.ear.levels();
+        let levels = self.levels.chunks_exact(count);
+        for (index, (gain, levels)) in self.gains[..frames].iter_mut().zip(levels).enumerate() {
+            let share = (first + index + 1) as f64 / step as f64;
+            let slope = slope_before + (slope - slope_before) * share;
+            let mut sum = 0.0;
+            for level in levels {
+                let power = self.ear.power(*level);
+                let excess = if power <= quiet {
+                    0.0
+                } else {
+                    threshold_before.toward(threshold, share).excess(power)
+                };
+                let excess = self.follower.follow(excess, &pace);
+                sum += if excess == 0.0 {
+                    1.0
+                } else {
+                    math::db_to_gain(-slope * excess)
+                };
+            }
+            *gain = S::from_f64(sum / count as f64);
+        }
+    }
+}
+
+impl<S: Sample> Node<S> for Running<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let source = if stretch.parameter(self.parameters.external).now {
+            self.sidechain
+        } else {
+            self.input
+        };
+        if self.is_silent && stretch.is_silent(self.input) && stretch.is_silent(source) {
+            return Activity::Resting;
+        }
+        let (first, frames) = (stretch.offset(), stretch.frames());
+        if first == 0 {
+            self.begin(stretch);
+        }
+
+        let mut heard = self.heard.write(0..frames);
+        for (heard, sound) in heard.channels_mut().zip(stretch.input(source).channels()) {
+            heard.copy_from_slice(sound);
+        }
+        self.filter
+            .process(self.low_cut.line(), first, heard.channels_mut());
+        let levels = &mut self.levels[..frames * self.ear.levels()];
+        self.ear
+            .process(self.heard.read(0..frames).channels(), levels);
+        self.reduce(first, stretch.session().step().samples(), frames);
+
+        if !self.sound.is_silent() || !stretch.is_silent(self.input) {
+            let (gains, others) = (&mut self.gains[..frames], &mut self.others[..frames]);
+            stretch.write_line(stretch.parameter(self.parameters.make_up), others);
+            for (gain, make_up) in gains.iter_mut().zip(&*others) {
+                *gain *= *make_up;
+            }
+            stretch.write_line(stretch.parameter(self.parameters.mix), others);
+            for (gain, mix) in gains.iter_mut().zip(&*others) {
+                // Exactly 1 without a reduction and a make-up gain, whatever the mix is.
+                *gain = S::ONE + *mix * (*gain - S::ONE);
+            }
+            let input = stretch.input(self.input);
+            let mut output = stretch.output(self.output);
+            self.sound.process(input, &mut output, gains);
+        }
+
+        if ends_step(stretch) {
+            let parts: &mut [&mut dyn Memory] = &mut [
+                &mut self.sound,
+                &mut self.filter,
+                &mut self.ear,
+                &mut self.follower,
+            ];
+            self.is_silent = parts.end_step();
+            let [_, slope] = self.begun.slopes;
+            let reduction = 0.0 - slope * self.follower.heard();
+            stretch.set_cv(self.reduction, Decibels(reduction));
+        }
+        if self.is_silent {
+            Activity::Resting
+        } else {
+            Activity::Sounding
+        }
+    }
+}

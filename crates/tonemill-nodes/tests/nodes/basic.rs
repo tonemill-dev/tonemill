@@ -1,0 +1,388 @@
+//! The simple nodes, whose results are exact.
+
+use tonemill_core::math;
+use tonemill_core::node::Channels;
+use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds};
+use tonemill_core::{Layout, Sample};
+use tonemill_nodes::basic::{
+    Gain, Meter, Mix, Multiply, Pan, PureDelay, Width, gain, meter, multiply, multiply::ByLayout,
+    pan, pure_delay, width,
+};
+
+use crate::rig::{NODE, Rig};
+use crate::support::{db, noise, number, spectrum};
+
+const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
+
+/// Other noise in each channel, and a zero that is negative.
+fn sound<S: Sample>(channels: usize, samples: usize) -> Vec<Vec<S>> {
+    let mut all = noise::<S>(channels * samples);
+    all[7] = -S::ZERO;
+    all.chunks(samples).map(<[S]>::to_vec).collect()
+}
+
+fn bits<S: Sample>(sound: &[Vec<S>]) -> Vec<Vec<u64>> {
+    let channel = |channel: &Vec<S>| channel.iter().map(|one| (*one).into().to_bits()).collect();
+    sound.iter().map(channel).collect()
+}
+
+/// At its defaults, a node gives back every bit of what it hears.
+fn check_neutral<S: Sample>() {
+    let rigs = |layout: Layout| {
+        [
+            Rig::<S>::new::<Gain>(48_000, layout.clone()),
+            Rig::new::<Pan>(48_000, layout.clone()),
+            Rig::new::<Width>(48_000, layout.clone()),
+            Rig::new::<Meter>(48_000, layout.clone()),
+            Rig::new::<PureDelay>(48_000, layout.clone()),
+        ]
+    };
+    for layout in [Layout::mono(), Layout::stereo(), Layout::surround_5_1()] {
+        let sound = sound::<S>(layout.channels().len(), 320);
+        for rig in rigs(layout.clone()) {
+            assert_eq!(rig.latency(), 0);
+            assert_eq!(bits(&rig.run(&[&sound]).sound), bits(&sound));
+        }
+        // One sound alone passes a mix unchanged.
+        let silence = vec![vec![S::ZERO; 320]; sound.len()];
+        let mix = Rig::<S>::new::<Mix>(48_000, layout).run(&[&silence, &sound, &silence]);
+        assert_eq!(bits(&mix.sound), bits(&sound));
+    }
+}
+
+#[test]
+fn neutral_nodes_change_no_bit() {
+    check_neutral::<f32>();
+    check_neutral::<f64>();
+}
+
+#[test]
+fn a_gain_goes_straight_from_silence_to_its_level_and_back() {
+    let rig = Rig::<f64>::new::<Gain>(48_000, Layout::stereo()).with(gain::GAIN, SILENCE);
+    let ones = vec![vec![1.0; 32 * 8]; 2];
+    let heard = rig.run_with(&[&ones], |step, time, control| {
+        let value = match step {
+            2 => Decibels(6.0),
+            5 => SILENCE,
+            _ => return,
+        };
+        control
+            .send_value(NODE, gain::GAIN, time, value)
+            .expect("it fits");
+    });
+    let loud = math::db_to_gain(6.0);
+    for channel in heard.sound {
+        for (place, sample) in channel.iter().enumerate() {
+            let up = math::clamp((number(place + 1) - 64.0) / 32.0, 0.0, 1.0);
+            let down = math::clamp((number(place + 1) - 160.0) / 32.0, 0.0, 1.0);
+            let expected = loud * (up - down);
+            assert!((sample - expected).abs() < 1e-12, "{sample} at {place}");
+        }
+    }
+}
+
+#[test]
+fn what_gets_too_large_is_held_at_the_largest_number_with_its_sign() {
+    let sound = [[f32::MAX, -f32::MAX, 1e38, -1.0].repeat(16)];
+    let rig = Rig::new::<Gain>(48_000, Layout::mono()).with(gain::GAIN, Decibels(20.0));
+    let heard = rig.run(&[&sound]).sound.remove(0);
+    assert_eq!(heard[..3], [f32::MAX, -f32::MAX, f32::MAX]);
+    assert!((heard[3] + 10.0).abs() < 1e-5);
+}
+
+#[test]
+fn a_mix_adds_up_its_inputs() {
+    let all = sound::<f32>(6, 64);
+    let inputs = [&all[..2], &all[2..4], &all[4..]];
+    let heard = Rig::new::<Mix>(48_000, Layout::stereo()).run(&inputs);
+    for (channel, heard) in heard.sound.iter().enumerate() {
+        for (place, sample) in heard.iter().enumerate() {
+            let [first, second, third] = inputs.map(|input| input[channel][place]);
+            assert_eq!(*sample, first + second + third);
+        }
+    }
+}
+
+/// The gains of left and right that a pan gives to sound that is 1 everywhere.
+fn panned(layout: Channels, law: pan::Law, place: f64) -> [f64; 2] {
+    let rig = Rig::<f64>::new::<Pan>(48_000, Layout::stereo())
+        .set(pan::LAYOUT, layout)
+        .set(pan::LAW, law)
+        .with(pan::PAN, Plain(place));
+    let heard = rig.run(&[&vec![vec![1.0; 32]; rig.inputs()[0]]]);
+    [heard.sound[0][31], heard.sound[1][31]]
+}
+
+#[test]
+fn mono_sound_is_panned_along_each_law() {
+    use pan::Law::{Minus3, Minus3Compensated, Minus4_5, Minus6};
+    for (law, centre, side) in [
+        (Minus3Compensated, 0.0, 3.0103),
+        (Minus3, -3.0103, 0.0),
+        (Minus4_5, -4.5154, 0.0),
+        (Minus6, -6.0206, 0.0),
+    ] {
+        let levels = |place| panned(Channels::Mono, law, place).map(db);
+        for level in levels(0.0) {
+            assert!((level - centre).abs() < 1e-4, "{law:?}: {level} dB");
+        }
+        // Nothing at all is left at the other side.
+        let [near, far] = panned(Channels::Mono, law, -1.0);
+        assert!((db(near) - side).abs() < 1e-4 && far == 0.0, "{law:?}");
+        let [left, right] = levels(0.3);
+        let [other_right, other_left] = levels(-0.3);
+        assert!(left < right);
+        assert_eq!((left, right), (other_left, other_right));
+    }
+    // The first two keep the power everywhere, and the last one the sum.
+    for place in [-0.7, 0.2, 0.5] {
+        let powers = [Minus3Compensated, Minus3].map(|law| {
+            let [left, right] = panned(Channels::Mono, law, place);
+            left * left + right * right
+        });
+        assert!((powers[0] - 2.0).abs() < 1e-12 && (powers[1] - 1.0).abs() < 1e-12);
+        let [left, right] = panned(Channels::Mono, Minus6, place);
+        assert!((left + right - 1.0).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn a_balance_makes_nothing_louder_and_places_sound_as_a_pan_does() {
+    for place in [-1.0, -0.4, 0.1, 0.8] {
+        let [left, right] = panned(Channels::Project, pan::Law::Minus3Compensated, place);
+        assert_eq!(math::max(left, right), 1.0);
+        let mono = panned(Channels::Mono, pan::Law::Minus3Compensated, place);
+        assert!((left * mono[1] - right * mono[0]).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn only_left_and_right_of_a_larger_layout_change() {
+    let sound = sound::<f32>(6, 64);
+    let pan = Rig::new::<Pan>(48_000, Layout::surround_5_1()).with(pan::PAN, Plain(1.0));
+    let width = Rig::new::<Width>(48_000, Layout::surround_5_1()).with(width::WIDTH, Ratio(0.0));
+    for rig in [pan, width] {
+        let heard = rig.run(&[&sound]).sound;
+        assert_ne!(heard[0], sound[0]);
+        assert_eq!(heard[2..], sound[2..]);
+    }
+}
+
+#[test]
+fn width_scales_the_difference_and_keeps_the_sum() {
+    let sound = sound::<f64>(2, 32);
+    for width in [0.0, 0.5, 2.0] {
+        let rig = Rig::new::<Width>(48_000, Layout::stereo()).with(width::WIDTH, Ratio(width));
+        let heard = rig.run(&[&sound]).sound;
+        if width == 0.0 {
+            assert_eq!(heard[0], heard[1]);
+        }
+        for place in 0..32 {
+            let sums = [&heard, &sound].map(|sound| sound[0][place] + sound[1][place]);
+            let differences = [&heard, &sound].map(|sound| sound[0][place] - sound[1][place]);
+            assert!((sums[0] - sums[1]).abs() < 1e-12);
+            assert!((differences[0] - width * differences[1]).abs() < 1e-12);
+        }
+    }
+}
+
+/// A sine in one channel with whole cycles in 4,096 samples.
+fn sine(bin: usize, samples: usize) -> Vec<Vec<f64>> {
+    let sine = (0..samples).map(|place| crate::support::sine(bin, 4_096, place));
+    vec![sine.collect()]
+}
+
+#[test]
+fn a_product_has_sum_and_difference_and_no_false_tone() {
+    // At 48 kHz: 10 kHz by 7 kHz, and 19.7 kHz by 15 kHz, whose sum lies above Nyquist.
+    for (one, other) in [(853, 597), (1_681, 1_281)] {
+        let rig = Rig::new::<Multiply>(48_000, Layout::mono());
+        let samples = 4_096 + 512;
+        let heard = rig.run(&[&sine(one, samples), &sine(other, samples)]);
+        for (bin, level) in spectrum(&heard.sound[0][512..]).into_iter().enumerate() {
+            if bin == one - other || (bin == one + other && bin < 1_850) {
+                assert!((level - 0.5).abs() < 1e-4, "{bin}: {level}");
+            } else {
+                assert!(
+                    db(level) < -115.0,
+                    "{one} by {other}: {} dB in {bin}",
+                    db(level)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn both_sounds_of_a_product_are_late_by_its_latency() {
+    let rig = Rig::<f64>::new::<Multiply>(48_000, Layout::surround_5_1())
+        .set(multiply::BY_LAYOUT, ByLayout::Mono);
+    // Slow enough to be the same after the filters.
+    let samples = 1_024;
+    let slow = |bin| sine(bin, samples).remove(0);
+    let own: Vec<_> = (1..7).map(slow).collect();
+    let by = [slow(9)];
+    let latency = rig.latency();
+    let heard = rig.run(&[&own, &by]);
+    for (heard, own) in heard.sound.iter().zip(&own) {
+        for place in 200..samples - latency {
+            let expected = own[place] * by[0][place];
+            assert!((heard[place + latency] - expected).abs() < 2e-5);
+        }
+    }
+}
+
+#[test]
+fn a_product_takes_every_layout_with_the_same_or_with_mono() {
+    let samples = 1_024;
+    for layout in [Channels::Project, Channels::Mono, Channels::Stereo] {
+        for by in [ByLayout::Same, ByLayout::Mono] {
+            let rig = Rig::<f64>::new::<Multiply>(48_000, Layout::surround_5_1())
+                .set(multiply::LAYOUT, layout)
+                .set(multiply::BY_LAYOUT, by);
+            let [own, other] = rig.inputs().try_into().expect("two sounds");
+            assert_eq!(other, if by == ByLayout::Mono { 1 } else { own });
+            // Another constant in each channel, which is the same after the filters.
+            let constant = |channel: usize| vec![0.1 * number(channel + 1); samples];
+            let sound: Vec<_> = (0..own).map(constant).collect();
+            let by: Vec<_> = (0..other).map(|channel| constant(channel + 2)).collect();
+            let heard = rig.run(&[&sound, &by]).sound;
+            assert_eq!(heard.len(), own);
+            for (channel, heard) in heard.iter().enumerate() {
+                let expected = sound[channel][0] * by[channel.min(other - 1)][0];
+                assert!((heard[samples - 1] - expected).abs() < 1e-5, "{channel}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_meter_shows_peaks_that_fall_and_the_mean_level() {
+    // Half a second of 1 kHz at -12 dB on the left, with one click on the right.
+    let rig = Rig::<f64>::new::<Meter>(48_000, Layout::stereo()).with(meter::FALL, Seconds(1.0));
+    let tone = math::db_to_gain(-12.0);
+    let left = |place| tone * crate::support::sine(1, 48, place);
+    let mut sound = vec![(0..24_000).map(left).collect::<Vec<_>>(), vec![0.0; 24_000]];
+    sound[1][4_803] = -1.0;
+    for channel in &mut sound {
+        channel.resize(96_000, 0.0);
+    }
+    let cv = rig.run(&[&sound]).cv;
+    let [peak, mean] = [&cv[0], &cv[1]];
+    let at = |values: &[f64], sample: usize| values[sample / 32];
+    assert!((at(peak, 4_700) + 12.0).abs() < 0.01);
+    assert_eq!(at(peak, 4_803), 0.0);
+    // 20 dB in a second.
+    assert!((at(peak, 4_803 + 9_600) + 4.0).abs() < 0.02);
+    // The click has 21 dB less power in 0.3 seconds than the tone.
+    let level = at(mean, 23_900);
+    assert!((-12.9..-12.0).contains(&level), "{level} dB");
+    assert!(at(mean, 95_000) < -25.0);
+}
+
+#[test]
+fn a_meter_shows_the_same_for_one_side_and_for_both() {
+    let rig = Rig::<f64>::new::<Meter>(48_000, Layout::stereo());
+    let tone: Vec<_> = (0..48_000)
+        .map(|place| crate::support::sine(1, 48, place))
+        .collect();
+    for other in [vec![0.0; 48_000], tone.clone()] {
+        let mean = rig.run(&[&[tone.clone(), other]]).cv.remove(1);
+        // After more than three times its time.
+        assert!((-0.2..0.0).contains(&mean[1_499]), "{} dB", mean[1_499]);
+    }
+}
+
+#[test]
+fn a_meter_shows_silence_from_the_start_and_again_after_sound() {
+    let rig = Rig::<f32>::new::<Meter>(48_000, Layout::mono())
+        .set(meter::MEAN_TIME, Seconds(0.01))
+        .with(meter::FALL, Seconds(0.1));
+    let mut sound = vec![0.0; 96_000];
+    sound[1_600..3_200].fill(0.5);
+    let heard = rig.run(&[&[sound]]);
+    for values in heard.cv {
+        assert_eq!(values[0], f64::NEG_INFINITY);
+        assert!(values[60] > -20.0);
+        assert_eq!(values[heard.awake / 32], f64::NEG_INFINITY);
+    }
+}
+
+#[test]
+fn a_delay_is_exact_and_fades_to_another_time() {
+    for hz in [48_000, 96_000] {
+        check_delay(hz);
+    }
+}
+
+fn check_delay(hz: u32) {
+    let sound = sound::<f32>(2, 19_200);
+    let time = |samples: usize| Seconds(number(samples) / f64::from(hz));
+    let rig = Rig::new::<PureDelay>(hz, Layout::stereo())
+        .set(pure_delay::LONGEST, time(480))
+        .with(pure_delay::TIME, time(100));
+    assert_eq!(rig.latency(), 0);
+    let step = rig.step();
+    let heard = rig.run_with(&[&sound], |step, at, control| {
+        // The first one starts a fade, which has to end before the last one is heard.
+        let samples = match step {
+            100 => 480,
+            110 => 7,
+            120 => 0,
+            _ => return,
+        };
+        control
+            .send_value(NODE, pure_delay::TIME, at, time(samples))
+            .expect("it fits");
+    });
+    // 50 ms, from the hundredth step on.
+    let fade = 75 * step;
+    let start = 100 * step;
+    for (heard, sound) in heard.sound.iter().zip(&sound) {
+        assert_eq!(heard[..100], [0.0; 100]);
+        assert_eq!(heard[100..start], sound[..start - 100]);
+        // Half way, both places are as loud.
+        let middle = start + fade / 2 - 1;
+        let expected = f32::midpoint(sound[middle - 100], sound[middle - 480]);
+        assert!((heard[middle] - expected).abs() < 1e-6);
+        // Neither fade is over earlier, and the second one goes to the latest time.
+        assert_ne!(heard[start + fade - 2], sound[start + fade - 2 - 480]);
+        assert_eq!(heard[start + fade - 1], sound[start + fade - 1 - 480]);
+        let end = start + 2 * (fade + step);
+        assert_eq!(heard[end..], sound[end..]);
+    }
+}
+
+#[test]
+fn a_peak_falls_on_after_the_mean_is_gone() {
+    for hz in [48_000, 96_000] {
+        let rig = Rig::<f64>::new::<Meter>(hz, Layout::mono())
+            .set(meter::MEAN_TIME, Seconds(0.01))
+            .with(meter::FALL, Seconds(10.0));
+        // A second has as many control steps at both rates.
+        let step = rig.step();
+        let mut sound = vec![0.0; 2 * 1_500 * step];
+        sound[..10 * step].fill(1.0);
+        let peak = rig.run(&[&[sound]]).cv.remove(0);
+        // 2 dB for each second.
+        let level = peak[1_500 + 9];
+        assert!((level + 2.0).abs() < 0.01, "{hz} Hz: {level}");
+    }
+}
+
+#[test]
+fn a_product_knows_what_one_sound_did_while_the_other_was_silent() {
+    let rig = Rig::<f64>::new::<Multiply>(48_000, Layout::mono());
+    let steady = vec![0.5; 3_200];
+    // Silence before a sound, and something that is not silent but never heard.
+    let [silent, quiet] = [0.0, 1e-12].map(|before| {
+        let mut late = vec![0.7; 3_200];
+        late[..1_600].fill(before);
+        rig.run(&[&[late], std::slice::from_ref(&steady)])
+            .sound
+            .remove(0)
+    });
+    for (place, (silent, quiet)) in silent.iter().zip(&quiet).enumerate() {
+        assert!((silent - quiet).abs() < 1e-9, "{place}");
+    }
+}

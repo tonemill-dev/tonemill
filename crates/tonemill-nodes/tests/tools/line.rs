@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 
 use tonemill_core::{Line, math};
-use tonemill_nodes::tools::{DelayLine, Interpolator, Memory};
+use tonemill_nodes::tools::{DelayLine, Interpolator, Memory, Path};
 
 use crate::support::{STEP, db, noise, number, spectrum, step};
 
@@ -160,6 +160,47 @@ fn a_place_that_moves_beyond_the_ends_is_held_there() {
 }
 
 #[test]
+fn a_path_leads_to_the_same_places_as_a_line() {
+    let interpolator = Interpolator::new();
+    let sound = noise::<f64>(100 * STEP);
+    let mut line = DelayLine::new(2_000, STEP);
+    for sound in sound.chunks(STEP) {
+        line.write(sound);
+        line.advance(STEP);
+    }
+    line.write(&[0.0; STEP]);
+    let mut path = Path::new(2_000, STEP);
+    // Slower and faster than the sound was written, and beyond both ends. All steps are exact.
+    for (from, to) in [
+        (900.0, 916.0),
+        (900.0, 868.0),
+        (1_990.0, 2_022.0),
+        (60.0, -4.0),
+    ] {
+        let read = |from: f64, to: f64| {
+            let mut read = [0.0; STEP];
+            line.read_between(&interpolator, Line::new(from, to, step()), 0, &mut read);
+            read
+        };
+        let places: [f64; STEP + 1] =
+            std::array::from_fn(|place| from + (to - from) * number(place) / number(STEP));
+        path.follow(&interpolator, &places);
+        let mut along = [0.0; STEP];
+        line.read_along(&path, 0, &mut along);
+        assert_eq!(read(from, to), along, "from {from} to {to}");
+        // What comes out later is read earlier.
+        if (200.0..1_000.0).contains(&from) {
+            line.read_along(&path, 100, &mut along);
+            assert_eq!(read(from - 100.0, to - 100.0), along, "from {from} to {to}");
+        }
+    }
+    // Whatever a path is, it leads nowhere else.
+    let wild = [f64::NAN, f64::INFINITY, f64::INFINITY, 1e300, -1e300, 50.0];
+    path.follow(&interpolator, &wild);
+    line.read_along(&path, 10_000, &mut [0.0; 5]);
+}
+
+#[test]
 fn a_slight_bend_keeps_the_highs() {
     let interpolator = Interpolator::new();
     for speed in [0.96, 0.99, 1.02, 1.04] {
@@ -233,4 +274,30 @@ fn a_line_is_silent_once_nothing_can_be_read_any_more() {
 #[should_panic(expected = "the stretch is too long")]
 fn a_stretch_that_would_overwrite_the_past_is_noticed() {
     DelayLine::new(1_000, STEP).write(&[0.0_f32; STEP + 1]);
+}
+
+#[test]
+fn parts_of_different_types_end_and_forget_together() {
+    // One of them is silent, wherever it stands. Both have to end their step nevertheless.
+    for loud in [0, 1] {
+        let (mut line, mut other) = (DelayLine::<f64>::new(64, 32), DelayLine::<f32>::new(64, 32));
+        line.write(&[if loud == 0 { 0.5 } else { 1e-20 }; 32]);
+        line.advance(32);
+        other.write(&[if loud == 1 { 0.5 } else { 1e-20 }; 32]);
+        other.advance(32);
+        let parts: &mut [&mut dyn Memory] = &mut [&mut line, &mut other];
+        assert!(!parts.end_step());
+        // What was too quiet to matter is gone.
+        let mut heard = ([1.0; 32], [1.0; 32]);
+        line.read(32, &mut heard.0);
+        other.read(32, &mut heard.1);
+        assert_eq!(
+            [heard.0[0] == 0.0, heard.1[0] == 0.0],
+            [loud == 1, loud == 0]
+        );
+
+        let parts: &mut [&mut dyn Memory] = &mut [&mut line, &mut other];
+        parts.reset();
+        assert!(parts.end_step());
+    }
 }

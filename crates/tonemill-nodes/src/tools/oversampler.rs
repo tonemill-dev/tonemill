@@ -1,8 +1,9 @@
 //! Raising a sample rate and lowering it again.
 
+use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Sample, SampleRate};
 
-use super::Quality;
+use super::allpass::{Chains, Sections};
 use super::halfband::{Doubler, Halver};
 use super::line::DelayLine;
 use super::memory::Memory;
@@ -49,6 +50,20 @@ impl Factor {
         ControlStep::new(step.samples().checked_mul(self.get())?)
     }
 
+    /// The highest factor that is not above this one, such as what a
+    /// [`Profile`](tonemill_core::profile::Profile) allows. The lowest is [`Self::X2`]: without any
+    /// oversampling, new frequencies would fold back at full level.
+    #[must_use]
+    pub const fn at_most(factor: u32) -> Self {
+        match factor {
+            0..=3 => Self::X2,
+            4..=7 => Self::X4,
+            8..=15 => Self::X8,
+            16..=31 => Self::X16,
+            _ => Self::X32,
+        }
+    }
+
     const fn stages(self) -> usize {
         match self {
             Self::X2 => 1,
@@ -60,24 +75,72 @@ impl Factor {
     }
 }
 
-/// The filters between a rate and `factor` times that rate, the lowest first: how many points each
-/// has at one side of its centre, and up to where it passes, in parts of its lower rate.
+/// How the filters between two rates delay a sound, in the words of equalizers and converters.
+///
+/// Both kinds change no level in the range that they pass, and stop what would fold into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PhaseResponse {
+    /// Every frequency by the same time, so that waves keep their shape: 1.7 ms at 48 kHz for both
+    /// ways together with full fidelity. The tools give it as their latency, a whole number of
+    /// samples.
+    ///
+    /// This is for effects. A sound that did not go through the filters, within the effect or on
+    /// another way through the graph, can wait for as long, and both then line up.
+    Linear,
+    /// Each frequency as little as such a filter can, highs more than lows, with a latency of 0. At
+    /// 48 kHz the way down takes 0.04 to 0.07 ms up to 10 kHz and 0.16 ms at 20 kHz, and the way up
+    /// at most a sample more.
+    ///
+    /// A latency of 0 only means that nothing has to wait, and not that the sound lines up with what
+    /// went in: it still comes later by these times. Where the same sound also comes another way, as
+    /// a dry path beside it or in a crossfade between both, the two cancel each other's highs, and
+    /// no delay can mend it.
+    ///
+    /// So this is for what makes a sound, as the voices of an instrument. Loud edges overshoot by
+    /// more than with linear phase, as all of their ringing comes after them.
+    Minimum,
+}
+
+/// The filters with linear phase between a rate and `factor` times that rate, the lowest first: how
+/// many points each has at one side of its centre, and up to where it passes, in parts of its lower
+/// rate.
 ///
 /// The first one passes 20 kHz at 44.1 kHz. All others only have to pass what the first one left,
 /// which takes fewer points the higher the rate is.
-fn filters(factor: Factor, quality: Quality) -> impl DoubleEndedIterator<Item = (usize, f64)> {
+fn filters(factor: Factor, fidelity: Fidelity) -> impl Iterator<Item = (usize, f64)> {
     const EDGES: [f64; 5] = [20.0 / 44.1, 0.25, 0.125, 0.0625, 0.03125];
     // 159, 27, 15, 11 and 7 points, or 127 and 23 for the first two.
-    let counts = match quality {
-        Quality::Render => [40, 7, 4, 3, 2],
-        Quality::Draft => [32, 6, 4, 3, 2],
+    let counts = match fidelity {
+        Fidelity::Full => [40, 7, 4, 3, 2],
+        Fidelity::Reduced => [32, 6, 4, 3, 2],
     };
     counts.into_iter().zip(EDGES).take(factor.stages())
 }
 
-/// The delay of these filters one way, in samples of the raised rate.
-fn delay(factor: Factor, quality: Quality) -> usize {
-    filters(factor, quality).fold(0, |delay, (count, _)| 2 * delay + 2 * count - 1)
+/// The same with minimum phase: how many sections each filter has in both of its chains, and up to
+/// where it passes.
+///
+/// The first one stops at -130 dB, or -104 dB with reduced fidelity, and all together at -125 or
+/// -98 dB.
+fn recursive_filters(factor: Factor, fidelity: Fidelity) -> impl Iterator<Item = (Sections, f64)> {
+    use Sections::{Five, Four, One, Two};
+
+    let sections = match fidelity {
+        Fidelity::Full => [Five, Two, Two, One, One],
+        Fidelity::Reduced => [Four, Two, One, One, One],
+    };
+    let edges = std::iter::successors(Some(20.0 / 44.1), |edge| Some(edge / 2.0));
+    sections.into_iter().zip(edges).take(factor.stages())
+}
+
+/// The delay of the filters one way, in samples of the raised rate.
+fn delay(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> usize {
+    match phase {
+        PhaseResponse::Linear => {
+            filters(factor, fidelity).fold(0, |delay, (count, _)| 2 * delay + 2 * count - 1)
+        }
+        PhaseResponse::Minimum => 0,
+    }
 }
 
 /// Room in which sound at the raised rate waits after filters with this delay in samples of that
@@ -89,26 +152,103 @@ fn waiting<S: Sample>(delay: usize, factor: Factor) -> (WithPast<S>, usize) {
     (WithPast::new(wait, LONGEST * factor.get()), latency)
 }
 
-fn doublers<S: Sample>(factor: Factor, quality: Quality) -> Vec<Doubler<S>> {
-    let longest = (0..).map(|stage| LONGEST << stage);
-    filters(factor, quality)
-        .zip(longest)
-        .map(|((count, edge), longest)| Doubler::new(count, edge, longest))
-        .collect()
+/// All filters of one way, from the lowest rate to the highest. `L` is one with linear phase.
+#[derive(Debug, Clone, PartialEq)]
+enum Filters<L> {
+    Linear(Vec<L>),
+    Minimum(Vec<Chains>),
 }
 
-/// Raises at most `LONGEST` samples.
-fn raise<S: Sample>(doublers: &mut [Doubler<S>], sound: &[S], raised: &mut [S]) {
-    let mut samples = sound.len();
-    let mut doublers = doublers.iter_mut().peekable();
-    if let Some(first) = doublers.peek_mut() {
-        first.input(samples).copy_from_slice(sound);
+impl<L> Filters<L> {
+    /// `linear` makes a filter from its count, its edge and the longest stretch of its lower rate.
+    fn new(
+        factor: Factor,
+        fidelity: Fidelity,
+        phase: PhaseResponse,
+        linear: impl Fn(usize, f64, usize) -> L,
+    ) -> Self {
+        match phase {
+            PhaseResponse::Linear => Self::Linear(
+                filters(factor, fidelity)
+                    .zip((0..).map(|stage| LONGEST << stage))
+                    .map(|((count, edge), longest)| linear(count, edge, longest))
+                    .collect(),
+            ),
+            PhaseResponse::Minimum => Self::Minimum(
+                recursive_filters(factor, fidelity)
+                    .map(|(sections, edge)| Chains::new(sections, edge))
+                    .collect(),
+            ),
+        }
     }
-    while let Some(doubler) = doublers.next() {
-        samples *= 2;
-        match doublers.peek_mut() {
-            Some(next) => doubler.run(next.input(samples)),
-            None => doubler.run(raised),
+}
+
+impl<S: Sample> Filters<Doubler<S>> {
+    /// Raises at most `LONGEST` samples.
+    fn raise(&mut self, sound: &[S], raised: &mut [S]) {
+        let mut samples = sound.len();
+        match self {
+            Self::Linear(doublers) => {
+                let mut doublers = doublers.iter_mut().peekable();
+                if let Some(first) = doublers.peek_mut() {
+                    first.input(samples).copy_from_slice(sound);
+                }
+                while let Some(doubler) = doublers.next() {
+                    samples *= 2;
+                    match doublers.peek_mut() {
+                        Some(next) => doubler.run(next.input(samples)),
+                        None => doubler.run(raised),
+                    }
+                }
+            }
+            Self::Minimum(chains) => {
+                let end = raised.len();
+                raised[end - samples..].copy_from_slice(sound);
+                for chains in chains {
+                    samples *= 2;
+                    chains.double(&mut raised[end - samples..]);
+                }
+            }
+        }
+    }
+}
+
+impl<S: Sample> Filters<Halver<S>> {
+    /// Lowers at most `LONGEST` samples of the lowest rate in place, to the start of `raised`.
+    fn lower(&mut self, raised: &mut [S]) {
+        let mut samples = raised.len();
+        let mut stretch = || {
+            let stretch = samples;
+            samples /= 2;
+            stretch
+        };
+        match self {
+            Self::Linear(halvers) => {
+                for halver in halvers.iter_mut().rev() {
+                    halver.run(&mut raised[..stretch()]);
+                }
+            }
+            Self::Minimum(chains) => {
+                for chains in chains.iter_mut().rev() {
+                    chains.halve(&mut raised[..stretch()]);
+                }
+            }
+        }
+    }
+}
+
+impl<L: Memory> Memory for Filters<L> {
+    fn reset(&mut self) {
+        match self {
+            Self::Linear(filters) => filters.reset(),
+            Self::Minimum(filters) => filters.reset(),
+        }
+    }
+
+    fn end_step(&mut self) -> bool {
+        match self {
+            Self::Linear(filters) => filters.end_step(),
+            Self::Minimum(filters) => filters.end_step(),
         }
     }
 }
@@ -117,14 +257,15 @@ fn raise<S: Sample>(doublers: &mut [Doubler<S>], sound: &[S], raised: &mut [S]) 
 /// samples.
 ///
 /// ```
-/// # use tonemill_nodes::tools::{Factor, Quality, Raiser};
-/// let mut raiser = Raiser::new(Factor::X8, Quality::Render);
+/// # use tonemill_core::profile::Fidelity;
+/// # use tonemill_nodes::tools::{Factor, PhaseResponse, Raiser};
+/// let mut raiser = Raiser::new(Factor::X8, Fidelity::Full, PhaseResponse::Linear);
 /// let mut raised = [0.0_f32; 8 * 32];
 /// raiser.process(&[0.5; 32], &mut raised);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Raiser<S> {
-    doublers: Vec<Doubler<S>>,
+    doublers: Filters<Doubler<S>>,
     raised: WithPast<S>,
     factor: Factor,
     latency: usize,
@@ -133,18 +274,21 @@ pub struct Raiser<S> {
 impl<S: Sample> Raiser<S> {
     /// A raiser that has heard only silence.
     #[must_use]
-    pub fn new(factor: Factor, quality: Quality) -> Self {
-        let (raised, latency) = waiting(delay(factor, quality), factor);
+    pub fn new(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> Self {
+        let (raised, latency) = waiting(delay(factor, fidelity, phase), factor);
         Self {
-            doublers: doublers(factor, quality),
+            doublers: Filters::new(factor, fidelity, phase, Doubler::new),
             raised,
             factor,
             latency,
         }
     }
 
-    /// How much later the raised sound comes, in samples of the lower rate: the sample that goes in
-    /// at place `n` comes out at place `(n + latency) * factor`.
+    /// How much later the raised sound comes, in samples of the lower rate. With linear phase, the
+    /// sample that goes in at place `n` comes out at place `(n + latency) * factor`.
+    ///
+    /// With [minimum phase](PhaseResponse::Minimum) it is 0, but the sound does not line up with
+    /// what went in. A path beside it, or a crossfade with it, cancels highs.
     #[must_use]
     pub const fn latency(&self) -> usize {
         self.latency
@@ -167,7 +311,7 @@ impl<S: Sample> Raiser<S> {
             .zip(raised.chunks_mut(LONGEST * factor))
         {
             let samples = raised.len();
-            raise(&mut self.doublers, sound, self.raised.stretch(samples));
+            self.doublers.raise(sound, self.raised.stretch(samples));
             raised.copy_from_slice(&self.raised.all()[..samples]);
             self.raised.end(samples);
         }
@@ -186,10 +330,19 @@ impl<S: Sample> Memory for Raiser<S> {
 }
 
 /// Lowers the rate of one channel that was made at a higher one, such as the sum of some voices.
+///
+/// ```
+/// # use tonemill_core::profile::Fidelity;
+/// # use tonemill_nodes::tools::{Factor, Lowerer, PhaseResponse};
+/// // Nothing else plays these voices, so nothing has to line up with them.
+/// let mut lowerer = Lowerer::new(Factor::X2, Fidelity::Full, PhaseResponse::Minimum);
+/// assert_eq!(lowerer.latency(), 0);
+/// let (voices, mut sound) = ([0.5_f32; 2 * 32], [0.0; 32]);
+/// lowerer.process(&voices, &mut sound);
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lowerer<S> {
-    /// From the lowest rate to the highest.
-    halvers: Vec<Halver<S>>,
+    halvers: Filters<Halver<S>>,
     raised: WithPast<S>,
     factor: Factor,
     latency: usize,
@@ -198,27 +351,26 @@ pub struct Lowerer<S> {
 impl<S: Sample> Lowerer<S> {
     /// A lowerer that has heard only silence.
     #[must_use]
-    pub fn new(factor: Factor, quality: Quality) -> Self {
-        Self::after(0, factor, quality)
+    pub fn new(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> Self {
+        Self::after(0, factor, fidelity, phase)
     }
 
     /// For sound that is late already, by so many samples of the raised rate.
-    fn after(late: usize, factor: Factor, quality: Quality) -> Self {
-        let (raised, latency) = waiting(late + delay(factor, quality), factor);
-        let longest = (0..).map(|stage| LONGEST << stage);
+    fn after(late: usize, factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> Self {
+        let (raised, latency) = waiting(late + delay(factor, fidelity, phase), factor);
         Self {
-            halvers: filters(factor, quality)
-                .zip(longest)
-                .map(|((count, edge), longest)| Halver::new(count, edge, longest))
-                .collect(),
+            halvers: Filters::new(factor, fidelity, phase, Halver::new),
             raised,
             factor,
             latency,
         }
     }
 
-    /// How much later the lowered sound comes, in samples of the lower rate: the sample that goes
-    /// in at place `n * factor` comes out at place `n + latency`.
+    /// How much later the lowered sound comes, in samples of the lower rate. With linear phase, the
+    /// sample that goes in at place `n * factor` comes out at place `n + latency`.
+    ///
+    /// With [minimum phase](PhaseResponse::Minimum) it is 0, but the sound does not line up with
+    /// what went in. A path beside it, or a crossfade with it, cancels highs.
     #[must_use]
     pub const fn latency(&self) -> usize {
         self.latency
@@ -249,12 +401,8 @@ impl<S: Sample> Lowerer<S> {
     fn lower(&mut self, sound: &mut [S]) {
         let samples = sound.len() * self.factor.get();
         let raised = &mut self.raised.all_mut()[..samples];
-        let mut left = samples;
-        for halver in self.halvers.iter_mut().rev() {
-            halver.run(&mut raised[..left]);
-            left /= 2;
-        }
-        sound.copy_from_slice(&raised[..left]);
+        self.halvers.lower(raised);
+        sound.copy_from_slice(&raised[..sound.len()]);
         self.raised.end(samples);
     }
 }
@@ -274,14 +422,16 @@ impl<S: Sample> Memory for Lowerer<S> {
 /// not fold back.
 ///
 /// Up to 20 kHz at 44.1 kHz, or 0.907 of Nyquist at any rate, the filters change no level by more
-/// than 0.0001 dB in the best quality. Above that they take highs away. Where that matters, only
-/// [the change](ChangeOversampler) goes through them.
+/// than 0.0001 dB with full fidelity. Above that they take highs away. Where that matters, only
+/// [the change](ChangeOversampler) goes through them, always with linear phase.
 ///
 /// ```
-/// # use tonemill_nodes::tools::{Factor, Oversampler, Quality, Side};
+/// # use tonemill_core::profile::Fidelity;
+/// # use tonemill_nodes::tools::{Factor, Oversampler, PhaseResponse, Side};
 /// // Multiplies two sounds, which makes sums and differences of their frequencies.
-/// let mut oversampler = Oversampler::new(Factor::X2, Quality::Render);
-/// let mut side = Side::new(Factor::X2, Quality::Render);
+/// let phase = PhaseResponse::Linear;
+/// let mut oversampler = Oversampler::new(Factor::X2, Fidelity::Full, phase);
+/// let mut side = Side::new(Factor::X2, Fidelity::Full, phase);
 ///
 /// let (mut sound, other) = ([0.5_f32; 32], [0.25; 32]);
 /// let mut others = [0.0; 2 * 32];
@@ -294,27 +444,35 @@ impl<S: Sample> Memory for Lowerer<S> {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Oversampler<S> {
-    doublers: Vec<Doubler<S>>,
+    doublers: Filters<Doubler<S>>,
     lowerer: Lowerer<S>,
 }
 
 impl<S: Sample> Oversampler<S> {
     /// An oversampler that has heard only silence.
     #[must_use]
-    pub fn new(factor: Factor, quality: Quality) -> Self {
-        Self::with_late(0, factor, quality)
+    pub fn new(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> Self {
+        Self::with_late(0, factor, fidelity, phase)
     }
 
     /// For a computation that is late by so many samples of the raised rate.
-    fn with_late(late: usize, factor: Factor, quality: Quality) -> Self {
+    fn with_late(late: usize, factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> Self {
         Self {
-            doublers: doublers(factor, quality),
-            lowerer: Lowerer::after(late + delay(factor, quality), factor, quality),
+            doublers: Filters::new(factor, fidelity, phase, Doubler::new),
+            lowerer: Lowerer::after(
+                late + delay(factor, fidelity, phase),
+                factor,
+                fidelity,
+                phase,
+            ),
         }
     }
 
-    /// The delay of the sound in samples, the same for every frequency. It is shorter than that of
-    /// a [`Raiser`] and a [`Lowerer`] together.
+    /// The delay of the sound in samples. With linear phase it is the same for every frequency, and
+    /// shorter than that of a [`Raiser`] and a [`Lowerer`] together.
+    ///
+    /// With [minimum phase](PhaseResponse::Minimum) it is 0, but the sound does not line up with
+    /// what went in. A path beside it, or a crossfade with it, cancels highs.
     #[must_use]
     pub const fn latency(&self) -> usize {
         self.lowerer.latency
@@ -328,7 +486,7 @@ impl<S: Sample> Oversampler<S> {
         let factor = self.lowerer.factor.get();
         for (part, sound) in sound.chunks_mut(LONGEST).enumerate() {
             let raised = self.lowerer.raised.stretch(sound.len() * factor);
-            raise(&mut self.doublers, sound, raised);
+            self.doublers.raise(sound, raised);
             compute(part * LONGEST * factor, raised);
             self.lowerer.lower(sound);
         }
@@ -346,20 +504,21 @@ impl<S: Sample> Memory for Oversampler<S> {
     }
 }
 
-/// Raises a second sound so that it lines up with the one that an [`Oversampler`] of the same factor
-/// and quality raises. A [`Raiser`] would delay it by a little more, up to a whole sample.
+/// Raises a second sound so that it lines up with the one that an [`Oversampler`] of the same
+/// factor, fidelity and phase raises. A [`Raiser`] with linear phase would delay it by a little more,
+/// up to a whole sample.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Side<S> {
-    doublers: Vec<Doubler<S>>,
+    doublers: Filters<Doubler<S>>,
     factor: Factor,
 }
 
 impl<S: Sample> Side<S> {
     /// One that has heard only silence.
     #[must_use]
-    pub fn new(factor: Factor, quality: Quality) -> Self {
+    pub fn new(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> Self {
         Self {
-            doublers: doublers(factor, quality),
+            doublers: Filters::new(factor, fidelity, phase, Doubler::new),
             factor,
         }
     }
@@ -380,7 +539,7 @@ impl<S: Sample> Side<S> {
             .chunks(LONGEST)
             .zip(raised.chunks_mut(LONGEST * factor))
         {
-            raise(&mut self.doublers, sound, raised);
+            self.doublers.raise(sound, raised);
         }
     }
 }
@@ -396,7 +555,7 @@ impl<S: Sample> Memory for Side<S> {
 }
 
 /// An [`Oversampler`] for what a computation adds to the sound. Only that goes through the
-/// filters, and the sound itself is just delayed.
+/// filters, and the sound itself is just delayed. Both have to line up, so the phase is linear.
 ///
 /// So what is not changed passes bit for bit, up to Nyquist. The filters pass the change up to 0.907
 /// of Nyquist, and take it away from there on: at Nyquist a quarter of it is left. So close to
@@ -406,10 +565,11 @@ impl<S: Sample> Memory for Side<S> {
 /// there as well.
 ///
 /// ```
+/// # use tonemill_core::profile::Fidelity;
 /// # use tonemill_core::{ControlStep, Line};
-/// # use tonemill_nodes::tools::{ChangeOversampler, Factor, Quality, SoftSaturation};
+/// # use tonemill_nodes::tools::{ChangeOversampler, Factor, SoftSaturation};
 /// let late = SoftSaturation::<f32>::LATE;
-/// let mut oversampler = ChangeOversampler::new(Factor::X32, Quality::Render, late);
+/// let mut oversampler = ChangeOversampler::new(Factor::X32, Fidelity::Full, late);
 /// assert_eq!(oversampler.latency(), 89);
 ///
 /// // Both stand still during this control step of 32 samples, which are 1,024 at the raised rate.
@@ -432,8 +592,8 @@ impl<S: Sample> ChangeOversampler<S> {
     /// One that has heard only silence, for a computation whose result is `late` by so many samples
     /// of the raised rate.
     #[must_use]
-    pub fn new(factor: Factor, quality: Quality, late: usize) -> Self {
-        let oversampler = Oversampler::with_late(late, factor, quality);
+    pub fn new(factor: Factor, fidelity: Fidelity, late: usize) -> Self {
+        let oversampler = Oversampler::with_late(late, factor, fidelity, PhaseResponse::Linear);
         Self {
             original: DelayLine::new(oversampler.latency(), LONGEST),
             oversampler,

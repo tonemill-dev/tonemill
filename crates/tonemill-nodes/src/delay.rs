@@ -1,0 +1,1257 @@
+//! An effect that repeats sound: echoes.
+//!
+//! Each parameter of a tap is there once for each of them. [`Key::at`] says for which one, counted
+//! from 0. With [`PING_PONG`], one tap is enough for echoes that go from side to side, here every
+//! dotted eighth:
+//!
+//! ```
+//! # use tonemill_core::graph::NodeSpec;
+//! # use tonemill_core::unit::{QuarterNotes, Ratio};
+//! # use tonemill_nodes::delay;
+//! let ping_pong = NodeSpec::new(delay::NAME)
+//!     .with_value(delay::PING_PONG, true)
+//!     .with_value(delay::SYNCED_TIME.at(0), QuarterNotes(0.75))
+//!     .with_value(delay::FEEDBACK, Ratio(0.5));
+//! ```
+
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+use std::iter;
+
+use tonemill_core::node::{
+    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
+    NodeType, Place, Session, Start, Stretch,
+};
+use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds};
+use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
+
+use crate::common::{
+    Gliding, count, cut, describe_layout, ends_step, fade, hold, is, line, mix, pair, samples,
+    steps_per_second, toward_hertz,
+};
+pub use crate::common::{IN, LAYOUT, OUT};
+use crate::tools::{
+    ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Interpolator, Memory, MovingBand,
+    Path, SoftSaturation, number, whole,
+};
+
+/// The name of the type.
+pub const NAME: &str = "delay";
+/// The setting for the number of taps, from 1 to 16. It begins at 1.
+pub const TAPS: Key<u32> = Key::new("taps");
+/// The setting for the longest time, from 10 ms to 10 minutes. It begins at 5 seconds. A time that
+/// goes beyond it, as when the tempo falls, is held there. 5 seconds have room for 10 quarter notes
+/// at 120 per minute, and for a bar of four of them down to 48 per minute.
+///
+/// It decides how much memory the node takes: up to 2 MB for 5 seconds of stereo sound at 48 kHz in
+/// `f32`.
+pub const LONGEST: Key<Seconds> = Key::new("longest time");
+
+/// The parameter that lets times follow the tempo. While it is on, as at first, each tap comes after
+/// its [`SYNCED_TIME`], and otherwise after its [`TIME`]. Switching it changes the time as if
+/// somebody had moved it.
+pub const SYNC: Key<bool> = Key::new("sync");
+/// Whether a tap is heard. It begins switched on. The loop goes on in the same rhythm without it.
+pub const ON: Key<bool> = Key::new("on");
+/// The time of a tap without [`SYNC`], from 1 ms to the longest. The taps begin 0.25 seconds apart.
+pub const TIME: Key<Seconds> = Key::new("time");
+/// The time of a tap with [`SYNC`], from a 64th of a quarter note to 64 of them. The taps begin half
+/// a quarter note apart. A dotted eighth is 0.75, and an eighth of a triplet is a third.
+///
+/// The time follows from the tempo of the moment. It is never shorter than 1 ms, nor longer than the
+/// [`LONGEST`].
+pub const SYNCED_TIME: Key<QuarterNotes> = Key::new("synced time");
+/// The level of a tap, from silence to 12 dB. It begins at 0.
+pub const LEVEL: Key<Decibels> = Key::new("level");
+/// The place of a tap, from -1 at the left to 1 at the right. It begins in the centre, where the
+/// sound keeps the places that it has.
+///
+/// On the way to a side, what is on the other one comes along. Sound from the centre keeps its power,
+/// as in a [`pan`](crate::basic::pan) with its usual law. Sound that is on one side only gets up to
+/// 3 dB quieter, and what differs between the sides gets lost: at a side, both are added up, and sound
+/// that is opposite on them is gone.
+///
+/// In a larger layout this happens to left and right. All other channels keep their place, also the
+/// centre. In mono it does nothing.
+pub const PAN: Key<Plain> = Key::new("pan");
+
+/// The parameter for how much of the sound goes back into the line, from 0 to 1.25. It begins at 0.3.
+///
+/// All taps repeat together, after the longest of their times, whether that tap is on or not. At 1
+/// nothing gets lost, and everything that comes in adds up. Above 1, repeats get louder until the loop
+/// saturates, with peaks at about -6 dB, or lower with a [`FEEDBACK_DRIVE`]. A higher feedback gets
+/// there sooner, but not louder.
+///
+/// While sound keeps coming in, the output is loudest with a feedback close to 1, where the curve
+/// hardly bends. Drums with peaks at -6 dB reach 25 dB within a minute at 1, 12 dB at 1.01, 2 dB at
+/// 1.1, and 0 dB at 1.25. With a drive of 6 dB, all of these stay below 0.
+///
+/// A loop that saturates cannot be as short as one that does not: see [`FEEDBACK_DRIVE`]. So a comb of
+/// 1 ms falls in pitch as the feedback goes above 1.
+pub const FEEDBACK: Key<Ratio> = Key::new("feedback");
+/// The parameter that sends echoes from side to side, and begins switched off. What comes in goes to
+/// the left only, as with a [`PAN`] of -1, and with each repeat left and right change places. So echoes
+/// fall evenly to the left, to the right and so on. All taps go along, each from its own place.
+///
+/// Without a left and a right, as in mono, it does nothing, and other channels keep their place.
+pub const PING_PONG: Key<bool> = Key::new("ping-pong");
+/// The parameter for the low cut in the loop, by 12 dB for each octave and with each repeat, from
+/// 20 Hz to 2 kHz. It begins at 20 Hz, where it is off.
+pub const FEEDBACK_LOW_CUT: Key<Hertz> = Key::new("feedback low cut");
+/// The parameter for the high cut in the loop, from 200 Hz to 40 kHz. It begins at 40 kHz, where it is
+/// off.
+pub const FEEDBACK_HIGH_CUT: Key<Hertz> = Key::new("feedback high cut");
+/// The parameter for how far the loop is driven into a soft curve, from 0 to 24 dB. It begins at 0,
+/// where nothing is bent.
+///
+/// Quiet sound keeps its level, and with each repeat loud sound is pressed further below the level at
+/// which the curve comes to rest: -12 dB with a drive of 12 dB.
+///
+/// It bends each channel alone, so on the louder side repeats are pressed down further, and the two
+/// sides come closer to each other. It also takes away what lies below 2 Hz, which would add up.
+///
+/// The curve needs a while for each repeat. So with a drive, or with a feedback above 1, repeats are no
+/// less than 2.5 ms apart at 48 kHz, 2.7 ms at 44.1 kHz, and 15 ms at 8 kHz. The first echo still comes
+/// at its time, but a short comb gets a lower pitch: 1 ms sounds like 2.5. All that are further apart
+/// come exactly at their time.
+pub const FEEDBACK_DRIVE: Key<Decibels> = Key::new("feedback drive");
+/// The parameter for what happens when a time changes, which begins as [`Change::Fade`].
+pub const TIME_CHANGE: Key<Change> = Key::new("time change");
+/// The parameter for how long a fade takes, from 1 ms to 2 seconds. It begins at 50 ms. One of a few
+/// milliseconds ticks softly.
+pub const FADE_TIME: Key<Seconds> = Key::new("fade time");
+/// The parameter for the time in which a bend has gone 99% of its way, from 10 ms to 10 seconds. It
+/// begins at 0.5 seconds. A long way takes longer, as the pitch has limits.
+pub const BEND_TIME: Key<Seconds> = Key::new("bend time");
+/// The parameter for how much of the result are echoes. The rest is the sound as it came. It begins at
+/// 1, as in a send, where the original is heard beside it: only echoes.
+///
+/// Both together always make a whole, so in an insert the original gets quieter as echoes come in: by
+/// 2.5 dB at a quarter, and by 6 dB at a half. In a send it keeps its level.
+pub const MIX: Key<Ratio> = Key::new("mix");
+
+/// The shortest time of a tap.
+const SHORTEST: f64 = 0.001;
+/// The least time in which a level, a mix, a place or a feedback goes from 0 to 1, and in which
+/// something is switched on or off. A leap within a control step would tick.
+const LEAP: f64 = 0.01;
+/// The highest drive in decibels.
+const HIGHEST_DRIVE: f64 = 24.0;
+/// The frequency in hertz below which nothing comes back as far as the loop saturates. Higher up it
+/// would shift the attack of bass a little with each repeat.
+const LOWEST: f64 = 2.0;
+/// The loudest sample that the curve gets, 60 dB above full level. The roundings of far louder ones
+/// would be loud themselves, and take many repeats to go.
+const LOUDEST: f64 = 1_000.0;
+/// The frequencies at which the cuts are off.
+const NO_LOW_CUT: f64 = 20.0;
+const NO_HIGH_CUT: f64 = 40_000.0;
+/// The highest feedback.
+const HIGHEST_FEEDBACK: f64 = 1.25;
+/// How far the curve is driven at least if only a feedback above 1 needs it.
+///
+/// At 1 it has no share, so nothing jumps there, and at the highest feedback it is all there is. What
+/// the feedback has above 1 is a gain of the curve, which is the same for all of them then: quiet
+/// sound gets exactly the feedback, and all repeats come to rest at the same level, which follows from
+/// this drive. As both go through the oversampler, this also holds close to Nyquist, where it lets
+/// only a quarter of the change through. Otherwise tones that nobody hears would grow there above all
+/// others, and press them down.
+const DRIVE_ABOVE_ONE: f64 = 1.637;
+
+/// The least number of samples between the present and a place that moves. The interpolator looks 16
+/// samples ahead, and in a loop a stretch has to fit in as well. A loop that saturates is no shorter
+/// than this, beside the time that its curve needs.
+const NEAREST_THAT_MOVES: usize = 32;
+/// How many samples a place moves away in each sample at most, and how many it comes closer. So the
+/// pitch goes no further than a twelfth, an octave and a fifth, in both directions. The interpolator
+/// takes away what would fold back up to 3.7 times the speed.
+const FASTEST: [f64; 2] = [2.0 / 3.0, -2.0];
+/// How far a time may go for each sample that passes and still count as drifting, and not as a leap.
+/// At this speed the pitch is off by 84 cents. A tempo that goes from 120 to 90 within 10 seconds
+/// moves echoes of a dotted eighth by up to 1.7%.
+const DRIFT: f64 = 0.05;
+/// The seconds that count at most between two values of a time that drifts. A hand or a host sends one
+/// at least as often, and what comes later is a leap from a time that stood still.
+const LONGEST_PAUSE: f64 = 0.02;
+/// The least time of a bend in seconds.
+const SHORTEST_BEND: f64 = 0.01;
+/// How fast a place may come close to the ends of the line, in parts of the way for each second.
+const BRAKING: f64 = 200.0;
+
+/// What happens when the time of a tap changes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Change {
+    /// When the time leaps, the old place in the past fades into the new one, and the pitch stays. One
+    /// fade runs at a time. The next one goes to the latest time.
+    ///
+    /// A time that only drifts, as with a tempo that gets slower or with gentle CV, is followed as in
+    /// a bend that takes as long as a fade. While it does, the pitch is off by as much as the time
+    /// moves: by 1.7% at most, or 29 cents, for a dotted eighth as the tempo falls from 120 to 90
+    /// within 10 seconds. Many fades in a row would take highs away with every repeat. What moves by
+    /// more than 5%, or by more than 1 ms at once, leaps.
+    #[default]
+    Fade,
+    /// The place moves like the head of a tape machine, and the pitch slides, by no more than a twelfth:
+    /// an octave and a fifth.
+    ///
+    /// Right behind the present there is no room for that, and the place fades: with less than 32
+    /// samples, or 0.7 ms at 48 kHz.
+    Bend,
+}
+
+impl Choice for Change {
+    const ALL: &'static [Self] = &[Self::Fade, Self::Bend];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Bend => "bend",
+        }
+    }
+}
+
+/// Repeats sound, with taps that each have a time, a level and a place, and a loop that repeats all
+/// of them.
+///
+/// It is neutral with a [`MIX`] of 0: every bit passes, without a latency. Echoes come at whole
+/// samples and are copies bit for bit. With a feedback of 1, both cuts off and no drive, so is every
+/// repeat, for as long as nobody changes a time.
+///
+/// The loop saturates, then cuts lows and highs, and then adds what is left to what comes in. So the
+/// first echo is the sound as it came.
+///
+/// While a time bends, highs above 0.8 of Nyquist get quieter, and false tones stay below -90 dB.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Delay;
+
+/// The settings of a [`Delay`].
+#[derive(Debug, Clone)]
+pub struct Settings {
+    channels: Channels,
+    taps: u32,
+    longest: Seconds,
+}
+
+impl NodeType for Delay {
+    type Settings = Settings;
+
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let range = Seconds(0.01)..=Seconds(600.0);
+        let longest = Description::number(LONGEST, "Longest time", range, Seconds(5.0))?;
+        Ok(Descriptions::settings([
+            describe_layout()?,
+            Description::whole(TAPS, "Taps", 1..=16, 1)?,
+            longest.logarithmic()?,
+        ])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
+        Ok(Settings {
+            channels: settings.get(LAYOUT)?,
+            taps: settings.get(TAPS)?,
+            longest: settings.get(LONGEST)?,
+        })
+    }
+
+    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+        let taps = settings.taps;
+        let longest = settings.longest.0;
+        let first = |tap: u32| Seconds(math::min(0.25 * f64::from(tap), longest));
+        let time = Seconds(SHORTEST)..=settings.longest;
+        let time = Description::number(TIME, "Time", time, first(1))?
+            .logarithmic()?
+            .repeated_with((1..=taps).map(first))?;
+        let first = |tap: u32| QuarterNotes(0.5 * f64::from(tap));
+        let synced = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
+        let synced = Description::number(SYNCED_TIME, "Synced time", synced, first(1))?
+            .logarithmic()?
+            .repeated_with((1..=taps).map(first))?;
+        let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
+        let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
+        let low_cut = Hertz(NO_LOW_CUT)..=Hertz(2_000.0);
+        let high_cut = Hertz(200.0)..=Hertz(NO_HIGH_CUT);
+        let drive = Decibels(0.0)..=Decibels(HIGHEST_DRIVE);
+        let fade = Seconds(0.001)..=Seconds(2.0);
+        let bend = Seconds(SHORTEST_BEND)..=Seconds(10.0);
+        let parameters = [
+            Description::switch(SYNC, "Sync", true),
+            Description::switch(ON, "On", true).repeated(taps),
+            time,
+            synced,
+            Description::number(LEVEL, "Level", level, Decibels(0.0))?.repeated(taps),
+            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?.repeated(taps),
+            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?,
+            Description::switch(PING_PONG, "Ping-pong", false),
+            Description::number(
+                FEEDBACK_LOW_CUT,
+                "Feedback low cut",
+                low_cut,
+                Hertz(NO_LOW_CUT),
+            )?
+            .logarithmic()?,
+            Description::number(
+                FEEDBACK_HIGH_CUT,
+                "Feedback high cut",
+                high_cut,
+                Hertz(NO_HIGH_CUT),
+            )?
+            .logarithmic()?,
+            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?,
+            Description::choice(TIME_CHANGE, "Time change", Change::default())?,
+            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?.logarithmic()?,
+            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?.logarithmic()?,
+            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
+        ];
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, settings.channels)
+            .with_audio_output(OUT, settings.channels)
+            .with_parameters(Descriptions::parameters(parameters)?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Delay {
+    type Node = Running<S>;
+
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+        let session = start.session();
+        let step = session.step().samples();
+        let channels = count(settings.channels, session);
+        let saturator = Saturator::new(start.place(FEEDBACK_DRIVE)?, channels, session)?;
+        // The shortest repeat of a loop that saturates has to fit in as well.
+        let longest =
+            samples(settings.longest, session.rate()).max(saturator.latency + NEAREST_THAT_MOVES);
+        let tap = |tap| -> Result<Tap, NodeError> {
+            Ok(Tap {
+                on: start.place(ON.at(tap))?,
+                time: start.place(TIME.at(tap))?,
+                synced_time: start.place(SYNCED_TIME.at(tap))?,
+                level: start.place(LEVEL.at(tap))?,
+                pan: start.place(PAN.at(tap))?,
+                loudness: Gliding::default(),
+                side: Gliding::default(),
+                reader: Reader::new(step),
+            })
+        };
+        let cut = |kind| Cut::new(kind, channels, session);
+        let buffer = AudioBuffer::new(channels, step);
+        Ok(Running {
+            input: start.place(IN)?,
+            output: start.place(OUT)?,
+            change: start.place(TIME_CHANGE)?,
+            fade_time: start.place(FADE_TIME)?,
+            bend_time: start.place(BEND_TIME)?,
+            mix: start.place(MIX)?,
+            sync: start.place(SYNC)?,
+            ping_pong: start.place(PING_PONG)?,
+            crossing: Gliding::default(),
+            longest: settings.longest.0,
+            sides: pair(&settings.channels.layout(session)),
+            taps: (0..settings.taps).map(tap).collect::<Result<_, _>>()?,
+            repeats: Repeats {
+                feedback: start.place(FEEDBACK)?,
+                returned: Gliding::default(),
+                reader: Reader::new(step),
+                saturator,
+                offset: cut(FilterKind::LowCut),
+                low_cut: start.place(FEEDBACK_LOW_CUT)?,
+                high_cut: start.place(FEEDBACK_HIGH_CUT)?,
+                cuts: [cut(FilterKind::LowCut), cut(FilterKind::HighCut)],
+            },
+            wet: Gliding::default(),
+            past: Past {
+                lines: vec![DelayLine::new(longest, step); channels].into(),
+                longest,
+                interpolator: Interpolator::new(),
+            },
+            is_silent: true,
+            fed: buffer.clone(),
+            memory: Scratch {
+                sound: buffer.clone(),
+                cut: buffer,
+                other: vec![S::ZERO; step].into(),
+                gains: vec![S::ZERO; step].into(),
+                looped: Path::new(longest, step),
+                path: Path::new(longest, step),
+            },
+        })
+    }
+}
+
+/// A [`Delay`] in a graph.
+#[derive(Debug)]
+pub struct Running<S> {
+    input: Place<AudioInput>,
+    output: Place<AudioOutput>,
+    change: Place<Change>,
+    fade_time: Place<Seconds>,
+    bend_time: Place<Seconds>,
+    mix: Place<Ratio>,
+    sync: Place<bool>,
+    ping_pong: Place<bool>,
+    /// How much of left and right changes places in the loop.
+    crossing: Gliding,
+    /// In seconds.
+    longest: f64,
+    /// The places of left and right, if the layout has them.
+    sides: Option<[usize; 2]>,
+    taps: Box<[Tap]>,
+    repeats: Repeats<S>,
+    /// The share of the echoes.
+    wet: Gliding,
+    past: Past<S>,
+    is_silent: bool,
+    /// For a piece of a stretch: what goes into the lines.
+    fed: AudioBuffer<S>,
+    memory: Scratch<S>,
+}
+
+/// What was heard.
+#[derive(Debug)]
+struct Past<S> {
+    /// One for each channel.
+    lines: Box<[DelayLine<S>]>,
+    /// In samples.
+    longest: usize,
+    interpolator: Interpolator<S>,
+}
+
+/// Memory for a piece of a stretch, which means nothing afterwards.
+#[derive(Debug)]
+struct Scratch<S> {
+    sound: AudioBuffer<S>,
+    cut: AudioBuffer<S>,
+    other: Box<[S]>,
+    gains: Box<[S]>,
+    /// Where the loop reads while its place moves.
+    looped: Path<S>,
+    /// The same for one tap after the other.
+    path: Path<S>,
+}
+
+/// Samples that are computed in one go, a part of a stretch.
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    /// The first one, counted from the start of the control step.
+    first: usize,
+    samples: usize,
+    step: ControlStep,
+}
+
+impl<S: Sample> Node<S> for Running<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        if self.is_silent && stretch.is_silent(self.input) {
+            return Activity::Resting;
+        }
+        if stretch.offset() == 0 {
+            self.begin(stretch);
+        }
+        let (first, frames) = (stretch.offset(), stretch.frames());
+        let step = stretch.session().step();
+        let input = stretch.input(self.input);
+        let mut output = stretch.output(self.output);
+        output.silence();
+
+        // What the loop reads has to be written before.
+        let taps = self.taps.iter().filter(|tap| !tap.loudness.stands_at(0.0));
+        let most = taps.fold(self.repeats.room(), |most, tap| {
+            most.min(tap.reader.room(0))
+        });
+        // Whatever happens, it has to get to the end.
+        let most = most.max(1);
+        let mut done = 0;
+        while done < frames {
+            let piece = Piece {
+                first: first + done,
+                samples: most.min(frames - done),
+                step,
+            };
+            let part = done..done + piece.samples;
+            done = part.end;
+
+            let mut fed = self.fed.write(0..piece.samples);
+            self.repeats
+                .read(&self.past, piece, &mut fed, &mut self.memory);
+            let Scratch { cut, gains, .. } = &mut self.memory;
+            let gains = &mut gains[..piece.samples];
+            let crossing = self.crossing.ends();
+            if let Some([left, right]) = self.sides.filter(|_| !self.crossing.stands_at(0.0)) {
+                let mut before = cut.write(0..piece.samples);
+                line(crossing, step).write(piece.first, gains);
+                for (before, fed) in before.channels_mut().zip(fed.channels_mut()) {
+                    before.copy_from_slice(fed);
+                }
+                for (to, from) in [(left, right), (right, left)] {
+                    if let (Some(to), Some(from)) = (fed.channel_mut(to), before.channel_mut(from))
+                    {
+                        fade(to, from, gains);
+                    }
+                }
+            }
+            let input = input.slice(part.clone());
+            let side = crossing.map(|share| -share);
+            add_panned(input, &mut fed, self.sides, side, [1.0; 2], piece, gains);
+            for (line, fed) in self.past.lines.iter_mut().zip(fed.channels_mut()) {
+                line.write(fed);
+            }
+
+            let mut output = output.slice_mut(part);
+            let looped = self.repeats.reader_in_use();
+            for tap in self.taps.iter().filter(|tap| !tap.loudness.stands_at(0.0)) {
+                tap.add(
+                    &self.past,
+                    looped,
+                    piece,
+                    self.sides,
+                    &mut output,
+                    &mut self.memory,
+                );
+            }
+            for line in &mut self.past.lines {
+                line.advance(piece.samples);
+            }
+        }
+
+        let shares = &mut self.memory.gains;
+        mix(input, &mut output, self.wet, step, first, shares);
+        hold(&mut output);
+
+        if ends_step(stretch) {
+            // Whatever the loop still holds soon comes into the lines, or is never heard.
+            self.repeats.end_step();
+            self.is_silent = self.past.lines.end_step();
+        }
+        if self.is_silent {
+            Activity::Resting
+        } else {
+            Activity::Sounding
+        }
+    }
+}
+
+impl<S: Sample> Running<S> {
+    /// Works out where everything goes in a control step.
+    ///
+    /// Without any sound left, everything is at once where it is wanted. It also makes no difference
+    /// then whether the core left the node out while it was silent and a parameter or the tempo
+    /// moved.
+    fn begin(&mut self, stretch: &Stretch<'_, S>) {
+        let session = stretch.session();
+        let rate = f64::from(session.rate().hz());
+        let steps_per_second = steps_per_second(session);
+        let most = (!self.is_silent).then_some(1.0 / (LEAP * steps_per_second));
+
+        let tempo = stretch.transport().tempo(stretch.time());
+        let quarter_note = 60_000.0 / f64::from(tempo.milli_bpm());
+        let is_synced = stretch.parameter(self.sync).now;
+        let delay = |tap: &Tap| {
+            let seconds = if is_synced {
+                stretch.parameter(tap.synced_time).now.0 * quarter_note
+            } else {
+                stretch.parameter(tap.time).now.0
+            };
+            math::clamp(seconds, SHORTEST, self.longest) * rate
+        };
+        let change = stretch.parameter(self.change).now;
+        let fade_time = stretch.parameter(self.fade_time).now.0;
+        let follow_time = match change {
+            Change::Fade => math::max(fade_time, SHORTEST_BEND),
+            Change::Bend => stretch.parameter(self.bend_time).now.0,
+        };
+        let motion = Motion {
+            step: rate / steps_per_second,
+            change,
+            fade: 1.0 / (fade_time * steps_per_second),
+            // After so many times its time constant, 1% of the way is left.
+            follow: 6.64 / (follow_time * rate),
+            pause: LONGEST_PAUSE * rate,
+            braking: BRAKING / rate,
+            nearest: number(NEAREST_THAT_MOVES),
+            farthest: number(self.past.longest),
+        };
+
+        let last = self.taps.iter().map(delay).fold(0.0, math::max);
+        self.repeats.begin(stretch, last, &motion, most);
+
+        for tap in &mut self.taps {
+            let wanted = delay(tap);
+            // What was not heard until now can be anywhere.
+            let is_free = most.is_none() || tap.loudness.value() == 0.0;
+            let level = if stretch.parameter(tap.on).now {
+                math::db_to_gain(stretch.parameter(tap.level).now.0)
+            } else {
+                0.0
+            };
+            tap.loudness.begin(level, most);
+            let Plain(pan) = stretch.parameter(tap.pan).now;
+            tap.side.begin(pan, most.filter(|_| !is_free));
+            tap.reader.begin(wanted, &motion, is_free);
+        }
+        let is_crossing = stretch.parameter(self.ping_pong).now;
+        self.crossing
+            .begin(if is_crossing { 1.0 } else { 0.0 }, most);
+        let Ratio(mix) = stretch.parameter(self.mix).now;
+        self.wet.begin(mix, most);
+    }
+}
+
+/// How places in the past change in a control step.
+#[derive(Debug, Clone, Copy)]
+struct Motion {
+    /// Its samples.
+    step: f64,
+    change: Change,
+    /// The part of a fade that passes in it.
+    fade: f64,
+    /// How fast a place that moves follows its time, for each sample.
+    follow: f64,
+    /// [`LONGEST_PAUSE`] in samples.
+    pause: f64,
+    braking: f64,
+    /// The ends of the line for places that move.
+    nearest: f64,
+    farthest: f64,
+}
+
+/// Reads the past at a place that can change.
+///
+/// While it stands still, that is a whole number of samples ago, so the sound stays bit for bit.
+#[derive(Debug)]
+struct Reader {
+    /// Samples between the present and the place, at the end of the control step, and by how many
+    /// samples that grows with each sample.
+    at: f64,
+    speed: f64,
+    /// Where it goes.
+    aim: f64,
+    /// The time that was wanted last, in samples, and for how many samples it has been that.
+    wanted: f64,
+    waited: f64,
+    /// Whether that time has leapt since the place last went for it.
+    has_leapt: bool,
+    /// While it moves: the place before the first sample of the control step, and that of each one.
+    places: Box<[f64]>,
+    is_moving: bool,
+    /// The place to which it fades, and how much of that is heard.
+    next: Option<(f64, Gliding)>,
+}
+
+impl Reader {
+    fn new(step: usize) -> Self {
+        Self {
+            at: 0.0,
+            speed: 0.0,
+            aim: 0.0,
+            wanted: 0.0,
+            waited: 0.0,
+            has_leapt: false,
+            places: vec![0.0; step + 1].into(),
+            is_moving: false,
+            next: None,
+        }
+    }
+
+    /// Begins a control step, with a time in samples.
+    fn begin(&mut self, wanted: f64, motion: &Motion, leaps: bool) {
+        self.waited += motion.step;
+        let is_still = is(wanted, self.wanted);
+        if !is_still {
+            let reach = 1.0 + DRIFT * math::min(self.waited, motion.pause);
+            self.has_leapt |= (wanted - self.wanted).abs() > reach;
+            self.waited = 0.0;
+        }
+        self.wanted = wanted;
+        let place = wanted.round();
+        match self.next {
+            _ if leaps => self.stand(place),
+            Some((next, share)) if is(share.value(), 1.0) => self.stand(next),
+            _ => {}
+        }
+        if let Some((_, share)) = &mut self.next {
+            share.begin(1.0, Some(motion.fade));
+            self.glide(self.aim, motion);
+            return;
+        }
+
+        let can_move = math::min(wanted, self.at) >= motion.nearest;
+        // A place that follows a time on its way goes between the samples. From one to the next, it
+        // would wobble.
+        let goal = if can_move && !is_still { wanted } else { place };
+        let follows = motion.change == Change::Bend || !self.has_leapt;
+        self.has_leapt = false;
+        if (can_move && follows) || self.stands_at(goal) {
+            self.glide(goal, motion);
+        } else {
+            let mut share = Gliding::default();
+            share.begin(1.0, Some(motion.fade));
+            self.next = Some((place, share));
+            self.glide(self.aim, motion);
+        }
+    }
+
+    fn stands_at(&self, place: f64) -> bool {
+        self.speed == 0.0 && is(self.at, place) && is(self.aim, place)
+    }
+
+    /// Is at a place at once.
+    fn stand(&mut self, place: f64) {
+        self.at = place;
+        self.speed = 0.0;
+        self.aim = place;
+        self.is_moving = false;
+        self.next = None;
+    }
+
+    /// Goes on by a control step toward a place, which itself moves in a straight line from where it
+    /// was to `goal`.
+    ///
+    /// It follows like a mass on a spring with just enough friction not to swing. So the pitch slides
+    /// too, and never jumps.
+    fn glide(&mut self, goal: f64, motion: &Motion) {
+        self.is_moving = !self.stands_at(goal);
+        if !self.is_moving {
+            return;
+        }
+        let was_at_rest = is(self.aim, goal);
+        let samples = self.places.len() - 1;
+        self.places[0] = self.at;
+        for sample in 1..=samples {
+            let aim = self.aim + (goal - self.aim) * (number(sample) / number(samples));
+            let pull = motion.follow * (aim - self.at) - 2.0 * self.speed;
+            let speed = self.speed + motion.follow * pull;
+            let [away, closer] = FASTEST;
+            let fastest = math::min(away, motion.braking * (motion.farthest - self.at));
+            let slowest = math::max(closer, motion.braking * (motion.nearest - self.at));
+            self.speed = math::clamp(speed, slowest, fastest);
+            self.at += self.speed;
+            self.places[sample] = self.at;
+        }
+        self.aim = goal;
+        // The last bit of the way, spread over the control step.
+        let rest = (goal - self.at) / number(samples);
+        if was_at_rest && rest.abs() < 0.0005 && self.speed.abs() < 0.0005 {
+            for (sample, place) in self.places.iter_mut().enumerate() {
+                *place += rest * number(sample);
+            }
+            self.places[samples] = goal;
+            self.at = goal;
+            self.speed = 0.0;
+        }
+    }
+
+    /// How many samples can be read in this control step before the next ones are written, by one
+    /// who reads `early` samples ahead of the place.
+    fn room(&self, early: usize) -> usize {
+        let head = if self.is_moving {
+            let ways = self.places.windows(2).map(|pair| pair[0] - pair[1]);
+            let speed = 1.0 + ways.fold(0.0, math::max);
+            let nearest = self.places.iter().copied().fold(f64::INFINITY, math::min);
+            // The interpolator looks further ahead for higher speeds.
+            nearest - 16.0 * math::max(1.0, speed / 0.93)
+        } else {
+            self.at
+        };
+        let nearest = self.next.map_or(head, |(next, _)| math::min(next, head));
+        whole(nearest).saturating_sub(early)
+    }
+
+    /// Lets a path follow it in a piece of the control step.
+    fn lead<S: Sample>(&self, path: &mut Path<S>, past: &Past<S>, piece: Piece) {
+        if self.is_moving {
+            let places = &self.places[piece.first..=piece.first + piece.samples];
+            path.follow(&past.interpolator, places);
+        }
+    }
+
+    /// Whether it is at the same places as another one.
+    fn goes_with(&self, other: &Self) -> bool {
+        self.is_moving && other.is_moving && self.places == other.places
+    }
+
+    /// Reads all lines, for sound that comes out `early` samples too late. The rest is memory for as
+    /// many samples.
+    ///
+    /// While it moves, `path` has to follow it.
+    fn read<S: Sample>(
+        &self,
+        past: &Past<S>,
+        path: &Path<S>,
+        early: usize,
+        piece: Piece,
+        sound: &mut AudioMut<'_, S>,
+        (other, shares): (&mut [S], &mut [S]),
+    ) {
+        if let Some((_, share)) = self.next {
+            share.line(piece.step).write(piece.first, shares);
+        }
+        for (line, sound) in past.lines.iter().zip(sound.channels_mut()) {
+            if self.is_moving {
+                line.read_along(path, early, sound);
+            } else {
+                line.read(whole(self.at) - early, sound);
+            }
+            if let Some((next, _)) = self.next {
+                line.read(whole(next) - early, other);
+                fade(sound, other, shares);
+            }
+        }
+    }
+}
+
+/// Reads the lines for the output.
+#[derive(Debug)]
+struct Tap {
+    on: Place<bool>,
+    time: Place<Seconds>,
+    synced_time: Place<QuarterNotes>,
+    level: Place<Decibels>,
+    pan: Place<Plain>,
+    /// The gain on its way, which is 0 while it is switched off.
+    loudness: Gliding,
+    /// The place between left and right on its way.
+    side: Gliding,
+    reader: Reader,
+}
+
+impl Tap {
+    /// How much of the left and of the right goes to the left, and then to the right.
+    fn shares(pan: f64) -> [[f64; 2]; 2] {
+        if pan == 0.0 {
+            return [[1.0, 0.0], [0.0, 1.0]];
+        }
+        let angle = pan.abs() * FRAC_PI_4;
+        let (stays, comes) = (math::cos(angle), math::sin(angle));
+        // Exactly 0 at the side.
+        let left_over = math::sin(FRAC_PI_4 - angle) / FRAC_1_SQRT_2;
+        if pan < 0.0 {
+            [[stays, comes], [0.0, left_over]]
+        } else {
+            [[left_over, 0.0], [comes, stays]]
+        }
+    }
+
+    /// Adds its sound to the output. Where the loop has read at the same places, it takes that path.
+    fn add<S: Sample>(
+        &self,
+        past: &Past<S>,
+        looped: Option<&Reader>,
+        piece: Piece,
+        sides: Option<[usize; 2]>,
+        output: &mut AudioMut<'_, S>,
+        memory: &mut Scratch<S>,
+    ) {
+        let path = if looped.is_some_and(|looped| self.reader.goes_with(looped)) {
+            &memory.looped
+        } else {
+            self.reader.lead(&mut memory.path, past, piece);
+            &memory.path
+        };
+        let gains = &mut memory.gains[..piece.samples];
+        let mut sound = memory.sound.write(0..piece.samples);
+        let other = &mut memory.other[..piece.samples];
+        self.reader
+            .read(past, path, 0, piece, &mut sound, (other, &mut *gains));
+        let sound = memory.sound.read(0..piece.samples);
+        let (side, loudness) = (self.side.ends(), self.loudness.ends());
+        add_panned(sound, output, sides, side, loudness, piece, gains);
+    }
+}
+
+/// Adds sound to another one, with a gain, and with left and right moved as a tap's [`PAN`] says. Both
+/// are given for the start and the end of the control step. `gains` is memory for the piece.
+fn add_panned<S: Sample>(
+    sound: Audio<'_, S>,
+    output: &mut AudioMut<'_, S>,
+    sides: Option<[usize; 2]>,
+    side: [f64; 2],
+    loudness: [f64; 2],
+    piece: Piece,
+    gains: &mut [S],
+) {
+    let mut add = |from: usize, to: usize, way: [f64; 2]| {
+        let gain = line(way, piece.step);
+        if gain.is_still() && gain.end() == S::ZERO {
+            return;
+        }
+        gain.write(piece.first, gains);
+        let (from, to) = (sound.channel(from), output.channel_mut(to));
+        let samples = to.into_iter().flatten().zip(from.into_iter().flatten());
+        for ((to, from), gain) in samples.zip(&*gains) {
+            *to += *from * *gain;
+        }
+    };
+    let moved = sides.filter(|_| side.iter().any(|side| *side != 0.0));
+    for channel in 0..sound.channels().len() {
+        if moved.is_none_or(|sides| !sides.contains(&channel)) {
+            add(channel, channel, loudness);
+        }
+    }
+    if let Some(sides) = moved {
+        let [before, now] = side.map(Tap::shares);
+        let [loudness_before, loudness] = loudness;
+        for (to, from) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let way = [before[to][from] * loudness_before, now[to][from] * loudness];
+            add(sides[from], sides[to], way);
+        }
+    }
+}
+
+/// What leads sound back into the lines.
+#[derive(Debug)]
+struct Repeats<S> {
+    feedback: Place<Ratio>,
+    returned: Gliding,
+    reader: Reader,
+    saturator: Saturator<S>,
+    /// Takes away what lies below all sound, as far as the curve bends. A feedback above 1 would raise
+    /// an offset that nobody hears to full level.
+    offset: Cut,
+    low_cut: Place<Hertz>,
+    high_cut: Place<Hertz>,
+    cuts: [Cut; 2],
+}
+
+impl<S: Sample> Repeats<S> {
+    /// Begins a control step. All taps repeat after `last` samples.
+    fn begin(&mut self, stretch: &Stretch<'_, S>, last: f64, motion: &Motion, most: Option<f64>) {
+        // What nobody heard until now can be anywhere.
+        let is_free = most.is_none() || self.returned.value() == 0.0;
+        let saturator = &mut self.saturator;
+        if is_free {
+            saturator.stop();
+        }
+        let Ratio(feedback) = stretch.parameter(self.feedback).now;
+        let Decibels(drive) = stretch.parameter(saturator.drive).now;
+        let is_wanted = feedback > 1.0 || (feedback > 0.0 && drive > 0.0);
+
+        // The curve needs its time, also while it goes.
+        let early = if is_wanted {
+            saturator.latency
+        } else {
+            saturator.early()
+        };
+        let motion = Motion {
+            nearest: motion.nearest + number(early),
+            ..*motion
+        };
+        // One sample after the other would take far longer than the budget of many channels.
+        let wanted = if early > 0 {
+            math::max(last, motion.nearest)
+        } else {
+            last
+        };
+        self.reader.begin(wanted, &motion, is_free);
+
+        let has_room = self.reader.room(saturator.latency) > 0;
+        saturator.begin(is_wanted, has_room, most);
+        // Before the curve is there, nothing may need it.
+        let (feedback, drive) = if saturator.share.stands_at(1.0) {
+            (feedback, drive)
+        } else {
+            (math::min(feedback, 1.0), 0.0)
+        };
+        self.returned.begin(feedback, most);
+        saturator.bend(drive, self.returned, most);
+
+        let most = most.filter(|_| !is_free);
+        let bent = saturator.curve[2].end().into();
+        self.offset.begin(LOWEST, bent, most.map(|_| 1.0));
+        let Hertz(low) = stretch.parameter(self.low_cut).now;
+        let Hertz(high) = stretch.parameter(self.high_cut).now;
+        // A control with a logarithmic scale can miss its end by the last bits.
+        let is_on = [low > 1.000_1 * NO_LOW_CUT, high < NO_HIGH_CUT / 1.000_1];
+        for ((cut, hertz), is_on) in self.cuts.iter_mut().zip([low, high]).zip(is_on) {
+            cut.begin(hertz, if is_on { 1.0 } else { 0.0 }, most);
+        }
+    }
+
+    /// How many samples can be read before the next ones are written.
+    fn room(&self) -> usize {
+        if self.returned.stands_at(0.0) {
+            return usize::MAX;
+        }
+        self.reader.room(self.saturator.early())
+    }
+
+    /// What reads for the loop, unless nothing comes back.
+    fn reader_in_use(&self) -> Option<&Reader> {
+        (!self.returned.stands_at(0.0)).then_some(&self.reader)
+    }
+
+    /// Gives what comes back into the lines.
+    fn read(
+        &mut self,
+        past: &Past<S>,
+        piece: Piece,
+        fed: &mut AudioMut<'_, S>,
+        memory: &mut Scratch<S>,
+    ) {
+        if self.returned.stands_at(0.0) {
+            fed.silence();
+            return;
+        }
+        let Scratch {
+            sound,
+            cut,
+            other,
+            gains,
+            looped,
+            ..
+        } = memory;
+        let gains = &mut gains[..piece.samples];
+        let other = &mut other[..piece.samples];
+        let (reader, saturator) = (&self.reader, &mut self.saturator);
+        reader.lead(looped, past, piece);
+        if !saturator.share.stands_at(1.0) {
+            reader.read(past, looped, 0, piece, fed, (&mut *other, &mut *gains));
+        }
+        if saturator.heard.is_some() {
+            let mut bent = sound.write(0..piece.samples);
+            let memory = (&mut *other, &mut *gains);
+            reader.read(past, looped, saturator.latency, piece, &mut bent, memory);
+            let loudest = S::from_f64(LOUDEST);
+            for sample in bent.channels_mut().flatten() {
+                *sample = math::clamp(*sample, -loudest, loudest);
+            }
+            // Before the curve, which also holds what this leaves of a loud sample.
+            self.offset.process(piece, &mut bent, cut, gains);
+            saturator.process(piece, &mut bent);
+            saturator
+                .share
+                .line(piece.step)
+                .write(piece.first, &mut *gains);
+            fade_all(fed, &mut bent, gains);
+        }
+        for one in &mut self.cuts {
+            one.process(piece, fed, cut, gains);
+        }
+        // The saturator sees to what is above 1.
+        let way = self.returned.ends().map(|end| math::min(end, 1.0));
+        line(way, piece.step).write(piece.first, gains);
+        for fed in fed.channels_mut() {
+            for (sample, gain) in fed.iter_mut().zip(&*gains) {
+                *sample *= *gain;
+            }
+        }
+    }
+
+    /// Takes away numbers so small that some processors take many times longer for them. A long line
+    /// can be silent for minutes before the node rests.
+    fn end_step(&mut self) {
+        self.saturator.channels.end_step();
+        for cut in iter::once(&mut self.offset).chain(&mut self.cuts) {
+            cut.filter.end_step();
+        }
+    }
+}
+
+/// Lets the sound of all channels [`fade`] into another one.
+fn fade_all<S: Sample>(sound: &mut AudioMut<'_, S>, other: &mut AudioMut<'_, S>, shares: &[S]) {
+    for (sound, other) in sound.channels_mut().zip(other.channels_mut()) {
+        fade(sound, other, shares);
+    }
+}
+
+/// Bends the sound of the loop, and keeps it bounded with a feedback above 1.
+///
+/// It runs only when it is needed. As its sound comes later, it is read earlier. While it bends
+/// nothing, that gives the same bits. So it first listens for as long as its filters reach, then takes
+/// the place of the plain sound, and only then begins to bend.
+#[derive(Debug)]
+struct Saturator<S> {
+    drive: Place<Decibels>,
+    /// The drive on its way, in parts of the highest.
+    driven: Gliding,
+    /// One for each channel.
+    channels: Box<[Bender<S>]>,
+    latency: usize,
+    factor: usize,
+    /// The control step in raised samples.
+    step: ControlStep,
+    /// How many control steps it has heard, out of those that it needs. It runs only if there is a
+    /// number.
+    heard: Option<usize>,
+    needed: usize,
+    /// How much of its sound is in the place of the plain one.
+    share: Gliding,
+    /// How far the sound is driven, what brings quiet sound back to its level or above it, and how much
+    /// of that is put into the place of the straight sound, in raised samples.
+    curve: [Line<S>; 3],
+    /// The last of these for each of them.
+    shares: Box<[S]>,
+}
+
+#[derive(Debug, Clone)]
+struct Bender<S> {
+    oversampler: ChangeOversampler<S>,
+    curve: SoftSaturation<S>,
+}
+
+impl<S: Sample> Memory for Bender<S> {
+    fn reset(&mut self) {
+        self.oversampler.reset();
+        self.curve.reset();
+    }
+
+    fn end_step(&mut self) -> bool {
+        self.oversampler.end_step() & self.curve.end_step()
+    }
+}
+
+impl<S: Sample> Saturator<S> {
+    fn new(drive: Place<Decibels>, channels: usize, session: &Session) -> Result<Self, NodeError> {
+        let profile = session.profile();
+        let factor = Factor::at_most(profile.oversampling());
+        let late = SoftSaturation::<S>::LATE;
+        let oversampler = ChangeOversampler::new(factor, profile.fidelity(), late);
+        let step = factor.step(session.step());
+        let step = step.ok_or_else(|| NodeError::Other("the control step is too long".into()))?;
+        let latency = oversampler.latency();
+        let bender = Bender {
+            oversampler,
+            curve: SoftSaturation::default(),
+        };
+        Ok(Self {
+            drive,
+            driven: Gliding::default(),
+            channels: vec![bender; channels].into(),
+            latency,
+            factor: factor.get(),
+            step,
+            heard: None,
+            needed: latency.div_ceil(session.step().samples()),
+            share: Gliding::default(),
+            curve: [Line::new(S::ZERO, S::ZERO, step); 3],
+            shares: vec![S::ZERO; step.samples()].into(),
+        })
+    }
+
+    fn stop(&mut self) {
+        if self.heard.take().is_some() {
+            self.channels.reset();
+        }
+        self.share = Gliding::default();
+        self.driven = Gliding::default();
+    }
+
+    /// How many samples earlier it has to be read.
+    fn early(&self) -> usize {
+        self.heard.map_or(0, |_| self.latency)
+    }
+
+    /// Begins a control step. It can only start where there is room to read earlier.
+    fn begin(&mut self, is_wanted: bool, has_room: bool, most: Option<f64>) {
+        if is_wanted {
+            self.heard = self.heard.or(has_room.then_some(0));
+        } else if self.share.value() == 0.0 {
+            self.stop();
+        }
+        // In silence there is nothing to listen to.
+        if most.is_none() {
+            self.heard = self.heard.map(|_| self.needed);
+        }
+        let is_ready = self.heard == Some(self.needed);
+        let wanted = if is_wanted && is_ready { 1.0 } else { 0.0 };
+        self.share.begin(wanted, most);
+        self.heard = self.heard.map(|heard| self.needed.min(heard + 1));
+    }
+
+    /// Works out how it bends in this control step, for a drive in decibels and a feedback.
+    fn bend(&mut self, drive: f64, feedback: Gliding, most: Option<f64>) {
+        self.driven.begin(drive / HIGHEST_DRIVE, most);
+        let (driven, feedback) = (self.driven.ends(), feedback.ends());
+        let ends: [[f64; 3]; 2] = std::array::from_fn(|end| {
+            let drive = math::db_to_gain(driven[end] * HIGHEST_DRIVE);
+            // Nothing without a drive, as in the node that does only this.
+            let of_drive = 1.0 - 1.0 / (drive * drive);
+            let above_one = math::max(feedback[end] - 1.0, 0.0);
+            let of_feedback = above_one / (HIGHEST_FEEDBACK - 1.0);
+            let share = math::max(of_drive, of_feedback);
+            if share == 0.0 {
+                return [1.0, 1.0, 0.0];
+            }
+            let least = 1.0 + (DRIVE_ABOVE_ONE - 1.0) * of_feedback / share;
+            let (drive, gain) = (math::max(drive, least), 1.0 + above_one / share);
+            [drive, gain / drive, share]
+        });
+        self.curve = std::array::from_fn(|value| line(ends.map(|end| end[value]), self.step));
+    }
+
+    fn process(&mut self, piece: Piece, sound: &mut AudioMut<'_, S>) {
+        let first = piece.first * self.factor;
+        let [drive, level, share] = self.curve;
+        let shares = &mut self.shares[..piece.samples * self.factor];
+        share.write(first, shares);
+        for (sound, channel) in sound.channels_mut().zip(&mut self.channels) {
+            let Bender { oversampler, curve } = channel;
+            oversampler.process(sound, |place, raised| {
+                curve.change(raised, drive, level, first + place);
+                for (sample, share) in raised.iter_mut().zip(&shares[place..]) {
+                    *sample *= *share;
+                }
+            });
+        }
+    }
+}
+
+/// A low or a high cut in the loop, which has a share of the sound. Without one, the sound passes bit
+/// for bit.
+#[derive(Debug)]
+struct Cut {
+    kind: FilterKind,
+    /// Where it is at the end of the control step.
+    hertz: f64,
+    band: MovingBand,
+    filter: Filter,
+    share: Gliding,
+}
+
+impl Cut {
+    fn new(kind: FilterKind, channels: usize, session: &Session) -> Self {
+        let band = cut(kind, NO_LOW_CUT);
+        Self {
+            kind,
+            hertz: band.hertz,
+            band: MovingBand::new(band, session.rate(), session.step()),
+            filter: Filter::new(channels),
+            share: Gliding::default(),
+        }
+    }
+
+    fn begin(&mut self, wanted: f64, share: f64, most: Option<f64>) {
+        if most.is_none() || self.share.value() == 0.0 {
+            self.hertz = wanted;
+            self.filter.reset();
+        }
+        self.share.begin(share, most);
+        let before = cut(self.kind, self.hertz);
+        self.hertz = toward_hertz(before.hertz, wanted, before.q);
+        if !self.share.stands_at(0.0) {
+            self.band.begin(before, cut(self.kind, self.hertz));
+        }
+    }
+
+    fn process<S: Sample>(
+        &mut self,
+        piece: Piece,
+        sound: &mut AudioMut<'_, S>,
+        cut: &mut AudioBuffer<S>,
+        shares: &mut [S],
+    ) {
+        if self.share.stands_at(0.0) {
+            return;
+        }
+        let mut cut = cut.write(0..piece.samples);
+        for (cut, sound) in cut.channels_mut().zip(sound.channels_mut()) {
+            cut.copy_from_slice(sound);
+        }
+        self.filter
+            .process(self.band.line(), piece.first, cut.channels_mut());
+        self.share.line(piece.step).write(piece.first, shares);
+        fade_all(sound, &mut cut, shares);
+    }
+}

@@ -5,8 +5,9 @@ use tonemill_core::Sample;
 /// What every tool can do that remembers sound.
 ///
 /// ```
-/// # use tonemill_nodes::tools::{Factor, Memory, Oversampler, Quality};
-/// let mut oversampler = Oversampler::new(Factor::X2, Quality::Render);
+/// # use tonemill_core::profile::Fidelity;
+/// # use tonemill_nodes::tools::{Factor, Memory, Oversampler, PhaseResponse};
+/// let mut oversampler = Oversampler::new(Factor::X2, Fidelity::Full, PhaseResponse::Minimum);
 /// let mut sound = [f32::NAN; 32];
 /// oversampler.process(&mut sound, |_, _| {});
 /// assert!(oversampler.end_step()); // Nothing that is a number has come.
@@ -44,15 +45,45 @@ impl<T: Memory> Memory for [T] {
     }
 }
 
-/// The lowest level that is not silence: -300 dB.
-pub(super) const QUIETEST: f64 = 1e-15;
+/// So parts of different types can end their step together, each of them, whatever the others say:
+///
+/// ```
+/// # use tonemill_nodes::tools::{Filter, Memory, PeakLevel};
+/// # use tonemill_core::{SampleRate, profile::Fidelity};
+/// # let rate = SampleRate::new(48_000).expect("a valid rate");
+/// let mut filter = Filter::new(2);
+/// let mut level = PeakLevel::<f32>::new(2, rate, Fidelity::Full);
+/// let parts: &mut [&mut dyn Memory] = &mut [&mut filter, &mut level];
+/// assert!(parts.end_step());
+/// ```
+impl<T: Memory + ?Sized> Memory for &mut T {
+    fn reset(&mut self) {
+        T::reset(self);
+    }
 
-/// Sets what is not finite or closer to zero than `least` to 0, and tells whether all of it is 0.
+    fn end_step(&mut self) -> bool {
+        T::end_step(self)
+    }
+}
+
+/// The lowest level that is not silence: -300 dB.
+pub const QUIETEST: f64 = 1e-15;
+
+/// Sets what is not finite or closer to zero than `least` to 0, and tells whether all of it is 0:
+/// what [`Memory::end_step`] does with the numbers that a tool remembers, usually down to
+/// [`QUIETEST`].
+///
+/// ```
+/// # use tonemill_nodes::tools::{QUIETEST, settle};
+/// let mut states = [0.5, 1e-20, f64::NAN];
+/// assert!(!settle(&mut states, QUIETEST));
+/// assert_eq!(states, [0.5, 0.0, 0.0]);
+/// ```
 #[expect(
     clippy::needless_bitwise_bool,
     reason = "without branches, the compiler computes several side by side"
 )]
-pub(super) fn settle<S: Sample>(values: &mut [S], least: f64) -> bool {
+pub fn settle<S: Sample>(values: &mut [S], least: f64) -> bool {
     let (least, infinity) = (S::from_f64(least), S::from_f64(f64::INFINITY));
     let mut is_silent = true;
     for value in values {

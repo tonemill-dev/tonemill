@@ -33,8 +33,9 @@ pub struct Harmonic {
 /// by more than 0.01 dB.
 ///
 /// ```
+/// # use tonemill_core::profile::Fidelity;
 /// # use tonemill_core::{ControlStep, Line, SampleRate};
-/// # use tonemill_nodes::tools::{Factor, Lowerer, Phase, Quality, TableChoice, Wave};
+/// # use tonemill_nodes::tools::{Factor, Lowerer, Phase, PhaseResponse, TableChoice, Wave};
 /// let rate = SampleRate::new(48_000).expect("a valid rate");
 /// let step = ControlStep::for_rate(rate);
 /// let factor = Factor::X2;
@@ -44,7 +45,7 @@ pub struct Harmonic {
 ///
 /// // What each voice keeps, and what all of them share.
 /// let (mut phase, choice) = (Phase::default(), TableChoice::new(factor, rate, step));
-/// let mut lowerer = Lowerer::new(factor, Quality::Render);
+/// let mut lowerer = Lowerer::new(factor, Fidelity::Full, PhaseResponse::Minimum);
 ///
 /// // One control step, in which the pitch rises from 440 to 441 Hz.
 /// let cycles = Line::new(440.0 / raised_hz, 441.0 / raised_hz, raised_step);
@@ -321,8 +322,8 @@ impl<S: Sample> Blend<S> {
         /// One over the way from a power of two to the middle of the octave above it.
         const TO_MIDDLE: f64 = 1.0 / (SQRT_2 - 1.0);
 
-        // For so many harmonics there is room, at least for one: a pitch is 0.5 at most.
-        let room = (highest / pitch).to_bits() - ONE;
+        // For so many harmonics there is room, and always for the first.
+        let room = math::max(highest / pitch, 1.0).to_bits() - ONE;
         // The exponent counts octaves, and the fraction is the place between two of them.
         let octave = (room >> FRACTION) as usize;
         let place = f64::from_bits(room & ((1 << FRACTION) - 1) | ONE) - 1.0;
@@ -450,9 +451,11 @@ impl Phase {
 /// [follows](Self::follow) remembers nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TableChoice {
-    /// The highest frequency that a harmonic may have, in cycles for each raised sample. From there
-    /// up it would fold into the range that the lowerer passes.
+    /// The highest frequency that a harmonic may have, in cycles for each raised sample. Further up it
+    /// would fold into the range that the lowerer passes, if nothing else ends the tables before.
     highest: f64,
+    /// The raised rate.
+    hertz: f64,
     step: ControlStep,
     /// How many control steps a pitch is held, and by how much it sinks with each one after that.
     holds: usize,
@@ -484,6 +487,7 @@ impl TableChoice {
         let seconds = number(step.samples()) / f64::from(rate.hz());
         let raised = factor.step(step);
         Self {
+            hertz: f64::from(rate.hz()) * number(factor.get()),
             highest: 1.0 - 0.5 * STOP / number(factor.get()),
             step: raised.expect("a control step of less than 2^32 samples"),
             holds: whole(HOLDS / seconds),
@@ -491,6 +495,31 @@ impl TableChoice {
             held: 0.0,
             passed: 0,
             heard: 0.0,
+        }
+    }
+
+    /// The same, with no harmonic above this frequency. Those up to half of it stay whole. The first
+    /// harmonic is always there.
+    ///
+    /// By itself, a choice lets harmonics fold back at the raised rate, as long as the lowerer takes
+    /// away what comes of it. A curve between the two would turn that into false tones that are
+    /// heard. It also makes the more of them, the further up the harmonics go. So tables in front of
+    /// a curve end much earlier: at 43,500 Hz, all that is heard is whole. A
+    /// [`SoftSaturation`](super::SoftSaturation) that drives one note 16 times then leaves false
+    /// tones below -100 dB at a raised rate of 1.4 MHz or more.
+    ///
+    /// ```
+    /// # use tonemill_core::{ControlStep, SampleRate};
+    /// # use tonemill_nodes::tools::{Factor, TableChoice};
+    /// let rate = SampleRate::new(48_000).expect("a valid rate");
+    /// let step = ControlStep::for_rate(rate);
+    /// let choice = TableChoice::new(Factor::X32, rate, step).with_end(43_500.0);
+    /// ```
+    #[must_use]
+    pub fn with_end(self, hertz: f64) -> Self {
+        Self {
+            highest: math::min(hertz / self.hertz, self.highest),
+            ..self
         }
     }
 

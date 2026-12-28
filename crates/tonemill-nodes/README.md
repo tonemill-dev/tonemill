@@ -2,16 +2,33 @@
 
 Effects and instruments for [Tonemill](https://github.com/tonemill-dev/tonemill), an audio engine, and the tools they are made of.
 
-It is at a very early stage. So far it has only tools: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
+It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter and a pure delay) and six effects: a saturation, an equalizer, a compressor, a limiter, a reverb and a delay. An application registers the types that its graphs may name:
+
+```rust
+use tonemill_core::graph::NodeSpec;
+use tonemill_core::registry::Registry;
+use tonemill_core::unit::Decibels;
+use tonemill_nodes::basic::{Gain, gain};
+
+let mut types = Registry::<f32>::new();
+types.insert(Gain)?;
+
+// What a graph says of one of them.
+let quieter = NodeSpec::new(gain::NAME).with_value(gain::GAIN, Decibels(-6.0));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Beside them it has the tools of which nodes are made: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
 
 This bends one channel without false tones. The rate is raised 32 times, and only what the curve changes goes through the filters. The rest of the sound is just delayed:
 
 ```rust
+use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Line};
-use tonemill_nodes::tools::{ChangeOversampler, Factor, Quality, SoftSaturation};
+use tonemill_nodes::tools::{ChangeOversampler, Factor, SoftSaturation};
 
 let mut oversampler =
-    ChangeOversampler::new(Factor::X32, Quality::Render, SoftSaturation::<f32>::LATE);
+    ChangeOversampler::new(Factor::X32, Fidelity::Full, SoftSaturation::<f32>::LATE);
 let mut saturation = SoftSaturation::default();
 
 // The drive rises from 1 to 4 during this control step, and the level stays.
@@ -27,8 +44,13 @@ assert_eq!(oversampler.latency(), 89);
 
 What needs care here:
 
+- The filters between two rates come with linear and with minimum phase. Linear is for every effect: a sound beside it lines up with a latency that is the same for all frequencies. Minimum has no latency and is only for what makes sound. `PhaseResponse` says more.
+- A node gives its input back bit for bit at its neutral values, and says so in its documentation. `tests/nodes` checks it, and puts every node through random CV, cut control steps and rest.
+- What a node gives is always a number, whatever numbers it hears. Sound that gets too large for its type is held at the largest one.
+- What depends on level follows the loudest channel, and all channels get the same gain. So a sound is treated alike on one side and on both.
 - Every tool gives the same bits on every platform and however the sound is cut into stretches. `tests/tools` checks both for each of them.
-- Tools allocate only when they are made. A test counts it.
+- Nodes and tools allocate only when they are made. Tests count it.
+- What a node keeps while it is silent follows from its parameters alone, so it makes no difference whether the core leaves out one that rests.
 - At the end of each control step, `Memory::end_step` clears what is not a number or too quiet to matter, and tells whether a tool is silent.
 - Numbers of filters are computed and not copied from somewhere, so that they fit every sample rate.
 

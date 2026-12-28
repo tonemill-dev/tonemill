@@ -14,7 +14,9 @@ const HALF: f64 = 16.0;
 /// How much wider it reaches at most, to take highs away.
 const WIDEST: f64 = 4.0;
 /// Samples from which it then computes one.
-const MOST_POINTS: usize = 129;
+const MOST_POINTS: usize = 136;
+/// Points that are added up side by side. All numbers of points are multiples of this.
+const LANES: usize = 8;
 
 /// The past of one channel, for echoes and everything else that is late.
 ///
@@ -107,63 +109,41 @@ impl<S: Sample> DelayLine<S> {
         delay.write(0, &mut next);
         let speed = 1.0 - (next[0] - delay.start());
         let width = Interpolator::<S>::width(speed);
-        let nearest = HALF * width;
-        let farthest = math::max(number(self.longest), nearest);
 
         let mut delays = [0.0; 32];
+        let mut weights = [S::ZERO; MOST_POINTS];
         for (part, sound) in sound.chunks_mut(delays.len()).enumerate() {
             let start = part * delays.len();
             let delays = &mut delays[..sound.len()];
             delay.write(first + start, delays);
             for ((sample, delay), place) in sound.iter_mut().zip(delays).zip(start..) {
-                let delay = math::clamp(*delay, nearest, farthest);
-                *sample = if width > 1.0 {
-                    self.with_less_highs(interpolator, delay, width, place)
-                } else {
-                    self.between(interpolator, delay, place)
-                };
+                let points = interpolator.weigh(*delay, width, self.longest, &mut weights);
+                *sample = self.sum(place, points, &weights);
             }
         }
     }
 
-    /// The sound `delay` samples before the one at `place` in the stretch.
+    /// The same along a path, which many lines can share. `early` is by how many samples the path
+    /// lies later for this line. It may be no more than what the path keeps free ahead of it.
+    pub fn read_along(&self, path: &Path<S>, early: usize, sound: &mut [S]) {
+        let points = path.points.iter().zip(&path.weights);
+        for (place, (sample, (points, weights))) in sound.iter_mut().zip(points).enumerate() {
+            *sample = self.sum(place.wrapping_add(early), *points, weights);
+        }
+    }
+
+    /// Adds up the samples around one place before the one at `place` in the stretch.
     #[inline]
-    fn between(&self, interpolator: &Interpolator<S>, delay: f64, place: usize) -> S {
-        const LANES: usize = 8;
-        let samples = delay.floor();
-        let (row, next, share) = interpolator.rows(delay - samples);
-        let mut past = [S::ZERO; POINTS];
-        self.copy(place, whole(samples) + POINTS / 2, &mut past);
-
-        let mut sums = [S::ZERO; LANES];
-        let weights = row.chunks_exact(LANES).zip(next.chunks_exact(LANES));
-        for (past, (row, next)) in past.chunks_exact(LANES).zip(weights) {
-            for (lane, sum) in sums.iter_mut().enumerate() {
-                *sum += past[lane] * (row[lane] + (next[lane] - row[lane]) * share);
-            }
+    fn sum(&self, place: usize, points: Points, weights: &[S; MOST_POINTS]) -> S {
+        let weights = &weights[..points.count];
+        let start = self.index(place.wrapping_sub(points.oldest));
+        if let Some(past) = self.samples.get(start..start + points.count) {
+            weighted(past, weights)
+        } else {
+            let mut past = [S::ZERO; MOST_POINTS];
+            self.copy(place, points.oldest, &mut past[..points.count]);
+            weighted(&past, weights)
         }
-        sums.into_iter().fold(S::ZERO, |all, sum| all + sum)
-    }
-
-    /// The same with more points, `width` times as far apart in the shape of the filter.
-    fn with_less_highs(
-        &self,
-        interpolator: &Interpolator<S>,
-        delay: f64,
-        width: f64,
-        place: usize,
-    ) -> S {
-        let oldest = whole((delay + HALF * width).floor());
-        let latest = whole((delay - HALF * width).ceil());
-        let mut past = [S::ZERO; MOST_POINTS];
-        let past = &mut past[..=oldest - latest];
-        self.copy(place, oldest, past);
-
-        let ages = (latest..=oldest).rev();
-        let sum = past.iter().zip(ages).fold(S::ZERO, |sum, (past, age)| {
-            sum + *past * interpolator.weight((number(age) - delay) / width)
-        });
-        sum / S::from_f64(width)
     }
 
     /// Copies what follows a sample that is `delay` samples older than the one at `place` in the
@@ -212,6 +192,61 @@ impl<S: Sample> Memory for DelayLine<S> {
     }
 }
 
+/// Adds up samples, each with its weight. There is a multiple of [`LANES`] of them.
+#[inline]
+fn weighted<S: Sample>(samples: &[S], weights: &[S]) -> S {
+    let mut sums = [S::ZERO; LANES];
+    for (samples, weights) in samples.chunks_exact(LANES).zip(weights.chunks_exact(LANES)) {
+        for (lane, sum) in sums.iter_mut().enumerate() {
+            *sum += samples[lane] * weights[lane];
+        }
+    }
+    sums.into_iter().fold(S::ZERO, |all, sum| all + sum)
+}
+
+/// The samples from which one between them is computed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Points {
+    /// How many samples ago the first one was.
+    oldest: usize,
+    count: usize,
+}
+
+/// Where a stretch is read in the past while the delay goes any way: which samples count for each of
+/// its own, and how much. It is worked out once for all [`DelayLine`]s that are read there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path<S> {
+    longest: usize,
+    points: Box<[Points]>,
+    weights: Box<[[S; MOST_POINTS]]>,
+}
+
+impl<S: Sample> Path<S> {
+    /// Memory for lines with delays of up to `longest` samples and stretches of up to `stretch`
+    /// samples.
+    #[must_use]
+    pub fn new(longest: usize, stretch: usize) -> Self {
+        Self {
+            longest,
+            points: vec![Points::default(); stretch].into(),
+            weights: vec![[S::ZERO; MOST_POINTS]; stretch].into(),
+        }
+    }
+
+    /// Goes along these delays in samples for the next stretch. They begin with that of the sample
+    /// before it, and there is one more for each sample.
+    ///
+    /// The interpolator looks as far ahead as the speed of each sample asks for, and each delay is
+    /// held as in [`read_between`](DelayLine::read_between).
+    pub fn follow(&mut self, interpolator: &Interpolator<S>, delays: &[f64]) {
+        let all = self.points.iter_mut().zip(&mut self.weights);
+        for ((points, weights), pair) in all.zip(delays.windows(2)) {
+            let width = Interpolator::<S>::width(1.0 - (pair[1] - pair[0]));
+            *points = interpolator.weigh(pair[1], width, self.longest, weights);
+        }
+    }
+}
+
 /// Computes sound between samples, for a [`DelayLine`] whose delay moves.
 ///
 /// It is a table, and many lines can share one. Up to 0.8 of Nyquist its error is below -85 dB, and
@@ -222,6 +257,9 @@ pub struct Interpolator<S> {
     /// The weights of all points, from the oldest to the latest, for delays that lie further and
     /// further from one whole number of samples to the next.
     rows: Box<[[S; POINTS]]>,
+    /// The same weights one after the other, from the end of the filter to its middle, each with the
+    /// next one.
+    slope: Box<[[S; 2]]>,
 }
 
 impl<S: Sample> Interpolator<S> {
@@ -236,27 +274,73 @@ impl<S: Sample> Interpolator<S> {
             let share = number(row) / number(Self::ROWS);
             std::array::from_fn(|point| S::from_f64(shape(HALF - number(point) - share)))
         };
+        let weight = |place: usize| S::from_f64(shape(HALF - number(place) / number(Self::ROWS)));
+        let middle = Self::ROWS * POINTS / 2;
         Self {
             rows: (0..=Self::ROWS).map(row).collect(),
+            slope: (0..=middle)
+                .map(|place| [weight(place), weight(place + 1)])
+                .collect(),
         }
     }
 
-    /// The two rows next to a part of a sample, and how far it is from the first to the second.
+    /// Works out the weights of the samples around a delay, for a filter that is `width` times as wide.
+    /// The delay is held where all that it needs is there.
     #[inline]
-    fn rows(&self, part: f64) -> (&[S; POINTS], &[S; POINTS], S) {
-        let place = part * number(Self::ROWS);
+    fn weigh(
+        &self,
+        delay: f64,
+        width: f64,
+        longest: usize,
+        weights: &mut [S; MOST_POINTS],
+    ) -> Points {
+        let nearest = HALF * width;
+        let farthest = math::max(number(longest), nearest);
+        let delay = math::clamp(delay, nearest, farthest);
+        if width > 1.0 {
+            return self.weigh_wide(delay, width, weights);
+        }
+        let samples = delay.floor();
+        let place = (delay - samples) * number(Self::ROWS);
         let row = whole(place);
         let share = S::from_f64(place - number(row));
-        (&self.rows[row], &self.rows[row + 1], share)
+        let rows = self.rows[row].iter().zip(&self.rows[row + 1]);
+        for (weight, (this, next)) in weights.iter_mut().zip(rows) {
+            *weight = *this + (*next - *this) * share;
+        }
+        Points {
+            oldest: whole(samples) + POINTS / 2,
+            count: POINTS,
+        }
     }
 
-    /// The weight of a sample at this distance.
-    fn weight(&self, distance: f64) -> S {
-        let place = (HALF - distance.abs()) * number(Self::ROWS);
-        let (row, point) = (whole(place) % Self::ROWS, whole(place) / Self::ROWS);
-        let share = S::from_f64(place - place.floor());
-        let (weight, next) = (self.rows[row][point], self.rows[row + 1][point]);
-        weight + (next - weight) * share
+    /// The same with more points, `width` times as far apart in the shape of the filter.
+    fn weigh_wide(&self, delay: f64, width: f64, weights: &mut [S; MOST_POINTS]) -> Points {
+        let latest = whole((delay - HALF * width).ceil());
+        let oldest = whole((delay + HALF * width).floor());
+        let count = (oldest - latest + 1).next_multiple_of(LANES);
+        let oldest = latest + count - 1;
+
+        // Places in the table, from one end of the filter to the other.
+        let apart = number(Self::ROWS) / width;
+        let first = (delay - number(oldest)) * apart;
+        let level = S::from_f64(1.0 / width);
+        let steps: [f64; LANES] = std::array::from_fn(|lane| number(lane) * apart);
+        for (part, weights) in weights[..count].chunks_exact_mut(LANES).enumerate() {
+            let first = first + number(part * LANES) * apart;
+            let places = steps.map(|step| {
+                let distance = (first + step).abs();
+                math::max(HALF * number(Self::ROWS) - distance, 0.0)
+            });
+            let wholes = places.map(whole);
+            let shares: [S; LANES] =
+                std::array::from_fn(|lane| S::from_f64(places[lane] - number(wholes[lane])));
+            for ((weight, whole), share) in weights.iter_mut().zip(wholes).zip(shares) {
+                let [this, next] = self.slope[whole.min(self.slope.len() - 1)];
+                *weight = (this + (next - this) * share) * level;
+            }
+        }
+        Points { oldest, count }
     }
 
     /// How much wider the filter has to be for a line that is read at `speed` times the speed at
@@ -273,7 +357,8 @@ impl<S: Sample> Interpolator<S> {
         let speed = speed.abs();
         let slope = (ALL / MIDDLE - 1.0) / (ALL - START);
         let width = math::min(1.0 + (speed - START) * slope, speed / MIDDLE);
-        math::clamp(width, 1.0, WIDEST)
+        // In this order, what is not a number becomes the widest, and a wild path leads nowhere else.
+        math::max(math::min(width, WIDEST), 1.0)
     }
 }
 

@@ -84,12 +84,18 @@ fn transform(sound: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 /// The strongest false tone below 0.9 of Nyquist against the tone in this bin, in decibels. True
 /// are only its harmonics, as long as they lie below Nyquist.
 pub(crate) fn false_tones(sound: &[f64], tone: usize) -> f64 {
+    false_tones_beside(sound, tone, tone)
+}
+
+/// The same for several tones, of which this one is the strongest. True are all multiples of the
+/// highest bin of which they are multiples themselves.
+pub(crate) fn false_tones_beside(sound: &[f64], tone: usize, common: usize) -> f64 {
     let spectrum = spectrum(sound);
     let highest = spectrum
         .iter()
         .enumerate()
         .take(sound.len() * 9 / 20)
-        .filter(|(bin, _)| *bin > 0 && bin % tone != 0)
+        .filter(|(bin, _)| *bin > 0 && bin % common != 0)
         .fold(0.0, |highest, (_, level)| math::max(*level, highest));
     db(highest / spectrum[tone])
 }

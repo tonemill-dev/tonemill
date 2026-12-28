@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
-# Until it holds nodes.
+# Until its effects have been listened to.
 publish = false
 
 [dependencies]

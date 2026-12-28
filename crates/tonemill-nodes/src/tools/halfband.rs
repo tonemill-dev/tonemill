@@ -1,4 +1,5 @@
-//! Filters that double or halve a sample rate.
+//! Filters that double or halve a sample rate, with linear phase. Those with minimum phase are in
+//! [`allpass`](super::allpass).
 //!
 //! Every second point of such a filter is zero, except for the one in the centre, which is a half.
 //! So raising a rate keeps the samples that are there and computes only those between them.
