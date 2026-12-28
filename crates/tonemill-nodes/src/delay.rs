@@ -28,13 +28,13 @@ use tonemill_core::{
 };
 
 use crate::common::{
-    Gliding, activity, count, cut, fade, hold, is, line, mix, samples, steps_per_second,
-    toward_hertz,
+    Cut, Gliding, NO_HIGH_CUT, NO_LOW_CUT, activity, count, fade, fade_all, hold, is, line, mix,
+    samples, steps_per_second,
 };
 pub use crate::common::{IN, OUT};
 use crate::tools::{
-    ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Interpolator, Memory, MovingBand,
-    Path, SoftSaturation, number, whole,
+    ChangeOversampler, DelayLine, Factor, FilterKind, Interpolator, Memory, Path, SoftSaturation,
+    number, whole,
 };
 
 /// The name of the type.
@@ -140,9 +140,6 @@ const LOWEST: f64 = 2.0;
 /// The loudest sample that the curve gets, 60 dB above full level. The roundings of far louder ones
 /// would be loud themselves, and take many repeats to go.
 const LOUDEST: f64 = 1_000.0;
-/// The frequencies at which the cuts are off.
-const NO_LOW_CUT: f64 = 20.0;
-const NO_HIGH_CUT: f64 = 40_000.0;
 /// The highest feedback.
 const HIGHEST_FEEDBACK: f64 = 1.25;
 /// How far the curve is driven at least if only a feedback above 1 needs it.
@@ -977,12 +974,8 @@ impl<S: Sample> Repeats<S> {
         let most = most.filter(|_| !is_free);
         let bent = saturator.curve[2].end().into();
         self.offset.begin(LOWEST, bent, most.map(|_| 1.0));
-        let Hertz(low) = controls.parameter(self.low_cut).now;
-        let Hertz(high) = controls.parameter(self.high_cut).now;
-        // A control with a logarithmic scale can miss its end by the last bits.
-        let is_on = [low > 1.000_1 * NO_LOW_CUT, high < NO_HIGH_CUT / 1.000_1];
-        for ((cut, hertz), is_on) in self.cuts.iter_mut().zip([low, high]).zip(is_on) {
-            cut.begin(hertz, if is_on { 1.0 } else { 0.0 }, most);
+        for (cut, hertz) in self.cuts.iter_mut().zip([self.low_cut, self.high_cut]) {
+            cut.begin_at(controls.parameter(hertz).now, most);
         }
     }
 
@@ -1035,7 +1028,8 @@ impl<S: Sample> Repeats<S> {
                 *sample = math::clamp(*sample, -loudest, loudest);
             }
             // Before the curve, which also holds what this leaves of a loud sample.
-            self.offset.process(piece, &mut bent, cut, gains);
+            self.offset
+                .process(&mut bent, piece.step, piece.first, cut, gains);
             saturator.process(piece, &mut bent);
             saturator
                 .share
@@ -1044,7 +1038,7 @@ impl<S: Sample> Repeats<S> {
             fade_all(fed, &mut bent, gains);
         }
         for one in &mut self.cuts {
-            one.process(piece, fed, cut, gains);
+            one.process(fed, piece.step, piece.first, cut, gains);
         }
         // The saturator sees to what is above 1.
         let way = self.returned.ends().map(|end| math::min(end, 1.0));
@@ -1061,15 +1055,8 @@ impl<S: Sample> Repeats<S> {
     fn end_step(&mut self) {
         self.saturator.channels.end_step();
         for cut in iter::once(&mut self.offset).chain(&mut self.cuts) {
-            cut.filter.end_step();
+            cut.end_step();
         }
-    }
-}
-
-/// Lets the sound of all channels [`fade`] into another one.
-fn fade_all<S: Sample>(sound: &mut AudioMut<'_, S>, other: &mut AudioMut<'_, S>, shares: &[S]) {
-    for (sound, other) in sound.channels_mut().zip(other.channels_mut()) {
-        fade(sound, other, shares);
     }
 }
 
@@ -1212,63 +1199,5 @@ impl<S: Sample> Saturator<S> {
                 }
             });
         }
-    }
-}
-
-/// A low or a high cut in the loop, which has a share of the sound. Without one, the sound passes bit
-/// for bit.
-#[derive(Debug)]
-struct Cut {
-    kind: FilterKind,
-    /// Where it is at the end of the control step.
-    hertz: f64,
-    band: MovingBand,
-    filter: Filter,
-    share: Gliding,
-}
-
-impl Cut {
-    fn new(kind: FilterKind, channels: usize, session: &Session) -> Self {
-        let band = cut(kind, NO_LOW_CUT);
-        Self {
-            kind,
-            hertz: band.hertz,
-            band: MovingBand::new(band, session.rate(), session.step()),
-            filter: Filter::new(channels),
-            share: Gliding::default(),
-        }
-    }
-
-    fn begin(&mut self, wanted: f64, share: f64, most: Option<f64>) {
-        if most.is_none() || self.share.value() == 0.0 {
-            self.hertz = wanted;
-            self.filter.reset();
-        }
-        self.share.begin(share, most);
-        let before = cut(self.kind, self.hertz);
-        self.hertz = toward_hertz(before.hertz, wanted, before.q);
-        if !self.share.stands_at(0.0) {
-            self.band.begin(before, cut(self.kind, self.hertz));
-        }
-    }
-
-    fn process<S: Sample>(
-        &mut self,
-        piece: Piece,
-        sound: &mut AudioMut<'_, S>,
-        cut: &mut AudioBuffer<S>,
-        shares: &mut [S],
-    ) {
-        if self.share.stands_at(0.0) {
-            return;
-        }
-        let mut cut = cut.write(0..piece.samples);
-        for (cut, sound) in cut.channels_mut().zip(sound.channels_mut()) {
-            cut.copy_from_slice(sound);
-        }
-        self.filter
-            .process(self.band.line(), piece.first, cut.channels_mut());
-        self.share.line(piece.step).write(piece.first, shares);
-        fade_all(sound, &mut cut, shares);
     }
 }

@@ -11,10 +11,10 @@ use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semiton
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Gliding, Latest, activity, cut, fade, hold, mix, samples, steps_per_second, toward_hertz,
+    Cut, Gliding, Latest, NO_HIGH_CUT, NO_LOW_CUT, activity, hold, mix, samples, steps_per_second,
 };
 pub use crate::common::{IN, OUT};
-use crate::tools::{DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number, settle};
+use crate::tools::{DelayLine, FilterKind, Memory, QUIETEST, number, settle};
 
 /// The name of the type.
 pub const NAME: &str = "reverb";
@@ -93,9 +93,6 @@ const CHUNK: usize = 32;
 const FADE: Seconds = Seconds(0.1);
 /// So many groups of lines take turns with that.
 const TURNS: usize = 4;
-/// The frequencies at which the cuts are off.
-const NO_LOW_CUT: f64 = 20.0;
-const NO_HIGH_CUT: f64 = 40_000.0;
 /// By how much a longer decay turns down what enters.
 ///
 /// With 1, a held sound is equally loud with every decay, and a short one gets quieter by up to 3 dB
@@ -216,16 +213,6 @@ impl<S: Sample> MakeNode<S> for Reverb {
         let session = start.session();
         let layout = start.layout(IN)?;
         let channels = layout.channels().len();
-        let place = |kind, key| -> Result<Cut, NodeError> {
-            Ok(Cut {
-                kind,
-                frequency: start.place(key)?,
-                hertz: 0.0,
-                band: MovingBand::new(cut(kind, 1_000.0), session.rate(), session.step()),
-                filter: Filter::new(channels),
-                share: Gliding::default(),
-            })
-        };
         Ok(Running {
             input: start.place(IN)?,
             output: start.place(OUT)?,
@@ -237,15 +224,14 @@ impl<S: Sample> MakeNode<S> for Reverb {
                 low_crossover: start.place(LOW_CROSSOVER)?,
                 high_crossover: start.place(HIGH_CROSSOVER)?,
                 pre_delay: start.place(PRE_DELAY)?,
+                cuts: [start.place(LOW_CUT)?, start.place(HIGH_CUT)?],
                 movement: start.place(MOVEMENT)?,
                 width: start.place(WIDTH)?,
                 mix: start.place(MIX)?,
             },
             pace: Pace::new(session),
-            cuts: [
-                place(FilterKind::LowCut, LOW_CUT)?,
-                place(FilterKind::HighCut, HIGH_CUT)?,
-            ],
+            cuts: [FilterKind::LowCut, FilterKind::HighCut]
+                .map(|kind| Cut::new(kind, channels, session)),
             room: Room::new(layout, session),
             is_silent: true,
             mix: Gliding::default(),
@@ -266,6 +252,7 @@ struct Parameters {
     low_crossover: Place<Hertz>,
     high_crossover: Place<Hertz>,
     pre_delay: Place<Time>,
+    cuts: [Place<Hertz>; 2],
     movement: Place<Ratio>,
     width: Place<Ratio>,
     mix: Place<Ratio>,
@@ -371,70 +358,6 @@ struct Scratch<S> {
     shares: Box<[S]>,
 }
 
-/// A cut in front of the room, which can be off.
-#[derive(Debug)]
-struct Cut {
-    kind: FilterKind,
-    frequency: Place<Hertz>,
-    /// Where it is at the end of the control step.
-    hertz: f64,
-    band: MovingBand,
-    filter: Filter,
-    /// How much of the sound goes through it.
-    share: Gliding,
-}
-
-impl Cut {
-    fn begin(&mut self, wanted: f64, pace: Option<Pace>) {
-        // A control with a logarithmic scale can miss its end by the last bits.
-        let is_on = match self.kind {
-            FilterKind::LowCut => wanted > 1.000_1 * NO_LOW_CUT,
-            _ => wanted < NO_HIGH_CUT / 1.000_1,
-        };
-        if pace.is_none() || self.share.value() == 0.0 {
-            self.hertz = wanted;
-            self.filter.reset();
-        }
-        let share = if is_on { 1.0 } else { 0.0 };
-        self.share.begin(share, pace.map(|pace| pace.share));
-        let before = cut(self.kind, self.hertz);
-        self.hertz = toward_hertz(before.hertz, wanted, before.q);
-        if !self.share.stands_at(0.0) {
-            self.band.begin(before, cut(self.kind, self.hertz));
-        }
-    }
-
-    /// Takes away what this cut does. While it is off, every bit stays.
-    fn process<S: Sample>(
-        &mut self,
-        sound: &mut AudioMut<'_, S>,
-        step: ControlStep,
-        first: usize,
-        memory: &mut Scratch<S>,
-    ) {
-        if self.share.stands_at(0.0) {
-            return;
-        }
-        if self.share.stands_at(1.0) {
-            self.filter
-                .process(self.band.line(), first, sound.channels_mut());
-            return;
-        }
-        let frames = sound.frames();
-        let mut other = memory.sound.write(0..frames);
-        for (other, sound) in other.channels_mut().zip(sound.channels_mut()) {
-            other.copy_from_slice(sound);
-        }
-        self.filter
-            .process(self.band.line(), first, other.channels_mut());
-        let shares = &mut memory.shares[..frames];
-        self.share.line(step).write(first, shares);
-        for (sound, other) in sound.channels_mut().zip(other.channels_mut()) {
-            fade(sound, other, shares);
-        }
-    }
-}
-
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         let parameters = &self.parameters;
@@ -459,8 +382,8 @@ impl<S: Sample> Node<S> for Running<S> {
         let pace = (!self.is_silent).then_some(self.pace);
         self.mix
             .begin(share(parameters.mix), pace.map(|pace| pace.share));
-        for cut in &mut self.cuts {
-            cut.begin(hertz(cut.frequency), pace);
+        for (cut, hertz) in self.cuts.iter_mut().zip(parameters.cuts) {
+            cut.begin_at(controls.parameter(hertz).now, pace.map(|pace| pace.share));
         }
         self.room.begin(&wanted, pace);
     }
@@ -472,20 +395,18 @@ impl<S: Sample> Node<S> for Running<S> {
         for (output, input) in output.channels_mut().zip(input.channels()) {
             output.copy_from_slice(input);
         }
+        let Scratch { sound, shares } = &mut self.memory;
         for cut in &mut self.cuts {
-            cut.process(&mut output, step, first, &mut self.memory);
+            cut.process(&mut output, step, first, sound, shares);
         }
         self.room.process(&mut output, first);
-        let shares = &mut self.memory.shares;
         mix(input, &mut output, self.mix, step, first, shares);
         hold(&mut output);
     }
 
     fn end_step(&mut self) -> Activity {
         // The room remembers what came for half a second, and a cut has forgotten it long before.
-        for cut in &mut self.cuts {
-            cut.filter.end_step();
-        }
+        self.cuts.end_step();
         self.is_silent = self.room.end_step();
         activity(self.is_silent)
     }
