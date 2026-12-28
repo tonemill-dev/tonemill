@@ -26,7 +26,8 @@ fn convert<S: Sample>(from: &Layout, to: &Layout, values: &[f64]) -> Vec<f64> {
     for channel in all.channels_mut() {
         channel.fill(S::from_f64(99.0));
     }
-    Conversion::new(from, to).apply(input.read(0..FRAMES), &mut all);
+    let conversion = Conversion::new(from, to).expect("one of them is no surround layout");
+    conversion.apply(input.read(0..FRAMES), &mut all);
     let values = output.read(0..FRAMES);
     let values = values.channels().map(|channel| {
         assert!(channel.iter().all(|sample| *sample == channel[0]));
@@ -227,13 +228,11 @@ fn between_equal_layouts_each_channel_stays_as_it_is() {
 
 /// Even where both have a channel in the same place.
 #[test]
-fn between_two_other_layouts_sound_goes_through_stereo() {
-    let (from, to) = (Layout::surround_5_1(), Layout::surround_7_1());
-    let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let stereo = convert::<f64>(&from, &Layout::stereo(), &values);
-    let result = convert::<f64>(&from, &to, &values);
-    assert_eq!(result[..2], stereo);
-    assert_eq!(result[2..], [0.0; 6]);
+fn there_is_no_way_between_two_different_surround_layouts() {
+    let layouts = [Layout::surround_5_1(), Layout::surround_7_1()];
+    for (from, to) in [(0, 1), (1, 0)] {
+        assert_eq!(Conversion::new(&layouts[from], &layouts[to]), None);
+    }
 }
 
 #[test]

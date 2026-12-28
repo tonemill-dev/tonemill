@@ -8,8 +8,8 @@ use tonemill_core::node::{
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{QuarterNotes, Seconds, Time};
 
-pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{activity, count, describe_layout, fade, hold, samples};
+pub use crate::common::{IN, OUT};
+use crate::common::{activity, count, fade, hold, samples};
 use crate::tools::{DelayLine, Memory, number};
 
 /// The name of the type.
@@ -38,7 +38,6 @@ pub struct PureDelay;
 /// The settings of a [`PureDelay`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     longest: Seconds,
 }
 
@@ -52,15 +51,11 @@ impl NodeType for PureDelay {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.001)..=Seconds(60.0);
         let longest = Description::number(LONGEST, "Longest time", range, Seconds(1.0))?;
-        Ok(Descriptions::settings([
-            describe_layout()?,
-            longest.logarithmic()?,
-        ])?)
+        Ok(Descriptions::settings([longest.logarithmic()?])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             longest: settings.get(LONGEST)?,
         })
     }
@@ -71,8 +66,8 @@ impl NodeType for PureDelay {
         let time = Description::time(TIME, "Time", seconds, quarter_notes, Time::Seconds(0.0))?
             .in_steps_of(Seconds(0.001))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters([time])?))
     }
 }
@@ -86,7 +81,7 @@ impl<S: Sample> MakeNode<S> for PureDelay {
             input: start.place(IN)?,
             output: start.place(OUT)?,
             time: start.place(TIME)?,
-            lines: vec![line; count(settings.channels, session)].into(),
+            lines: vec![line; count(start)].into(),
             is_silent: true,
             place: 0,
             next: 0,

@@ -11,7 +11,6 @@ pub mod edit;
 mod fade;
 pub mod graph;
 mod layout;
-#[cfg_attr(not(test), expect(dead_code, reason = "no graph asks for them yet"))]
 mod layouts;
 pub mod live;
 pub mod math;

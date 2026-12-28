@@ -2,8 +2,8 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use tonemill_core::node::{Activity, AudioInput, AudioOutput, Channels, Session};
-use tonemill_core::parameter::{Description, DescriptionError, Key};
+use tonemill_core::node::{Activity, AudioInput, AudioOutput, Session, Start};
+use tonemill_core::parameter::Key;
 use tonemill_core::unit::Seconds;
 use tonemill_core::{Audio, AudioMut, ControlStep, Line, Sample, SampleRate, math};
 
@@ -13,16 +13,28 @@ use crate::tools::{Band, DelayLine, FilterKind, Memory};
 pub const IN: Key<AudioInput> = Key::new("in");
 /// The sound that it gives.
 pub const OUT: Key<AudioOutput> = Key::new("out");
-/// The setting for its layout, which is that of the project unless a graph says otherwise.
-pub const LAYOUT: Key<Channels> = Key::new("layout");
 
-pub(crate) fn describe_layout() -> Result<Description, DescriptionError> {
-    Description::choice(LAYOUT, "Layout", Channels::Project)
+/// How many channels the layout of a node has.
+pub(crate) fn count(start: &Start<'_>) -> usize {
+    start.layouts().node.channels().len()
 }
 
-/// How many channels a layout has in this session.
-pub(crate) fn count(channels: Channels, session: &Session) -> usize {
-    channels.layout(session).channels().len()
+/// How many channels a node listens to that can hear either its own sound or that of a sidechain,
+/// which has a layout of its own.
+pub(crate) fn heard(start: &Start<'_>, sidechain: Key<AudioInput>) -> usize {
+    let sidechain = start.layouts().input(sidechain);
+    count(start).max(sidechain.map_or(0, |layout| layout.channels().len()))
+}
+
+/// Copies what such a node listens to. Channels that are left over hear silence, so the loudest one
+/// stays the same.
+pub(crate) fn listen<S: Sample>(heard: &mut AudioMut<'_, S>, sound: Audio<'_, S>) {
+    for (place, heard) in heard.channels_mut().enumerate() {
+        match sound.channel(place) {
+            Some(sound) => heard.copy_from_slice(sound),
+            None => heard.fill(S::ZERO),
+        }
+    }
 }
 
 /// The samples that come closest to a time.

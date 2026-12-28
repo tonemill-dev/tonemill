@@ -9,14 +9,14 @@ use crate::curve::s_shape;
 use crate::edit::{Change, Checked, CheckedEdge, Edit, EditNumber};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::LiveValue;
-use crate::node::{Channels, Node, NodeDescription, Session, Signal};
+use crate::node::{Node, NodeDescription, NodeLayouts, Session, Signal};
 use crate::parameter::Kind;
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, Output, Outputs, Plan, Playing, Pool,
     Role, Room, Running, Schedule, Slot, Slots, Timed, Wiring, clusters, describe_gain, order,
 };
 use crate::unit::Unit;
-use crate::{AudioBuffer, Flicks, NoteAction, NoteEvent, NoteOrigin, Sample, Transport};
+use crate::{AudioBuffer, Flicks, Layout, NoteAction, NoteEvent, NoteOrigin, Sample, Transport};
 
 /// How many samples a fade lasts: 5 ms, rounded up to whole control steps.
 pub(crate) fn length(session: &Session) -> u64 {
@@ -307,7 +307,7 @@ impl Names {
             Kind::Whole { .. } => SameKind::Whole,
             Kind::Choice { names } => SameKind::Choice(names.clone()),
             // No parameter is data.
-            Kind::Switch | Kind::Data(_) => SameKind::Switch,
+            Kind::Switch | Kind::Data(_) | Kind::Layout => SameKind::Switch,
         };
         let known = self.kinds.iter().position(|known| *known == kind);
         let kind = known.unwrap_or_else(|| {
@@ -399,6 +399,7 @@ pub(crate) struct Part {
     pub(crate) serial: u64,
     pub(crate) parameters: Slots,
     pub(crate) description: Arc<NodeDescription>,
+    pub(crate) layouts: NodeLayouts,
     pub(crate) names: Arc<[Name]>,
     /// In the order of their places.
     pub(crate) links: Vec<Link>,
@@ -417,8 +418,8 @@ pub(crate) struct Leaving {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PartKind {
-    Source(Channels),
-    Sink(Channels),
+    Source,
+    Sink,
     Node,
 }
 
@@ -474,7 +475,8 @@ pub(crate) struct Coming {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Way {
     pub(crate) from: Output,
-    signal: Signal,
+    /// That of the output. `None` if it brings no sound.
+    layout: Option<Layout>,
     pub(crate) gain: Slot,
     /// Counts only for a parameter.
     pub(crate) action: CvAction,
@@ -512,24 +514,23 @@ impl Link {
 
 impl Way {
     /// The layout of its sound.
-    pub(crate) fn channels(&self) -> Channels {
-        self.signal.channels().expect("it brings sound")
+    pub(crate) fn layout(&self) -> &Layout {
+        self.layout.as_ref().expect("it brings sound")
     }
 }
 
 impl Part {
     /// The layout of the input for each edge that brings sound, whether it still does or not.
-    pub(crate) fn sound_layers(&self) -> impl Iterator<Item = Channels> {
-        let channels = |input: usize| {
-            let ends = self.description.inputs();
-            let channels = ends.filter_map(|end| end.signal.channels()).nth(input);
-            channels.expect("the edge was checked")
+    pub(crate) fn sound_layers(&self) -> impl Iterator<Item = &Layout> {
+        let layout = |input: usize| {
+            let layout = self.audio_inputs().nth(input);
+            layout.expect("the edge was checked")
         };
         self.links
             .iter()
             .filter_map(move |link| match link.place {
                 LinkPlace::Audio { input, .. } => {
-                    Some(std::iter::repeat_n(channels(input), link.layers.len()))
+                    Some(std::iter::repeat_n(layout(input), link.layers.len()))
                 }
                 _ => None,
             })
@@ -545,9 +546,16 @@ impl Part {
             .filter_map(|layer| layer.way.as_ref())
     }
 
-    pub(crate) fn audio_outputs(&self) -> impl Iterator<Item = Channels> {
+    /// The layouts of its inputs for sound.
+    pub(crate) fn audio_inputs(&self) -> impl Iterator<Item = &Layout> {
+        let ends = self.description.inputs();
+        ends.filter_map(|end| self.layouts.of(end))
+    }
+
+    /// The layouts of its outputs for sound.
+    pub(crate) fn audio_outputs(&self) -> impl Iterator<Item = &Layout> {
         let ends = self.description.outputs();
-        ends.filter_map(|end| end.signal.channels())
+        ends.filter_map(|end| self.layouts.of(end))
     }
 
     /// Whether what it hears changes.
@@ -646,6 +654,11 @@ impl Touched {
         touched
     }
 
+    /// Adds nodes whose layouts have changed. They keep their values.
+    pub(crate) fn renew(&mut self, nodes: impl IntoIterator<Item = NodeId>) {
+        self.renewed.extend(nodes);
+    }
+
     /// Whether there has to be another node under this id.
     pub(crate) fn node(&self, id: NodeId) -> bool {
         self.replaced.contains(&id) || self.renewed.contains(&id)
@@ -742,7 +755,8 @@ impl Parts {
             let node = &checked.nodes[*place];
             let before = self.node(node.id);
             before.is_some_and(|part| {
-                !touched.node(node.id) || (part.kind == node.kind && part.kind != PartKind::Node)
+                let holds_nothing = part.kind == node.kind && part.kind != PartKind::Node;
+                !touched.node(node.id) || holds_nothing && part.description == node.description
             })
         };
         let is_known = |edge: &&CheckedEdge| {
@@ -782,6 +796,7 @@ impl Parts {
                     .values
                     .take(node.description.parameters().all_places().count()),
                 description: Arc::clone(&node.description),
+                layouts: checked.layouts[place].clone(),
                 names: accounts.names.of(&node.description),
                 links: Vec::new(),
                 leaves: None,
@@ -995,7 +1010,7 @@ impl Edited {
         }
         let at_once = heard_at_once(checked, &edges_to, &is_fresh);
         let is_node = |place: usize| checked.nodes[place].kind == PartKind::Node;
-        let is_source = |place: usize| matches!(checked.nodes[place].kind, PartKind::Source(_));
+        let is_source = |place: usize| checked.nodes[place].kind == PartKind::Source;
         let mut fresh = self.fresh.iter().map(|(place, _)| *place);
 
         // What the application brings for a source is heard one control step later.
@@ -1006,8 +1021,7 @@ impl Edited {
         let second = length(session) + step;
         let hears_old_sound = |to: usize| {
             let mut edges = edges_to[to].iter();
-            let is_old =
-                |edge: &&CheckedEdge| !is_fresh[edge.from] && edge.signal.channels().is_some();
+            let is_old = |edge: &&CheckedEdge| !is_fresh[edge.from] && edge.signal == Signal::Audio;
             is_node(to) && !at_once[to] && edges.any(is_old)
         };
         let usual = if fresh.any(hears_old_sound) {
@@ -1017,7 +1031,7 @@ impl Edited {
         };
 
         let begin = |edge: &CheckedEdge| {
-            let is_audio = edge.signal.channels().is_some();
+            let is_audio = edge.signal == Signal::Audio;
             let (from, to) = (edge.from, edge.to);
             if is_fresh[to] && is_node(to) {
                 let is_in_the_middle = !is_fresh[from] || is_source(from);
@@ -1085,7 +1099,7 @@ impl Edited {
         };
         // A sink gives its sound away. All others have readers that let them fade out.
         for &reader in gone {
-            if let PartKind::Sink(_) = self.parts.all[reader].kind {
+            if self.parts.all[reader].kind == PartKind::Sink {
                 compare(reader, BTreeMap::new());
             }
         }
@@ -1267,7 +1281,7 @@ impl Parts {
                 node,
                 place: edge.output,
             },
-            signal: edge.signal,
+            layout: checked.layout(edge).cloned(),
             gain: gain.slot,
             action: edge.action,
         }
@@ -1287,7 +1301,7 @@ pub(crate) struct Exchange<S> {
 
 impl<S: Sample> Exchange<S> {
     /// What is different between two states, but without what is not there yet.
-    fn between(from: &Parts, to: &Parts, plan: Plan, session: &Session) -> Self {
+    fn between(from: &Parts, to: &Parts, plan: Plan, pool: &mut Pool<'_, S>) -> Self {
         let mut exchange = Self {
             plan,
             nodes: Vec::new(),
@@ -1301,7 +1315,7 @@ impl<S: Sample> Exchange<S> {
                 Some(next) if Arc::ptr_eq(part, next) => {}
                 Some(next) => {
                     if part.links != next.links || part.leaves != next.leaves {
-                        exchange.rewire(slot, next, session);
+                        exchange.rewire(slot, next, pool);
                     }
                 }
                 None => {
@@ -1322,8 +1336,8 @@ impl<S: Sample> Exchange<S> {
         exchange
     }
 
-    fn rewire(&mut self, slot: Slot, part: &Part, session: &Session) {
-        self.wiring.push((slot, Wiring::new(part, session)));
+    fn rewire(&mut self, slot: Slot, part: &Part, pool: &mut Pool<'_, S>) {
+        self.wiring.push((slot, Wiring::new(part, pool)));
     }
 }
 
@@ -1387,16 +1401,16 @@ impl<S: Sample> Transition<S> {
         let mut pool = Pool::new(session);
         let (fade, length) = (ingredients.fade, length(session));
         let (plan, plans, mut order) = to.plans(fade.sample, length, &mut pool);
-        let mut first = Exchange::between(from, &to, plan, session);
+        let mut first = Exchange::between(from, &to, plan, &mut pool);
         // The audio side can have finished these fades by then, which the plan does not know.
         for (slot, part) in to.all.iter() {
             let before = from.all.get(slot);
             if before.is_some_and(|before| before.links == part.links) && part.is_fading() {
-                first.rewire(slot, part, session);
+                first.rewire(slot, part, &mut pool);
             }
         }
         for &(place, slot) in &edited.fresh {
-            first.add_node(slot, &to, &mut ingredients, place);
+            first.add_node(slot, &to, &mut ingredients, place, &mut pool);
         }
         for &(place, slot) in &edited.gains {
             let edge = &ingredients.checked.edges[place];
@@ -1408,7 +1422,7 @@ impl<S: Sample> Transition<S> {
         let settled = to.settled(|_| true);
         order.retain(|slot| settled.all.get(*slot).is_some());
         let plan = Plan::new(&settled.all, &order, &mut pool);
-        let after = Exchange::between(&to, &settled, plan, session);
+        let after = Exchange::between(&to, &settled, plan, &mut pool);
         let transition = Self {
             number: fade.edit,
             sample: ingredients.sample,
@@ -1505,7 +1519,7 @@ fn segments<T: Default>(sizes: &[u32]) -> Vec<Vec<T>> {
     sizes.iter().map(segment).collect()
 }
 
-fn running<S: Sample>(part: &Part, role: Role<S>, session: &Session) -> Running<S> {
+fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Running<S> {
     let parameters = part.description.parameters().all_places();
     let places = part.names.iter().zip(part.parameters.iter());
     let timed = parameters.zip(places).filter(|((parameter, _), _)| {
@@ -1519,7 +1533,7 @@ fn running<S: Sample>(part: &Part, role: Role<S>, session: &Session) -> Running<
     Running {
         id: part.id,
         role,
-        wiring: Wiring::new(part, session),
+        wiring: Wiring::new(part, pool),
         hears_notes: part.description.hears_notes(),
         parameters: part.parameters,
         names: Arc::clone(&part.names),
@@ -1558,12 +1572,16 @@ impl<S: Sample> Exchange<S> {
         parts: &Parts,
         ingredients: &mut Ingredients<'_, S>,
         place: usize,
+        pool: &mut Pool<'_, S>,
     ) {
         let (session, node) = (ingredients.session, &ingredients.checked.nodes[place]);
         let part = &parts.all[slot];
         let role = match node.kind {
-            PartKind::Source(channels) => Role::Source(Gathered::new(channels, session)),
-            PartKind::Sink(_) => Role::Sink,
+            PartKind::Source => {
+                let layout = part.audio_outputs().next().expect("it brings sound");
+                Role::Source(Gathered::new(layout, session))
+            }
+            PartKind::Sink => Role::Sink,
             PartKind::Node => {
                 let made = ingredients.made.remove(&node.id);
                 Role::Node(made.expect("it was made before"))
@@ -1582,7 +1600,7 @@ impl<S: Sample> Exchange<S> {
         }
         let outputs = Outputs::new(part, ingredients.note_events, session);
         self.outputs.push((slot, outputs));
-        self.nodes.push((slot, running(part, role, session)));
+        self.nodes.push((slot, running(part, role, pool)));
     }
 
     /// Makes the places free of all that has come back, and says what that was.

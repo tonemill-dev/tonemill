@@ -28,7 +28,7 @@ fn what_the_audio_side_does_with_its_buffers_takes_no_memory() {
     let mut transports = TransportBuffer::new(step, start);
     let mut notes = NoteBuffer::new(8);
     let (mono, mut all) = (AudioBuffer::<f32>::new(1, STEP), AudioBuffer::new(6, STEP));
-    let conversion = Conversion::new(&Layout::mono(), &Layout::surround_5_1());
+    let conversion = Conversion::new(&Layout::mono(), &Layout::surround_5_1()).expect("larger");
 
     without_allocations(|| {
         for first in [0, 32, 64] {
@@ -77,7 +77,7 @@ fn a_long_chain_needs_no_more_memory_for_sound_than_a_short_one() {
                 graph.edges.insert(EdgeId::new(length + place), edge);
             }
         }
-        let session = Session::new(rate, Layout::surround_5_1()).with_step(step);
+        let session = Session::new(rate).with_step(step);
         let core = Core::<f64>::new(session, simple::registry());
         let mut started = None;
         let used = allocation_counter::measure(|| started = Some(core.start(&graph)));

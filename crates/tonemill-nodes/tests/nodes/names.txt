@@ -1,47 +1,81 @@
 gain, late by 0
   input "in": audio
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
   parameter "gain" (Gain): -inf to 24 decibels; 0
 mix, late by 0
   input "in": audio, repeats
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
+convert, late by 0
+  input "in": audio
+  output "out": audio in stereo
+  setting "layout" (Layout): any layout; stereo
+split, late by 0
+  input "in": audio
+  output "front left": audio in mono
+  output "front right": audio in mono
+  setting "layout" (Layout): any layout; stereo
+  setting "pairs" (Pairs): off | on; off
+combine, late by 0
+  input "front left": audio in mono
+  input "front right": audio in mono
+  output "out": audio in stereo
+  setting "layout" (Layout): any layout; stereo
+  setting "pairs" (Pairs): off | on; off
+split, late by 0
+  input "in": audio
+  output "front left": audio in mono
+  output "front right": audio in mono
+  output "centre": audio in mono
+  output "low effects": audio in mono
+  output "rear left": audio in mono
+  output "rear right": audio in mono
+  output "side left": audio in mono
+  output "side right": audio in mono
+  output "top front left": audio in mono
+  output "top front right": audio in mono
+  output "top rear left": audio in mono
+  output "top rear right": audio in mono
+  setting "layout" (Layout): any layout; stereo
+  setting "pairs" (Pairs): off | on; off
+combine, late by 0
+  input "front": audio in stereo
+  input "centre": audio in mono
+  input "low effects": audio in mono
+  input "rear": audio in stereo
+  input "side": audio in stereo
+  input "top front": audio in stereo
+  input "top rear": audio in stereo
+  output "out": audio in 7.1.4
+  setting "layout" (Layout): any layout; stereo
+  setting "pairs" (Pairs): off | on; off
 pan, late by 0
   input "in": audio
-  output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
+  output "out": audio in stereo
   setting "law" (Pan law): -3 dB compensated | -3 dB | -4.5 dB | -6 dB; -3 dB compensated
   parameter "pan" (Pan): -1 to 1 plain number; 0
 width, late by 0
   input "in": audio
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
   parameter "width" (Width): 0 to 2 ratio; 1
 multiply, late by 79
   input "in": audio
-  input "by": audio
+  input "by": audio in any layout
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
-  setting "layout of by" (Layout of the second sound): same | mono; same
 meter, late by 0
   input "in": audio
   output "out": audio
   output "peak": CV in decibels
   output "mean": CV in decibels
-  setting "layout" (Layout): mono | stereo | project; project
   setting "mean time" (Mean over): 0.01 to 10 seconds, logarithmic; 0.3
   parameter "fall" (Peak falls 20 dB in): 0.1 to 10 seconds, logarithmic; 1.7
 pure delay, late by 0
   input "in": audio
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
   setting "longest time" (Longest time): 0.001 to 60 seconds, logarithmic; 1
   parameter "time" (Time): 0 to 1 seconds, by 0.001 seconds, or 0 to 64 quarter notes; 0 seconds
 saturation, late by 89
   input "in": audio
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
   parameter "drive" (Drive): 0 to 24 decibels; 0
   parameter "curve" (Curve): soft | cubic | hard; soft
   parameter "bias" (Bias): -1 to 1 plain number; 0
@@ -51,9 +85,8 @@ saturation, late by 89
   parameter "mix" (Mix): 0 to 1 ratio; 1
 equalizer, late by 0
   input "in": audio
-  input "sidechain": audio
+  input "sidechain": audio in any layout
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
   setting "bands" (Bands): 1 to 32; 4
   parameter "on" (On): off | on; on
   parameter "kind" (Kind): bell | low shelf | high shelf | low cut 12 dB | low cut 24 dB | high cut 12 dB | high cut 24 dB; low shelf, bell, high shelf
@@ -68,10 +101,9 @@ equalizer, late by 0
   parameter "external" (External): off | on; off
 compressor, late by 0
   input "in": audio
-  input "sidechain": audio
+  input "sidechain": audio in any layout
   output "out": audio
   output "reduction": CV in decibels
-  setting "layout" (Layout): mono | stereo | project; project
   setting "look ahead" (Look ahead): 0 to 0.02 seconds; 0
   setting "detector" (Detector): mean level | peaks; mean level
   parameter "threshold" (Threshold): -60 to 0 decibels; -18
@@ -90,14 +122,12 @@ limiter, late by 285
   input "in": audio
   output "out": audio
   output "reduction": CV in decibels
-  setting "layout" (Layout): mono | stereo | project; project
   setting "look ahead" (Look ahead): 0.0005 to 0.02 seconds, logarithmic; 0.005
   parameter "ceiling" (Ceiling): -24 to 0 decibels; -1
   parameter "release" (Release): 0.01 to 3 seconds, logarithmic; 0.1
 reverb, late by 0
   input "in": audio
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
   parameter "size" (Size): 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "decay" (Decay): 0.1 to 60 seconds, logarithmic, by 0.1 seconds; 2
   parameter "low decay ratio" (Low decay ratio): 0.2 to 4 ratio, logarithmic, by 0.01 ratio; 1
@@ -113,7 +143,7 @@ reverb, late by 0
 delay, late by 0
   input "in": audio
   output "out": audio
-  setting "layout" (Layout): mono | stereo | project; project
+  setting "output layout" (Output layout): input | stereo; input
   setting "taps" (Taps): 1 to 16; 1
   setting "longest time" (Longest time): 0.01 to 600 seconds, logarithmic; 5
   parameter "on" (On): off | on; on

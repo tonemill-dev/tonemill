@@ -5,21 +5,24 @@ mod simple;
 
 use errors::chain;
 use proptest::prelude::*;
-use simple::{CARRIES, CV, CV_OUT, Carried, IN, INS, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, WIDE};
+use simple::{
+    CARRIES, CV, CV_OUT, Carried, IN, INS, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, SIDECHAIN,
+    Supported, WIDE,
+};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{
     CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, IdError, NodeId, NodeSpec,
     Target,
 };
 use tonemill_core::node::{
-    AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeType, Session,
-    Signal, Start, Stretch,
+    AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeLayouts,
+    NodeType, Session, Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Value, ValueErrorKind, Values};
 use tonemill_core::registry::{Registry, RegistryError, TypeError};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Semitones, Unit};
-use tonemill_core::{Layout, Sample, SampleRate};
+use tonemill_core::{Layout, Layouts, Sample, SampleRate};
 
 const fn node(id: u64) -> NodeId {
     NodeId::new(id)
@@ -35,7 +38,7 @@ const fn group(id: u64) -> GroupId {
 
 fn session() -> Session {
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    Session::new(rate, Layout::stereo())
+    Session::new(rate)
 }
 
 /// A graph of these nodes and edges.
@@ -61,27 +64,26 @@ fn refusals(graph: &Graph) -> Vec<Refusal> {
 }
 
 /// What an application can log or show of them.
-fn texts(graph: &Graph) -> Vec<String> {
-    refusals(graph)
-        .iter()
-        .map(|refusal| chain(refusal))
-        .collect()
+fn texts(refusals: &[Refusal]) -> Vec<String> {
+    refusals.iter().map(|refusal| chain(refusal)).collect()
 }
 
 /// Applies changes that are possible.
 fn edited(graph: &Graph, changes: impl Into<Vec<Change>>) -> Graph {
     let mut graph = graph.clone();
     let edit = Edit::new(changes);
-    edit.apply(&mut graph).expect("possible changes");
+    let applied = edit.apply(&mut graph, &simple::registry::<f32>(), &session());
+    applied.expect("changes that make sense");
     graph
 }
 
 /// Why changes are refused. The graph stays as it was.
 fn refused(graph: &Graph, changes: impl Into<Vec<Change>>) -> Vec<Refusal> {
     let mut edited = graph.clone();
-    let refusals = Edit::new(changes).apply(&mut edited);
+    let types = simple::registry::<f32>();
+    let refusals = Edit::new(changes).apply(&mut edited, &types, &session());
     assert_eq!(&edited, graph);
-    refusals.expect_err("not possible").reasons().to_vec()
+    refusals.expect_err("they make no sense").reasons().to_vec()
 }
 
 #[test]
@@ -154,13 +156,201 @@ fn sources_and_sinks_have_the_layout_that_is_set() {
         let of = |name| types.describe(name, settings, &session());
         let (source, sink) = (of(source::NAME), of(sink::NAME));
         let (source, sink) = (source.expect("a layout"), sink.expect("a layout"));
-        let ends = source.outputs().chain(sink.inputs());
-        ends.map(|end| end.signal).collect::<Vec<_>>()
+        let output = source.outputs().next().and_then(|end| end.channels.clone());
+        (output, sink.layouts().clone())
     };
-    let project = Signal::Audio(Channels::Project);
-    assert_eq!(layouts(&Values::new()), [project; 2]);
-    let mono = Values::new().with(source::LAYOUT, Channels::Mono);
-    assert_eq!(layouts(&mono), [Signal::Audio(Channels::Mono); 2]);
+    let expected = |layout: Layout| {
+        let only = Layouts::only([layout.clone()]);
+        (Some(Channels::Fixed(layout)), only)
+    };
+    assert_eq!(layouts(&Values::new()), expected(Layout::stereo()));
+    let large = Values::new().with(source::LAYOUT, Layout::surround_7_1());
+    assert_eq!(layouts(&large), expected(Layout::surround_7_1()));
+}
+
+/// The layout of each node after an edit without changes, which gives a graph those that it lacks.
+fn layouts(graph: &Graph) -> Vec<String> {
+    let nodes = edited(graph, []).nodes;
+    let layouts = nodes.values().map(|node| {
+        let layouts = node.layouts.as_ref().expect("the edit adds them");
+        layouts.node.to_string()
+    });
+    layouts.collect()
+}
+
+fn in_layout(type_name: &str, layout: Layout) -> NodeSpec {
+    spec(type_name).with_setting(simple::LAYOUT, layout)
+}
+
+fn supporting(type_name: &str, supported: Supported) -> NodeSpec {
+    spec(type_name).with_setting(simple::SUPPORTS, supported)
+}
+
+/// Sources in these layouts, which lead to the inputs of a mix, number 1.
+fn mixed<const N: usize>(supported: Supported, sources: [Layout; N]) -> Graph {
+    let mut mixed = graph([(1, supporting("mix", supported))], []);
+    for ((layout, id), number) in sources.into_iter().zip(10..).zip(0..) {
+        let source = in_layout(source::NAME, layout);
+        mixed.nodes.insert(node(id), source);
+        let way = Edge::new((node(id), OUT), (node(1), INS.at(number)));
+        mixed.edges.insert(edge(id + 10), way);
+    }
+    mixed
+}
+
+#[test]
+fn a_node_gets_the_largest_layout_that_reaches_it() {
+    let (mono, stereo, large) = (Layout::mono, Layout::stereo, Layout::surround_5_1);
+    let of_mix = |graph: &Graph| layouts(graph)[0].clone();
+    let every = |sources| of_mix(&mixed(Supported::Every, sources));
+    assert_eq!(every([mono(), mono(), mono()]), "mono");
+    assert_eq!(every([mono(), stereo(), mono()]), "stereo");
+    assert_eq!(every([stereo(), mono(), large()]), "5.1");
+    // Or the next larger one that it supports.
+    let from_stereo = mixed(Supported::FromStereo, [mono()]);
+    assert_eq!(of_mix(&from_stereo), "stereo");
+    assert_eq!(of_mix(&mixed(Supported::Large, [mono()])), "5.1");
+    let gap = mixed(Supported::MonoAndLarge, [mono(), stereo()]);
+    assert_eq!(of_mix(&gap), "5.1");
+    // The smallest one that it supports, if nothing reaches it.
+    assert_eq!(of_mix(&mixed(Supported::Every, [])), "mono");
+    assert_eq!(of_mix(&mixed(Supported::Stereo, [])), "stereo");
+    assert_eq!(of_mix(&mixed(Supported::Large, [])), "5.1");
+}
+
+#[test]
+fn what_no_layout_takes_is_refused_with_all_that_reaches_the_node() {
+    let (stereo, large) = (Layout::stereo, Layout::surround_5_1);
+    let two = mixed(
+        Supported::Every,
+        [large(), stereo(), Layout::surround_7_1()],
+    );
+    let start = "node 0000000000001 cannot take what reaches it:";
+    let text = "5.1 through edge 000000000000m, stereo through edge 000000000000n, \
+                7.1 through edge 000000000000p";
+    assert_eq!(texts(&refusals(&two)), [format!("{start} {text}")]);
+
+    let small = mixed(Supported::MonoAndStereo, [large()]);
+    let text = "5.1 through edge 000000000000m";
+    assert_eq!(texts(&refusals(&small)), [format!("{start} {text}")]);
+
+    // A sink has the layout that is set.
+    let sink = |layout| {
+        let nodes = [
+            (1, in_layout(source::NAME, stereo())),
+            (2, in_layout(sink::NAME, layout)),
+        ];
+        graph(nodes, [(10, Edge::new((node(1), OUT), (node(2), IN)))])
+    };
+    assert_eq!(
+        texts(&refusals(&sink(Layout::mono()))),
+        ["node 0000000000002 cannot take what reaches it: stereo through edge 000000000000a"]
+    );
+    assert_eq!(refusals(&sink(Layout::surround_7_1())), []);
+}
+
+#[test]
+fn a_node_that_nothing_reaches_keeps_its_layout_as_long_as_it_can() {
+    // A level between the mix and a sink of any layout that is wanted.
+    let mut wide = mixed(Supported::Every, [Layout::surround_5_1()]);
+    wide.nodes.insert(node(2), spec("level"));
+    let on = Edge::new((node(1), OUT), (node(2), IN));
+    wide.edges.insert(edge(30), on);
+    let wide = edited(&wide, []);
+    assert_eq!(layouts(&wide), ["5.1", "5.1", "5.1"]);
+
+    let unplugged = edited(&wide, [Change::RemoveNode { id: node(10) }]);
+    assert_eq!(layouts(&unplugged), ["5.1", "5.1"]);
+    let sink = |layout| {
+        let way_out = Edge::new((node(2), OUT), (node(3), sink::IN));
+        [
+            Change::AddNode {
+                id: node(3),
+                node: in_layout(sink::NAME, layout),
+                group: None,
+            },
+            Change::AddEdge {
+                id: edge(31),
+                edge: way_out,
+                group: None,
+            },
+        ]
+    };
+    let with_sink = |layout| layouts(&edited(&unplugged, sink(layout)));
+    assert_eq!(with_sink(Layout::surround_5_1()), ["5.1", "5.1", "5.1"]);
+    // What they kept would lead to a refusal.
+    assert_eq!(with_sink(Layout::stereo()), ["mono", "mono", "stereo"]);
+
+    // What reaches a node counts more than what it had.
+    let stereo = Change::AddNode {
+        id: node(11),
+        node: spec(source::NAME),
+        group: None,
+    };
+    let way_in = Change::AddEdge {
+        id: edge(32),
+        edge: Edge::new((node(11), OUT), (node(1), INS.at(4))),
+        group: None,
+    };
+    let again = edited(&unplugged, [stereo, way_in]);
+    assert_eq!(layouts(&again), ["stereo", "stereo", "stereo"]);
+}
+
+/// Hears a second sound, which has to have the layout of the first.
+struct Alike;
+
+impl NodeType for Alike {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "alike"
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, Channels::OfNode)
+            .with_listening_input(SIDECHAIN, Channels::Own)
+            .with_audio_output(OUT, Channels::OfNode))
+    }
+
+    fn check_layouts(&self, (): &(), layouts: &NodeLayouts) -> Result<(), NodeError> {
+        let is_alike = layouts.input(SIDECHAIN) == Some(&layouts.node);
+        let refusal = || NodeError::Other("both sounds need the same layout".into());
+        is_alike.then_some(()).ok_or_else(refusal)
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Alike {
+    fn make(&self, (): &(), _: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(Nothing)
+    }
+}
+
+#[test]
+fn a_type_can_refuse_what_its_inputs_get_together() {
+    let mut types = Registry::<f32>::new();
+    types.insert(Alike).expect("an unused name");
+    let check = |second| {
+        let nodes = [
+            (1, spec(source::NAME)),
+            (2, in_layout(source::NAME, second)),
+            (3, spec("alike")),
+        ];
+        let edges = [
+            (10, Edge::new((node(1), OUT), (node(3), IN))),
+            (11, Edge::new((node(2), OUT), (node(3), SIDECHAIN))),
+        ];
+        let checked = graph(nodes, edges).check(&types, &session());
+        checked.map_err(|refusals| refusals.to_string())
+    };
+    assert_eq!(check(Layout::stereo()), Ok(()));
+    let text = "node 0000000000003 cannot take what reaches it: stereo through edge \
+                000000000000a, mono through edge 000000000000b: both sounds need the same layout";
+    assert_eq!(check(Layout::mono()), Err(text.to_owned()));
 }
 
 #[test]
@@ -174,16 +364,16 @@ fn all_reasons_come_at_once() {
         .edges
         .insert(edge(15), Edge::new((node(6), OUT), (node(3), sink::IN)));
     assert_eq!(
-        texts(&wrong),
+        texts(&refusals(&wrong)),
         [
             "node 0000000000006 is not possible: there is no node type \"theremin\"",
             "edge 000000000000e: there is no \"out\" of node 0000000000007",
             // Nobody knows what the refused node has, so its edge is no further reason.
         ]
     );
-    let refusals = wrong.check(&simple::registry::<f32>(), &session());
-    let text = refusals.expect_err("wrong").to_string();
-    assert_eq!(text, texts(&wrong).join("; "));
+    let refused = wrong.check(&simple::registry::<f32>(), &session());
+    let text = refused.expect_err("wrong").to_string();
+    assert_eq!(text, texts(&refusals(&wrong)).join("; "));
 }
 
 #[test]
@@ -218,11 +408,11 @@ fn a_node_is_refused_for_settings_and_values_that_do_not_fit() {
     assert_eq!(level.errors()[0].name, "level");
     assert_eq!(pitch.errors()[0].name, "pitch");
     assert_eq!(
-        texts(&wrong)[0],
+        texts(&refusals)[0],
         format!("node 0000000000001 is not possible: settings do not fit: {settings}")
     );
     assert_eq!(
-        texts(&wrong)[1],
+        texts(&refusals)[1],
         format!("first values do not fit node 0000000000002: {level}")
     );
 }
@@ -262,7 +452,7 @@ fn an_edge_needs_both_ends_and_a_place_of_its_own() {
         ],
     );
     assert_eq!(
-        texts(&wrong),
+        texts(&refusals(&wrong)),
         [
             "edge 000000000000a: there is no \"in\" of node 0000000000001",
             "edge 000000000000b: its target has no place 1",
@@ -322,7 +512,7 @@ fn an_edge_leads_only_to_what_takes_its_signal() {
     );
     assert_eq!(why(steer(3, replaces)), None);
 
-    let mono = Signal::Audio(Channels::Mono);
+    let mono = Signal::Audio;
     let to_cv = |from| Edge::new(from, (node(6), CV));
     assert_eq!(why(to_cv(End::from((node(3), CV_OUT)))), None);
     assert_eq!(
@@ -334,10 +524,7 @@ fn an_edge_leads_only_to_what_takes_its_signal() {
         Some((mono, cv(Unit::Hertz)))
     );
     let sung = Edge::new((node(7), NOTES_OUT), (node(5), IN));
-    assert_eq!(
-        why(sung),
-        Some((Signal::Notes, Signal::Audio(Channels::Stereo)))
-    );
+    assert_eq!(why(sung), Some((Signal::Notes, Signal::Audio)));
 
     let switch = Target::parameter(node(5), WIDE, moves);
     let place = Target::parameter(node(4), PITCH.at(1), moves);
@@ -350,7 +537,7 @@ fn an_edge_leads_only_to_what_takes_its_signal() {
         ],
     );
     assert_eq!(
-        texts(&wrong),
+        texts(&refusals(&wrong)),
         [
             "edge 000000000000a: its parameter is not a number",
             "edge 000000000000b: its target has no place 1",
@@ -395,7 +582,7 @@ fn an_edge_is_refused_for_a_gain_that_does_not_fit() {
     let without = graph([(1, spec("wave")), (2, spec("tone"))], [(10, edge)]);
     let text = "the gain of edge 000000000000a does not fit: \"gain\", place 0: expected semitones \
                 and not ratio";
-    assert_eq!(texts(&without), [text]);
+    assert_eq!(texts(&refusals(&without)), [text]);
     let (expected, given) = (Unit::Semitones, Unit::Ratio);
     assert_eq!(
         why(pitch(), default),
@@ -449,7 +636,7 @@ fn every_loop_is_refused_with_its_nodes() {
     assert_eq!(loops[1], [node(1), node(2), node(3)]);
     assert_eq!(loops.len(), 2);
     let text = "a loop without a loop delay: 0000000000005";
-    assert!(texts(&wrong).contains(&text.to_owned()));
+    assert!(texts(&refusals).contains(&text.to_owned()));
 }
 
 /// A node type that is wrong in the way that its value says.
@@ -491,7 +678,8 @@ impl NodeType for Wrong {
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let description = NodeDescription::new().with_audio_output(OUT, Channels::Mono);
+        let description =
+            NodeDescription::new().with_audio_output(OUT, Channels::Fixed(Layout::mono()));
         Ok(match self.0 {
             Mistake::Late => description.with_latency(100),
             // The same name for sound and for CV would leave an edge with two ends.
@@ -614,7 +802,7 @@ fn nested() -> Graph {
         ],
     );
     graph.groups.insert(group(21), outer);
-    graph
+    edited(&graph, [])
 }
 
 const OUT_OF_GROUP: Key<AudioOutput> = Key::new("sound");
@@ -642,7 +830,7 @@ fn an_edge_leads_through_the_names_of_groups_in_groups() {
         group: None,
     };
     assert_eq!(
-        texts(&edited(&graph, [add])),
+        texts(&refused(&graph, [add])),
         ["edge 000000000000f: edge 000000000000e leads to the same place"]
     );
 }
@@ -662,7 +850,7 @@ fn a_name_that_leads_nowhere_is_refused() {
         .outputs
         .insert("c".to_owned(), End::new(node(2), "in"));
     assert_eq!(
-        texts(&graph),
+        texts(&refusals(&graph)),
         [
             "group 000000000000m gives a name to \"in\" of node 0000000000002, which it does not have",
             "group 000000000000n gives a name to \"notes\" of node 0000000000005, which it does not have",
@@ -697,7 +885,7 @@ fn an_edit_makes_all_of_its_changes_or_none() {
     };
     // A change finds what the ones before it have left.
     let changes = [add(6), Change::RemoveNode { id: node(6) }, add(6)];
-    assert_eq!(edited(&graph, changes).nodes[&node(6)], spec("mix"));
+    assert_eq!(edited(&graph, changes).nodes[&node(6)].type_name, "mix");
 
     let refusals = refused(
         &graph,
@@ -806,12 +994,16 @@ fn a_node_that_is_replaced_keeps_its_edges() {
         id: node(2),
         node: spec("mix"),
     };
-    let replaced = edited(&graph, [mix]);
+    // They lead to inputs and a parameter that a mix does not have.
+    assert_eq!(refused(&graph, [mix]).len(), 4);
+    let other = Change::ReplaceNode {
+        id: node(2),
+        node: spec("level").with_value(LEVEL, Ratio(0.5)),
+    };
+    let replaced = edited(&graph, [other]);
     assert_eq!(replaced.all_edges(), graph.all_edges());
-    // They lead to inputs that a mix does not have, which is left to the check.
-    assert_ne!(refusals(&replaced), []);
 
-    let settings = Values::new().with(simple::LAYOUT, Channels::Mono);
+    let settings = Values::new().with(simple::SUPPORTS, Supported::Stereo);
     let changes = [
         Change::ChangeSettings {
             id: node(2),
@@ -819,9 +1011,10 @@ fn a_node_that_is_replaced_keeps_its_edges() {
         },
         Change::ClearNode { id: node(2) },
     ];
+    let after = edited(&graph, changes);
     let mut expected = graph.all_nodes()[&node(2)].clone();
     expected.settings = settings;
-    assert_eq!(*edited(&graph, changes).all_nodes()[&node(2)], expected);
+    assert_eq!(*after.all_nodes()[&node(2)], expected);
 
     let quieter = Edge::new((node(1), OUT), (node(2), IN)).with_gain(Ratio(0.5));
     let change = Change::ReplaceEdge {

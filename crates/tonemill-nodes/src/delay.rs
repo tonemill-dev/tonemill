@@ -23,13 +23,15 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Semitones, Time};
-use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
+use tonemill_core::{
+    Audio, AudioBuffer, AudioMut, ControlStep, Layout, Layouts, Line, Sample, math,
+};
 
 use crate::common::{
-    Gliding, activity, count, cut, describe_layout, fade, hold, is, line, mix, samples,
-    steps_per_second, toward_hertz,
+    Gliding, activity, count, cut, fade, hold, is, line, mix, samples, steps_per_second,
+    toward_hertz,
 };
-pub use crate::common::{IN, LAYOUT, OUT};
+pub use crate::common::{IN, OUT};
 use crate::tools::{
     ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Interpolator, Memory, MovingBand,
     Path, SoftSaturation, number, whole,
@@ -39,6 +41,8 @@ use crate::tools::{
 pub const NAME: &str = "delay";
 /// The setting for the number of taps, from 1 to 16. It begins at 1.
 pub const TAPS: Key<u32> = Key::new("taps");
+/// The setting for the layout of the output, which begins as [`OutputLayout::Input`].
+pub const OUTPUT_LAYOUT: Key<OutputLayout> = Key::new("output layout");
 /// The setting for the longest time, from 10 ms to 10 minutes. It begins at 5 seconds. A time that
 /// goes beyond it, as when the tempo falls, is held there. 5 seconds have room for 10 quarter notes
 /// at 120 per minute, and for a bar of four of them down to 48 per minute.
@@ -65,8 +69,7 @@ pub const LEVEL: Key<Decibels> = Key::new("level");
 /// 3 dB quieter, and what differs between the sides gets lost: at a side, both are added up, and sound
 /// that is opposite on them is gone.
 ///
-/// In a larger layout this happens to left and right. All other channels keep their place, also the
-/// centre. In mono it does nothing.
+/// In mono it does nothing.
 pub const PAN: Key<Plain> = Key::new("pan");
 
 /// The parameter for how much of the sound goes back into the line, from 0 to 1.25. It begins at 0.3.
@@ -87,7 +90,7 @@ pub const FEEDBACK: Key<Ratio> = Key::new("feedback");
 /// the left only, as with a [`PAN`] of -1, and with each repeat left and right change places. So echoes
 /// fall evenly to the left, to the right and so on. All taps go along, each from its own place.
 ///
-/// Without a left and a right, as in mono, it does nothing, and other channels keep their place.
+/// In mono it does nothing.
 pub const PING_PONG: Key<bool> = Key::new("ping-pong");
 /// The parameter for the low cut in the loop, by 12 dB for each octave and with each repeat, from
 /// 20 Hz to 2 kHz. It begins at 20 Hz, where it is off.
@@ -172,6 +175,39 @@ const SHORTEST_BEND: f64 = 0.01;
 /// How fast a place may come close to the ends of the line, in parts of the way for each second.
 const BRAKING: f64 = 200.0;
 
+/// The layout in which a delay gives its echoes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum OutputLayout {
+    /// That of its input: mono or stereo.
+    #[default]
+    Input,
+    /// Always stereo, so echoes of mono sound can come from both sides. The delay works in stereo from
+    /// the start, and keeps its echoes when stereo sound follows after mono sound.
+    Stereo,
+}
+
+impl OutputLayout {
+    fn layouts(self) -> Layouts {
+        let stereo = Layout::stereo();
+        match self {
+            Self::Input => Layouts::only([Layout::mono(), stereo]),
+            Self::Stereo => Layouts::only([stereo]),
+        }
+    }
+}
+
+impl Choice for OutputLayout {
+    const ALL: &'static [Self] = &[Self::Input, Self::Stereo];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Stereo => "stereo",
+        }
+    }
+}
+
 /// What happens when the time of a tap changes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -222,7 +258,7 @@ pub struct Delay;
 /// The settings of a [`Delay`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
+    output: OutputLayout,
     taps: u32,
     longest: Seconds,
 }
@@ -238,7 +274,7 @@ impl NodeType for Delay {
         let range = Seconds(0.01)..=Seconds(600.0);
         let longest = Description::number(LONGEST, "Longest time", range, Seconds(5.0))?;
         Ok(Descriptions::settings([
-            describe_layout()?,
+            Description::choice(OUTPUT_LAYOUT, "Output layout", OutputLayout::default())?,
             Description::whole(TAPS, "Taps", 1..=16, 1)?,
             longest.logarithmic()?,
         ])?)
@@ -246,7 +282,7 @@ impl NodeType for Delay {
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
+            output: settings.get(OUTPUT_LAYOUT)?,
             taps: settings.get(TAPS)?,
             longest: settings.get(LONGEST)?,
         })
@@ -309,8 +345,9 @@ impl NodeType for Delay {
                 .in_steps_of(Ratio(0.01))?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
+            .with_layouts(settings.output.layouts())
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }
@@ -319,7 +356,7 @@ impl<S: Sample> MakeNode<S> for Delay {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let step = session.step().samples();
-        let channels = count(settings.channels, session);
+        let channels = count(start);
         let saturator = Saturator::new(start.place(FEEDBACK_DRIVE)?, channels, session)?;
         // The shortest repeat of a loop that saturates has to fit in as well.
         let longest =
@@ -346,7 +383,7 @@ impl<S: Sample> MakeNode<S> for Delay {
             mix: start.place(MIX)?,
             ping_pong: start.place(PING_PONG)?,
             crossing: Gliding::default(),
-            sides: settings.channels.layout(session).pair(),
+            is_stereo: channels == 2,
             taps: (0..settings.taps).map(tap).collect::<Result<_, _>>()?,
             repeats: Repeats {
                 feedback: start.place(FEEDBACK)?,
@@ -390,8 +427,7 @@ struct Running<S> {
     ping_pong: Place<bool>,
     /// How much of left and right changes places in the loop.
     crossing: Gliding,
-    /// The places of left and right, if the layout has them.
-    sides: Option<[usize; 2]>,
+    is_stereo: bool,
     taps: Box<[Tap]>,
     repeats: Repeats<S>,
     /// The share of the echoes.
@@ -473,13 +509,13 @@ impl<S: Sample> Node<S> for Running<S> {
             let Scratch { cut, gains, .. } = &mut self.memory;
             let gains = &mut gains[..piece.samples];
             let crossing = self.crossing.ends();
-            if let Some([left, right]) = self.sides.filter(|_| !self.crossing.stands_at(0.0)) {
+            if self.is_stereo && !self.crossing.stands_at(0.0) {
                 let mut before = cut.write(0..piece.samples);
                 line(crossing, step).write(piece.first, gains);
                 for (before, fed) in before.channels_mut().zip(fed.channels_mut()) {
                     before.copy_from_slice(fed);
                 }
-                for (to, from) in [(left, right), (right, left)] {
+                for (to, from) in [(0, 1), (1, 0)] {
                     if let (Some(to), Some(from)) = (fed.channel_mut(to), before.channel_mut(from))
                     {
                         fade(to, from, gains);
@@ -488,7 +524,15 @@ impl<S: Sample> Node<S> for Running<S> {
             }
             let input = input.slice(part.clone());
             let side = crossing.map(|share| -share);
-            add_panned(input, &mut fed, self.sides, side, [1.0; 2], piece, gains);
+            add_panned(
+                input,
+                &mut fed,
+                self.is_stereo,
+                side,
+                [1.0; 2],
+                piece,
+                gains,
+            );
             for (line, fed) in self.past.lines.iter_mut().zip(fed.channels_mut()) {
                 line.write(fed);
             }
@@ -500,7 +544,7 @@ impl<S: Sample> Node<S> for Running<S> {
                     &self.past,
                     looped,
                     piece,
-                    self.sides,
+                    self.is_stereo,
                     &mut output,
                     &mut self.memory,
                 );
@@ -821,7 +865,7 @@ impl Tap {
         past: &Past<S>,
         looped: Option<&Reader>,
         piece: Piece,
-        sides: Option<[usize; 2]>,
+        is_stereo: bool,
         output: &mut AudioMut<'_, S>,
         memory: &mut Scratch<S>,
     ) {
@@ -838,7 +882,7 @@ impl Tap {
             .read(past, path, 0, piece, &mut sound, (other, &mut *gains));
         let sound = memory.sound.read(0..piece.samples);
         let (side, loudness) = (self.side.ends(), self.loudness.ends());
-        add_panned(sound, output, sides, side, loudness, piece, gains);
+        add_panned(sound, output, is_stereo, side, loudness, piece, gains);
     }
 }
 
@@ -847,7 +891,7 @@ impl Tap {
 fn add_panned<S: Sample>(
     sound: Audio<'_, S>,
     output: &mut AudioMut<'_, S>,
-    sides: Option<[usize; 2]>,
+    is_stereo: bool,
     side: [f64; 2],
     loudness: [f64; 2],
     piece: Piece,
@@ -865,19 +909,17 @@ fn add_panned<S: Sample>(
             *to += *from * *gain;
         }
     };
-    let moved = sides.filter(|_| side.iter().any(|side| *side != 0.0));
-    for channel in 0..sound.channels().len() {
-        if moved.is_none_or(|sides| !sides.contains(&channel)) {
+    if !is_stereo || side.iter().all(|side| *side == 0.0) {
+        for channel in 0..sound.channels().len() {
             add(channel, channel, loudness);
         }
+        return;
     }
-    if let Some(sides) = moved {
-        let [before, now] = side.map(Tap::shares);
-        let [loudness_before, loudness] = loudness;
-        for (to, from) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            let way = [before[to][from] * loudness_before, now[to][from] * loudness];
-            add(sides[from], sides[to], way);
-        }
+    let [before, now] = side.map(Tap::shares);
+    let [loudness_before, loudness] = loudness;
+    for (to, from) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let way = [before[to][from] * loudness_before, now[to][from] * loudness];
+        add(from, to, way);
     }
 }
 

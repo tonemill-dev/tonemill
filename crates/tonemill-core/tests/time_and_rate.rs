@@ -22,9 +22,7 @@ use tonemill_core::parameter::{
     Description, Descriptions, Key, ParameterType, Value, ValueErrorKind,
 };
 use tonemill_core::unit::{Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Time, Unit};
-use tonemill_core::{
-    Audio, Flicks, Layout, Meter, Position, SampleRate, Tempo, TempoLine, Transport,
-};
+use tonemill_core::{Audio, Flicks, Meter, Position, SampleRate, Tempo, TempoLine, Transport};
 
 fn seconds(seconds: u64) -> Flicks {
     Flicks::from_seconds(seconds)
@@ -430,7 +428,7 @@ const STEP: usize = 32;
 const FADE: usize = 256;
 
 fn core() -> Core<f64> {
-    Core::new(Session::new(rate(), Layout::stereo()), registry())
+    Core::new(Session::new(rate()), registry())
 }
 
 /// A slow oscillator whose time and rate are heard.

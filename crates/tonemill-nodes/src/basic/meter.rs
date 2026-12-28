@@ -8,8 +8,8 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Seconds};
 use tonemill_core::{Sample, math};
 
-pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{activity, count, describe_layout, steps_per_second};
+pub use crate::common::{IN, OUT};
+use crate::common::{activity, count, steps_per_second};
 use crate::dynamics::decibels;
 use crate::tools::{MeanLevel, Memory, QUIETEST};
 
@@ -38,7 +38,6 @@ pub struct Meter;
 /// The settings of a [`Meter`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     mean_time: Seconds,
 }
 
@@ -52,25 +51,21 @@ impl NodeType for Meter {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.01)..=Seconds(10.0);
         let mean_time = Description::number(MEAN_TIME, "Mean over", range, Seconds(0.3))?;
-        Ok(Descriptions::settings([
-            describe_layout()?,
-            mean_time.logarithmic()?,
-        ])?)
+        Ok(Descriptions::settings([mean_time.logarithmic()?])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             mean_time: settings.get(MEAN_TIME)?,
         })
     }
 
-    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, _: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let range = Seconds(0.1)..=Seconds(10.0);
         let fall = Description::number(FALL, "Peak falls 20 dB in", range, Seconds(1.7))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_cv_output_from(PEAK, SILENCE)
             .with_cv_output_from(MEAN, SILENCE)
             .with_parameters(Descriptions::parameters([fall.logarithmic()?])?))
@@ -80,7 +75,7 @@ impl NodeType for Meter {
 impl<S: Sample> MakeNode<S> for Meter {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(settings.channels, session);
+        let channels = count(start);
         let Seconds(mean_time) = settings.mean_time;
         Ok(Running {
             input: start.place(IN)?,

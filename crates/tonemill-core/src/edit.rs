@@ -7,30 +7,38 @@ use std::sync::Arc;
 
 use tracing::debug;
 
-use crate::Sample;
 use crate::fade::{LinkPlace, PartKind};
 use crate::graph::{
     CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, Index, NodeId, NodeSpec,
     Target,
 };
-use crate::node::{NodeDescription, Session, Signal};
+use crate::layouts::{Sender, Taker, Way, find};
+use crate::node::{
+    Channels, EndDescription, NodeDescription, NodeError, NodeLayouts, Session, Signal,
+};
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{self, GAIN};
 use crate::unit::Unit;
+use crate::{Layout, Layouts, Sample};
 
 /// Changes of a graph that belong together: all of them are made, or none.
 ///
 /// ```
 /// use tonemill_core::edit::{Change, Edit};
+/// use tonemill_core::SampleRate;
 /// use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+/// use tonemill_core::node::Session;
+/// use tonemill_core::registry::Registry;
 ///
+/// let types = Registry::<f32>::new();
+/// let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
 /// let id = NodeId::new(0x5bd1_e995_9d1b_54a3);
 /// let edit = Edit::new([Change::AddNode { id, node: NodeSpec::new("sink"), group: None }]);
 /// let mut graph = Graph::default();
-/// edit.apply(&mut graph)?;
+/// edit.apply(&mut graph, &types, &session)?;
 /// // The id is in use, and the graph stays as it is.
-/// assert!(edit.apply(&mut graph).is_err());
+/// assert!(edit.apply(&mut graph, &types, &session).is_err());
 /// assert_eq!(graph.nodes.len(), 1);
 /// # Ok::<(), tonemill_core::edit::Refusals>(())
 /// ```
@@ -158,19 +166,29 @@ impl Edit {
         }
     }
 
-    /// Applies the changes to a graph, as the core does. Whether the graph then makes sense, only
-    /// [`Graph::check`] knows.
+    /// Applies the changes to a graph, as a core with these node types does in this session. The
+    /// graph then holds the [layouts](NodeSpec::layouts) that its nodes got. An edit without changes
+    /// adds them to a graph that has none.
     ///
     /// # Errors
     ///
-    /// If something is to be added under an id that is in use, or if something that is to change
-    /// is not there. The error has all reasons, and the graph stays as it is.
-    pub fn apply(&self, graph: &mut Graph) -> Result<(), Refusals> {
-        *graph = self.applied(graph)?;
+    /// If something is to be added under an id that is in use, if something that is to change is not
+    /// there, or if the core would [refuse](Graph::check) the graph that comes of it. The error has
+    /// all reasons, and the graph stays as it is.
+    pub fn apply<S: Sample>(
+        &self,
+        graph: &mut Graph,
+        types: &Registry<S>,
+        session: &Session,
+    ) -> Result<(), Refusals> {
+        let mut edited = self.applied(graph)?;
+        let (checked, _) = Checked::new(&edited, types, session)?;
+        checked.keep_layouts(&mut edited);
+        *graph = edited;
         Ok(())
     }
 
-    /// The graph that comes of another one.
+    /// The graph that comes of another one. Nobody knows yet whether it makes sense.
     pub(crate) fn applied(&self, graph: &Graph) -> Result<Graph, Refusals> {
         let mut edited = graph.clone();
         let refusals = self.changes.iter().flat_map(|change| {
@@ -419,6 +437,19 @@ pub enum Refusal {
         /// Why it does not fit.
         error: ValueError,
     },
+    /// A node cannot take what reaches it: a layout that it does not support, two different ones that
+    /// are larger than stereo, or several that it does not take together. This is known only once
+    /// there is no other reason.
+    #[non_exhaustive]
+    Layouts {
+        /// The node.
+        id: NodeId,
+        /// The edges that lead to it, and the layouts that they bring. If only one of its inputs
+        /// cannot take what reaches it, those that lead there.
+        edges: Vec<(EdgeId, Layout)>,
+        /// What its type says, if each input for itself could take it.
+        error: Option<NodeError>,
+    },
     /// Edges lead from these nodes back to them, each to the next one, without a loop delay.
     LoopWithoutDelay(Vec<NodeId>),
     /// A node has latency, for which the core cannot make up.
@@ -453,6 +484,14 @@ impl fmt::Display for Refusal {
             }
             Self::NotANumber(id) => write!(f, "edge {id}: its parameter is not a number"),
             Self::Gain { id, .. } => write!(f, "the gain of edge {id} does not fit"),
+            Self::Layouts { id, edges, .. } => {
+                write!(f, "node {id} cannot take what reaches it:")?;
+                for (index, (edge, layout)) in edges.iter().enumerate() {
+                    let separator = if index == 0 { "" } else { "," };
+                    write!(f, "{separator} {layout} through edge {edge}")?;
+                }
+                Ok(())
+            }
             Self::LoopWithoutDelay(nodes) => {
                 f.write_str("a loop without a loop delay:")?;
                 nodes.iter().try_for_each(|id| write!(f, " {id}"))
@@ -470,6 +509,7 @@ impl Error for Refusal {
             Self::Node { error, .. } => Some(error),
             Self::Values { error, .. } => Some(error),
             Self::Gain { error, .. } => Some(error),
+            Self::Layouts { error, .. } => error.as_ref().map(|error| -> &dyn Error { error }),
             _ => None,
         }
     }
@@ -492,6 +532,8 @@ impl Graph {
 pub(crate) struct Checked {
     /// In the order of their ids.
     pub(crate) nodes: Vec<CheckedNode>,
+    /// Those of each node, in the same order.
+    pub(crate) layouts: Vec<NodeLayouts>,
     /// In the order of their ids.
     pub(crate) edges: Vec<CheckedEdge>,
     /// The places of the nodes in the order in which they run.
@@ -584,20 +626,166 @@ impl Checked {
             Vec::new()
         });
         Refusals::unless_empty(refusals)?;
+        let layouts = match find_layouts(&index, &nodes, &makes, &edges) {
+            Ok(layouts) => layouts,
+            Err(refusals) => {
+                Refusals::unless_empty(refusals)?;
+                Vec::new()
+            }
+        };
         let checked = Self {
             nodes,
+            layouts,
             edges,
             order,
         };
         Ok((checked, makes))
     }
+
+    /// The layout that an edge brings. `None` if it brings no sound.
+    pub(crate) fn layout(&self, edge: &CheckedEdge) -> Option<&Layout> {
+        let (node, output) = (&self.nodes[edge.from], edge.output);
+        let is_audio = edge.signal == Signal::Audio;
+        is_audio.then(|| self.layouts[edge.from].of(node.description.audio_output(output)))?
+    }
+
+    /// Lets the graph hold the layouts of its nodes, and says which of them were not there before.
+    pub(crate) fn keep_layouts(&self, graph: &mut Graph) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        graph.visit_mut(&mut |graph| {
+            for (&id, spec) in &mut graph.nodes {
+                let place = self.nodes.binary_search_by_key(&id, |node| node.id);
+                let layouts = &self.layouts[place.expect("every node was checked")];
+                if spec.layouts.as_ref() != Some(layouts) {
+                    spec.layouts = Some(layouts.clone());
+                    changed.push(id);
+                }
+            }
+        });
+        changed
+    }
+}
+
+/// An input whose layout is not that of its node.
+struct OtherInput<'a> {
+    /// The node, by its place in the list.
+    node: usize,
+    /// Its place among those for sound.
+    input: usize,
+    end: &'a EndDescription,
+    supports: Layouts,
+}
+
+/// Finds the layouts of all nodes, in their order.
+fn find_layouts<S: Sample>(
+    index: &Index<'_>,
+    nodes: &[CheckedNode],
+    makes: &[Make<S>],
+    edges: &[CheckedEdge],
+) -> Result<Vec<NodeLayouts>, Vec<Refusal>> {
+    let kept = |node: usize| index.nodes[&nodes[node].id].layouts.as_ref();
+    let mut others = Vec::new();
+    for (node, checked) in nodes.iter().enumerate() {
+        let ends = checked.description.inputs();
+        let sound = ends.filter_map(|end| Some((end, end.channels.as_ref()?)));
+        for (input, (end, channels)) in sound.enumerate() {
+            let supports = match channels {
+                Channels::OfNode => continue,
+                Channels::Own => Layouts::every(),
+                Channels::Fixed(layout) => Layouts::only([layout.clone()]),
+            };
+            others.push(OtherInput {
+                node,
+                input,
+                end,
+                supports,
+            });
+        }
+    }
+    let mut takers = Vec::with_capacity(nodes.len() + others.len());
+    takers.extend(nodes.iter().enumerate().map(|(node, checked)| Taker {
+        supports: checked.description.layouts(),
+        kept: kept(node).map(|kept| &kept.node),
+    }));
+    takers.extend(others.iter().map(|other| Taker {
+        supports: &other.supports,
+        kept: kept(other.node).and_then(|kept| kept.inputs.get(&*other.end.name)),
+    }));
+    let places = others.iter().zip(nodes.len()..);
+    let places: BTreeMap<_, _> = places
+        .map(|(other, taker)| ((other.node, other.input), taker))
+        .collect();
+    let (mut sounds, mut ways) = (Vec::new(), Vec::new());
+    for edge in edges {
+        let LinkPlace::Audio { input, .. } = edge.place else {
+            continue;
+        };
+        let output = nodes[edge.from].description.audio_output(edge.output);
+        sounds.push(edge);
+        ways.push(Way {
+            from: match &output.channels {
+                Some(Channels::Fixed(layout)) => Sender::Fixed(layout),
+                _ => Sender::Taker(edge.from),
+            },
+            to: places.get(&(edge.to, input)).copied().unwrap_or(edge.to),
+        });
+    }
+
+    let of_nodes = |found: &[Layout]| {
+        let (of_nodes, of_inputs) = found.split_at(nodes.len());
+        let of_nodes = of_nodes.iter().map(|node| NodeLayouts {
+            node: node.clone(),
+            inputs: BTreeMap::new(),
+        });
+        let mut layouts: Vec<_> = of_nodes.collect();
+        for (other, layout) in others.iter().zip(of_inputs) {
+            if other.end.channels == Some(Channels::Own) {
+                let name = other.end.name.clone().into_owned();
+                layouts[other.node].inputs.insert(name, layout.clone());
+            }
+        }
+        layouts
+    };
+    let refuse =
+        |node: usize, found: &[Layout], leads: &dyn Fn(&CheckedEdge, &Way<'_>) -> bool, error| {
+            let edges = sounds.iter().zip(&ways);
+            let edges = edges.filter(|(edge, way)| leads(edge, way));
+            Refusal::Layouts {
+                id: nodes[node].id,
+                edges: edges
+                    .map(|(edge, way)| (edge.id, way.layout(found).clone()))
+                    .collect(),
+                error,
+            }
+        };
+    let found = find(&takers, &ways, |found, conflicts| {
+        if !conflicts.is_empty() {
+            let conflicts = conflicts.iter().map(|&taker| {
+                let other = taker.checked_sub(nodes.len());
+                let node = other.map_or(taker, |other| others[other].node);
+                refuse(node, found, &|_, way| way.to == taker, None)
+            });
+            return conflicts.collect();
+        }
+        let layouts = of_nodes(found);
+        let checks = makes.iter().zip(&layouts).enumerate();
+        let refused = checks.filter_map(|(node, (make, layouts))| {
+            let Make::Node(author) = make else {
+                return None;
+            };
+            let error = author.check_layouts(layouts).err()?;
+            Some(refuse(node, found, &|edge, _| edge.to == node, Some(error)))
+        });
+        refused.collect()
+    })?;
+    Ok(of_nodes(&found))
 }
 
 /// Refuses latency, as paths are not lined up. That of a source stays: it comes from how the
 /// application is called, and all sources have the same.
 fn refuse_latency(node: &CheckedNode) -> Option<Refusal> {
     let (id, samples) = (node.id, node.description.latency());
-    let is_refused = samples > 0 && !matches!(node.kind, PartKind::Source(_));
+    let is_refused = samples > 0 && node.kind != PartKind::Source;
     is_refused.then_some(Refusal::Latency { id, samples })
 }
 
@@ -610,21 +798,12 @@ fn check_node<S: Sample>(
     let ready = types.read(&spec.type_name, &spec.settings, session);
     let ready = ready.map_err(|error| Refusal::Node { id, error })?;
     let values = ready.description.parameters().complete(&spec.values);
-    // A source has nothing but its output, and a sink nothing but its input.
-    let own = || {
-        let mut ends = ready
-            .description
-            .inputs()
-            .chain(ready.description.outputs());
-        let channels = ends.find_map(|end| end.signal.channels());
-        channels.expect("the core describes its own types")
-    };
     let node = CheckedNode {
         id,
         values: values.map_err(|error| Refusal::Values { id, error })?,
         kind: match ready.make {
-            Make::Source => PartKind::Source(own()),
-            Make::Sink => PartKind::Sink(own()),
+            Make::Source => PartKind::Source,
+            Make::Sink => PartKind::Sink,
             Make::Node(_) => PartKind::Node,
         },
         description: Arc::new(ready.description),
@@ -725,7 +904,7 @@ impl<'a> Ends<'a> {
                 let &(input, ref end) = input.expect("it was found before");
                 let to = end.signal;
                 let place = match (from, to) {
-                    (Signal::Audio(_), Signal::Audio(_)) => LinkPlace::Audio { input, number },
+                    (Signal::Audio, Signal::Audio) => LinkPlace::Audio { input, number },
                     (Signal::Cv(from), Signal::Cv(to)) if from == to => {
                         LinkPlace::Cv { input, number }
                     }

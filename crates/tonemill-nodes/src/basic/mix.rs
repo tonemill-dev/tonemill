@@ -5,10 +5,10 @@ use tonemill_core::node::{
     Activity, AudioInputs, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Descriptions, Key, Values};
+use tonemill_core::parameter::{Key, Values};
 
-pub use crate::common::{LAYOUT, OUT};
-use crate::common::{describe_layout, hold};
+pub use crate::common::OUT;
+use crate::common::hold;
 
 /// The name of the type.
 pub const NAME: &str = "mix";
@@ -22,38 +22,26 @@ pub const IN: Key<AudioInputs> = Key::new("in");
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Mix;
 
-/// The settings of a [`Mix`].
-#[derive(Debug, Clone)]
-pub struct Settings {
-    channels: Channels,
-}
-
 impl NodeType for Mix {
-    type Settings = Settings;
+    type Settings = ();
 
     fn name(&self) -> &'static str {
         NAME
     }
 
-    fn settings(&self) -> Result<Descriptions, NodeError> {
-        Ok(Descriptions::settings([describe_layout()?])?)
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
     }
 
-    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
-        Ok(Settings {
-            channels: settings.get(LAYOUT)?,
-        })
-    }
-
-    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_inputs(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels))
+            .with_audio_inputs(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Mix {
-    fn make(&self, _: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(Running {
             inputs: start.place(IN)?,
             output: start.place(OUT)?,

@@ -1,6 +1,6 @@
 # Simple nodes
 
-What every graph needs between its instruments and effects: gain, mix, pan, width, multiply, meter and a pure delay. Each is in a file of its own, with the names of its inputs, outputs, settings and parameters as typed keys. `gain.rs` is the place to begin.
+What every graph needs between its instruments and effects: gain, mix, pan, width, multiply, meter, a pure delay, and what changes layouts: convert, split and combine. Each is in a file of its own, with the names of its inputs, outputs, settings and parameters as typed keys. `gain.rs` is the place to begin.
 
 What needs care here:
 

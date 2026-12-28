@@ -11,7 +11,7 @@ use tonemill_core::graph::{Graph, NodeId, NodeSpec};
 use tonemill_core::node::Session;
 use tonemill_core::nodes::source;
 use tonemill_core::unit::QuarterNotes;
-use tonemill_core::{Audio, Layout, SampleRate};
+use tonemill_core::{Audio, SampleRate};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -67,7 +67,7 @@ fn lines_of(act: impl FnOnce()) -> Vec<String> {
 
 fn core() -> Core<f32> {
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    Core::new(Session::new(rate, Layout::mono()), simple::registry())
+    Core::new(Session::new(rate), simple::registry())
 }
 
 #[test]

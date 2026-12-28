@@ -55,14 +55,19 @@ fn core() -> Core<f32> {
     types.insert(Player).expect("an unused name");
     types.insert(Count).expect("an unused name");
     types.insert(Sum).expect("an unused name");
-    Core::new(Session::new(rate(), Layout::mono()), types)
+    Core::new(Session::new(rate()), types)
+}
+
+/// A node with a setting for its layout.
+fn mono(type_name: &str) -> NodeSpec {
+    NodeSpec::new(type_name).with_setting(sink::LAYOUT, Layout::mono())
 }
 
 /// A node that leads to the sink.
 fn alone(id: NodeId, spec: NodeSpec, out: Key<AudioOutput>) -> Graph {
     let mut graph = Graph::default();
     graph.nodes.insert(id, spec);
-    graph.nodes.insert(SINK, NodeSpec::new(sink::NAME));
+    graph.nodes.insert(SINK, mono(sink::NAME));
     graph
         .edges
         .insert(WAY, Edge::new((id, out), (SINK, sink::IN)));
@@ -70,11 +75,11 @@ fn alone(id: NodeId, spec: NodeSpec, out: Key<AudioOutput>) -> Graph {
 }
 
 fn voice() -> Graph {
-    alone(VOICE, NodeSpec::new("tone"), OUT)
+    alone(VOICE, mono("tone"), OUT)
 }
 
 fn microphone() -> Graph {
-    alone(SOURCE, NodeSpec::new(source::NAME), source::OUT)
+    alone(SOURCE, mono(source::NAME), source::OUT)
 }
 
 /// A device that brings sound and takes what comes out.
@@ -472,7 +477,7 @@ impl NodeType for Faulty {
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, Channels::Mono)
+            .with_audio_output(OUT, Channels::Fixed(Layout::mono()))
             .with_cv_output(PLAIN_CV_OUT)
             .with_cv_output(LOUDNESS))
     }
@@ -564,7 +569,7 @@ impl AudioIo<f32> for HalfDevice {
 #[test]
 fn a_fault_is_told_later_if_there_is_no_room() {
     let mut graph = microphone();
-    graph.nodes.insert(OTHER, NodeSpec::new(source::NAME));
+    graph.nodes.insert(OTHER, mono(source::NAME));
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     // A source without sound tells of it in every step, so that no room is left.
     audio.compute(32 * 1000, &mut HalfDevice(0.5));
@@ -610,7 +615,7 @@ fn a_device_gets_only_numbers() {
 fn a_node_that_goes_says_what_it_had_no_room_for() {
     let mut graph = microphone();
     graph.nodes.insert(VOICE, NodeSpec::new("faulty"));
-    graph.nodes.insert(OTHER, NodeSpec::new(source::NAME));
+    graph.nodes.insert(OTHER, mono(source::NAME));
     let harmony = NodeId::new(77);
     graph.nodes.insert(harmony, NodeSpec::new("harmony"));
     let core = core().with_note_events(1);
@@ -676,10 +681,10 @@ impl NodeType for Sum {
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::Mono)
+            .with_audio_input(IN, Channels::Fixed(Layout::mono()))
             .with_cv_input(PLAIN_CV)
             .with_cv_input(SUM_LEVEL)
-            .with_audio_output(OUT, Channels::Mono))
+            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
     }
 }
 
@@ -733,7 +738,7 @@ fn a_gain_brings_no_node_what_is_not_a_number() {
         let wave = NodeSpec::new("wave").with_value(HEIGHT, Ratio(2.0));
         graph.nodes.insert(SINK, wave.with_value(DEPTH, Ratio(2.0)));
         graph.nodes.insert(VOICE, NodeSpec::new("faulty"));
-        graph.nodes.insert(SOURCE, NodeSpec::new(source::NAME));
+        graph.nodes.insert(SOURCE, mono(source::NAME));
         graph.nodes.insert(OTHER, NodeSpec::new("sum"));
         graph
             .edges
@@ -759,7 +764,7 @@ fn a_gain_brings_no_node_what_is_not_a_number() {
 #[test]
 fn a_source_with_too_few_samples_is_silent_and_reported() {
     let mut graph = microphone();
-    graph.nodes.insert(OTHER, NodeSpec::new(source::NAME));
+    graph.nodes.insert(OTHER, mono(source::NAME));
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     let mut device = Device::new();
     // A source is heard one control step later than all else.
@@ -860,7 +865,7 @@ impl NodeType for Player {
     }
 
     fn describe(&self, _: &DataId, _: &Session) -> Result<NodeDescription, NodeError> {
-        Ok(NodeDescription::new().with_audio_output(OUT, Channels::Mono))
+        Ok(NodeDescription::new().with_audio_output(OUT, Channels::Fixed(Layout::mono())))
     }
 }
 
@@ -945,7 +950,7 @@ impl NodeType for Count {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
             .with_note_input(NOTES)
-            .with_audio_output(OUT, Channels::Mono))
+            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
     }
 }
 

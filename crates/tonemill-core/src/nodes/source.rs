@@ -2,13 +2,14 @@
 
 use crate::node::{AudioOutput, Channels, NodeDescription, NodeError, NodeType, Session};
 use crate::parameter::{Description, Descriptions, Key, Values};
+use crate::{Layout, Layouts};
 
 /// The name of the type.
 pub const NAME: &str = "source";
 /// The sound that the application brings.
 pub const OUT: Key<AudioOutput> = Key::new("out");
-/// The setting for its layout, which is that of the project unless a graph says otherwise.
-pub const LAYOUT: Key<Channels> = Key::new("layout");
+/// The setting for its layout.
+pub const LAYOUT: Key<Layout> = Key::new("layout");
 
 /// Sound from the application, such as from a microphone or a file.
 ///
@@ -18,28 +19,25 @@ pub const LAYOUT: Key<Channels> = Key::new("layout");
 pub struct Source;
 
 impl NodeType for Source {
-    type Settings = Channels;
+    type Settings = Layout;
 
     fn name(&self) -> &'static str {
         NAME
     }
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let layout = Description::choice(LAYOUT, "Layout", Channels::Project)?;
+        let layout = Description::layout(LAYOUT, "Layout", Layout::stereo());
         Ok(Descriptions::settings([layout])?)
     }
 
-    fn read(&self, settings: &Values) -> Result<Channels, NodeError> {
+    fn read(&self, settings: &Values) -> Result<Layout, NodeError> {
         Ok(settings.get(LAYOUT)?)
     }
 
-    fn describe(
-        &self,
-        channels: &Channels,
-        session: &Session,
-    ) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, layout: &Layout, session: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, *channels)
+            .with_audio_output(OUT, Channels::Fixed(layout.clone()))
+            .with_layouts(Layouts::only([layout.clone()]))
             .with_latency(session.step().samples()))
     }
 }

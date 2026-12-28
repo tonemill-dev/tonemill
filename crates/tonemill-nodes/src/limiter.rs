@@ -10,8 +10,8 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Seconds};
 use tonemill_core::{Sample, math};
 
-use crate::common::{Delayed, activity, count, describe_layout, samples};
-pub use crate::common::{IN, LAYOUT, OUT};
+use crate::common::{Delayed, activity, count, samples};
+pub use crate::common::{IN, OUT};
 use crate::dynamics::kept;
 use crate::tools::{Memory, TruePeak};
 
@@ -45,7 +45,6 @@ pub struct Limiter;
 /// The settings of a [`Limiter`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     look_ahead: Seconds,
 }
 
@@ -74,15 +73,11 @@ impl NodeType for Limiter {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let times = Seconds(0.000_5)..=Seconds(0.02);
         let look_ahead = Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.005))?;
-        Ok(Descriptions::settings([
-            describe_layout()?,
-            look_ahead.logarithmic()?,
-        ])?)
+        Ok(Descriptions::settings([look_ahead.logarithmic()?])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             look_ahead: settings.get(LOOK_AHEAD)?,
         })
     }
@@ -99,8 +94,8 @@ impl NodeType for Limiter {
             Description::number(RELEASE, "Release", release, Seconds(0.1))?.logarithmic()?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_cv_output(REDUCTION)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(settings.latency(session)))
@@ -110,7 +105,7 @@ impl NodeType for Limiter {
 impl<S: Sample> MakeNode<S> for Limiter {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(settings.channels, session);
+        let channels = count(start);
         let step = session.step().samples();
         let latency = settings.latency(session);
         let ahead = settings.ahead(session);

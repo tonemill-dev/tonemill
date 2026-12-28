@@ -50,13 +50,13 @@ impl NodeType for Follower {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let tuning = Description::number_in(Unit::Semitones, TUNING.name(), "", 0.0..=32.0, 0.0)?;
         Ok(NodeDescription::new()
-            .with_audio_inputs(INS, Channels::Mono)
+            .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
             .with_note_input(NOTES)
             .with_cv_input(CV)
             .with_cv_inputs(CVS)
             .with_cv_output_from(CV_OUT, SILENCE)
-            .with_audio_output(LINES, Channels::Stereo)
-            .with_audio_output(BARE, Channels::Mono)
+            .with_audio_output(LINES, Channels::Fixed(Layout::stereo()))
+            .with_audio_output(BARE, Channels::Fixed(Layout::mono()))
             .with_parameters(Descriptions::parameters([
                 Description::number(LEVEL, "", SILENCE..=Decibels(0.0), SILENCE)?,
                 tuning,
@@ -85,7 +85,7 @@ fn finds<T: Placed>(start: &Start<'_>, key: Key<T>) -> bool {
     match start.place(key) {
         Ok(_) => true,
         Err(error) => {
-            assert_eq!(error, NodeError::Undeclared(key.name()));
+            assert_eq!(error, NodeError::Undeclared(key.name().into()));
             false
         }
     }
@@ -191,7 +191,7 @@ fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
     let mut graph = Graph::default();
     graph.nodes.insert(first, NodeSpec::new("follower"));
     graph.nodes.insert(second, NodeSpec::new("follower"));
-    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Channels::Mono);
+    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Layout::mono());
     graph.nodes.insert(lines, NodeSpec::new(sink::NAME));
     graph.nodes.insert(bare, mono);
     let edges = [
@@ -205,7 +205,7 @@ fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
     let at = |sample| Flicks::from_sample(sample, rate);
     let mut types = Registry::new();
     types.insert(Follower).expect("an unused name");
-    let core = Core::new(Session::new(rate, Layout::stereo()), types);
+    let core = Core::new(Session::new(rate), types);
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
     for sample in [40, 41, 50].map(|sample| START + sample) {
         let sent = control.send_note(second, at(sample), NoteAction::AllEnd);
@@ -248,7 +248,7 @@ impl NodeType for Steps {
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        Ok(NodeDescription::new().with_audio_output(BARE, Channels::Mono))
+        Ok(NodeDescription::new().with_audio_output(BARE, Channels::Fixed(Layout::mono())))
     }
 }
 
@@ -293,14 +293,14 @@ fn each_control_step_ends_once_after_all_of_it_is_computed() {
     let [steps, bare] = [1, 2].map(NodeId::new);
     let mut graph = Graph::default();
     graph.nodes.insert(steps, NodeSpec::new("steps"));
-    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Channels::Mono);
+    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Layout::mono());
     graph.nodes.insert(bare, mono);
     let edge = Edge::new((steps, BARE), (bare, sink::IN));
     graph.edges.insert(EdgeId::new(10), edge);
     let rate = SampleRate::new(48_000).expect("a valid rate");
     let mut types = Registry::new();
     types.insert(Steps).expect("an unused name");
-    let core = Core::new(Session::new(rate, Layout::stereo()), types);
+    let core = Core::new(Session::new(rate), types);
     let (_control, mut audio) = core.start(&graph).expect("a right graph");
     let mut speakers = Speakers(BTreeMap::new());
     // Whatever the application asks for.
@@ -317,12 +317,18 @@ fn each_control_step_ends_once_after_all_of_it_is_computed() {
 #[test]
 fn a_program_can_see_which_inputs_a_node_only_listens_to() {
     let description = NodeDescription::new()
-        .with_audio_inputs(INS, Channels::Mono)
-        .with_listening_input(Key::<AudioInput>::new("sidechain"), Channels::Mono)
-        .with_listening_inputs(Key::<AudioInputs>::new("others"), Channels::Stereo)
+        .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
+        .with_listening_input(
+            Key::<AudioInput>::new("sidechain"),
+            Channels::Fixed(Layout::mono()),
+        )
+        .with_listening_inputs(
+            Key::<AudioInputs>::new("others"),
+            Channels::Fixed(Layout::stereo()),
+        )
         .with_note_input(NOTES);
     let ends = description.inputs();
-    let ends = ends.map(|end| (end.name, end.repeats, end.listens));
+    let ends = ends.map(|end| (&*end.name, end.repeats, end.listens));
     let expected = [
         ("ins", true, false),
         ("sidechain", false, true),

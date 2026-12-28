@@ -12,14 +12,14 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use reference::{Reference, Sent, Sounds, Stopped, What};
-use simple::{Carried, registry};
+use simple::{Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
-use tonemill_core::node::{Channels, NodeDescription, Session, Signal};
+use tonemill_core::node::{NodeDescription, Session, Signal};
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Choice, Description, Kind, Number, Value};
 use tonemill_core::unit::Unit;
@@ -41,14 +41,23 @@ struct Recipe {
     rate: u32,
     /// Samples in a control step.
     step: usize,
+    /// That of the last way out.
     layout: Layout,
-    nodes: Vec<(u64, usize, Channels, Carried, f64)>,
+    nodes: Vec<(u64, usize, Chosen, f64)>,
     /// Each says for one input or parameter what leads there: which of the outputs that fit, by
     /// which gain, and by how much its number is higher than the one before. Without an index,
     /// nothing does.
     edges: Vec<(u64, Option<Index>, u32, f64)>,
     events: Vec<Event>,
     withdrawal: Option<Withdrawal>,
+}
+
+/// The settings of a node, of which each type has one at most.
+#[derive(Debug, Clone)]
+struct Chosen {
+    layout: Layout,
+    supported: Supported,
+    carried: Carried,
 }
 
 /// The application takes back what it sent ahead, and sends it again.
@@ -101,7 +110,7 @@ struct Step {
     places: [Index; 2],
     /// The number of something that is added.
     id: u64,
-    node: (usize, Channels, Carried, f64),
+    node: (usize, Chosen, f64),
     gain: f64,
 }
 
@@ -155,12 +164,15 @@ fn config() -> ProptestConfig {
 }
 
 fn recipe() -> impl Strategy<Value = Recipe> {
-    let layouts = [Layout::mono(), Layout::stereo(), Layout::surround_5_1()];
-    let channels = select(vec![Channels::Mono, Channels::Stereo, Channels::Project]);
-    let carries = select(Carried::ALL.to_vec());
+    let layouts = [
+        Layout::mono(),
+        Layout::stereo(),
+        Layout::surround_5_1(),
+        Layout::surround_7_1(),
+    ];
     // More of what makes sound and passes it on.
     let kind = 0..KINDS.len();
-    let node = (id(), kind, channels, carries, -1.0..1.0);
+    let node = (id(), kind, chosen(), -1.0..1.0);
     let gain = prop_oneof![4 => Just(1.0), 1 => Just(0.0), 4 => -2.0..2.0];
     let output = proptest::option::weighted(0.9, any::<Index>());
     let edge = (id(), output, 1u32..4, gain);
@@ -183,6 +195,23 @@ fn recipe() -> impl Strategy<Value = Recipe> {
                 withdrawal,
             },
         )
+}
+
+fn chosen() -> impl Strategy<Value = Chosen> {
+    // Two different ones above stereo often lead to a refusal.
+    let layout = prop_oneof![
+        4 => Just(Layout::mono()),
+        4 => Just(Layout::stereo()),
+        4 => Just(Layout::surround_5_1()),
+        1 => Just(Layout::surround_7_1()),
+    ];
+    let supported = prop_oneof![4 => Just(Supported::Every), 1 => select(Supported::ALL)];
+    let carried = select(Carried::ALL);
+    (layout, supported, carried).prop_map(|(layout, supported, carried)| Chosen {
+        layout,
+        supported,
+        carried,
+    })
 }
 
 fn withdrawal() -> impl Strategy<Value = Withdrawal> {
@@ -220,9 +249,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(StepKind::RemoveEdge),
         swap => Just(StepKind::Swap),
     ];
-    let channels = select(vec![Channels::Mono, Channels::Stereo, Channels::Project]);
-    let carries = select(Carried::ALL.to_vec());
-    let node = (0..EDITED.len(), channels, carries, -1.0..1.0);
+    let node = (0..EDITED.len(), chosen(), -1.0..1.0);
     let gain = prop_oneof![2 => Just(1.0), 1 => -2.0..2.0];
     (kinds, any::<[Index; 2]>(), id(), node, gain).prop_map(|(kind, places, id, node, gain)| Step {
         kind,
@@ -348,26 +375,31 @@ impl Case {
     fn new(recipe: &Recipe) -> Self {
         let rate = SampleRate::new(recipe.rate).expect("a valid rate");
         let step = ControlStep::new(recipe.step).expect("a power of two");
-        let session = Session::new(rate, recipe.layout.clone()).with_step(step);
+        let session = Session::new(rate).with_step(step);
         let mut graph = Graph::default();
         // Edges lead only from one to a later one, so that there are no loops. The ids are in
         // another order.
         let mut nodes: Vec<(NodeId, NodeDescription)> = Vec::new();
         let wanted = recipe.nodes.iter();
-        let wanted = wanted.map(|&(id, kind, channels, carried, value)| {
-            (id, KINDS[kind], channels, carried, value)
-        });
+        let wanted =
+            wanted.map(|(id, kind, chosen, value)| (*id, KINDS[*kind], chosen.clone(), *value));
         // Something that sounds comes first, and two ways out at the end.
+        let usual = |layout| Chosen {
+            layout,
+            supported: Supported::Every,
+            carried: Carried::Plain,
+        };
         let givers = [(3, source::NAME), (6, "harmony"), (4, "tone"), (5, "wave")];
-        let givers = givers.map(|(id, kind)| (id, kind, Channels::Stereo, Carried::Plain, 0.5));
-        let sinks = [(1, Channels::Mono), (2, Channels::Project)];
-        let sinks = sinks.map(|(id, channels)| (id, sink::NAME, channels, Carried::Plain, 0.0));
-        for (id, kind, channels, carried, value) in givers.into_iter().chain(wanted).chain(sinks) {
+        let givers = givers.map(|(id, kind)| (id, kind, usual(Layout::stereo()), 0.5));
+        let sinks = [(1, Layout::surround_5_1()), (2, recipe.layout.clone())];
+        let sinks = sinks.map(|(id, layout)| (id, sink::NAME, usual(layout), 0.0));
+        for (id, kind, chosen, value) in givers.into_iter().chain(wanted).chain(sinks) {
             let id = NodeId::new(id);
-            let (spec, description) = node_spec(kind, channels, carried, value, &session);
+            let (spec, description) = node_spec(kind, &chosen, value, &session);
             graph.nodes.insert(id, spec);
             nodes.push((id, description));
         }
+        let types = registry::<f32>();
         let mut picks = recipe.edges.iter();
         for place in 0..nodes.len() {
             let mut number = 0;
@@ -394,10 +426,17 @@ impl Case {
                     .values()
                     .all(|other| place_of(other) != place_of(&edge))
                 {
-                    graph.edges.insert(EdgeId::new(id), edge);
+                    let id = EdgeId::new(id);
+                    graph.edges.insert(id, edge);
+                    // The sound may not fit.
+                    if graph.check(&types, &session).is_err() {
+                        graph.edges.remove(&id);
+                    }
                 }
             }
         }
+        let held = Edit::default().apply(&mut graph, &types, &session);
+        held.expect("a graph that makes sense");
         let planned = plan(&recipe.events, &graph, &session);
         Self {
             session,
@@ -562,10 +601,8 @@ impl<S: Sample> Player<'_, S> {
             What::Edit(edit) => {
                 let last = self.graphs.last().expect("there is a first one");
                 let mut graph = last.graph.clone();
-                let expected = edit.apply(&mut graph).and_then(|()| {
-                    let (types, session) = (self.control.types(), self.control.session());
-                    graph.check(types, session)
-                });
+                let (types, session) = (self.control.types(), self.control.session());
+                let expected = edit.apply(&mut graph, types, session);
                 let ready = self.control.preparer().expect("all has come back");
                 let prepared = ready.prepare(edit.clone());
                 assert_eq!(
@@ -573,6 +610,11 @@ impl<S: Sample> Player<'_, S> {
                     expected.as_ref().map(drop)
                 );
                 let Ok(prepared) = prepared else { return };
+                assert_eq!(prepared.renewed(), renewed(edit, &last.graph, &graph));
+                let mut loaded = graph.clone();
+                let (types, session) = (self.control.types(), self.control.session());
+                let again = Edit::default().apply(&mut loaded, types, session);
+                assert_eq!((again, &loaded), (Ok(()), &graph));
                 let number = self.control.send_edit(prepared, time).expect("in order");
                 let sample = self.sample(time);
                 let first = sample - sample % self.case.session.step().samples() as u64;
@@ -720,6 +762,24 @@ impl<S: Sample> Player<'_, S> {
     }
 }
 
+/// The nodes whose layouts an edit changes, although it does not name them.
+fn renewed(edit: &Edit, before: &Graph, after: &Graph) -> Vec<NodeId> {
+    let is_named = |id: &NodeId| {
+        edit.changes.iter().any(|change| match change {
+            Change::AddNode { id: own, .. }
+            | Change::ReplaceNode { id: own, .. }
+            | Change::ChangeSettings { id: own, .. }
+            | Change::ClearNode { id: own } => own == id,
+            _ => false,
+        })
+    };
+    let changed = after
+        .nodes
+        .iter()
+        .filter(|(id, node)| !is_named(id) && before.nodes[id].layouts != node.layouts);
+    changed.map(|(id, _)| *id).collect()
+}
+
 /// What an application with a sound card does, which here has all of its sound in memory.
 struct Device<S> {
     /// The first sample of the present call.
@@ -831,16 +891,9 @@ fn place_of(edge: &Edge) -> (&End, u32) {
 fn targets((id, node): &(NodeId, NodeDescription)) -> Vec<(Target, Vec<Signal>)> {
     let mut targets = Vec::new();
     for input in node.inputs() {
-        let signals = match input.signal {
-            Signal::Audio(_) => vec![
-                Signal::Audio(Channels::Mono),
-                Signal::Audio(Channels::Stereo),
-                Signal::Audio(Channels::Project),
-            ],
-            other => vec![other],
-        };
+        let signals = vec![input.signal];
         for number in 0..if input.repeats { 3 } else { 1 } {
-            let end = End::new(*id, input.name);
+            let end = End::new(*id, input.name.clone());
             targets.push((Target::Input { end, number }, signals.clone()));
         }
     }
@@ -881,7 +934,7 @@ fn outputs(nodes: &[(NodeId, NodeDescription)], signals: &[Signal]) -> Vec<End> 
         let outputs = node
             .outputs()
             .filter(|output| signals.contains(&output.signal));
-        outputs.map(|output| End::new(*id, output.name))
+        outputs.map(|output| End::new(*id, output.name.clone()))
     });
     // Only the last ones, so that long paths come about.
     let mut all: Vec<_> = all.collect();
@@ -891,8 +944,7 @@ fn outputs(nodes: &[(NodeId, NodeDescription)], signals: &[Signal]) -> Vec<End> 
 /// A node of a type with all that the type asks for, and what it has.
 fn node_spec(
     kind: &str,
-    channels: Channels,
-    carried: Carried,
+    chosen: &Chosen,
     value: f64,
     session: &Session,
 ) -> (NodeSpec, NodeDescription) {
@@ -900,10 +952,13 @@ fn node_spec(
     let mut spec = NodeSpec::new(kind);
     let settings = types.settings(kind).expect("it is registered");
     if settings.get(simple::LAYOUT.name()).is_some() {
-        spec = spec.with_setting(simple::LAYOUT, channels);
+        spec = spec.with_setting(simple::LAYOUT, chosen.layout.clone());
+    }
+    if settings.get(simple::SUPPORTS.name()).is_some() {
+        spec = spec.with_setting(simple::SUPPORTS, chosen.supported);
     }
     if settings.get(simple::CARRIES.name()).is_some() {
-        spec = spec.with_setting(simple::CARRIES, carried);
+        spec = spec.with_setting(simple::CARRIES, chosen.carried);
     }
     let description = types.describe(kind, &spec.settings, session);
     let description = description.expect("the type is right");
@@ -946,7 +1001,7 @@ fn edge_to(from: &(End, Signal), readers: &Described, place: Index, graph: &Grap
 fn all_outputs(nodes: &Described) -> Vec<(End, Signal)> {
     let outputs = nodes.iter().flat_map(|(id, node)| {
         let outputs = node.outputs();
-        outputs.map(|output| (End::new(*id, output.name), output.signal))
+        outputs.map(|output| (End::new(*id, output.name.clone()), output.signal))
     });
     outputs.collect()
 }
@@ -962,7 +1017,7 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
         .iter()
         .map(|(id, edge)| (*id, edge.clone()))
         .collect();
-    let (kind, channels, carried, value) = step.node;
+    let (kind, chosen, value) = &step.node;
     let with_gain = |mut edge: Edge, nodes: &Described| {
         edge.gain = Value::Number {
             number: step.gain,
@@ -973,11 +1028,11 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
     let id = NodeId::new(step.id);
     let another = |id: &NodeId| {
         let kind = &graph.nodes[id].type_name;
-        node_spec(kind, channels, carried, value, session).0
+        node_spec(kind, chosen, *value, session).0
     };
     let changes = match step.kind {
         StepKind::AddNode => {
-            let (node, description) = node_spec(EDITED[kind], channels, carried, value, session);
+            let (node, description) = node_spec(EDITED[*kind], chosen, *value, session);
             let own = vec![(id, description)];
             let mut changes = vec![Change::AddNode {
                 id,
@@ -1050,7 +1105,7 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
             let gives = |end: &End, is_audio: bool| {
                 let first = outputs.iter().find(|(output, signal)| {
                     let is_it = match signal {
-                        Signal::Audio(_) => is_audio,
+                        Signal::Audio => is_audio,
                         Signal::Cv(_) => !is_audio,
                         Signal::Notes => false,
                     };
@@ -1122,8 +1177,7 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
             };
             let next = Edit::new(changes);
             let mut edited = graph.clone();
-            let applied = next.apply(&mut edited);
-            if applied.is_ok() && edited.check(&types, session).is_ok() {
+            if next.apply(&mut edited, &types, session).is_ok() {
                 edit.changes.extend(next.changes);
                 graph = edited;
             } else {

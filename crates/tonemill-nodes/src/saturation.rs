@@ -10,8 +10,8 @@ use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Reading, 
 use tonemill_core::unit::{Decibels, Plain, Ratio};
 use tonemill_core::{AudioMut, ControlStep, Line, Sample, math};
 
-pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{Latest, activity, count, describe_layout, hold};
+pub use crate::common::{IN, OUT};
+use crate::common::{Latest, activity, count, hold};
 use crate::tools::{
     Band, ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Memory, MovingBand, QUIETEST,
     SoftSaturation, settle,
@@ -178,34 +178,18 @@ impl Polynomial {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Saturation;
 
-/// The settings of a [`Saturation`].
-#[derive(Debug, Clone)]
-pub struct Settings {
-    channels: Channels,
-}
-
 impl NodeType for Saturation {
-    type Settings = Settings;
+    type Settings = ();
 
     fn name(&self) -> &'static str {
         NAME
     }
 
-    fn settings(&self) -> Result<Descriptions, NodeError> {
-        Ok(Descriptions::settings([describe_layout()?])?)
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
     }
 
-    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
-        Ok(Settings {
-            channels: settings.get(LAYOUT)?,
-        })
-    }
-
-    fn describe(
-        &self,
-        settings: &Settings,
-        session: &Session,
-    ) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, (): &(), session: &Session) -> Result<NodeDescription, NodeError> {
         let drive = Decibels(0.0)..=Decibels(24.0);
         let tilt = Decibels(-12.0)..=Decibels(12.0);
         let parameters = [
@@ -218,8 +202,8 @@ impl NodeType for Saturation {
             Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(oversampler::<f32>(session).latency()))
     }
@@ -236,13 +220,13 @@ fn factor(session: &Session) -> Factor {
 }
 
 impl<S: Sample> MakeNode<S> for Saturation {
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let factor = factor(session);
         let step = factor.step(session.step());
         let step = step.ok_or_else(|| NodeError::Other("the control step is too long".into()))?;
         let raised = step.samples();
-        let count = count(settings.channels, session);
+        let count = count(start);
         let latency = oversampler::<S>(session).latency();
         let channel = Channel {
             oversampler: oversampler(session),
@@ -657,7 +641,7 @@ impl<S: Sample> Memory for Channel<S> {
         self.constant = [0.0; 2];
     }
 
-    /// What was bent last does not count, as it follows from the latest samples.
+    /// What was bent last does not as it follows from the latest samples.
     fn end_step(&mut self) -> bool {
         self.bent.iter_mut().for_each(Bender::end_step);
         self.oversampler.end_step()

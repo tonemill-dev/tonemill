@@ -419,16 +419,17 @@ impl fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-/// What an edge does with sound on its way from one layout to another.
+/// What becomes of sound between one layout and another.
 ///
 /// | From | To | Rule |
 /// |---|---|---|
 /// | Any | The same | Unchanged |
 /// | Mono | Any | Unchanged into left and right |
-/// | Any | Stereo | Each channel by its shares |
+/// | Stereo | A larger one | Left into left, and right into right |
+/// | A larger one | Stereo | Each channel to its side: left and right as they are, all others with -3 dB. What is in the middle goes to both, and low effects go nowhere |
 /// | Any | Mono | As into stereo, then half of left and right |
 ///
-/// Between two others, sound goes through stereo. Channels that get nothing are silent.
+/// Channels that get nothing are silent. An edge only leads into the same or a larger layout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conversion(Way);
 
@@ -446,21 +447,24 @@ enum Way {
 }
 
 impl Conversion {
-    /// The way between two layouts.
+    /// The way between two layouts. `None` if they differ and are both larger than stereo, as then
+    /// nobody can say which channel belongs to which.
     #[must_use]
-    pub fn new(from: &Layout, to: &Layout) -> Self {
+    pub fn new(from: &Layout, to: &Layout) -> Option<Self> {
         let shares = from.channels.iter().map(|channel| match from.pair {
             None => (1.0, 1.0),
             Some(_) => channel.shares(),
         });
-        Self(match to.pair {
+        let way = match to.pair {
             _ if from == to => Way::Unchanged,
             None => Way::ToMono(shares.map(|(left, right)| left + right).collect()),
+            Some(_) if from.size == Size::Surround && to.size == Size::Surround => return None,
             Some(pair) => Way::ToPair {
                 shares: shares.collect(),
                 pair,
             },
-        })
+        };
+        Some(Self(way))
     }
 
     /// Whether both layouts are the same.

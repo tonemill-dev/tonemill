@@ -12,7 +12,7 @@ use crate::unit::{
     AnyQuantity, Decibels, Degrees, Hertz, Movement, Octaves, Plain, Quantity, QuarterNotes, Rate,
     Ratio, Seconds, Semitones, Time, Unit,
 };
-use crate::{ControlStep, Flicks, Line, Sample};
+use crate::{ControlStep, Flicks, Layout, Line, Sample};
 
 /// The value of a parameter or a setting, for programs that do not know the node.
 ///
@@ -35,6 +35,8 @@ pub enum Value {
     Switch(bool),
     /// The id of data. Only a setting can have it.
     Data(DataId),
+    /// A layout. Only a setting can have it.
+    Layout(Layout),
 }
 
 /// The values that an author gives to a parameter, usually an enum.
@@ -73,15 +75,15 @@ pub trait Choice: Copy + 'static {
 }
 
 /// The type of a parameter or a setting: a [`Quantity`], a [`Time`], a [`Rate`], a [`WholeNumber`], a
-/// switch as `bool`, a [`Choice`], or a [`DataId`] for a setting.
+/// switch as `bool`, a [`Choice`], or a [`DataId`] or a [`Layout`] for a setting.
 #[diagnostic::on_unimplemented(
     message = "a parameter or a setting cannot be of type `{Self}`",
-    note = "it is a quantity such as `Hertz`, `Time`, `Rate`, `i32`, `u32`, `bool`, `DataId`, or an enum that implements `Choice`"
+    note = "it is a quantity such as `Hertz`, `Time`, `Rate`, `i32`, `u32`, `bool`, `DataId`, `Layout`, or an enum that implements `Choice`"
 )]
-pub trait ValueType: sealed::FromValue + Copy + Into<Value> {}
+pub trait ValueType: sealed::FromValue + Clone + Into<Value> {}
 
 /// The type of a parameter, which is every [`ValueType`] that can change while a node plays.
-pub trait ParameterType: ValueType {
+pub trait ParameterType: ValueType + Copy {
     /// What a node reads: seconds of a [`Time`], hertz of a [`Rate`], and of all others the type
     /// itself.
     type Read: sealed::FromBase + Copy;
@@ -278,6 +280,23 @@ impl sealed::FromValue for DataId {
 }
 
 impl ValueType for DataId {}
+
+impl From<Layout> for Value {
+    fn from(layout: Layout) -> Self {
+        Self::Layout(layout)
+    }
+}
+
+impl sealed::FromValue for Layout {
+    fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+        match value {
+            Value::Layout(layout) => Ok(layout.clone()),
+            _ => Err(ValueErrorKind::Kind),
+        }
+    }
+}
+
+impl ValueType for Layout {}
 
 impl<C: Choice> From<C> for Value {
     fn from(choice: C) -> Self {
@@ -648,6 +667,8 @@ pub enum Kind {
     Switch,
     /// Data that the application hands over. Only a setting can have it.
     Data(Content),
+    /// Any layout, also one of the application's own. Only a setting can have it.
+    Layout,
 }
 
 /// What a node type declares for one parameter or one setting.
@@ -890,6 +911,19 @@ impl Description {
             kind: Kind::Data(content),
             count: None,
             default: None,
+            of_places: Vec::new(),
+        }
+    }
+
+    /// A setting that names a layout, for a node whose layout does not follow from its input.
+    #[must_use]
+    pub fn layout(key: Key<Layout>, text: impl Into<String>, default: Layout) -> Self {
+        Self {
+            name: key.name.to_owned(),
+            text: text.into(),
+            kind: Kind::Layout,
+            count: None,
+            default: Some(default.into()),
             of_places: Vec::new(),
         }
     }
@@ -1137,19 +1171,19 @@ impl Kind {
             Self::Whole { low, high } => (*low as f64, *high as f64),
             Self::Choice { names } => (0.0, names.len().saturating_sub(1) as f64),
             Self::Switch => (0.0, 1.0),
-            Self::Data(_) => (0.0, 0.0),
+            Self::Data(_) | Self::Layout => (0.0, 0.0),
         }
     }
 
     /// Checks a value. That data of this id exists, and holds the right thing, is not known here.
     fn check(&self, value: &Value) -> Result<(), ValueErrorKind> {
         match (self, value) {
-            (Self::Data(_), Value::Data(_)) => Ok(()),
+            (Self::Data(_), Value::Data(_)) | (Self::Layout, Value::Layout(_)) => Ok(()),
             _ => self.base(value).map(drop),
         }
     }
 
-    /// The number as which the audio side holds a value. No parameter is data.
+    /// The number as which the audio side holds a value. No parameter is data or a layout.
     fn base(&self, value: &Value) -> Result<CheckedValue, ValueErrorKind> {
         let number = match (self, value) {
             (_, &Value::Number { number, unit }) => {
@@ -1307,13 +1341,14 @@ impl Descriptions {
     ///
     /// # Errors
     ///
-    /// If a name appears twice, or one of them is data, which can only be a setting.
+    /// If a name appears twice, or one of them is data or a layout, which can only be settings.
     pub fn parameters(
         descriptions: impl IntoIterator<Item = Description>,
     ) -> Result<Self, DescriptionError> {
         let all = Self::settings(descriptions)?;
-        match all.iter().find(|one| matches!(one.kind, Kind::Data(_))) {
-            Some(data) => Err(data.error(DescriptionErrorKind::DataMoves)),
+        let is_fixed = |one: &&Description| matches!(one.kind, Kind::Data(_) | Kind::Layout);
+        match all.iter().find(is_fixed) {
+            Some(fixed) => Err(fixed.error(DescriptionErrorKind::OnlyASetting)),
             None => Ok(all),
         }
     }
@@ -1519,8 +1554,8 @@ pub enum DescriptionErrorKind {
     Choice(String),
     /// Another one has the same name.
     Name,
-    /// A parameter cannot be data. Only a setting can.
-    DataMoves,
+    /// A parameter cannot be data or a layout. Only a setting can.
+    OnlyASetting,
     /// It depends on this setting, which could not be read.
     Setting(ValueErrorKind),
 }
@@ -1551,7 +1586,9 @@ impl fmt::Display for DescriptionError {
             }
             DescriptionErrorKind::Choice(name) => write!(f, "two choices are called \"{name}\""),
             DescriptionErrorKind::Name => f.write_str("the name appears twice"),
-            DescriptionErrorKind::DataMoves => f.write_str("data can only be a setting"),
+            DescriptionErrorKind::OnlyASetting => {
+                f.write_str("data and layouts can only be settings")
+            }
             DescriptionErrorKind::Setting(error) => write!(f, "the setting is not usable: {error}"),
         }
     }

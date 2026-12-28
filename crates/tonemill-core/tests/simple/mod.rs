@@ -14,7 +14,8 @@ use tonemill_core::unit::{
     AnyQuantity, Hertz, Plain, QuarterNotes, Rate, Ratio, Seconds, Time, Unit,
 };
 use tonemill_core::{
-    Flicks, Note, NoteAction, NoteEvent, NoteId, Pitch, Sample, SampleRate, Transport,
+    Flicks, Layout, Layouts, Note, NoteAction, NoteEvent, NoteId, Pitch, Sample, SampleRate,
+    Transport,
 };
 
 /// All of them.
@@ -54,7 +55,9 @@ pub(crate) const QUIET: Key<NoteInputs> = Key::new("quiet notes");
 pub(crate) const NOTES_OUT: Key<NoteOutput> = Key::new("notes out");
 pub(crate) const SECONDS: Key<NoteOutput> = Key::new("second notes");
 
-pub(crate) const LAYOUT: Key<Channels> = Key::new("layout");
+/// Of a source, a sink and a [`Tone`].
+pub(crate) const LAYOUT: Key<Layout> = Key::new("layout");
+pub(crate) const SUPPORTS: Key<Supported> = Key::new("supports");
 pub(crate) const CARRIES: Key<Carried> = Key::new("carries");
 
 pub(crate) const LEVEL: Key<Ratio> = Key::new("level");
@@ -111,9 +114,58 @@ impl Carried {
     }
 }
 
-fn layout() -> Result<Descriptions, NodeError> {
-    let layout = Description::choice(LAYOUT, "Layout", Channels::Project)?;
-    Ok(Descriptions::settings([layout])?)
+/// Which layouts a node supports, as a setting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Supported {
+    Every,
+    MonoAndStereo,
+    Stereo,
+    /// Everything but mono.
+    FromStereo,
+    /// 5.1 only.
+    Large,
+    MonoAndLarge,
+}
+
+impl Choice for Supported {
+    const ALL: &'static [Self] = &[
+        Self::Every,
+        Self::MonoAndStereo,
+        Self::Stereo,
+        Self::FromStereo,
+        Self::Large,
+        Self::MonoAndLarge,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Every => "every",
+            Self::MonoAndStereo => "mono and stereo",
+            Self::Stereo => "stereo",
+            Self::FromStereo => "from stereo",
+            Self::Large => "large",
+            Self::MonoAndLarge => "mono and large",
+        }
+    }
+}
+
+impl Supported {
+    fn layouts(self) -> Layouts {
+        let (mono, stereo) = (Layout::mono(), Layout::stereo());
+        match self {
+            Self::Every => Layouts::every(),
+            Self::MonoAndStereo => Layouts::only([mono, stereo]),
+            Self::Stereo => Layouts::only([stereo]),
+            Self::FromStereo => Layouts::only([stereo]).and_every_surround(),
+            Self::Large => Layouts::only([Layout::surround_5_1()]),
+            Self::MonoAndLarge => Layouts::only([mono, Layout::surround_5_1()]),
+        }
+    }
+}
+
+fn supports() -> Result<Descriptions, NodeError> {
+    let supports = Description::choice(SUPPORTS, "Supports", Supported::Every)?;
+    Ok(Descriptions::settings([supports])?)
 }
 
 fn carries() -> Result<Descriptions, NodeError> {
@@ -191,11 +243,12 @@ macro_rules! node_type {
 
 node_type! {
     /// An effect: its input with a level.
-    Level as "level", Channels: layout(), |settings| Ok(settings.get(LAYOUT)?);
-    |channels| {
+    Level as "level", Supported: supports(), |settings| Ok(settings.get(SUPPORTS)?);
+    |supported| {
         let description = NodeDescription::new()
-            .with_audio_input(IN, channels)
-            .with_audio_output(OUT, channels);
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
+            .with_layouts(supported.layouts());
         Ok(description.with_parameters(Descriptions::parameters([ratio(LEVEL)?])?))
     };
     LevelNode { input: AudioInput = IN, output: AudioOutput = OUT, level: Ratio = LEVEL, }
@@ -221,10 +274,11 @@ impl<S: Sample> Node<S> for LevelNode {
 
 node_type! {
     /// The sum of its inputs, each of which counts by its number as well.
-    Mix as "mix", Channels: layout(), |settings| Ok(settings.get(LAYOUT)?);
-    |channels| Ok(NodeDescription::new()
-        .with_audio_inputs(INS, channels)
-        .with_audio_output(OUT, channels));
+    Mix as "mix", Supported: supports(), |settings| Ok(settings.get(SUPPORTS)?);
+    |supported| Ok(NodeDescription::new()
+        .with_audio_inputs(INS, Channels::OfNode)
+        .with_audio_output(OUT, Channels::OfNode)
+        .with_layouts(supported.layouts()));
     MixNode { inputs: AudioInputs = INS, output: AudioOutput = OUT, }
 }
 
@@ -260,9 +314,10 @@ node_type! {
     /// The sum of left and right, and beside it their difference if that is wanted.
     Split as "split", (): Ok(Descriptions::default()), |_| Ok(());
     |()| Ok(NodeDescription::new()
-        .with_audio_input(IN, Channels::Stereo)
-        .with_audio_output(OUT, Channels::Mono)
-        .with_audio_output(SIDE, Channels::Mono)
+        .with_audio_input(IN, Channels::OfNode)
+        .with_audio_output(OUT, Channels::Fixed(Layout::mono()))
+        .with_audio_output(SIDE, Channels::Fixed(Layout::mono()))
+        .with_layouts(Layouts::only([Layout::stereo()]))
         .with_parameters(Descriptions::parameters([Description::switch(WIDE, "", false)])?));
     SplitNode {
         input: AudioInput = IN,
@@ -302,37 +357,43 @@ impl<S: Sample> Node<S> for SplitNode {
 }
 
 /// An instrument: every note that sounds gives a wave with corners. Those through one of its inputs
-/// are quieter, and all are where there is sound in the sidechain.
+/// are quieter, and all are where there is sound in the first channel of the sidechain. Only the
+/// first channel follows the pitch.
 pub(crate) struct Tone;
 
 /// Notes that a [`Tone`] can play at the same time. Further ones are left out.
 const VOICES: usize = 16;
 
 impl NodeType for Tone {
-    type Settings = ();
+    type Settings = Layout;
 
     fn name(&self) -> &'static str {
         "tone"
     }
 
-    fn read(&self, _: &Values) -> Result<(), NodeError> {
-        Ok(())
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let layout = Description::layout(LAYOUT, "Layout", Layout::stereo());
+        Ok(Descriptions::settings([layout])?)
     }
 
-    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+    fn read(&self, settings: &Values) -> Result<Layout, NodeError> {
+        Ok(settings.get(LAYOUT)?)
+    }
+
+    fn describe(&self, layout: &Layout, _: &Session) -> Result<NodeDescription, NodeError> {
         let range = Hertz(20.0)..=Hertz(20_000.0);
         let pitch = Description::number(PITCH, "", range, Hertz(440.0))?;
         Ok(NodeDescription::new()
             .with_note_input(NOTES)
             .with_note_inputs(QUIET)
-            .with_listening_input(SIDECHAIN, Channels::Mono)
-            .with_audio_output(OUT, Channels::Stereo)
+            .with_listening_input(SIDECHAIN, Channels::Own)
+            .with_audio_output(OUT, Channels::Fixed(layout.clone()))
             .with_parameters(Descriptions::parameters([pitch])?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Tone {
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+    fn make(&self, _: &Layout, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(ToneNode {
             output: start.place(OUT)?,
             notes: start.place(NOTES)?,
@@ -371,15 +432,14 @@ impl<S: Sample> Node<S> for ToneNode {
             }
             let (pitch, sample) = (line(&piece, pitch), piece.sample());
             let sidechain = piece.input(self.sidechain);
-            let [sidechain] = sidechain.channel_array().expect("mono");
+            let sidechain = sidechain.channel(0).expect("every layout has one");
             let mut output = piece.output(self.output);
-            let [left, right] = output.channel_array_mut().expect("stereo");
-            let waves = (sample..).zip(sidechain).map(|(sample, sidechain)| {
-                S::from_f64(self.voices.at(sample)) * (S::ONE - *sidechain)
-            });
-            for (((left, right), wave), pitch) in left.iter_mut().zip(right).zip(waves).zip(pitch) {
-                *right = wave;
-                *left = pitch * wave;
+            for (place, channel) in output.channels_mut().enumerate() {
+                let samples = channel.iter_mut().zip(sidechain).zip(pitch);
+                for (sample, ((output, sidechain), pitch)) in (sample..).zip(samples) {
+                    let wave = S::from_f64(self.voices.at(sample)) * (S::ONE - *sidechain);
+                    *output = if place == 0 { pitch * wave } else { wave };
+                }
             }
         }
     }
@@ -476,7 +536,7 @@ node_type! {
     /// A click on every beat and wherever the music jumps, over a level that says where it is. Notes
     /// cut its stretch and do nothing else.
     Beats as "beats", (): Ok(Descriptions::default()), |_| Ok(());
-    |()| Ok(NodeDescription::new().with_note_input(NOTES).with_audio_output(OUT, Channels::Mono));
+    |()| Ok(NodeDescription::new().with_note_input(NOTES).with_audio_output(OUT, Channels::Fixed(Layout::mono())));
     BeatsNode { output: AudioOutput = OUT, }
 }
 
@@ -568,7 +628,7 @@ node_type! {
     /// CV with the sum of a control step of sound.
     Follower as "follower", (): Ok(Descriptions::default()), |_| Ok(());
     |()| Ok(NodeDescription::new()
-        .with_audio_input(IN, Channels::Mono)
+        .with_audio_input(IN, Channels::Fixed(Layout::mono()))
         .with_cv_output(PLAIN_CV_OUT));
     FollowerNode { input: AudioInput = IN, output: CvOutput<Plain> = PLAIN_CV_OUT, }
 }
@@ -589,7 +649,7 @@ node_type! {
     ToAudio as "to audio", (): Ok(Descriptions::default()), |_| Ok(());
     |()| Ok(NodeDescription::new()
         .with_cv_input(PLAIN_CV)
-        .with_audio_output(OUT, Channels::Mono));
+        .with_audio_output(OUT, Channels::Fixed(Layout::mono())));
     ToAudioNode { input: CvInput<Plain> = PLAIN_CV, output: AudioOutput = OUT, }
 }
 
@@ -635,8 +695,8 @@ impl NodeType for Swing {
             Rate::Cycle(QuarterNotes(4.0)),
         )?;
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, Channels::Stereo)
-            .with_audio_output(PACE, Channels::Mono)
+            .with_audio_output(OUT, Channels::Fixed(Layout::stereo()))
+            .with_audio_output(PACE, Channels::Fixed(Layout::mono()))
             .with_cv_output(PLAIN_CV_OUT)
             .with_parameters(Descriptions::parameters([time, rate])?))
     }

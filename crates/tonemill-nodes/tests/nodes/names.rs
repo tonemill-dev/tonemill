@@ -3,10 +3,12 @@
 
 use std::fmt::Write;
 
-use tonemill_core::node::{NodeType, Session, Signal};
+use tonemill_core::node::{Channels, EndDescription, NodeType, Session, Signal};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Values};
 use tonemill_core::{Layout, SampleRate};
-use tonemill_nodes::basic::{Gain, Meter, Mix, Multiply, Pan, PureDelay, Width};
+use tonemill_nodes::basic::{
+    Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, split,
+};
 use tonemill_nodes::compressor::Compressor;
 use tonemill_nodes::delay::Delay;
 use tonemill_nodes::equalizer::Equalizer;
@@ -27,6 +29,7 @@ fn value(kind: &Kind, value: Option<&Value>) -> String {
         }
         Some(Value::Whole(number)) => number.to_string(),
         Some(Value::Choice(name)) => name.clone(),
+        Some(Value::Layout(layout)) => layout.to_string(),
         Some(Value::Switch(is_on)) => if *is_on { "on" } else { "off" }.to_owned(),
         other => format!("{other:?}"),
     }
@@ -55,6 +58,7 @@ fn line(what: &str, one: &Description) -> String {
         Kind::Whole { low, high, .. } => format!("{low} to {high}"),
         Kind::Choice { names, .. } => names.join(" | "),
         Kind::Switch => "off | on".to_owned(),
+        Kind::Layout => "any layout".to_owned(),
         kind => numbers(kind),
     };
     let defaults =
@@ -69,31 +73,31 @@ fn line(what: &str, one: &Description) -> String {
 }
 
 fn describe<T: NodeType + Default>(list: &mut String) {
+    describe_with::<T>(&Values::new(), list);
+}
+
+fn describe_with<T: NodeType + Default>(values: &Values, list: &mut String) {
     let node_type = T::default();
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    let session = Session::new(rate, Layout::stereo());
+    let session = Session::new(rate);
     let settings: Descriptions = node_type.settings().expect("settings");
-    let values = settings.complete(&Values::new()).expect("defaults");
-    let read = node_type.read(&values).expect("defaults that fit");
+    let values = settings.complete(values).expect("values that fit");
+    let read = node_type.read(&values).expect("values that fit");
     let node = node_type.describe(&read, &session).expect("a node");
     writeln!(list, "{}, late by {}", node_type.name(), node.latency()).expect("text");
-    let signal = |signal: Signal| match signal {
-        Signal::Audio(_) => "audio".to_owned(),
-        Signal::Cv(unit) => format!("CV in {unit}"),
-        Signal::Notes => "notes".to_owned(),
+    let signal = |end: &EndDescription| match (end.signal, &end.channels) {
+        (Signal::Audio, Some(Channels::Own)) => "audio in any layout".to_owned(),
+        (Signal::Audio, Some(Channels::Fixed(layout))) => format!("audio in {layout}"),
+        (Signal::Audio, _) => "audio".to_owned(),
+        (Signal::Cv(unit), _) => format!("CV in {unit}"),
+        (Signal::Notes, _) => "notes".to_owned(),
     };
     for end in node.inputs() {
         let many = if end.repeats { ", repeats" } else { "" };
-        writeln!(
-            list,
-            "  input \"{}\": {}{many}",
-            end.name,
-            signal(end.signal)
-        )
-        .expect("text");
+        writeln!(list, "  input \"{}\": {}{many}", end.name, signal(end)).expect("text");
     }
     for end in node.outputs() {
-        writeln!(list, "  output \"{}\": {}", end.name, signal(end.signal)).expect("text");
+        writeln!(list, "  output \"{}\": {}", end.name, signal(end)).expect("text");
     }
     for one in &settings {
         list.push_str(&line("setting", one));
@@ -108,6 +112,13 @@ fn names_ranges_and_defaults_stay() {
     let mut list = String::new();
     describe::<Gain>(&mut list);
     describe::<Mix>(&mut list);
+    describe::<Convert>(&mut list);
+    describe::<Split>(&mut list);
+    describe::<Combine>(&mut list);
+    // The names of all channels that come with the core.
+    let large = Values::new().with(split::LAYOUT, Layout::surround_7_1_4());
+    describe_with::<Split>(&large, &mut list);
+    describe_with::<Combine>(&large.with(split::PAIRS, true), &mut list);
     describe::<Pan>(&mut list);
     describe::<Width>(&mut list);
     describe::<Multiply>(&mut list);

@@ -8,14 +8,14 @@ use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
 use tonemill_core::{AudioBuffer, Sample, math};
 
-use crate::common::{Delayed, activity, count, cut, describe_layout, samples};
-pub use crate::common::{IN, LAYOUT, OUT};
+use crate::common::{Delayed, activity, count, cut, heard, listen, samples};
+pub use crate::common::{IN, OUT};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
 
 /// The name of the type.
 pub const NAME: &str = "compressor";
-/// Another sound that the compressor can listen to, in the same layout.
+/// Another sound that the compressor can listen to, in any layout.
 pub const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
 /// The gain that the reduction takes, in decibels: 0 without any, and below it otherwise. The
 /// make-up gain and the mix are not in it.
@@ -111,7 +111,6 @@ pub struct Compressor;
 /// The settings of a [`Compressor`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     look_ahead: Seconds,
     detector: Detector,
 }
@@ -135,7 +134,6 @@ impl NodeType for Compressor {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let times = Seconds(0.0)..=Seconds(0.02);
         Ok(Descriptions::settings([
-            describe_layout()?,
             Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.0))?,
             Description::choice(DETECTOR, "Detector", Detector::default())?,
         ])?)
@@ -143,7 +141,6 @@ impl NodeType for Compressor {
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             look_ahead: settings.get(LOOK_AHEAD)?,
             detector: settings.get(DETECTOR)?,
         })
@@ -178,9 +175,9 @@ impl NodeType for Compressor {
             time(SLOW_STAGE_RELEASE, "Slow stage release", 0.1, 30.0, 12.0)?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_input(SIDECHAIN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_input(SIDECHAIN, Channels::Own)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_cv_output(REDUCTION)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(settings.latency(session)))
@@ -190,9 +187,10 @@ impl NodeType for Compressor {
 impl<S: Sample> MakeNode<S> for Compressor {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let (channels, step) = (count(settings.channels, session), session.step().samples());
+        let (channels, step) = (count(start), session.step().samples());
         let latency = settings.latency(session);
-        let ear = Ear::new(settings.detector, channels, session);
+        let listened = heard(start, SIDECHAIN);
+        let ear = Ear::new(settings.detector, listened, session);
         Ok(Running {
             input: start.place(IN)?,
             sidechain: start.place(SIDECHAIN)?,
@@ -214,13 +212,13 @@ impl<S: Sample> MakeNode<S> for Compressor {
             },
             sound: Delayed::new(channels, latency, step),
             low_cut: MovingBand::new(cut(FilterKind::LowCut, 5.0), session.rate(), session.step()),
-            filter: Filter::new(channels),
+            filter: Filter::new(listened),
             levels: vec![S::ZERO; step * ear.levels()].into(),
             ear,
             follower: Follower::default(),
             begun: Begun::default(),
             is_silent: true,
-            heard: AudioBuffer::new(channels, step),
+            heard: AudioBuffer::new(listened, step),
             gains: vec![S::ZERO; step].into(),
             others: vec![S::ZERO; step].into(),
         })
@@ -438,9 +436,7 @@ impl<S: Sample> Node<S> for Running<S> {
         }
 
         let mut heard = self.heard.write(0..frames);
-        for (heard, sound) in heard.channels_mut().zip(stretch.input(source).channels()) {
-            heard.copy_from_slice(sound);
-        }
+        listen(&mut heard, stretch.input(source));
         self.filter
             .process(self.low_cut.line(), first, heard.channels_mut());
         let levels = &mut self.levels[..frames * self.ear.levels()];

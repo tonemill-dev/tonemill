@@ -1,12 +1,14 @@
 //! The simple nodes, whose results are exact.
 
 use tonemill_core::math;
-use tonemill_core::node::Channels;
+use tonemill_core::node::{Channels, EndDescription, NodeLayouts, NodeType};
 use tonemill_core::unit::{Decibels, Plain, QuarterNotes, Ratio, Seconds};
-use tonemill_core::{Layout, Meter as Beats, Sample, Tempo, Transport};
+use tonemill_core::{
+    AudioBuffer, Channel, Conversion, Direction, Layout, Meter as Beats, Sample, Tempo, Transport,
+};
 use tonemill_nodes::basic::{
-    Gain, Meter, Mix, Multiply, Pan, PureDelay, Width, gain, meter, multiply, multiply::ByLayout,
-    pan, pure_delay, width,
+    Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, combine, convert,
+    gain, meter, multiply, pan, pure_delay, split, width,
 };
 
 use crate::rig::{NODE, Rig};
@@ -31,8 +33,6 @@ fn check_neutral<S: Sample>() {
     let rigs = |layout: Layout| {
         [
             Rig::<S>::new::<Gain>(48_000, layout.clone()),
-            Rig::new::<Pan>(48_000, layout.clone()),
-            Rig::new::<Width>(48_000, layout.clone()),
             Rig::new::<Meter>(48_000, layout.clone()),
             Rig::new::<PureDelay>(48_000, layout.clone()),
         ]
@@ -47,6 +47,17 @@ fn check_neutral<S: Sample>() {
         let silence = vec![vec![S::ZERO; 320]; sound.len()];
         let mix = Rig::<S>::new::<Mix>(48_000, layout).run(&[&silence, &sound, &silence]);
         assert_eq!(bits(&mix.sound), bits(&sound));
+    }
+    // These two give stereo, so mono sound is there on both sides.
+    for layout in [Layout::mono(), Layout::stereo()] {
+        let sound = sound::<S>(layout.channels().len(), 320);
+        let both = [&sound[0], sound.last().expect("a channel")].map(Vec::clone);
+        for rig in [
+            Rig::<S>::new::<Pan>(48_000, layout.clone()),
+            Rig::new::<Width>(48_000, layout.clone()),
+        ] {
+            assert_eq!(bits(&rig.run(&[&sound]).sound), bits(&both));
+        }
     }
 }
 
@@ -104,9 +115,8 @@ fn a_mix_adds_up_its_inputs() {
 }
 
 /// The gains of left and right that a pan gives to sound that is 1 everywhere.
-fn panned(layout: Channels, law: pan::Law, place: f64) -> [f64; 2] {
-    let rig = Rig::<f64>::new::<Pan>(48_000, Layout::stereo())
-        .set(pan::LAYOUT, layout)
+fn panned(layout: Layout, law: pan::Law, place: f64) -> [f64; 2] {
+    let rig = Rig::<f64>::new::<Pan>(48_000, layout)
         .set(pan::LAW, law)
         .with(pan::PAN, Plain(place));
     let heard = rig.run(&[&vec![vec![1.0; 32]; rig.inputs()[0]]]);
@@ -122,12 +132,12 @@ fn mono_sound_is_panned_along_each_law() {
         (Minus4_5, -4.5154, 0.0),
         (Minus6, -6.0206, 0.0),
     ] {
-        let levels = |place| panned(Channels::Mono, law, place).map(db);
+        let levels = |place| panned(Layout::mono(), law, place).map(db);
         for level in levels(0.0) {
             assert!((level - centre).abs() < 1e-4, "{law:?}: {level} dB");
         }
         // Nothing at all is left at the other side.
-        let [near, far] = panned(Channels::Mono, law, -1.0);
+        let [near, far] = panned(Layout::mono(), law, -1.0);
         assert!((db(near) - side).abs() < 1e-4 && far == 0.0, "{law:?}");
         let [left, right] = levels(0.3);
         let [other_right, other_left] = levels(-0.3);
@@ -137,11 +147,11 @@ fn mono_sound_is_panned_along_each_law() {
     // The first two keep the power everywhere, and the last one the sum.
     for place in [-0.7, 0.2, 0.5] {
         let powers = [Minus3Compensated, Minus3].map(|law| {
-            let [left, right] = panned(Channels::Mono, law, place);
+            let [left, right] = panned(Layout::mono(), law, place);
             left * left + right * right
         });
         assert!((powers[0] - 2.0).abs() < 1e-12 && (powers[1] - 1.0).abs() < 1e-12);
-        let [left, right] = panned(Channels::Mono, Minus6, place);
+        let [left, right] = panned(Layout::mono(), Minus6, place);
         assert!((left + right - 1.0).abs() < 1e-12);
     }
 }
@@ -149,23 +159,147 @@ fn mono_sound_is_panned_along_each_law() {
 #[test]
 fn a_balance_makes_nothing_louder_and_places_sound_as_a_pan_does() {
     for place in [-1.0, -0.4, 0.1, 0.8] {
-        let [left, right] = panned(Channels::Project, pan::Law::Minus3Compensated, place);
+        let [left, right] = panned(Layout::stereo(), pan::Law::Minus3Compensated, place);
         assert_eq!(math::max(left, right), 1.0);
-        let mono = panned(Channels::Mono, pan::Law::Minus3Compensated, place);
+        let mono = panned(Layout::mono(), pan::Law::Minus3Compensated, place);
         assert!((left * mono[1] - right * mono[0]).abs() < 1e-12);
     }
 }
 
+/// Every way that a [`Convert`] can take gives what a [`Conversion`] says.
 #[test]
-fn only_left_and_right_of_a_larger_layout_change() {
-    let sound = sound::<f32>(6, 64);
-    let pan = Rig::new::<Pan>(48_000, Layout::surround_5_1()).with(pan::PAN, Plain(1.0));
-    let width = Rig::new::<Width>(48_000, Layout::surround_5_1()).with(width::WIDTH, Ratio(0.0));
-    for rig in [pan, width] {
-        let heard = rig.run(&[&sound]).sound;
-        assert_ne!(heard[0], sound[0]);
-        assert_eq!(heard[2..], sound[2..]);
+fn a_conversion_brings_everything_into_the_layout_that_is_set() {
+    let all = [
+        Layout::mono(),
+        Layout::stereo(),
+        Layout::surround_5_1(),
+        Layout::surround_7_1_4(),
+    ];
+    for (from, to) in all
+        .iter()
+        .flat_map(|from| all.iter().map(move |to| (from, to)))
+    {
+        let rig = Rig::<f32>::new::<Convert>(48_000, from.clone());
+        let supports = rig.set(convert::LAYOUT, to.clone());
+        let Some(conversion) = Conversion::new(from, to) else {
+            assert!(!supports.description().layouts().contains(from));
+            continue;
+        };
+        let sound = sound::<f32>(from.channels().len(), 32);
+        let mut heard = AudioBuffer::new(from.channels().len(), 32);
+        let mut written = heard.write(0..32);
+        for (heard, sound) in written.channels_mut().zip(&sound) {
+            heard.copy_from_slice(sound);
+        }
+        let mut expected = AudioBuffer::new(to.channels().len(), 32);
+        conversion.apply(heard.read(0..32), &mut expected.write(0..32));
+        let expected: Vec<_> = expected
+            .read(0..32)
+            .channels()
+            .map(<[f32]>::to_vec)
+            .collect();
+        assert_eq!(
+            bits(&supports.run(&[&sound]).sound),
+            bits(&expected),
+            "{from} to {to}"
+        );
     }
+}
+
+/// The names of the inputs and of the outputs for sound, with how many channels each has.
+fn ends(rig: &Rig<f32>) -> [Vec<(String, usize)>; 2] {
+    let count = |end: &EndDescription| match &end.channels {
+        Some(Channels::Fixed(layout)) => layout.channels().len(),
+        _ => 0,
+    };
+    let description = rig.description();
+    let list = |end: &EndDescription| (end.name.to_string(), count(end));
+    [
+        description.inputs().map(list).collect(),
+        description.outputs().map(list).collect(),
+    ]
+}
+
+#[test]
+fn parts_have_the_names_of_channels_or_of_places() {
+    let rig = |pairs| {
+        let split = Rig::<f32>::new::<Split>(48_000, Layout::surround_5_1());
+        let split = split.set(split::LAYOUT, Layout::surround_5_1());
+        let combine = Rig::<f32>::new::<Combine>(48_000, Layout::stereo());
+        let combine = combine.set(combine::LAYOUT, Layout::surround_5_1());
+        let [_, outputs] = ends(&split.set(split::PAIRS, pairs));
+        let [inputs, _] = ends(&combine.set(combine::PAIRS, pairs));
+        assert_eq!(inputs, outputs);
+        inputs
+    };
+    let names = [
+        "front left",
+        "front right",
+        "centre",
+        "low effects",
+        "rear left",
+        "rear right",
+    ];
+    assert_eq!(rig(false), names.map(|name| (name.to_owned(), 1)));
+    let places = [("front", 2), ("centre", 1), ("low effects", 1), ("rear", 2)];
+    assert_eq!(
+        rig(true),
+        places.map(|(name, count)| (name.to_owned(), count))
+    );
+}
+
+/// A layout of an application, whose channels stand in an unusual order, and in which one place has
+/// a left channel only.
+fn uneven() -> Layout {
+    let at = |name: &'static str, azimuth| Channel::at(name, Direction::new(azimuth, 0.0));
+    let front = |azimuth| Channel::front(Direction::new(azimuth, 0.0));
+    let channels = [
+        at("wall", -80.0),
+        front(-30.0),
+        at("door", 100.0),
+        at("wall", 80.0),
+        front(30.0),
+    ];
+    Layout::new(channels).expect("a layout that can be")
+}
+
+#[test]
+fn what_was_split_can_be_put_together_again() {
+    let sound = sound::<f32>(5, 64);
+    let split = |pairs| {
+        let rig = Rig::<f32>::new::<Split>(48_000, uneven());
+        let rig = rig.set(split::LAYOUT, uneven()).set(split::PAIRS, pairs);
+        rig.run(&[&sound]).sound
+    };
+    assert_eq!(bits(&split(false)), bits(&sound));
+    // A pair is given as left and right, whatever the order in the layout is.
+    let [wall_right, right, door, wall_left, left] = [0, 1, 2, 3, 4].map(|place| &sound[place]);
+    let parts = [wall_left, wall_right, left, right, door].map(Vec::clone);
+    assert_eq!(bits(&split(true)), bits(&parts));
+
+    let combine = |pairs, inputs: &[&[Vec<f32>]]| {
+        let rig = Rig::<f32>::new::<Combine>(48_000, Layout::mono());
+        let rig = rig
+            .set(combine::LAYOUT, uneven())
+            .set(combine::PAIRS, pairs);
+        rig.run(inputs).sound
+    };
+    let single: Vec<_> = sound.chunks(1).collect();
+    assert_eq!(bits(&combine(false, &single)), bits(&sound));
+    let paired = [&parts[..2], &parts[2..4], &parts[4..]];
+    assert_eq!(bits(&combine(true, &paired)), bits(&sound));
+    // What brings nothing is silent.
+    let silence = vec![0.0; 64];
+    let heard = combine(
+        true,
+        &[
+            &parts[..2],
+            &[silence.clone(), silence.clone()],
+            &parts[4..],
+        ],
+    );
+    let expected = [&sound[0], &silence, &sound[2], &sound[3], &silence].map(Vec::clone);
+    assert_eq!(bits(&heard), bits(&expected));
 }
 
 #[test]
@@ -216,7 +350,7 @@ fn a_product_has_sum_and_difference_and_no_false_tone() {
 #[test]
 fn both_sounds_of_a_product_are_late_by_its_latency() {
     let rig = Rig::<f64>::new::<Multiply>(48_000, Layout::surround_5_1())
-        .set(multiply::BY_LAYOUT, ByLayout::Mono);
+        .hears(multiply::BY, Layout::mono());
     // Slow enough to be the same after the filters.
     let samples = 1_024;
     let slow = |bin| sine(bin, samples).remove(0);
@@ -235,13 +369,10 @@ fn both_sounds_of_a_product_are_late_by_its_latency() {
 #[test]
 fn a_product_takes_every_layout_with_the_same_or_with_mono() {
     let samples = 1_024;
-    for layout in [Channels::Project, Channels::Mono, Channels::Stereo] {
-        for by in [ByLayout::Same, ByLayout::Mono] {
-            let rig = Rig::<f64>::new::<Multiply>(48_000, Layout::surround_5_1())
-                .set(multiply::LAYOUT, layout)
-                .set(multiply::BY_LAYOUT, by);
+    for layout in [Layout::surround_5_1(), Layout::mono(), Layout::stereo()] {
+        for by in [layout.clone(), Layout::mono()] {
+            let rig = Rig::<f64>::new::<Multiply>(48_000, layout.clone()).hears(multiply::BY, by);
             let [own, other] = rig.inputs().try_into().expect("two sounds");
-            assert_eq!(other, if by == ByLayout::Mono { 1 } else { own });
             // Another constant in each channel, which is the same after the filters.
             let constant = |channel: usize| vec![0.1 * number(channel + 1); samples];
             let sound: Vec<_> = (0..own).map(constant).collect();
@@ -253,6 +384,27 @@ fn a_product_takes_every_layout_with_the_same_or_with_mono() {
                 assert!((heard[samples - 1] - expected).abs() < 1e-5, "{channel}");
             }
         }
+    }
+}
+
+#[test]
+fn a_product_refuses_a_second_sound_in_another_layout() {
+    let check = |own: Layout, by: Layout| {
+        let layouts = NodeLayouts {
+            node: own,
+            inputs: [(multiply::BY.name().to_owned(), by)].into(),
+        };
+        Multiply.check_layouts(&(), &layouts)
+    };
+    let (mono, stereo, large) = (Layout::mono, Layout::stereo, Layout::surround_5_1);
+    for (own, by, fits) in [
+        (stereo(), mono(), true),
+        (stereo(), stereo(), true),
+        (large(), stereo(), false),
+        (mono(), stereo(), false),
+        (large(), Layout::surround_7_1(), false),
+    ] {
+        assert_eq!(check(own, by).is_ok(), fits);
     }
 }
 

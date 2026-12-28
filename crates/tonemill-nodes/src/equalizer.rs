@@ -19,16 +19,16 @@ use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptio
 use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
 use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
-pub use crate::common::{IN, LAYOUT, OUT};
+pub use crate::common::{IN, OUT};
 use crate::common::{
-    activity, count, describe_layout, hold, samples, steps_per_second, toward_hertz,
+    activity, count, heard, hold, listen, samples, steps_per_second, toward_hertz,
 };
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
 
 /// The name of the type.
 pub const NAME: &str = "equalizer";
-/// Another sound that bands can listen to, in the same layout.
+/// Another sound that bands can listen to, in any layout.
 pub const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
 /// The setting for the number of bands, from 1 to 32. It begins at 4.
 pub const BANDS: Key<u32> = Key::new("bands");
@@ -144,7 +144,6 @@ pub struct Equalizer;
 /// The settings of an [`Equalizer`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     bands: u32,
 }
 
@@ -178,12 +177,11 @@ impl NodeType for Equalizer {
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let bands = Description::whole(BANDS, "Bands", 1..=32, 4)?;
-        Ok(Descriptions::settings([describe_layout()?, bands])?)
+        Ok(Descriptions::settings([bands])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             bands: settings.get(BANDS)?,
         })
     }
@@ -222,9 +220,9 @@ impl NodeType for Equalizer {
             Description::switch(EXTERNAL, "External", false).repeated(count),
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_input(SIDECHAIN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_input(SIDECHAIN, Channels::Own)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }
@@ -232,14 +230,15 @@ impl NodeType for Equalizer {
 impl<S: Sample> MakeNode<S> for Equalizer {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(settings.channels, session);
+        let channels = count(start);
+        let listened = heard(start, SIDECHAIN);
         let step = session.step().samples();
         let fade = samples(FADE, session.rate()).div_ceil(step);
         let band = |band| -> Result<Band, NodeError> {
             Ok(Band {
                 parameters: Parameters::new(start, band)?,
                 stages: [0, 1].map(|_| Stage::pair(session, channels)),
-                ear: Ear::new(session, channels),
+                ear: Ear::new(session, listened),
                 follower: Follower::default(),
                 fade: Fade {
                     kinds: [None; 2],
@@ -263,7 +262,8 @@ impl<S: Sample> MakeNode<S> for Equalizer {
             is_sound_silent: true,
             is_input_zero: true,
             is_silent: true,
-            heard: AudioBuffer::new(channels, step),
+            heard: AudioBuffer::new(listened, step),
+            old: AudioBuffer::new(channels, step),
             levels: vec![S::ZERO; step].into(),
         })
     }
@@ -283,8 +283,9 @@ struct Running<S> {
     is_input_zero: bool,
     /// Whether nothing is left anywhere, also of what bands listened to.
     is_silent: bool,
-    /// For a stretch: what a band listens to, or the sound with its old kind, and a level.
+    /// For a stretch: what a band listens to, the sound with its old kind, and a level.
     heard: AudioBuffer<S>,
+    old: AudioBuffer<S>,
     levels: Box<[S]>,
 }
 
@@ -324,7 +325,7 @@ impl<S: Sample> Node<S> for Running<S> {
                 output.copy_from_slice(input);
             }
             for band in &mut self.bands {
-                let old = self.heard.write(0..frames);
+                let old = self.old.write(0..frames);
                 band.process(&mut output, first, step, old, &mut self.levels[..frames]);
             }
             hold(&mut output);
@@ -740,9 +741,7 @@ impl Ear {
         mut heard: AudioMut<'_, S>,
         levels: &mut [S],
     ) {
-        for (heard, sound) in heard.channels_mut().zip(sound.channels()) {
-            heard.copy_from_slice(sound);
-        }
+        listen(&mut heard, sound);
         for stage in &mut self.stages {
             stage.process(first, heard.channels_mut());
         }

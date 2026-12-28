@@ -220,9 +220,9 @@ fn a_long_control_step_changes_no_decay() {
 }
 
 fn in_long_steps(hz: u32, step: usize) -> Rig<f64> {
-    let session = Session::new(rate(hz), Layout::stereo());
+    let session = Session::new(rate(hz));
     let step = ControlStep::new(step).expect("a power of two");
-    Rig::in_session::<Reverb>(session.with_step(step))
+    Rig::in_session::<Reverb>(session.with_step(step), Layout::stereo())
 }
 
 /// Many chunks fit into so long a step, and a part of it may end within one.

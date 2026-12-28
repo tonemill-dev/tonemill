@@ -11,10 +11,9 @@ use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semiton
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Gliding, Latest, activity, cut, describe_layout, fade, hold, mix, samples, steps_per_second,
-    toward_hertz,
+    Gliding, Latest, activity, cut, fade, hold, mix, samples, steps_per_second, toward_hertz,
 };
-pub use crate::common::{IN, LAYOUT, OUT};
+pub use crate::common::{IN, OUT};
 use crate::tools::{DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number, settle};
 
 /// The name of the type.
@@ -131,30 +130,18 @@ type Lines<S> = [[S; CHUNK]; LINES];
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Reverb;
 
-/// The settings of a [`Reverb`].
-#[derive(Debug, Clone)]
-pub struct Settings {
-    channels: Channels,
-}
-
 impl NodeType for Reverb {
-    type Settings = Settings;
+    type Settings = ();
 
     fn name(&self) -> &'static str {
         NAME
     }
 
-    fn settings(&self) -> Result<Descriptions, NodeError> {
-        Ok(Descriptions::settings([describe_layout()?])?)
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
     }
 
-    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
-        Ok(Settings {
-            channels: settings.get(LAYOUT)?,
-        })
-    }
-
-    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let share = |key, text, default| {
             Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
                 .in_steps_of(Ratio(0.01))
@@ -218,16 +205,16 @@ impl NodeType for Reverb {
             share(MIX, "Mix", 1.0)?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Reverb {
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let layout = settings.channels.layout(session);
+        let layout = &start.layouts().node;
         let channels = layout.channels().len();
         let place = |kind, key| -> Result<Cut, NodeError> {
             Ok(Cut {
@@ -259,7 +246,7 @@ impl<S: Sample> MakeNode<S> for Reverb {
                 place(FilterKind::LowCut, LOW_CUT)?,
                 place(FilterKind::HighCut, HIGH_CUT)?,
             ],
-            room: Room::new(&layout, session),
+            room: Room::new(layout, session),
             is_silent: true,
             mix: Gliding::default(),
             memory: Scratch {
