@@ -2090,6 +2090,8 @@ fn hand_over<S>(before: &Player<S>, player: &mut Player<S>) {
     for (name, moving) in &mut player.parameters {
         if let Some(old) = before.parameters.get(name) {
             moving.reading = old.reading;
+            // From this one it can go on in yet another one before anything runs.
+            moving.live = old.live.clone();
             let transport = moving.past[0].1;
             moving.past = vec![Rc::new((old.live.clone(), transport))];
             // CV that fades can be rounded beyond the end of a range, but no node begins there.

@@ -1037,7 +1037,9 @@ impl<S: Sample> Memory<S> {
         });
         let now = (step.number, step.session.step());
         let over = value.step_behind(step.end, &past, now, lags);
-        if edges.is_empty() && !is_kept {
+        // While one lag takes the place of another, the value can stand still beside where it arrives.
+        let fades = |clock: &ClockEdge| matches!(clock.arrival.stage, Stage::Fades(_));
+        if edges.is_empty() && !is_kept && !clocks.iter().any(fades) {
             value.settle();
         }
         self.values.were_held |= value.is_held();
