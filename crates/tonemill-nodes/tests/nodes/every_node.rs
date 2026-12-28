@@ -5,8 +5,8 @@ use std::fmt::Debug;
 
 use tonemill_core::node::{Channels, Session, Signal};
 use tonemill_core::profile::Profile;
-use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
-use tonemill_core::{Layout, Sample, SampleRate, math};
+use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds};
+use tonemill_core::{Flicks, Layout, Sample, SampleRate, Tempo, TempoLine, math};
 use tonemill_nodes::basic::{
     Gain, Meter, Mix, Multiply, Pan, PureDelay, Width, gain, meter, multiply, multiply::ByLayout,
     pan, pure_delay,
@@ -76,10 +76,25 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
                 .with(delay::TIME.at(1), Seconds(0.02))
                 .with(delay::MIX, Ratio(0.0))
         }),
+        // Short echoes at first, which are soon forgotten. What moves them takes longer ones as well.
         ("delay in time with the music", |session| {
             Rig::in_session::<Delay>(session)
-                .set(delay::LONGEST, Seconds(0.05))
+                .set(delay::LONGEST, Seconds(2.0))
+                .with(delay::TIME, QuarterNotes(1.0 / 32.0))
                 .with(delay::MIX, Ratio(0.0))
+        }),
+        // Faster and faster, so that the place that is read drifts.
+        ("delay while the tempo moves", |session| {
+            let bpm = |bpm| Tempo::from_bpm(bpm).expect("not 0");
+            Rig::in_session::<Delay>(session)
+                .set(delay::LONGEST, Seconds(2.0))
+                .with(delay::TIME, QuarterNotes(1.0 / 32.0))
+                .with(delay::MIX, Ratio(0.0))
+                .tempo(TempoLine {
+                    from: bpm(60),
+                    to: bpm(240),
+                    over: Flicks::from_seconds(1),
+                })
         }),
     ]
 }
@@ -104,9 +119,13 @@ fn sessions() -> [Session; 4] {
 }
 
 /// How many control steps show a node, if so many show most of them. A room answers after its
-/// pre-delay, and until then only the sound as it came is heard.
+/// pre-delay, and until then only the sound as it came is heard. Half of the times in quarter notes
+/// are longer than a tenth of a second.
 fn enough(name: &str, steps: usize) -> usize {
-    if name == "reverb" { 16 * steps } else { steps }
+    match name {
+        "reverb" | "delay in time with the music" | "delay while the tempo moves" => 16 * steps,
+        _ => steps,
+    }
 }
 
 /// Other noise in each channel, with silence before, in the middle and afterwards.
@@ -347,7 +366,7 @@ fn jumps_of_parameters_leave_no_step() {
 
 /// A digest of what each node gives in `f32`, in 5.1 and in *render*, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 17] = [
+const DIGESTS: [&str; 18] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: 858B0106C6C9184A",
@@ -364,7 +383,8 @@ const DIGESTS: [&str; 17] = [
     "compressor of peaks: F6A9E2B2190E6C99",
     "reverb: E24E3FA6214113A4",
     "delay: DEEAEACFABB85954",
-    "delay in time with the music: 40D168484D4AA518",
+    "delay in time with the music: 0A5013118E6E366B",
+    "delay while the tempo moves: 5329F90C1AA711EB",
 ];
 
 #[test]
