@@ -2475,6 +2475,7 @@ fn notes(from: u64, output: Key<NoteOutput>, to: u64, number: u32) -> Edge {
 fn there_is_room_for_all_notes_that_can_come_in_one_step() {
     const VOICE: u64 = 3;
     const FIRST: u64 = 100;
+    const OTHER: u64 = 99;
     let mut changes = vec![add(2, mono(sink::NAME)), add(VOICE, mono("tone"))];
     changes.extend([edge(4, way(VOICE, 2)), node(FIRST, "harmony")]);
     for number in 1..=12 {
@@ -2484,6 +2485,8 @@ fn there_is_room_for_all_notes_that_can_come_in_one_step() {
         changes.push(edge(id + 200, notes(id, NOTES_OUT, VOICE, number)));
     }
     let graph = graph(changes);
+    let mut with_other = graph.clone();
+    apply([node(OTHER, "harmony")], &mut with_other);
     // The device counts what is allocated.
     let mut device = Device::new(1000.0);
     let core = || core().with_queue_size(8).with_note_events(2);
@@ -2496,6 +2499,26 @@ fn there_is_room_for_all_notes_that_can_come_in_one_step() {
     device.play(&mut audio, 32);
     let dropped = control.take_conditions();
     assert_eq!(dropped.len(), 13, "{dropped:?}");
+
+    // Within one step, others take the places of all edges and give as much.
+    let core = || core().with_queue_size(8).with_note_events(1);
+    let (mut control, mut audio) = core().start(&with_other).expect("a right graph");
+    for (id, time) in [(FIRST, 325), (OTHER, 345)] {
+        for note in 1..=2 {
+            let sent = control.send_note(NodeId::new(id), at(time), start(note, 60.0));
+            sent.expect("room");
+        }
+    }
+    for note in 0..3 {
+        let sent = control.send_note(NodeId::new(VOICE), at(325), start(note, 60.0));
+        sent.expect("room");
+    }
+    let others = (1..=12).map(|number| {
+        let id = FIRST + u64::from(number) + 200;
+        lead(id, notes(OTHER, NOTES_OUT, VOICE, number))
+    });
+    send(&mut control, at(340), others.collect::<Vec<_>>());
+    Device::new(1000.0).play(&mut audio, 400);
 
     // Edges that go end their notes, in the same step in which many notes were sent.
     let ids: Vec<_> = (1..=12)
@@ -2681,6 +2704,11 @@ fn an_instrument_that_goes_hears_no_note_from_then_on() {
     let heard = differing(&play(&sounding), &play(&[]));
     assert_eq!(heard.first(), Some(&1009));
     assert!(heard.last().is_some_and(|last| *last > 1300));
+    // Also if another edit at the same time leads its edge elsewhere.
+    let moved = (1010, vec![lead(7, notes(5, NOTES_OUT, 4, 1))]);
+    let edits = [moved, gone[0].clone()];
+    let moved = play_notes(&graph, &edits, &sounding);
+    assert_eq!(differing(&moved, &play(&sounding)), []);
 }
 
 #[test]
@@ -2933,6 +2961,44 @@ fn a_value_goes_on_from_where_it_is_when_its_node_is_made_again() {
         assert_eq!(differing(&made_again[..edits[0]], &left[..edits[0]]), []);
         for (at, (sample, left)) in made_again.iter().zip(&left).enumerate() {
             assert!((sample - left).abs() < 1e-3, "{sample}, not {left} at {at}");
+        }
+    }
+}
+
+#[test]
+fn the_value_of_a_node_that_goes_stands_still_from_the_end_of_that_control_step_on() {
+    let graph = graph([
+        node(4, "gauge"),
+        add(2, mono(sink::NAME)),
+        edge(10, way(4, 2)),
+    ]);
+    // The value rises by 5 with each sample.
+    let up = Curve::new(
+        at(900),
+        [Point::new(at(2900), Hertz(10_100.0), Shape::Linear)],
+    );
+    let up = up.expect("a possible curve");
+    let value = |sample: usize| {
+        let since = u32::try_from(sample.saturating_sub(900)).expect("a short time");
+        100.0 + 5.0 * f64::from(since)
+    };
+    for (time, end) in [(992, 1023), (1010, 1023), (1023, 1023)] {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        let sent = control.send_curve(NodeId::new(4), CUTOFF, &up);
+        sent.expect("room");
+        send(&mut control, at(time), [clear(4)]);
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 1500);
+        for (at, sample) in device.of(SINK).iter().enumerate().skip(992) {
+            let done = (at + 1).saturating_sub(time).min(FADE);
+            let x = f64::from(u32::try_from(done).expect("a short time")) / 480.0;
+            let share = x * x * (3.0 - 2.0 * x);
+            let expected = value(at.min(end)) * (1.0 - share) + value(at) * share;
+            let sample = f64::from(*sample);
+            assert!(
+                (sample - expected).abs() < 0.1,
+                "{sample} and not {expected} at {at} of {time}"
+            );
         }
     }
 }
