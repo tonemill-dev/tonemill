@@ -372,9 +372,7 @@ fn the_first_note_is_right() {
 /// Without a note it is exactly silent, whatever comes into it, and costs nothing.
 #[test]
 fn without_notes_it_rests() {
-    let rig = synthesizer::<f64>(48_000)
-        .with(synth::INPUT_MODULATION, Ratio(2.0))
-        .play([]);
+    let rig = synthesizer::<f64>(48_000).with(synth::INPUT_MODULATION, Ratio(2.0));
     let input: Vec<f64> = (0..9_600).map(|place| math::sin(number(place))).collect();
     let heard = rig.run(&[&[input]]);
     assert!(heard.sound.iter().flatten().all(|one| *one == 0.0));

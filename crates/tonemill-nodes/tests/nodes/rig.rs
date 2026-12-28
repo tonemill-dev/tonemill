@@ -3,8 +3,6 @@
 //! The core does not line up paths yet, and refuses a node with latency. So the node runs within
 //! another one that keeps this latency to itself, and [`Rig::latency`] tells it. The other one can
 //! also cut control steps, and leave the node out while it rests, as the core may do.
-//!
-//! A node that hears notes is given random ones for a while.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,8 +23,8 @@ use tonemill_core::parameter::{Descriptions, Key, Kind, ParameterType, Value, Va
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::Unit;
 use tonemill_core::{
-    Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteChange, NoteEvent, NoteId,
-    NoteOrigin, Pitch, Sample, SampleRate, TempoLine, Transport, math,
+    Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteEvent, NoteOrigin, Sample, SampleRate,
+    TempoLine, Transport, math,
 };
 
 /// The node that is tested.
@@ -38,7 +36,6 @@ const FIRST_READER: u64 = 300;
 
 const CUTS: Key<NoteInput> = Key::new("cuts");
 const CUTS_OUT: Key<NoteOutput> = Key::new("cuts");
-const NOTES_OUT: Key<NoteOutput> = Key::new("notes");
 const READ: Key<CvInput<f64>> = Key::new("cv");
 const READ_OUT: Key<AudioOutput> = Key::new("out");
 
@@ -69,13 +66,13 @@ pub(crate) struct Rig<S> {
     spec: NodeSpec,
     way: Way,
     seed: u64,
-    /// How long it runs if no sound goes in, in control steps.
+    /// How long it runs if it is given no sound to hear, in control steps.
     steps: usize,
     is_moved: bool,
     /// The parameters that nothing moves, by name.
     still: Vec<&'static str>,
-    /// What is played instead of random notes, each event with its sample.
-    melody: Option<Vec<(usize, NoteAction)>>,
+    /// What is played, each event with its sample.
+    melody: Vec<(usize, NoteAction)>,
     /// The samples that the device asks for at once, within a control step.
     block: usize,
     /// What settings can name.
@@ -137,7 +134,7 @@ impl<S: Sample> Rig<S> {
             steps: 0,
             is_moved: false,
             still: Vec::new(),
-            melody: None,
+            melody: Vec::new(),
             block: usize::MAX,
             data: Vec::new(),
             tempo: None,
@@ -177,7 +174,7 @@ impl<S: Sample> Rig<S> {
         self
     }
 
-    /// Lets a node without an audio input run for so many control steps, without random notes.
+    /// Lets a node run for so many control steps if it is not given any sound to hear.
     pub(crate) fn steps(self, steps: usize) -> Self {
         Self { steps, ..self }
     }
@@ -196,9 +193,9 @@ impl<S: Sample> Rig<S> {
         self
     }
 
-    /// Plays these events at their samples, in this order, and no random notes.
+    /// Plays these events at their samples, in this order.
     pub(crate) fn play(self, melody: impl IntoIterator<Item = (usize, NoteAction)>) -> Self {
-        let melody = Some(melody.into_iter().collect());
+        let melody = melody.into_iter().collect();
         Self { melody, ..self }
     }
 
@@ -342,17 +339,6 @@ impl<S: Sample> Rig<S> {
             edges.push(Edge::new(from, (sink, sink::IN)));
         }
 
-        for end in description.inputs() {
-            if end.signal == Signal::Notes {
-                edges.push(Edge::new(
-                    (CHANCE, NOTES_OUT),
-                    (
-                        NODE,
-                        Key::<NoteInput>::new(String::leak(end.name.to_string())),
-                    ),
-                ));
-            }
-        }
         let mut moved = moved(description.parameters(), &self.spec.values);
         moved.retain(|one| !self.still.contains(&one.name.as_str()));
         if self.way == Way::CutAndSkipped {
@@ -369,13 +355,7 @@ impl<S: Sample> Rig<S> {
             }));
         }
         let begin = self.lead() * self.step();
-        let plays = self.melody.is_none() && self.steps == 0;
-        let chance = Chance {
-            moved,
-            begin,
-            plays,
-        };
-        types.insert(chance).expect("a new name");
+        types.insert(Chance { moved, begin }).expect("a new name");
         graph.nodes.insert(CHANCE, NodeSpec::new("chance"));
         graph.edges = (1_000..).map(EdgeId::new).zip(edges).collect();
         (graph, counts)
@@ -444,7 +424,7 @@ impl<S: Sample> Rig<S> {
                     control.send_transport(transport).expect("room");
                 }
                 let samples = number * step..(number + 1) * step;
-                let melody = self.melody.iter().flatten();
+                let melody = self.melody.iter();
                 for (sample, action) in melody.filter(|(sample, _)| samples.contains(sample)) {
                     let later =
                         Flicks::from_sample((sample - samples.start) as u64, self.session.rate());
@@ -518,7 +498,10 @@ impl<S: Sample> AudioIo<S> for Device<'_, S> {
     fn read(&mut self, source: NodeId, _: usize, sound: &mut AudioMut<'_, S>) -> usize {
         let input = usize::try_from(source.get() - FIRST_SOURCE).expect("a small number");
         let mut is_silent = true;
-        for (to, from) in sound.channels_mut().zip(self.inputs[input]) {
+        let Some(input) = self.inputs.get(input) else {
+            return 0;
+        };
+        for (to, from) in sound.channels_mut().zip(*input) {
             let part = self.place.and_then(|place| {
                 let end = from.len().min(place + self.frames);
                 from.get(place..end)
@@ -638,13 +621,11 @@ pub(crate) fn chance(first: usize, second: usize) -> f64 {
 }
 
 /// CV that moves at every control step for a while, and then jumps and stays. Beside it are events
-/// that cut control steps, and notes to play.
+/// that cut control steps.
 struct Chance {
     moved: Vec<Moved>,
     /// The sample at which it begins to move them.
     begin: usize,
-    /// Whether it gives notes to play.
-    plays: bool,
 }
 
 impl NodeType for Chance {
@@ -663,9 +644,8 @@ impl NodeType for Chance {
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let description = NodeDescription::new()
-            .with_note_output(CUTS_OUT, "The events that it gives.")
-            .with_note_output(NOTES_OUT, "The notes that it gives.");
+        let description =
+            NodeDescription::new().with_note_output(CUTS_OUT, "The events that it gives.");
         Ok(self.moved.iter().fold(description, |description, one| {
             description.with_cv_output_in(
                 one.unit,
@@ -685,9 +665,7 @@ impl<S: Sample> MakeNode<S> for Chance {
         Ok(ChanceNode {
             outputs: outputs.collect::<Result<_, NodeError>>()?,
             cuts: start.place(CUTS_OUT)?,
-            notes: start.place(NOTES_OUT)?,
             begin: self.begin,
-            plays: self.plays,
         })
     }
 }
@@ -695,59 +673,7 @@ impl<S: Sample> MakeNode<S> for Chance {
 struct ChanceNode {
     outputs: Vec<(Place<CvOutput<f64>>, f64, f64)>,
     cuts: Place<NoteOutput>,
-    notes: Place<NoteOutput>,
     begin: usize,
-    plays: bool,
-}
-
-/// The notes that chance starts in each control step, at most.
-const NOTES: usize = 2;
-
-/// How many control steps a note lasts, if chance starts this one in a step. Between some of them is
-/// silence, and after many steps it stays.
-fn note_length(step: usize, number: usize) -> Option<usize> {
-    let starts = (4..44).contains(&(step % 96)) && step < 1_000;
-    let starts = starts && chance(step, 500 + number) < 0.2;
-    starts.then(|| 1 + pick(chance(step, 510 + number), 30))
-}
-
-/// Gives the events of these notes in one control step, each with its place in it.
-fn play(step: usize, samples: usize, mut send: impl FnMut(usize, NoteAction)) {
-    let amount = |chance| Amount::new(chance).expect("from 0 to 1");
-    for start in step.saturating_sub(30)..=step {
-        for number in 0..NOTES {
-            let Some(length) = note_length(start, number) else {
-                continue;
-            };
-            let id = NoteId((NOTES * start + number) as u64);
-            let chance =
-                |what: usize| chance(step, 520 + 100 * (step - start) + 10 * number + what);
-            let pitch = |chance: f64| Pitch::new(36.0 + 50.0 * chance).expect("a pitch");
-            let place = pick(chance(0), samples);
-            if start == step {
-                let (pitch, velocity) = (pitch(chance(1)), amount(chance(2)));
-                send(
-                    place,
-                    NoteAction::Start {
-                        id,
-                        pitch,
-                        velocity,
-                    },
-                );
-            } else if step - start == length {
-                let velocity = amount(chance(1));
-                send(place, NoteAction::End { id, velocity });
-            } else if step - start < length && chance(1) < 0.2 {
-                let to = match pick(chance(2), 3) {
-                    0 => NoteChange::Pitch(pitch(chance(3))),
-                    1 => NoteChange::Pressure(amount(chance(3))),
-                    _ => NoteChange::Timbre(amount(chance(3))),
-                };
-                let over = Flicks::new(Flicks::PER_SECOND / 50);
-                send(place, NoteAction::Change { id, to, over });
-            }
-        }
-    }
 }
 
 impl<S: Sample> Node<S> for ChanceNode {
@@ -776,12 +702,6 @@ impl<S: Sample> Node<S> for ChanceNode {
             let place = pick(chance(step, 77 + cut), samples);
             let event = NoteEvent::new((sample + place) as u64, NoteAction::AllEnd);
             stretch.send_note(self.cuts, event);
-        }
-        if self.plays && sample >= self.begin {
-            play(step, samples, |place, action| {
-                let event = NoteEvent::new((sample + place) as u64, action);
-                stretch.send_note(self.notes, event);
-            });
         }
     }
 }

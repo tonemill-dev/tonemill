@@ -9,8 +9,9 @@ use tonemill_core::{
 };
 use tonemill_nodes::drums::{self, Drums};
 use tonemill_nodes::struck::{self, Material, Struck};
+use tonemill_nodes::synthesizer::{self, Synthesizer};
 
-use crate::every_node::{bits, differs, digest, sessions};
+use crate::every_node::{bits, differs, digest, sessions, slices, sounds};
 use crate::rig::{NODE, Rig, Way, chance};
 
 type Case<S> = (&'static str, fn(Session) -> Rig<S>);
@@ -32,6 +33,16 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         }),
         ("drums with two voices", |session| {
             Rig::in_session::<Drums>(session, Layout::stereo()).set(drums::VOICES, 2)
+        }),
+        // Long attacks would leave most notes unheard.
+        ("synthesizer with two voices", |session| {
+            Rig::in_session::<Synthesizer>(session, Layout::stereo())
+                .set(synthesizer::VOICES, 2)
+                .still(synthesizer::ATTACK)
+        }),
+        // Drive would hide the rate at which voices are computed while something modulates them.
+        ("synthesizer without drive", |session| {
+            Rig::in_session::<Synthesizer>(session, Layout::stereo()).still(synthesizer::DRIVE)
         }),
     ]
 }
@@ -117,13 +128,15 @@ fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
         for (session, _) in sessions {
             let what = format!("{name} at {} Hz", session.rate().hz());
             let rig = |way| make(session.clone()).moved().way(way).steps(192);
-            let whole = rig(Way::Whole).run_with(&[], play(session));
+            let sounds = sounds(&rig(Way::Whole), 192);
+            let run = |way| rig(way).run_with(&slices(&sounds), play(session));
+            let whole = run(Way::Whole);
             for channel in &whole.sound {
                 let loudest = channel.iter().map(|one| one.abs()).fold(S::ZERO, math::max);
                 assert!(loudest > S::from_f64(0.01), "{what}");
             }
             let whole = bits(&whole);
-            let other = bits(&rig(Way::CutAndSkipped).run_with(&[], play(session)));
+            let other = bits(&run(Way::CutAndSkipped));
             let first = differs(&whole, &other);
             assert_eq!(first, None, "{what}: the first sample that differs");
         }
@@ -141,11 +154,13 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 4] = [
+const DIGESTS: [&str; 6] = [
     "struck: A681292AF16BB514",
     "struck with two voices: EF94DF03CB52011B",
     "drums: 9626000171CD2071",
     "drums with two voices: E2B3856EB6A4A3EB",
+    "synthesizer with two voices: 23E409185E8D7F00",
+    "synthesizer without drive: DC7A75BC7578F245",
 ];
 
 #[test]
@@ -153,7 +168,8 @@ fn every_platform_gives_the_same_bits() {
     let [(session, _), ..] = sessions();
     let digests = instruments::<f32>().into_iter().map(|(name, make)| {
         let rig = make(session.clone()).moved().steps(192);
-        let digest = digest(&rig.run_with(&[], play(&session)));
+        let sounds = sounds(&rig, 192);
+        let digest = digest(&rig.run_with(&slices(&sounds), play(&session)));
         format!("{name}: {digest:016X}")
     });
     let digests: Vec<_> = digests.collect();
@@ -170,9 +186,36 @@ fn nothing_takes_memory() {
             taken = (taken.0 + info.count_total, taken.1 + info.count_current);
         };
         let rig = make(session.clone()).moved().steps(192);
-        rig.run_measured(&[], play(&session), measure);
+        let sounds = sounds(&rig, 192);
+        rig.run_measured(&slices(&sounds), play(&session), measure);
         assert_eq!(taken, (0, 0), "{name}");
     }
+}
+
+/// The largest samples there are, beside the notes. The rig looks whether all that comes out are
+/// numbers.
+fn check_largest<S: Sample>(largest: S) {
+    let [_, (session, _), ..] = sessions();
+    for (_, make) in instruments::<S>() {
+        let rig = make(session.clone()).moved();
+        let mut sounds = sounds(&rig, 192);
+        for sample in sounds.iter_mut().flatten().flatten() {
+            *sample = match *sample {
+                zero if zero == S::ZERO => zero,
+                sample if sample < S::ZERO => -largest,
+                _ => largest,
+            };
+        }
+        if !sounds.is_empty() {
+            rig.run_with(&slices(&sounds), play(&session));
+        }
+    }
+}
+
+#[test]
+fn the_largest_samples_leave_numbers() {
+    check_largest(f32::MAX);
+    check_largest(f64::MAX);
 }
 
 /// Before a note and after it there is nothing at all, and once it is silent, the core may leave the
