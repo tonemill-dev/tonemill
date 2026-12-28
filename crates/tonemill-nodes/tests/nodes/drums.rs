@@ -196,22 +196,22 @@ fn a_snare_has_a_body_and_wires() {
 }
 
 /// The energy from 1 to 4 kHz in the ten strongest lines of a sound, as a share of all in that band,
-/// and the share that the same lines have in a later part.
-fn lines(sound: &[f64], later: &[f64]) -> [f64; 2] {
+/// the share that the same lines have in a later part, and that of the strongest one alone.
+fn lines(sound: &[f64], later: &[f64]) -> [f64; 3] {
     let power = |sound: &[f64]| {
         let samples = number(sound.len());
-        let sound = sound.iter().enumerate().map(|(place, sample)| {
+        let windowed = sound.iter().enumerate().map(|(place, sample)| {
             let window = 0.5 - 0.5 * math::cos(TAU * (number(place) + 0.5) / samples);
             sample * window
         });
-        let levels = crate::support::spectrum(&sound.collect::<Vec<_>>());
-        let bin = |hertz: usize| hertz * levels.len() / 48_000;
+        let levels = crate::support::spectrum(&windowed.collect::<Vec<_>>());
+        let bin = |hertz: usize| hertz * sound.len() / 48_000;
         let band = levels[bin(1_000)..bin(4_000)].iter();
         band.map(|level| level * level).collect::<Vec<_>>()
     };
     let (mut left, later) = (power(sound), power(later));
     let all = [&left, &later].map(|power| power.iter().sum::<f64>());
-    let mut held = [0.0; 2];
+    let (mut held, mut alone) = ([0.0; 2], 0.0);
     for _ in 0..10 {
         let strongest = (0..left.len()).max_by(|a, b| left[*a].total_cmp(&left[*b]));
         let strongest = strongest.expect("a bin");
@@ -219,13 +219,17 @@ fn lines(sound: &[f64], later: &[f64]) -> [f64; 2] {
             held[0] += std::mem::take(&mut left[bin]);
             held[1] += later[bin];
         }
+        if alone == 0.0 {
+            alone = held[0];
+        }
     }
-    [held[0] / all[0], held[1] / all[1]]
+    [held[0] / all[0], held[1] / all[1], alone / all[0]]
 }
 
 /// Metal rings on many tones that stay. In recorded crashes, rides, their bells and open hi-hats, the
 /// ten strongest lines hold 22 to 74% of the energy, and seldom less than 15% a while later. Of noise
-/// they hold about a tenth, and later next to nothing. Of a bell they hold nearly all.
+/// they hold about a tenth, and later next to nothing. Of a bell they hold nearly all. No line whines
+/// alone: the strongest one has 3 to 29%.
 #[test]
 fn hi_hats_and_cymbals_ring_on_many_tones_that_stay() {
     const PART: usize = 32_768;
@@ -242,9 +246,10 @@ fn hi_hats_and_cymbals_ring_on_many_tones_that_stay() {
     ] {
         let ringing = strike(kit(HZ), 1.6, sound);
         let ringing = &ringing[9_600..];
-        let [now, later] = lines(&ringing[..PART], &ringing[PART..2 * PART]);
+        let [now, later, alone] = lines(&ringing[..PART], &ringing[PART..2 * PART]);
         assert!((0.22..0.74).contains(&now), "{sound:?}: {now}");
         assert!(later > 0.3, "{sound:?}: {later}");
+        assert!(alone < 0.2, "{sound:?}: {alone}");
     }
 }
 
@@ -393,6 +398,23 @@ fn a_ride_begins_with_the_stick() {
     };
     assert!(after(Sound::RideCymbal) > 5.0 && after(Sound::RideBell) > 5.0);
     assert!(after(Sound::CrashCymbal) < 0.0);
+}
+
+/// The tones of its dome stand out of a ride if it is struck there, and soft strikes make them darker.
+#[test]
+fn a_ride_has_a_bell() {
+    let tone = |sound, velocity, hertz| {
+        let sound = play(kit(HZ), 0.5, &[(0, 0, start(1, key(sound).0, velocity))]);
+        level_at(part(&sound, 0.05, 0.4), HZ, hertz)
+    };
+    for hertz in [1_810.0, 2_670.0, 3_620.0] {
+        let more = tone(Sound::RideBell, 0.8, hertz) - tone(Sound::RideCymbal, 0.8, hertz);
+        assert!(more > 6.0, "{hertz}: {more}");
+    }
+    let darker = |velocity| {
+        tone(Sound::RideBell, velocity, 690.0) - tone(Sound::RideBell, velocity, 6_300.0)
+    };
+    assert!(darker(0.2) > darker(1.0) + 3.0);
 }
 
 /// None hides the others in a beat: with the same velocity, no drum is far from the rest.
