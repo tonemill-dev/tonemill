@@ -74,7 +74,7 @@ What parameters there are, their units and how far they reach can depend on the 
 
 **A step for controls.** The description of a number can suggest a step in its own unit or in one that can move it, such as 0.1 dB or a semitone, so that a control moves in amounts that make sense. For lengths in quarter notes the core has one list for all: the note values from a whole note to 1/64, each also dotted and as a triplet, with their names, such as "1/8", "1/8D" and "1/16T". It turns names into lengths and back. Nothing enforces a step: curves and CV pass through everything between, and an application can send any value.
 
-**Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help.
+**Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help beside the permanent name. The core refuses a type that leaves one blank.
 
 A level in decibels may have silence as its lowest value. As no number of decibels leads there, a linear or S-shaped way to or from silence follows the ratio instead, and an exponential one is refused.
 

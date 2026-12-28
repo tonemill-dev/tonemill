@@ -70,7 +70,7 @@ In `crates/tonemill-nodes/src`:
 
 ### What all effects share
 
-- **Layouts.** An effect works in the layout that reaches it, as the table below says. Every channel goes through the same treatment, and what depends on level follows the loudest channel, so that the image does not move and the same sound reads the same in mono and in stereo.
+- **Layouts.** An effect works in the layout that reaches it, as the table below says. Every channel goes through the same treatment, and what depends on level follows the loudest channel, so that the image does not move and the same sound reads the same in mono and in stereo. Channels for low effects do not count for that, also in a sidechain, so an explosion there does not thin out the front. The limiter goes by all channels.
 
   | Supports | Nodes |
   |---|---|
@@ -145,7 +145,7 @@ Parameters: size, the decay time, how much longer or shorter lows and highs deca
 
 ### Equalizer
 
-The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. All follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q from 0.3 to 2. At a Q of 10, bells miss by up to 1.2 dB and low cuts by up to 3 dB. Up to Nyquist no curve rises more than 0.5 dB above the highest point of its model, for a Q up to 2. Both profiles use the same curves. While a band moves, its curve stays between those of the two ends of the step. When its frequency, Q or kind leaps, the band gets there within 50 ms, or 200 ms at a Q of 10, and the leap adds no more than -50 dBFS above 4 kHz to a pad or a bass. A changed kind fades in beside the one before. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound, and by no more than the *range* of the band. Their level is found as in the compressor. A sum of the original and an equalized sound does not cancel more than with an analog one.
+The number of bands is a setting, and every band can be a bell, a shelf or a cut with 12 or 24 dB for each octave. Frequency, gain and width take CV. Bells and cuts have a Q up to 10, shelves up to 2. All follow their analog models to 0.5 dB up to 20 kHz where they let more than -24 dB through, for a Q from 0.3 to 2. Cuts with 24 dB are two filters whose errors add up, and stay within 0.6 dB. At a Q of 10, bells miss by up to 1.2 dB and low cuts by up to 3 dB. Up to Nyquist no curve rises more than 0.5 dB above the highest point of its model, for a Q up to 2. Both profiles use the same curves. While a band moves, its curve stays between those of the two ends of the step. When its frequency, Q or kind leaps, the band gets there within 50 ms, or 200 ms at a Q of 10, and the leap adds no more than -50 dBFS above 4 kHz to a pad or a bass. A changed kind fades in beside the one before. A band can react to level: above a threshold its gain moves by a ratio, driven by the band itself or by the input for other sound, and by no more than the *range* of the band. Their level is found as in the compressor. A sum of the original and an equalized sound is at most 0.7 dB weaker than with an analog one.
 
 ### Compressor
 
