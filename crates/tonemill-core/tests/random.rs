@@ -11,13 +11,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use reference::{Reference, Sent, Sounds, Stopped, What};
+use reference::{Reference, Sent, Sounds, Stopped, What, layouts_of};
 use simple::{Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
-use tonemill_core::edit::{Change, Edit, EditNumber};
+use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{NodeDescription, Session, Signal};
 use tonemill_core::nodes::{sink, source};
@@ -429,7 +429,8 @@ impl Case {
                     let id = EdgeId::new(id);
                     graph.edges.insert(id, edge);
                     // The sound may not fit.
-                    if graph.check(&types, &session).is_err() {
+                    if let Err(refusals) = graph.check(&types, &session) {
+                        check_layouts(&refusals, &graph, &session);
                         graph.edges.remove(&id);
                     }
                 }
@@ -1149,6 +1150,46 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
     Some(changes)
 }
 
+/// If the core refused a graph for its layouts alone, the reference must find none for it either.
+fn check_layouts(refusals: &Refusals, graph: &Graph, session: &Session) {
+    let mut refusals = refusals.reasons().iter();
+    if refusals.all(|refusal| matches!(refusal, Refusal::Layouts { .. })) {
+        let found = layouts_of(graph, &describe(graph, session).into_iter().collect());
+        assert_eq!(found, None, "{graph:?}");
+    }
+}
+
+/// What an edit makes of a graph, whether that makes sense or not.
+fn attempted(graph: &Graph, edit: &Edit) -> Graph {
+    let mut graph = graph.clone();
+    for change in edit.changes.clone() {
+        match change {
+            Change::AddNode { id, node, .. } | Change::ReplaceNode { id, node } => {
+                graph.nodes.insert(id, node);
+            }
+            Change::ChangeSettings { id, settings } => {
+                let node = graph.nodes.get_mut(&id);
+                node.expect("it is there").settings = settings;
+            }
+            Change::AddEdge { id, edge, .. } | Change::ReplaceEdge { id, edge } => {
+                graph.edges.insert(id, edge);
+            }
+            Change::RemoveNode { id } => {
+                graph.nodes.remove(&id);
+                let is_at = |end: &End| end.of == id.into();
+                let edges = &mut graph.edges;
+                edges.retain(|_, edge| !is_at(&edge.from) && !is_at(edge.to.end()));
+            }
+            Change::RemoveEdge { id } => {
+                graph.edges.remove(&id);
+            }
+            Change::ClearNode { .. } => {}
+            other => panic!("there are no groups, as in {other:?}"),
+        }
+    }
+    graph
+}
+
 /// What the events of a recipe are for this graph, in the order of time.
 #[expect(clippy::too_many_lines, reason = "one case for each kind of event")]
 fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
@@ -1177,11 +1218,15 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
             };
             let next = Edit::new(changes);
             let mut edited = graph.clone();
-            if next.apply(&mut edited, &types, session).is_ok() {
-                edit.changes.extend(next.changes);
-                graph = edited;
-            } else {
-                refused.push(next);
+            match next.apply(&mut edited, &types, session) {
+                Ok(()) => {
+                    edit.changes.extend(next.changes);
+                    graph = edited;
+                }
+                Err(refusals) => {
+                    check_layouts(&refusals, &attempted(&graph, &next), session);
+                    refused.push(next);
+                }
             }
         }
         let planned = |edit| Planned {

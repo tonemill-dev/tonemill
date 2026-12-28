@@ -321,7 +321,20 @@ impl Layout {
     }
 }
 
-/// The name of a built-in layout, and the number of channels of any other.
+/// As in `30°`, or `45° and 30° up`.
+impl fmt::Display for Direction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { azimuth, elevation } = *self;
+        write!(f, "{azimuth}°")?;
+        let (height, way) = (elevation.abs(), if elevation > 0.0 { "up" } else { "down" });
+        if height > 0.0 {
+            write!(f, " and {height}° {way}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The name of a built-in layout, and all channels of any other.
 impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let known = [
@@ -331,10 +344,19 @@ impl fmt::Display for Layout {
             ("7.1", Self::surround_7_1()),
             ("7.1.4", Self::surround_7_1_4()),
         ];
-        match known.iter().find(|(_, layout)| layout == self) {
-            Some((name, _)) => write!(f, "{name}"),
-            None => write!(f, "a layout of {} channels", self.channels.len()),
+        if let Some((name, _)) = known.iter().find(|(_, layout)| layout == self) {
+            return f.write_str(name);
         }
+        write!(f, "a layout of {} channels (", self.channels.len())?;
+        for (index, channel) in self.channels.iter().enumerate() {
+            let separator = if index == 0 { "" } else { ", " };
+            write!(f, "{separator}{}", channel.name())?;
+            match channel.direction {
+                Some(direction) => write!(f, " at {direction}")?,
+                None => write!(f, " for low effects")?,
+            }
+        }
+        write!(f, ")")
     }
 }
 

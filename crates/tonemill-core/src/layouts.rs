@@ -6,6 +6,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::Layout;
 use crate::layout::Size;
 
@@ -166,14 +168,32 @@ impl<'a> Way<'a> {
     }
 }
 
+/// A taker that cannot have what reaches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Conflict {
+    /// By its place in the list.
+    pub(crate) taker: usize,
+    pub(crate) kind: ConflictKind,
+    /// The ways that are at fault, by their places in the list.
+    pub(crate) ways: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConflictKind {
+    /// It supports none that this sound fits into.
+    Unsupported,
+    /// They bring different surround layouts, and it supports each of them.
+    TwoSurrounds,
+}
+
 /// Finds the smallest layout for each taker that every sound on its way there fits into. What no
 /// sound reaches keeps what it had, unless that would be refused.
 ///
-/// `check` gets all layouts and those takers that a sound does not fit into. It says what is wrong.
+/// `check` gets all layouts, and what is in conflict. It says what is wrong.
 pub(crate) fn find<E>(
     takers: &[Taker<'_>],
     ways: &[Way<'_>],
-    check: impl Fn(&[Layout], &[usize]) -> Vec<E>,
+    check: impl Fn(&[Layout], &[Conflict]) -> Vec<E>,
 ) -> Result<Vec<Layout>, Vec<E>> {
     let mut leaving = vec![Vec::new(); takers.len()];
     for (index, way) in ways.iter().enumerate() {
@@ -186,16 +206,17 @@ pub(crate) fn find<E>(
         ways,
         leaving,
     };
-    let attempt = |keeps| {
-        let found = search.run(keeps);
-        let errors = check(&found, &search.conflicts(&found));
-        if errors.is_empty() {
-            Ok(found)
-        } else {
-            Err(errors)
-        }
-    };
-    attempt(true).or_else(|_| attempt(false))
+    let kept = search.run(true);
+    if search.wrong(&kept).is_empty() && check(&kept, &[]).is_empty() {
+        return Ok(kept);
+    }
+    let found = search.run(false);
+    let errors = check(&found, &search.conflicts(&found));
+    if errors.is_empty() {
+        Ok(found)
+    } else {
+        Err(errors)
+    }
 }
 
 struct Search<'a> {
@@ -247,13 +268,80 @@ impl Search<'_> {
         }
     }
 
-    /// The takers that a sound does not fit into, each once.
-    fn conflicts(&self, found: &[Layout]) -> Vec<usize> {
+    /// The takers that a sound does not fit into.
+    fn wrong(&self, found: &[Layout]) -> BTreeSet<usize> {
         let ways = self.ways.iter();
-        let conflicts = ways.filter(|way| !way.layout(found).fits_into(&found[way.to]));
-        let mut conflicts: Vec<_> = conflicts.map(|way| way.to).collect();
-        conflicts.sort_unstable();
-        conflicts.dedup();
+        let wrong = ways.filter(|way| !way.layout(found).fits_into(&found[way.to]));
+        wrong.map(|way| way.to).collect()
+    }
+
+    /// Why a sound does not fit, if no layout was kept. So there is a reason for each that does not.
+    ///
+    /// A taker that only gets it through another conflict is not at fault, and what it got depends on
+    /// which way was followed first.
+    fn conflicts(&self, found: &[Layout]) -> Vec<Conflict> {
+        let wrong = self.wrong(found);
+        let mut doubtful = wrong.clone();
+        let mut waiting: Vec<_> = wrong.iter().copied().collect();
+        while let Some(taker) = waiting.pop() {
+            for way in &self.leaving[taker] {
+                let to = self.ways[*way].to;
+                if doubtful.insert(to) {
+                    waiting.push(to);
+                }
+            }
+        }
+        let is_certain = |way: &Way<'_>| match way.from {
+            Sender::Fixed(_) => true,
+            Sender::Taker(from) => !doubtful.contains(&from),
+        };
+        let conflicts = self.conflicts_of(&wrong, found, is_certain);
+        if conflicts.is_empty() {
+            // In a loop, each of them gets it through the others.
+            return self.conflicts_of(&wrong, found, |_| true);
+        }
         conflicts
+    }
+
+    /// What is in conflict at these takers, if only some ways count.
+    fn conflicts_of(
+        &self,
+        takers: &BTreeSet<usize>,
+        found: &[Layout],
+        counts: impl Fn(&Way<'_>) -> bool,
+    ) -> Vec<Conflict> {
+        let mut arriving = BTreeMap::<_, Vec<_>>::new();
+        for (index, way) in self.ways.iter().enumerate() {
+            if takers.contains(&way.to) && counts(way) {
+                let all = arriving.entry(way.to).or_default();
+                all.push((index, way.layout(found)));
+            }
+        }
+        let conflicts = arriving.into_iter().filter_map(|(taker, arriving)| {
+            let supports = self.takers[taker].supports;
+            let ways = |is_wrong: &dyn Fn(&Layout) -> bool| -> Vec<_> {
+                let ways = arriving.iter().filter(|(_, layout)| is_wrong(layout));
+                ways.map(|(way, _)| *way).collect()
+            };
+            let unsupported = ways(&|layout| supports.taken(layout).is_none());
+            if !unsupported.is_empty() {
+                return Some(Conflict {
+                    taker,
+                    kind: ConflictKind::Unsupported,
+                    ways: unsupported,
+                });
+            }
+            let is_surround = |layout: &Layout| layout.size() == Size::Surround;
+            let mut surrounds = arriving.iter().map(|(_, layout)| *layout);
+            let first = surrounds.find(|layout| is_surround(layout))?;
+            surrounds
+                .any(|layout| is_surround(layout) && layout != first)
+                .then(|| Conflict {
+                    taker,
+                    kind: ConflictKind::TwoSurrounds,
+                    ways: ways(&is_surround),
+                })
+        });
+        conflicts.collect()
     }
 }

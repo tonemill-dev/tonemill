@@ -8,7 +8,8 @@ mod layouts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use layouts::{layout_of, layouts_of};
+use layouts::layout_of;
+pub(crate) use layouts::layouts_of;
 
 use tonemill_core::curve::Curve;
 use tonemill_core::edit::{Change, Edit};
@@ -453,7 +454,7 @@ impl<S: Sample> Reference<'_, S> {
         let told: Vec<_> = nodes
             .map(|(id, spec)| std::mem::replace(&mut spec.layouts, before(id)))
             .collect();
-        let layouts = layouts_of(&graph, &descriptions);
+        let layouts = layouts_of(&graph, &descriptions).expect("the graph makes sense");
         for ((spec, (id, layouts)), told) in graph.nodes.values_mut().zip(&layouts).zip(told) {
             assert!(
                 told.is_none_or(|told| told == *layouts),

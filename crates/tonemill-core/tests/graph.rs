@@ -15,8 +15,8 @@ use tonemill_core::graph::{
     Target,
 };
 use tonemill_core::node::{
-    AudioOutput, Channels, CvOutput, EndLayouts, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Session, Signal, Start, Stretch,
+    AudioInput, AudioOutput, Channels, CvOutput, EndLayouts, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Session, Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Value, ValueErrorKind, Values};
@@ -219,20 +219,33 @@ fn a_node_gets_the_largest_layout_that_reaches_it() {
 }
 
 #[test]
-fn what_no_layout_takes_is_refused_with_all_that_reaches_the_node() {
+fn what_no_layout_takes_is_refused_with_the_edges_that_are_at_fault() {
     let (stereo, large) = (Layout::stereo, Layout::surround_5_1);
     let two = mixed(
         Supported::Every,
         [large(), stereo(), Layout::surround_7_1()],
     );
-    let start = "node 0000000000001 cannot take what reaches it:";
-    let text = "5.1 through edge 000000000000m, stereo through edge 000000000000n, \
-                7.1 through edge 000000000000p";
-    assert_eq!(texts(&refusals(&two)), [format!("{start} {text}")]);
+    let text = "different surround layouts meet in node 0000000000001: \
+                5.1 through edge 000000000000m, 7.1 through edge 000000000000p";
+    assert_eq!(texts(&refusals(&two)), [text]);
+    // The mix is at fault, and not what comes after it, whichever of the two it hears.
+    for [first, second] in [[10, 12], [12, 10]] {
+        let mut two = two.clone();
+        two.nodes.insert(node(2), spec("mix"));
+        let ways = [(node(1), OUT), (node(first), OUT), (node(second), OUT)];
+        for ((from, id), number) in ways.into_iter().zip(30..).zip(0..) {
+            let way = Edge::new(from, (node(2), INS.at(number)));
+            two.edges.insert(edge(id), way);
+            if number == 1 {
+                assert_eq!(texts(&refusals(&two)), [text]);
+            }
+        }
+        assert_eq!(refusals(&two).len(), 2);
+    }
 
-    let small = mixed(Supported::MonoAndStereo, [large()]);
-    let text = "5.1 through edge 000000000000m";
-    assert_eq!(texts(&refusals(&small)), [format!("{start} {text}")]);
+    let small = mixed(Supported::MonoAndStereo, [large(), stereo()]);
+    let text = "node 0000000000001 does not support 5.1 through edge 000000000000m";
+    assert_eq!(texts(&refusals(&small)), [text]);
 
     // A sink has the layout that is set.
     let sink = |layout| {
@@ -244,7 +257,7 @@ fn what_no_layout_takes_is_refused_with_all_that_reaches_the_node() {
     };
     assert_eq!(
         texts(&refusals(&sink(Layout::mono()))),
-        ["node 0000000000002 cannot take what reaches it: stereo through edge 000000000000a"]
+        ["node 0000000000002 does not support stereo through edge 000000000000a"]
     );
     assert_eq!(refusals(&sink(Layout::surround_7_1())), []);
 }
@@ -296,7 +309,9 @@ fn a_node_that_nothing_reaches_keeps_its_layout_as_long_as_it_can() {
     assert_eq!(layouts(&again), ["stereo", "stereo", "stereo"]);
 }
 
-/// Hears a second sound, which has to have the layout of the first.
+const ONLY_STEREO: Key<AudioInput> = Key::new("only stereo");
+
+/// Hears a second sound, which has to have the layout of the first, and a third one in stereo.
 struct Alike;
 
 impl NodeType for Alike {
@@ -314,6 +329,7 @@ impl NodeType for Alike {
         Ok(NodeDescription::new()
             .with_audio_input(IN, Channels::OfNode)
             .with_listening_input(SIDECHAIN, Channels::Own)
+            .with_listening_input(ONLY_STEREO, Channels::Fixed(Layout::stereo()))
             .with_audio_output(OUT, Channels::OfNode))
     }
 
@@ -348,9 +364,60 @@ fn a_type_can_refuse_what_its_inputs_get_together() {
         checked.map_err(|refusals| refusals.to_string())
     };
     assert_eq!(check(Layout::stereo()), Ok(()));
-    let text = "node 0000000000003 cannot take what reaches it: stereo through edge \
-                000000000000a, mono through edge 000000000000b: both sounds need the same layout";
+    let text = "node 0000000000003 does not take together stereo through edge 000000000000a, \
+                mono through edge 000000000000b: both sounds need the same layout";
     assert_eq!(check(Layout::mono()), Err(text.to_owned()));
+}
+
+#[test]
+fn an_input_with_a_layout_of_its_own_takes_nothing_larger() {
+    let mut types = Registry::<f32>::new();
+    types.insert(Alike).expect("an unused name");
+    let check = |layout| {
+        let nodes = [(1, in_layout(source::NAME, layout)), (3, spec("alike"))];
+        let way = Edge::new((node(1), OUT), (node(3), ONLY_STEREO));
+        let checked = graph(nodes, [(10, way)]).check(&types, &session());
+        checked.map_err(|refusals| refusals.to_string())
+    };
+    assert_eq!(check(Layout::mono()), Ok(()));
+    let text = "node 0000000000003 does not support 5.1 through edge 000000000000a";
+    assert_eq!(check(Layout::surround_5_1()), Err(text.to_owned()));
+}
+
+/// An input that is no longer fed keeps its layout too, unless the type refuses it.
+#[test]
+fn an_input_of_its_own_keeps_its_layout_as_long_as_it_can() {
+    let mut types = simple::registry::<f32>();
+    types.insert(Alike).expect("an unused name");
+    let edit = |graph: &mut Graph, changes: Vec<Change>| {
+        let edited = Edit::new(changes).apply(graph, &types, &session());
+        edited.expect("it makes sense");
+        let layouts = graph.nodes[&node(3)].layouts.clone();
+        let layouts = layouts.expect("the edit adds them");
+        let sidechain = &layouts.inputs[SIDECHAIN.name()];
+        (layouts.node.to_string(), sidechain.to_string())
+    };
+    let source = |id, layout| Change::ReplaceNode {
+        id: node(id),
+        node: in_layout(source::NAME, layout),
+    };
+    let edges = [
+        (10, Edge::new((node(1), OUT), (node(3), IN))),
+        (11, Edge::new((node(2), OUT), (node(3), SIDECHAIN))),
+    ];
+    let nodes = [
+        (1, spec(source::NAME)),
+        (2, spec(source::NAME)),
+        (3, spec("alike")),
+    ];
+    let mut graph = graph(nodes, edges);
+    let both = |layout: &str| (layout.to_owned(), layout.to_owned());
+    assert_eq!(edit(&mut graph, Vec::new()), both("stereo"));
+    let unplug = Change::RemoveEdge { id: edge(11) };
+    assert_eq!(edit(&mut graph, vec![unplug]), both("stereo"));
+    // With the one that it kept, the type would refuse this.
+    let mono = source(1, Layout::mono());
+    assert_eq!(edit(&mut graph, vec![mono]), both("mono"));
 }
 
 #[test]

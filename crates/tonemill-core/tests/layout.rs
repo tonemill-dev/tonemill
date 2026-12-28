@@ -159,15 +159,25 @@ fn layouts_are_the_same_if_places_and_roles_are() {
 }
 
 #[test]
-fn a_layout_shows_its_name_or_its_number_of_channels() {
-    let own = Layout::new([front(30.0), front(-30.0), at("rear", 180.0)]).expect("valid");
+fn a_layout_shows_its_name_or_all_of_its_channels() {
+    let own = Layout::new([
+        front(45.0),
+        front(-45.0),
+        at("rear", 180.0),
+        Channel::low_effects("sub"),
+        Channel::at("top", Direction::new(-90.0, 30.5)),
+        Channel::at("floor", Direction::new(0.0, -20.0)),
+    ]);
+    let channels = "front left at 45°, front right at -45°, rear at 180°, sub for low effects, \
+                    top right at -90° and 30.5° up, floor at 0° and 20° down";
+    let text = format!("a layout of 6 channels ({channels})");
     for (layout, text) in [
         (Layout::mono(), "mono"),
         (Layout::stereo(), "stereo"),
         (Layout::surround_5_1(), "5.1"),
         (Layout::surround_7_1(), "7.1"),
         (Layout::surround_7_1_4(), "7.1.4"),
-        (own, "a layout of 3 channels"),
+        (own.expect("valid"), &text),
     ] {
         assert_eq!(layout.to_string(), text);
     }

@@ -4,7 +4,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 
-use super::{Layouts, Sender, Taker, Way, find};
+use super::{Conflict, ConflictKind, Layouts, Sender, Taker, Way, find};
 use crate::Layout;
 
 /// Two different surround layouts are enough for a conflict.
@@ -69,8 +69,8 @@ fn case(most: usize) -> impl Strategy<Value = Case> {
 }
 
 impl Case {
-    /// What the search finds, or the takers that are in conflict.
-    fn find(&self) -> Result<Vec<Layout>, Vec<usize>> {
+    /// What the search finds, or what is in conflict.
+    fn find(&self) -> Result<Vec<Layout>, Vec<Conflict>> {
         find(&self.takers(), &self.ways(), |_, conflicts| {
             conflicts.to_vec()
         })
@@ -116,6 +116,14 @@ impl Case {
                 .ways()
                 .iter()
                 .all(|way| way.layout(layouts).fits_into(&layouts[way.to]))
+    }
+
+    fn has_loop(&self) -> bool {
+        let edges = self
+            .ways
+            .iter()
+            .filter_map(|(from, to)| Some((*from.as_ref().ok()?, *to)));
+        crate::schedule::order(self.takers.len(), edges).is_err()
     }
 
     /// Every answer that there is.
@@ -173,11 +181,27 @@ proptest! {
         };
         match (case.find(), other.find()) {
             (Ok(found), Ok(other)) => {
+                prop_assert!(case.is_answer(&found));
                 for (place, layout) in found.iter().enumerate() {
                     prop_assert_eq!(layout, &other[now(place)]);
                 }
             }
-            (one, other) => prop_assert!(one.is_err() && other.is_err()),
+            (Err(conflicts), Err(others)) => {
+                // In a loop, any of them can be the first.
+                if case.has_loop() {
+                    return Ok(());
+                }
+                let others = others.into_iter().map(|other| {
+                    let mut before: Vec<_> = other.ways.iter().map(|way| ways[*way]).collect();
+                    before.sort_unstable();
+                    (takers[other.taker], other.kind, before)
+                });
+                let mut others: Vec<_> = others.collect();
+                others.sort_unstable_by_key(|(taker, ..)| *taker);
+                let conflicts = conflicts.into_iter().map(|one| (one.taker, one.kind, one.ways));
+                prop_assert_eq!(conflicts.collect::<Vec<_>>(), others);
+            }
+            (one, other) => prop_assert!(false, "{one:?} and {other:?}"),
         }
     }
 
@@ -236,6 +260,15 @@ fn kept_layouts_that_do_not_fit_are_forgotten() {
     assert_eq!(case.find(), Ok(vec![mono.clone(), mono]));
 }
 
+/// What each of them keeps is fine for itself, but no sound gets from one to the other.
+#[test]
+fn two_kept_layouts_that_do_not_go_together_are_forgotten() {
+    let [mono, _, large, other] = all();
+    let every = |kept| (Layouts::every(), Some(kept));
+    let case = case_of([every(large), every(other)], [(Ok(0), 1)]);
+    assert_eq!(case.find(), Ok(vec![mono.clone(), mono]));
+}
+
 #[test]
 fn a_kept_layout_that_is_no_longer_supported_is_forgotten() {
     let [mono, stereo, large, _] = all();
@@ -245,21 +278,78 @@ fn a_kept_layout_that_is_no_longer_supported_is_forgotten() {
     assert_eq!(case.find(), Ok(vec![stereo]));
 }
 
+fn conflict<const N: usize>(taker: usize, kind: ConflictKind, ways: [usize; N]) -> Conflict {
+    let ways = ways.to_vec();
+    Conflict { taker, kind, ways }
+}
+
 #[test]
-fn a_conflict_names_the_takers() {
-    let [_, stereo, large, other] = all();
+fn a_conflict_names_its_taker_and_the_ways_that_are_at_fault() {
+    let [mono, stereo, large, other] = all();
     let every = || (Layouts::every(), None);
-    let mono = (Layouts::only([Layout::mono()]), None);
+    let small = (Layouts::only([mono, stereo.clone()]), None);
     let case = case_of(
-        [every(), every(), mono],
+        [every(), every(), small],
         [
-            (Err(large), 1),
-            (Err(other), 1),
-            (Err(stereo), 2),
+            (Err(large.clone()), 1),
             (Ok(0), 1),
+            (Err(other.clone()), 1),
+            (Err(other), 2),
+            (Err(stereo), 2),
+            (Err(large), 2),
         ],
     );
-    assert_eq!(case.find(), Err(vec![1, 2]));
+    let expected = vec![
+        conflict(1, ConflictKind::TwoSurrounds, [0, 2]),
+        // It is no help that these two differ as well.
+        conflict(2, ConflictKind::Unsupported, [3, 5]),
+    ];
+    assert_eq!(case.find(), Err(expected));
+}
+
+/// The first one takes either 5.1 or 7.1 on to the others, but which one it is means nothing.
+#[test]
+fn what_comes_through_a_conflict_is_none_of_its_own() {
+    let [_, stereo, large, other] = all();
+    let begin = |first: &Layout, second: &Layout| {
+        [
+            (Err(first.clone()), 0),
+            (Err(second.clone()), 0),
+            (Ok(0), 1),
+            (Ok(1), 2),
+            (Err(large.clone()), 2),
+            (Err(stereo.clone()), 2),
+            (Err(large.clone()), 2),
+        ]
+    };
+    let every = || (Layouts::every(), None);
+    for (first, second) in [(&large, &other), (&other, &large)] {
+        let ways = begin(first, second);
+        let first = conflict(0, ConflictKind::TwoSurrounds, [0, 1]);
+        let three = case_of([every(), every(), every()], ways.clone());
+        assert_eq!(three.find(), Err(vec![first.clone()]));
+        // But this is wrong whatever comes through the first one.
+        let more = ways.into_iter().chain([(Err(other.clone()), 2)]);
+        let three = case_of([every(), every(), every()], more);
+        let last = conflict(2, ConflictKind::TwoSurrounds, [4, 6, 7]);
+        assert_eq!(three.find(), Err(vec![first, last]));
+    }
+}
+
+/// Each of them gets what it cannot take through the other one.
+#[test]
+fn a_conflict_that_goes_round_is_told_as_well() {
+    let [mono, _, large, other] = all();
+    let only = |layout: &Layout| (Layouts::only([layout.clone()]), None);
+    let case = case_of(
+        [only(&large), only(&other)],
+        [(Err(mono), 0), (Ok(0), 1), (Ok(1), 0)],
+    );
+    let expected = vec![
+        conflict(0, ConflictKind::Unsupported, [2]),
+        conflict(1, ConflictKind::Unsupported, [1]),
+    ];
+    assert_eq!(case.find(), Err(expected));
 }
 
 #[test]

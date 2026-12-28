@@ -11,8 +11,11 @@ use super::node_of;
 
 type Found = BTreeMap<NodeId, NodeLayouts>;
 
-/// What each node gets, if the graph makes sense with it.
-pub(crate) fn layouts_of(graph: &Graph, nodes: &BTreeMap<NodeId, NodeDescription>) -> Found {
+/// What each node gets. `None` if some sound does not fit.
+pub(crate) fn layouts_of(
+    graph: &Graph,
+    nodes: &BTreeMap<NodeId, NodeDescription>,
+) -> Option<Found> {
     let search = |keeps| {
         let search = Search {
             graph,
@@ -35,8 +38,7 @@ pub(crate) fn layouts_of(graph: &Graph, nodes: &BTreeMap<NodeId, NodeDescription
         let layouts = layouts.collect();
         search.fit(&layouts).then_some(layouts)
     };
-    let found = search(true).or_else(|| search(false));
-    found.expect("the graph makes sense")
+    search(true).or_else(|| search(false))
 }
 
 struct Search<'a> {

@@ -2240,6 +2240,24 @@ fn a_prepared_node_is_only_used_if_its_layouts_still_fit() {
 }
 
 #[test]
+fn a_graph_that_brings_no_layouts_gets_them_at_the_start() {
+    let mut graph = graph([
+        add(1, mono(source::NAME)),
+        node(3, "level"),
+        add(2, mono(sink::NAME)),
+        edge(10, way(1, 3)),
+        edge(11, way(3, 2)),
+    ]);
+    for spec in graph.nodes.values_mut() {
+        spec.layouts = None;
+    }
+    let (mut control, _audio) = core().start(&graph).expect("a right graph");
+    let edit = prepare(&mut control, [node(4, "level")]);
+    // Otherwise all that plays would be exchanged by the first edit.
+    assert_eq!(edit.renewed(), []);
+}
+
+#[test]
 fn nobody_hears_that_nodes_get_a_larger_layout() {
     let graph = graph([
         add(1, mono(source::NAME)),

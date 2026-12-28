@@ -12,7 +12,7 @@ use crate::graph::{
     CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, Index, NodeId, NodeSpec,
     Target,
 };
-use crate::layouts::{Sender, Taker, Way, find};
+use crate::layouts::{ConflictKind, Sender, Taker, Way, find};
 use crate::node::{
     Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
@@ -444,11 +444,10 @@ pub enum Refusal {
     Layouts {
         /// The node.
         id: NodeId,
-        /// The edges that lead to it, and the layouts that they bring. If only one of its inputs
-        /// cannot take what reaches it, those that lead there.
+        /// What is wrong.
+        cause: LayoutCause,
+        /// The edges that are at fault, and the layouts that they bring.
         edges: Vec<(EdgeId, Layout)>,
-        /// What its type says, if each input for itself could take it.
-        error: Option<NodeError>,
     },
     /// Edges lead from these nodes back to them, each to the next one, without a loop delay.
     LoopWithoutDelay(Vec<NodeId>),
@@ -460,6 +459,20 @@ pub enum Refusal {
         /// Its latency in samples.
         samples: usize,
     },
+}
+
+/// Why a node cannot take the layouts that reach it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum LayoutCause {
+    /// It does not support them, nor a larger one that they fit into. Sound can be brought into a
+    /// smaller layout before it.
+    Unsupported,
+    /// Two different surround layouts meet in one place. One of them has to be split, and put
+    /// together again in the other one.
+    TwoSurrounds,
+    /// Its type does not take together what each input could take for itself, and says why.
+    Refused(NodeError),
 }
 
 impl fmt::Display for Refusal {
@@ -484,8 +497,14 @@ impl fmt::Display for Refusal {
             }
             Self::NotANumber(id) => write!(f, "edge {id}: its parameter is not a number"),
             Self::Gain { id, .. } => write!(f, "the gain of edge {id} does not fit"),
-            Self::Layouts { id, edges, .. } => {
-                write!(f, "node {id} cannot take what reaches it:")?;
+            Self::Layouts { id, cause, edges } => {
+                match cause {
+                    LayoutCause::Unsupported => write!(f, "node {id} does not support")?,
+                    LayoutCause::TwoSurrounds => {
+                        write!(f, "different surround layouts meet in node {id}:")?;
+                    }
+                    LayoutCause::Refused(_) => write!(f, "node {id} does not take together")?,
+                }
                 for (index, (edge, layout)) in edges.iter().enumerate() {
                     let separator = if index == 0 { "" } else { "," };
                     write!(f, "{separator} {layout} through edge {edge}")?;
@@ -509,7 +528,10 @@ impl Error for Refusal {
             Self::Node { error, .. } => Some(error),
             Self::Values { error, .. } => Some(error),
             Self::Gain { error, .. } => Some(error),
-            Self::Layouts { error, .. } => error.as_ref().map(|error| -> &dyn Error { error }),
+            Self::Layouts {
+                cause: LayoutCause::Refused(error),
+                ..
+            } => Some(error),
             _ => None,
         }
     }
@@ -746,24 +768,25 @@ fn find_layouts<S: Sample>(
         }
         layouts
     };
-    let refuse =
-        |node: usize, found: &[Layout], leads: &dyn Fn(&CheckedEdge, &Way<'_>) -> bool, error| {
-            let edges = sounds.iter().zip(&ways);
-            let edges = edges.filter(|(edge, way)| leads(edge, way));
-            Refusal::Layouts {
-                id: nodes[node].id,
-                edges: edges
-                    .map(|(edge, way)| (edge.id, way.layout(found).clone()))
-                    .collect(),
-                error,
-            }
-        };
+    let refuse = |node: usize, cause, at: &[usize], found: &[Layout]| {
+        let edges = at.iter();
+        let edges = edges.map(|&way| (sounds[way].id, ways[way].layout(found).clone()));
+        Refusal::Layouts {
+            id: nodes[node].id,
+            cause,
+            edges: edges.collect(),
+        }
+    };
     let found = find(&takers, &ways, |found, conflicts| {
         if !conflicts.is_empty() {
-            let conflicts = conflicts.iter().map(|&taker| {
-                let other = taker.checked_sub(nodes.len());
-                let node = other.map_or(taker, |other| others[other].node);
-                refuse(node, found, &|_, way| way.to == taker, None)
+            let conflicts = conflicts.iter().map(|conflict| {
+                let other = conflict.taker.checked_sub(nodes.len());
+                let node = other.map_or(conflict.taker, |other| others[other].node);
+                let cause = match conflict.kind {
+                    ConflictKind::Unsupported => LayoutCause::Unsupported,
+                    ConflictKind::TwoSurrounds => LayoutCause::TwoSurrounds,
+                };
+                refuse(node, cause, &conflict.ways, found)
             });
             return conflicts.collect();
         }
@@ -774,8 +797,9 @@ fn find_layouts<S: Sample>(
                 return None;
             };
             let ends = EndLayouts::new(&nodes[node].description, layouts);
-            let error = author.check_layouts(ends).err()?;
-            Some(refuse(node, found, &|edge, _| edge.to == node, Some(error)))
+            let cause = LayoutCause::Refused(author.check_layouts(ends).err()?);
+            let ways = (0..sounds.len()).filter(|way| sounds[*way].to == node);
+            Some(refuse(node, cause, &ways.collect::<Vec<_>>(), found))
         });
         refused.collect()
     })?;
