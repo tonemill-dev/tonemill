@@ -307,7 +307,8 @@ impl<S: Sample> Node<S> for Running<S> {
 
     fn end_step(&mut self) -> Activity {
         let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
-        // The gain rises to 1 only when nothing below is left in any memory of it.
+        // The gain rises to 1 when nothing below is left in any memory of it, or less than the last
+        // digit of an `f64`.
         activity(parts.end_step() && self.gain >= 1.0)
     }
 }

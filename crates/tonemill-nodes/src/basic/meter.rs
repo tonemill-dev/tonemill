@@ -126,10 +126,14 @@ impl<S: Sample> Node<S> for Running<S> {
         self.mean.process(input.channels(), levels);
         // The level in decibels doubles it, and that has to be a number as well.
         let mean = math::min(levels[levels.len() - 1], S::MAX * S::from_f64(0.5));
-        // What is forgotten at the end of the step is silence already, as the node may rest then.
+        // What is forgotten at the end of the step is silence already, as the node may rest then. The
+        // mean is kept with more digits, so what lies just below the limit can be rounded up to it.
         let shown = |level: S, least: f64| {
-            let level = level.into();
-            if level < least { 0.0 } else { level }
+            if level <= S::from_f64(least) {
+                0.0
+            } else {
+                level.into()
+            }
         };
         let peak = shown(self.peak, QUIETEST);
         stretch.set_cv(self.peak_output, Decibels(math::gain_to_db(peak)));

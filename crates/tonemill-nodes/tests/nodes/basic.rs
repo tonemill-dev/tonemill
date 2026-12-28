@@ -543,6 +543,21 @@ fn a_meter_shows_silence_from_the_start_and_again_after_sound() {
 }
 
 #[test]
+fn a_meter_that_rests_shows_silence_even_for_the_quietest_level() {
+    // The mean level of this click ends a step so close to the quietest one that `f32` rounds it up
+    // to that.
+    let rig = Rig::<f32>::new::<Meter>(48_000, Layout::mono())
+        .set(meter::MEAN_TIME, Seconds(0.05))
+        .with(meter::FALL, Seconds(0.1));
+    let mut sound = vec![0.0; 224_000];
+    sound[100] = 0.620_274_6;
+    let heard = rig.run(&[&[sound]]);
+    for values in heard.cv {
+        assert_eq!(values.last(), Some(&f64::NEG_INFINITY));
+    }
+}
+
+#[test]
 fn a_delay_is_exact_and_fades_to_another_time() {
     for hz in [48_000, 96_000] {
         check_delay(hz);
