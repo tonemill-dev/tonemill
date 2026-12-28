@@ -14,7 +14,7 @@ use tonemill_nodes::tools::{
     Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler, Partial, Partials,
     Pass, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side, Slope,
     SoftSaturation, TableChoice, TableLine, Tail, Tone, TruePeak, VoiceBand, VoiceFilter,
-    VoiceFilterPart, VoiceResponse, VoiceResponseLine, Voices, Wave,
+    VoiceFilterPart, VoiceResponseLine, Voices, Wave,
 };
 
 use crate::support::{STEP, noise, number, rate, step};
@@ -309,18 +309,15 @@ fn check_voice_filters<S: Sample>() -> (String, u64) {
         resonance: 0.9,
     };
     let new = VoiceFilters {
-        filters: [VoiceFilter::new(hz, step()); 2],
+        filters: [VoiceFilter::default(); 2],
         lines: None,
     };
     check("voice filters", &new, |tool, place, sound: &[S], result| {
         let (index, first) = (place / STEP, place % STEP);
         if first == 0 {
-            let excess = tool.filters.each_ref().map(VoiceFilter::excess);
-            let response =
-                |voice: usize| -> VoiceResponse { band(voice, index).response(hz, excess[voice]) };
             tool.lines = Some(std::array::from_fn(|voice| {
                 let from = tool.lines.map(|lines| lines[voice].at(STEP));
-                let to = response(voice);
+                let to = band(voice, index).response(hz);
                 VoiceResponseLine::new(from.unwrap_or(to), to, 0, step())
             }));
         }
@@ -586,7 +583,7 @@ const DIGESTS: [&str; 33] = [
     "Bell: 304A26AE503B8B3E 50B4B442637B43EF",
     "LowShelf: EDC380989ECD4FA7 FB0C2E3AB424BE7B",
     "HighShelf: 0C2245B56DEA8FB3 1EB2B41EF8A49DCC",
-    "voice filters: F20984FA737F5DD4 2356D3B962B75CF4",
+    "voice filters: 43A57A72316D9DF9 D6D0A5F382115DAF",
     "mean level: C186811B944D47AC D0405A0A90A4CD92",
     "peak level, Full: F0EEBD55AF9219D3 0DBC68C0D8882B23",
     "true peak, Full: 642D12543E8A0CAD B5F10F57DA6CA44E",
@@ -786,7 +783,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
     };
     let mut voices = Voices::new(4, rate(48_000), step);
     let mut tail = Tail::new(rate(48_000));
-    let mut filter = VoiceFilter::new(rate(48_000), step);
+    let mut filter = VoiceFilter::default();
     let band = VoiceBand {
         pass: Pass::Low,
         slope: Slope::Db24,
@@ -816,7 +813,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
             tail.add(3, &sound);
             tail.add_to(&mut sound);
             filter.start(&band);
-            let response = band.response(rate(48_000), filter.excess());
+            let response = band.response(rate(48_000));
             let line = VoiceResponseLine::new(response, response, 0, step);
             let (filter, sound) = (&mut filter, &mut sound[..]);
             VoiceFilter::process_all(

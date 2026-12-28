@@ -7,7 +7,7 @@ use tonemill_nodes::tools::{
     Memory, Pass, Slope, VoiceBand, VoiceFilter, VoiceFilterPart, VoiceResponseLine,
 };
 
-use crate::support::{STEP, db, noise, number, rate, step};
+use crate::support::{STEP, bin, db, false_tones, noise, number, rate, step};
 
 const PASSES: [Pass; 3] = [Pass::Low, Pass::Band, Pass::High];
 const SLOPES: [Slope; 2] = [Slope::Db12, Slope::Db24];
@@ -48,13 +48,13 @@ fn analog(band: &VoiceBand, frequency: f64) -> f64 {
 
 fn level(band: &VoiceBand, rate: SampleRate, frequency: f64) -> f64 {
     let hz = f64::from(rate.hz());
-    let response = band.response(rate, 0.0);
+    let response = band.response(rate);
     let line = VoiceResponseLine::new(response, response, 0, step());
     // Long enough for the narrowest one here to fade.
     let samples = (0..).take_while(|place| number(*place) < 32.0 / band.hertz * hz);
     let mut answer: Vec<f64> = samples.map(|_| 0.0).collect();
     answer[0] = 1.0;
-    process(&mut VoiceFilter::new(rate, step()), &line, 0, &mut answer);
+    process(&mut VoiceFilter::default(), &line, 0, &mut answer);
     let turned = |turn: f64| {
         let turn = |(place, sample): (usize, &f64)| {
             sample * math::sin(TAU * ((number(place) * frequency / hz).fract() + turn))
@@ -97,15 +97,15 @@ fn curves_are_those_of_analog_filters_up_to_20_khz() {
 /// What a filter makes of a sound, in control steps as long as those of 48 kHz, whatever the rate.
 fn heard(band: &VoiceBand, rate: SampleRate, seconds: f64, sound: impl Fn(f64) -> f64) -> Vec<f64> {
     let step = ControlStep::for_rate(rate);
-    let mut filter = VoiceFilter::new(rate, step);
+    let mut filter = VoiceFilter::default();
     filter.start(band);
-    let mut from = band.response(rate, filter.excess());
+    let mut from = band.response(rate);
     let samples = (0..).take_while(|place| number(*place) < seconds * f64::from(rate.hz()));
     let mut sound: Vec<f64> = samples
         .map(|place| sound(number(place) / f64::from(rate.hz())))
         .collect();
     for sound in sound.chunks_exact_mut(step.samples()) {
-        let to = band.response(rate, filter.excess());
+        let to = band.response(rate);
         process(
             &mut filter,
             &VoiceResponseLine::new(from, to, 0, step),
@@ -187,6 +187,38 @@ fn a_resonance_that_meets_a_tone_gets_no_louder_than_it_can_hold() {
     }
 }
 
+/// What holds a resonance must not beat with the harmonics of a note at some rate of its own.
+#[test]
+fn a_resonance_that_is_held_adds_no_tones_to_a_note() {
+    let samples = 1 << 15;
+    for hz in [88_200, 96_000] {
+        for hertz in [110.0, 990.0, 1_700.0] {
+            let tone = bin(hertz / f64::from(hz), samples);
+            let hertz = number(tone) * f64::from(hz) / number(samples);
+            // The first harmonics of a saw.
+            let saw = |seconds: f64| {
+                let sines = (1..=8).map(|harmonic: usize| {
+                    let harmonic = number(harmonic);
+                    math::sin(TAU * (harmonic * hertz * seconds).fract()) / harmonic
+                });
+                sines.sum::<f64>()
+            };
+            for resonance in [0.5, 0.8, 0.95] {
+                let band = VoiceBand {
+                    pass: Pass::Low,
+                    slope: Slope::Db24,
+                    hertz: 1.5 * hertz,
+                    resonance,
+                };
+                let sound = heard(&band, rate(hz), 1.0, saw);
+                let false_tones = false_tones(&sound[samples..2 * samples], tone);
+                let what = format!("{resonance}, {hertz} at {hz} Hz");
+                assert!(false_tones < -90.0, "{what}: {false_tones}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_quiet_sound_passes_as_through_a_filter_without_limit() {
     let hz = rate(96_000);
@@ -217,20 +249,20 @@ fn filters_side_by_side_are_the_same_to_the_bit() {
         .map(|voice| {
             // Some move, and some do not.
             let moved = if voice % 4 == 1 { 0.0 } else { 90.0 };
-            let [from, to] = [0.0, moved].map(|moved| band(voice, moved).response(hz, 0.0));
+            let [from, to] = [0.0, moved].map(|moved| band(voice, moved).response(hz));
             VoiceResponseLine::new(from, to, 0, step())
         })
         .collect();
     let alone: Vec<_> = lines
         .iter()
         .map(|line| {
-            let (mut filter, mut sound) = (VoiceFilter::new(hz, step()), noise::<f64>(STEP));
+            let (mut filter, mut sound) = (VoiceFilter::default(), noise::<f64>(STEP));
             process(&mut filter, line, 0, &mut sound);
             (filter, sound)
         })
         .collect();
     for voices in 0..=9 {
-        let mut together = vec![(VoiceFilter::new(hz, step()), noise::<f64>(STEP)); voices];
+        let mut together = vec![(VoiceFilter::default(), noise::<f64>(STEP)); voices];
         let parts = together
             .iter_mut()
             .zip(&lines)
@@ -253,7 +285,7 @@ fn a_way_can_leave_from_the_middle_of_a_step() {
         hertz,
         resonance: 0.3,
     };
-    let [from, to, other] = [300.0, 900.0, 5_000.0].map(|hertz| band(hertz).response(hz, 0.0));
+    let [from, to, other] = [300.0, 900.0, 5_000.0].map(|hertz| band(hertz).response(hz));
     let line = VoiceResponseLine::new(from, to, 0, step());
     assert_eq!(line.at(0), from);
 
@@ -261,7 +293,7 @@ fn a_way_can_leave_from_the_middle_of_a_step() {
     let bent = VoiceResponseLine::new(line.at(12), other, 12, step());
     let answer = |line: &VoiceResponseLine, place: usize| {
         let mut sound = [1.0];
-        process(&mut VoiceFilter::new(hz, step()), line, place, &mut sound);
+        process(&mut VoiceFilter::default(), line, place, &mut sound);
         sound[0]
     };
     let is_close = |one: f64, other: f64| (one - other).abs() < 1e-12;

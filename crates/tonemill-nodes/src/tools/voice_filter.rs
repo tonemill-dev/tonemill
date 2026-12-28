@@ -58,25 +58,38 @@ pub struct VoiceBand {
 }
 
 impl VoiceBand {
-    /// The filter at a sample rate, while it has so much [excess](VoiceFilter::excess).
+    /// The filter at a sample rate.
     ///
     /// Its curve stays within 0.5 dB of the analog one up to 20 kHz, at rates from 88.2 kHz up.
     #[must_use]
-    pub fn response(&self, rate: SampleRate, excess: f64) -> VoiceResponse {
+    pub fn response(&self, rate: SampleRate) -> VoiceResponse {
+        /// The seconds in which the power follows. In less, the beats between harmonics would bend
+        /// the sound more, and in much more, a loud tone would swing before it is held.
+        const FOLLOWS: f64 = 0.001;
+        /// How often the power is looked at in a second, at least. The beats of tones that are heard
+        /// are far too slow to fold back at this rate.
+        const LOOKS: u32 = 88_200;
+
+        let every = 1 << (rate.hz() / LOOKS).checked_ilog2().unwrap_or(0);
         let resonance = self.resonance();
-        let limit = self.limit() * resonance * resonance;
-        let damping = self.own_damping() + limit * excess;
-        // A bad sample can leave any excess.
-        let damping = math::min(damping, 100.0);
+        let turn = TAU * self.hertz() / f64::from(rate.hz());
         let (first, widest) = match self.slope {
             Slope::Db12 => (PASSING, SQRT_2),
             Slope::Db24 => (self.section(rate, STEEP[0], STEEP[0]), STEEP[1]),
         };
         VoiceResponse {
             first,
-            second: self.section(rate, damping, widest),
+            second: self.section(rate, self.own_damping(), widest),
+            // Damping takes this share of what rings with each radian.
+            limit: self.limit() * resonance * resonance * turn,
+            follow: 1.0 / (1.0 + FOLLOWS * f64::from(rate.hz()) / number(every)),
+            every,
             is_steep: self.slope == Slope::Db24,
         }
+    }
+
+    fn hertz(&self) -> f64 {
+        math::min(math::max(self.hertz, 5.0), 100_000.0)
     }
 
     fn resonance(&self) -> f64 {
@@ -84,7 +97,7 @@ impl VoiceBand {
     }
 
     /// By how much the damping grows with power. At high frequencies, where a tone grows and fades
-    /// faster than the power is followed, it is less: else the level would swing.
+    /// faster than its power is followed, it is less: else the level would swing.
     fn limit(&self) -> f64 {
         LIMIT * math::min(2_000.0 / math::max(self.hertz, 1.0), 1.0)
     }
@@ -125,7 +138,7 @@ impl VoiceBand {
         const LEAST: f64 = 0.02;
 
         let hz = f64::from(rate.hz());
-        let hertz = math::min(math::max(self.hertz, 5.0), 100_000.0);
+        let hertz = self.hertz();
         let some = math::max(damping, LEAST);
         let below = Power::sampled(TAU * hertz / hz, some);
         let analog = match self.pass {
@@ -173,6 +186,12 @@ pub struct VoiceResponse {
     first: Gains,
     /// The one that resonates.
     second: Gains,
+    /// Which share of what rings each sample takes away, for each unit of power beyond [`FREE`].
+    limit: f64,
+    /// How far the power goes toward that of each sample at which it is looked at, and every how many
+    /// samples that is: a power of two.
+    follow: f64,
+    every: usize,
     is_steep: bool,
 }
 
@@ -185,6 +204,9 @@ pub struct VoiceResponseLine {
     /// For each number of a section, its value at the start of the step and what each sample adds.
     first: [[f64; 2]; 6],
     second: [[f64; 2]; 6],
+    limit: [f64; 2],
+    follow: f64,
+    every: usize,
     is_steep: bool,
 }
 
@@ -194,16 +216,20 @@ impl VoiceResponseLine {
     #[must_use]
     pub fn new(from: VoiceResponse, to: VoiceResponse, first: usize, step: ControlStep) -> Self {
         let left = number(step.samples().saturating_sub(first).max(1));
-        let line = |from: Gains, to: Gains| {
+        let line = |from: f64, to: f64| {
+            let slope = (to - from) / left;
+            [from - slope * number(first), slope]
+        };
+        let lines = |from: Gains, to: Gains| {
             let (from, to) = (from.all(), to.all());
-            std::array::from_fn(|part| {
-                let slope = (to[part] - from[part]) / left;
-                [from[part] - slope * number(first), slope]
-            })
+            std::array::from_fn(|part| line(from[part], to[part]))
         };
         Self {
-            first: line(from.first, to.first),
-            second: line(from.second, to.second),
+            first: lines(from.first, to.first),
+            second: lines(from.second, to.second),
+            limit: line(from.limit, to.limit),
+            follow: to.follow,
+            every: to.every,
             is_steep: to.is_steep,
         }
     }
@@ -211,9 +237,9 @@ impl VoiceResponseLine {
     /// The response right before sample `place` of the control step.
     #[must_use]
     pub fn at(&self, place: usize) -> VoiceResponse {
+        let there = |[from, slope]: [f64; 2]| from + slope * number(place);
         let gains = |line: &[[f64; 2]; 6]| {
-            let [own, cross, through, direct, first, second] =
-                line.map(|[from, slope]| from + slope * number(place));
+            let [own, cross, through, direct, first, second] = line.map(there);
             Gains {
                 own,
                 cross,
@@ -224,12 +250,15 @@ impl VoiceResponseLine {
         VoiceResponse {
             first: gains(&self.first),
             second: gains(&self.second),
+            limit: there(self.limit),
+            follow: self.follow,
+            every: self.every,
             is_steep: self.is_steep,
         }
     }
 
     fn is_still(&self) -> bool {
-        let mut lines = self.first.iter().chain(&self.second);
+        let mut lines = self.first.iter().chain(&self.second).chain([&self.limit]);
         lines.all(|[_, slope]| *slope == 0.0)
     }
 }
@@ -260,9 +289,9 @@ impl Gains {
 /// let band = |hertz| VoiceBand { pass: Pass::Low, slope: Slope::Db24, hertz, resonance: 0.4 };
 ///
 /// // Two voices, whose filters open during this control step.
-/// let mut filters = [VoiceFilter::new(rate, step); 2];
+/// let mut filters = [VoiceFilter::default(); 2];
 /// let lines = [200.0, 300.0].map(|hertz| {
-///     let [from, to] = [hertz, 1.1 * hertz].map(|hertz| band(hertz).response(rate, 0.0));
+///     let [from, to] = [hertz, 1.1 * hertz].map(|hertz| band(hertz).response(rate));
 ///     VoiceResponseLine::new(from, to, 0, step)
 /// });
 /// let mut sounds = [[0.5_f32; 64]; 2];
@@ -275,17 +304,14 @@ impl Gains {
 ///     filter.end_step();
 /// }
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct VoiceFilter {
     /// Two for each section.
     states: [[f64; 2]; 2],
-    /// The power of all samples of this control step, and their number.
-    heard: f64,
-    samples: f64,
-    /// That of what rings, as the square of its peak.
+    /// The power of what rings, as the square of its peak.
     power: f64,
-    /// How far the power goes toward that of a control step with its end.
-    follow: f64,
+    /// Which share of what rings each sample takes away, since the power was last looked at.
+    taken: f64,
 }
 
 /// One [`VoiceFilter`] with what it has to do.
@@ -300,22 +326,6 @@ pub struct VoiceFilterPart<'a, S> {
 }
 
 impl VoiceFilter {
-    /// A filter that has heard only silence, for sound of this rate and control step.
-    #[must_use]
-    pub fn new(rate: SampleRate, step: ControlStep) -> Self {
-        /// The seconds in which the power follows.
-        const FOLLOWS: f64 = 0.002;
-
-        let seconds = number(step.samples()) / f64::from(rate.hz());
-        Self {
-            states: [[0.0; 2]; 2],
-            heard: 0.0,
-            samples: 0.0,
-            power: 0.0,
-            follow: 1.0 - math::exp(-seconds / FOLLOWS),
-        }
-    }
-
     /// Begins anew for a voice that starts. If its filter sounds by itself, it does so from the first
     /// sample on.
     pub fn start(&mut self, band: &VoiceBand) {
@@ -325,16 +335,9 @@ impl VoiceFilter {
         self.states[1][0] = self.power.sqrt();
     }
 
-    /// By how much the power of what rings in it exceeds what it may hold freely. The
-    /// [response](VoiceBand::response) of the next control step needs it. For a voice with several
-    /// channels, that is the highest one of them.
-    #[must_use]
-    pub fn excess(&self) -> f64 {
-        math::max(self.power - FREE, 0.0)
-    }
-
     /// Filters a stretch of any number of voices, which begins at sample `first` of the control step.
-    /// It makes no difference to a bit which of them are computed together.
+    /// It makes no difference to a bit which of them are computed together, as long as they have the same
+    /// rate.
     ///
     /// # Panics
     ///
@@ -375,7 +378,7 @@ type Lanes<const LANES: usize> = [[f64; LANES]; 6];
 
 fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: bool>(
     parts: [VoiceFilterPart<'_, S>; LANES],
-    first: usize,
+    first_sample: usize,
 ) {
     // The last section is the one that resonates.
     let own = |section: usize| section + 2 - SECTIONS;
@@ -394,7 +397,12 @@ fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: 
             std::array::from_fn(|lane| parts[lane].filter.states[own(section)][state])
         })
     });
-    let mut heard: [f64; LANES] = std::array::from_fn(|lane| parts[lane].filter.heard);
+    let mut power: [f64; LANES] = std::array::from_fn(|lane| parts[lane].filter.power);
+    let mut taken: [f64; LANES] = std::array::from_fn(|lane| parts[lane].filter.taken);
+    let follow: [f64; LANES] = std::array::from_fn(|lane| parts[lane].line.follow);
+    let every = parts.first().map_or(1, |part| part.line.every);
+    let limits: [[f64; LANES]; 2] =
+        std::array::from_fn(|which| std::array::from_fn(|lane| parts[lane].line.limit[which]));
 
     let samples = parts.first().map_or(0, |part| part.sound.len());
     let mut filters = parts.map(|part| {
@@ -402,9 +410,11 @@ fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: 
         (part.filter, part.sound)
     });
     let mut gains = from;
+    let mut limit = limits[0];
     for place in 0..samples {
         if MOVES {
-            let passed = number(first + place + 1);
+            let passed = number(first_sample + place + 1);
+            limit = std::array::from_fn(|lane| limits[0][lane] + limits[1][lane] * passed);
             for section in 0..SECTIONS {
                 for part in 0..6 {
                     gains[section][part] = std::array::from_fn(|lane| {
@@ -420,9 +430,10 @@ fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: 
             sound = next(&gains[section], first, second, came);
             if section + 1 == SECTIONS {
                 for lane in 0..LANES {
-                    // What the filter follows is no ringing.
-                    let across = came[lane] - second[lane];
-                    heard[lane] += first[lane] * first[lane] + across * across;
+                    first[lane] *= 1.0 - taken[lane];
+                }
+                if (first_sample + place) % every == 0 {
+                    taken = look(first, second, came, &mut power, follow, limit);
                 }
             }
         }
@@ -436,8 +447,8 @@ fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: 
                 filter.states[own(section)][state] = states[section][state][lane];
             }
         }
-        filter.heard = heard[lane];
-        filter.samples += number(samples);
+        filter.power = power[lane];
+        filter.taken = taken[lane];
     }
 }
 
@@ -460,25 +471,43 @@ fn next<const LANES: usize>(
     })
 }
 
+/// Finds out how much to take away of what rings, by how far its power goes beyond [`FREE`].
+///
+/// The power of a tone alone stands still, so nothing is bent. That of several ones beats at the
+/// distance of their frequencies, which makes only tones that belong to the same note. If it were
+/// looked at in each control step, it would beat with these as well and add others.
+#[inline]
+fn look<const LANES: usize>(
+    first: &[f64; LANES],
+    second: &[f64; LANES],
+    sound: [f64; LANES],
+    power: &mut [f64; LANES],
+    follow: [f64; LANES],
+    limit: [f64; LANES],
+) -> [f64; LANES] {
+    std::array::from_fn(|lane| {
+        // What the filter follows is no ringing.
+        let across = sound[lane] - second[lane];
+        let now = first[lane] * first[lane] + across * across;
+        power[lane] += follow[lane] * (now - power[lane]);
+        let beyond = power[lane] - FREE;
+        let taken = limit[lane] * if beyond > 0.0 { beyond } else { 0.0 };
+        // A bad sample can leave any power.
+        if taken < 0.5 { taken } else { 0.5 }
+    })
+}
+
 impl Memory for VoiceFilter {
     fn reset(&mut self) {
-        *self = Self {
-            states: [[0.0; 2]; 2],
-            heard: 0.0,
-            samples: 0.0,
-            power: 0.0,
-            ..*self
-        };
+        *self = Self::default();
     }
 
     fn end_step(&mut self) -> bool {
-        // A step without a sample tells nothing.
-        if self.samples > 0.0 {
-            self.power += self.follow * (self.heard / self.samples - self.power);
-        }
-        self.heard = 0.0;
-        self.samples = 0.0;
         let is_silent = settle(self.states.as_flattened_mut(), QUIETEST);
-        settle(std::slice::from_mut(&mut self.power), QUIETEST) & is_silent
+        let is_silent = settle(std::slice::from_mut(&mut self.power), QUIETEST) & is_silent;
+        if is_silent {
+            self.taken = 0.0;
+        }
+        is_silent
     }
 }
