@@ -70,7 +70,7 @@ What parameters there are, their units and how far they reach can depend on the 
 
 - All points of a curve have the same unit. If the base stands in the other one when a movement begins, it is converted first, at the tempo of that moment. So a movement can lead from half a second to a dotted eighth.
 - CV that replaces the base has one of the two units. CV that moves around it does so by octaves, in both.
-- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there, and a condition says so.
+- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there, and a condition says so. Where CV alone goes beyond the range, there is none, as that is normal.
 
 **Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help.
 

@@ -116,7 +116,7 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 | Combine | The way back, with inputs of the same names. What is not connected is silent |
 | Multiply | One sound by another, for modulation that is too fast for CV. The second one is mono, for all channels, or in the layout of the first. It has the latency of the oversampler |
 | Meter | Passes sound on unchanged, and gives peak and mean level as CV in decibels |
-| Pure delay | Its time is meant, so it is not reported as latency |
+| Pure delay | Its time is meant, so it is not reported as latency. In quarter notes it fades from one time to the next while the tempo moves. The delay with echoes glides |
 
 ### Delay
 

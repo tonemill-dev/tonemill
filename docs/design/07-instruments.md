@@ -87,7 +87,7 @@ In `crates/tonemill-nodes/src`:
 
 ### Synthesizer
 
-Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive in the oversampler; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo. Because of it, the synthesizer asks for whole control steps.
+Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo. Because of it, the synthesizer asks for whole control steps.
 
 While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose up to 0.3 dB. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
 
@@ -97,7 +97,10 @@ While the frequency is modulated at audio rate, by this input or by the other os
 | 5 kHz | -98 dB | -88 dB |
 | 10 kHz | -90 dB | -80 dB |
 
-In *draft* it is twice the rate, which left -52 dB at a depth of 0.8. The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate, and by 0.5 at four times. Beyond that the highs get duller, so the synthesizer raises the rate when the width moves faster.
+In *draft* it is twice the rate, which left -52 dB at a depth of 0.8.
+
+With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. A driven voice costs 12 to 15 ms for a second of sound. It is never mixed with the same voice without drive, as they do not line up.
+The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate, and by 0.5 at four times. Beyond that the highs get duller, so the synthesizer raises the rate when the width moves faster.
 
 Unison spreads voices between left and right so that the sum in mono keeps its level within 1.5 dB.
 
@@ -126,6 +129,7 @@ The sounds and the pitches that play them are settings, with a standard kit in t
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
 | Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | Even 24 tables miss harmonics near 0.9 of Nyquist by up to 4.9 dB, and any such set takes 2 to 15 times the memory. A voice costs twice as much, 0.3 ms for a second of sound. Repair with few points left false tones of up to -23 dB |
+| A driven voice computes everything at the high rate | Raising the rate only for the curve, with or without a steep filter before it | One way for modulation and drive. A steep filter before the curve shifted the highest harmonics, and some tones of a driven saw came out 23 dB too loud. Without it, half the cost, but the sound depended on the rate of the session |
 | Eight times the rate while modulated, and a held pitch | Twice; a table for every step or every sample | At a depth of 0.8, -126 dB instead of -65 at twice the rate |
 | Pressure and timbre with usual targets | None, or fixed ones | An expressive keyboard works at once, and a depth of zero turns it off |
 | Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
