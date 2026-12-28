@@ -593,15 +593,16 @@ impl<S: Sample> Stage<S> {
         let moments = &task.shared.moments;
         let of = |of: fn(&Moment) -> f64| moments.each_ref().map(of);
         let ring = of(|moment| moment.common.ring);
-        let by_other = of(|moment| moment.common.by_other);
-        let levels = [
-            of(|moment| moment.oscillators[0].level),
-            of(|moment| moment.oscillators[1].level),
-        ];
+        let is_swung = moments.iter().any(Moment::is_swung);
+        let levels = [0, 1].map(|which: usize| {
+            [0, 1].map(|end: usize| {
+                moments[end].oscillators[which].level * motion.ends[end].shares[which]
+            })
+        });
         let rings = is_used(ring);
         let needs = [
             rings || is_used(levels[0]),
-            rings || is_used(levels[1]) || (is_used(levels[0]) && is_used(by_other)),
+            rings || is_used(levels[1]) || (is_used(levels[0]) && is_swung),
         ];
 
         // The second one first, as it can modulate the other one.
@@ -688,7 +689,7 @@ impl<S: Sample> Stage<S> {
                 swing.pitches[end] = math::max(swing.pitches[end], pitch);
             }
         };
-        let depths = common.map(|common| common.by_other);
+        let depths = [0, 1].map(|end: usize| common[end].by_other + motion.ends[end].further);
         if which == 0 && is_used(depths) {
             let peak = |wave: usize, width: f64| match motion.chosen.waves[wave] {
                 // Its mean is 0, so a narrow one is high.
@@ -767,9 +768,9 @@ impl<S: Sample> Stage<S> {
         // What swings another one needs no more either, and with more it would swing it so fast that
         // there are tones up to any height.
         let is_ended = self.need == Need::Driven
-            || moments.iter().any(|moment| {
-                moment.common.ring != 0.0 || (which == 1 && moment.common.by_other != 0.0)
-            });
+            || moments
+                .iter()
+                .any(|moment| moment.common.ring != 0.0 || (which == 1 && moment.is_swung()));
         let is_heard = moments
             .iter()
             .any(|moment| moment.oscillators[which].level + moment.common.ring != 0.0);
@@ -850,8 +851,8 @@ impl<S: Sample> Stage<S> {
         let shares = sides(moments);
         let ages = motion.ages(task.shared);
         // The higher one of a leap. For a tone that still swings faster, the slope would be far too steep.
-        let [now, end] = [motion.now(task.shared).hertz, motion.ends[1].hertz]
-            .map(|hertz| pitch_heard(&moments[1], hertz));
+        let [now, end] =
+            [motion.now(task.shared), motion.ends[1]].map(|aim| pitch_heard(&moments[1], &aim));
         let hertz = math::max(now, end);
         let slope = Slope::new(hertz, self.rates.rate.hz().into());
         let band = Band::new(hertz, f64::from(task.shared.rate.hz()) * number(NOISE));
@@ -1102,11 +1103,12 @@ fn harmonics<S: Sample>(motion: &Motion, task: &Task<'_, S>, widths: [f64; 2]) -
 }
 
 /// The frequency by which the slope of a voice is measured: that of its oscillators, each by its level.
-fn pitch_heard(moment: &Moment, hertz: [f64; 2]) -> f64 {
-    let powers = moment
-        .oscillators
-        .each_ref()
-        .map(|one| one.level * one.level);
+fn pitch_heard(moment: &Moment, aim: &Aim) -> f64 {
+    let hertz = aim.hertz;
+    let powers = [0, 1].map(|which: usize| {
+        let level = moment.oscillators[which].level * aim.shares[which];
+        level * level
+    });
     let power = powers[0] + powers[1];
     if power == 0.0 {
         return hertz[0];

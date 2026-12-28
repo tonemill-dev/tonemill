@@ -476,6 +476,10 @@ synthesizer, late by 0
     How far the filter envelope opens the filter at the start of a note, or closes it below 0.
   parameter "envelope to pitch": -48 to 48 semitones, by 1 semitones; 0
     How far the filter envelope moves the pitch at the start of a note, for kicks and effects.
+  parameter "envelope to frequency modulation": -2 to 2 ratio, by 0.01 ratio; 0
+    How much further the second oscillator makes the pitch of the first one swing while the filter envelope is up, so that a note begins bright and settles.
+  parameter "envelope to oscillator level", 2 times: -1 to 1 ratio, by 0.01 ratio; 0
+    How far the oscillator follows the filter envelope: at 1 it fades out with it, as the strike of a key does, and at -1 it comes in when the envelope has gone.
   parameter "attack": 0.0001 to 10 seconds, logarithmic, by 0.0001 seconds; 0.005
     How long a note takes to its full level, where less than 0.001 needs the fixed start phase, no unison, and a silent second oscillator if that modulates or rings.
   parameter "decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.6
@@ -485,19 +489,21 @@ synthesizer, late by 0
   parameter "release": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.3
     How long a note fades after its end.
   parameter "filter attack": 0.0001 to 10 seconds, logarithmic, by 0.0001 seconds; 0.005
-    How long the filter envelope takes to its highest point, from where it moves the filter and the pitch.
+    How long the filter envelope, which can also move the pitch and the oscillators, takes to its highest point.
   parameter "filter decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.6
-    How long the filter envelope, for filter and pitch, then takes down to where it is held.
+    How long the filter envelope then takes down to where it is held.
   parameter "filter sustain": 0 to 1 ratio, by 0.01 ratio; 0.3
-    Where the filter envelope, for filter and pitch, stays while a note is held.
+    Where the filter envelope stays while a note is held.
   parameter "filter release": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.3
-    How long the filter envelope, for filter and pitch, takes back to its start after the end of a note.
+    How long the filter envelope takes back to its start after the end of a note.
   parameter "slow rate", 2 times: 0.01 to 20 hertz, logarithmic, by 0.01 hertz, or 0.0625 to 64 quarter notes, logarithmic; 5 hertz, 0.2 hertz
     How fast the slow oscillator (LFO) swings, or how long a swing takes in time with the music.
   parameter "slow wave", 2 times: sine | triangle | rise | fall | square | random | wander; sine
     How the slow oscillator (LFO) moves: smoothly, in lines, in steps, or by chance, where random jumps and wander drifts.
   parameter "slow restart", 2 times: off | on; off
     When on, the movement begins anew with each note, and otherwise all notes move together.
+  parameter "slow fade in", 2 times: 0.001 to 10 seconds, logarithmic, by 0.001 seconds; 0.001
+    How long the slow oscillator takes to its full depth after a note has started, as when a player lets the vibrato come in late.
   parameter "slow to pitch", 2 times: 0 to 12 semitones, by 0.01 semitones; 0
     How far the slow oscillator moves the pitch, where a little is a vibrato.
   parameter "slow to width", 2 times: 0 to 0.48 ratio, by 0.01 ratio; 0

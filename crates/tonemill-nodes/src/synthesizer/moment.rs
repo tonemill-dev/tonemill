@@ -11,15 +11,16 @@ use tonemill_core::{Flicks, Sample, math};
 
 use super::unison::UNISON;
 use super::{
-    ATTACK, BREATH_LEVEL, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER,
+    AT_ONCE, ATTACK, BREATH_LEVEL, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF,
+    ENVELOPE_TO_FREQUENCY_MODULATION, ENVELOPE_TO_OSCILLATOR_LEVEL, ENVELOPE_TO_PITCH, FILTER,
     FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION,
     Filtering, GLIDE, GLIDE_NOTES, GLIDE_TIME, INPUT_MODULATION, KEY_TO_CUTOFF, LEVEL, MODE,
-    NO_GLIDE, NOISE_COLOUR, NOISE_LEVEL, NOISE_WIDTH, OSCILLATOR_LEVEL, PRESSURE_TO_CUTOFF,
-    PRESSURE_TO_LEVEL, RELEASE, RESONANCE, RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART,
-    SLOW_TO_CUTOFF, SLOW_TO_LEVEL, SLOW_TO_PITCH, SLOW_TO_WAVE_POSITION, SLOW_TO_WIDTH, SLOW_WAVE,
-    START_PHASE, SUSTAIN, SlowWave, StartPhase, TIMBRE_TO_CUTOFF, TIMBRE_TO_WIDTH, TUNING,
-    UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD, VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, WAVE,
-    WAVE_POSITION, WIDTH, Waveform,
+    NOISE_COLOUR, NOISE_LEVEL, NOISE_WIDTH, OSCILLATOR_LEVEL, PRESSURE_TO_CUTOFF,
+    PRESSURE_TO_LEVEL, RELEASE, RESONANCE, RING_LEVEL, SLOPE, SLOW_FADE_IN, SLOW_RATE,
+    SLOW_RESTART, SLOW_TO_CUTOFF, SLOW_TO_LEVEL, SLOW_TO_PITCH, SLOW_TO_WAVE_POSITION,
+    SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE, SUSTAIN, SlowWave, StartPhase, TIMBRE_TO_CUTOFF,
+    TIMBRE_TO_WIDTH, TUNING, UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD, VELOCITY_TO_CUTOFF,
+    VELOCITY_TO_LEVEL, WAVE, WAVE_POSITION, WIDTH, Waveform,
 };
 use crate::tools::{
     EnvelopeTimes, Glide, GlideNotes, GlideTime, NoiseColour, Playing, Slope, VoiceMode,
@@ -83,6 +84,7 @@ numbers! {
         key_to_cutoff: Ratio = KEY_TO_CUTOFF, plain;
         envelope_to_cutoff: Octaves = ENVELOPE_TO_CUTOFF, plain;
         envelope_to_pitch: Semitones = ENVELOPE_TO_PITCH, plain;
+        envelope_to_other: Ratio = ENVELOPE_TO_FREQUENCY_MODULATION, plain;
         velocity_to_cutoff: Octaves = VELOCITY_TO_CUTOFF, plain;
         velocity_to_level: Decibels = VELOCITY_TO_LEVEL, plain;
         sustain: Ratio = SUSTAIN, plain;
@@ -101,6 +103,7 @@ numbers! {
         tuning: Semitones = TUNING, plain;
         fine_tuning: Semitones = FINE_TUNING, plain;
         level: Decibels = OSCILLATOR_LEVEL, math::db_to_gain;
+        envelope_to_level: Ratio = ENVELOPE_TO_OSCILLATOR_LEVEL, plain;
         width: Ratio = WIDTH, plain;
         position: Ratio = WAVE_POSITION, plain;
         detune: Semitones = UNISON_DETUNE, plain;
@@ -133,6 +136,11 @@ impl Moment {
             oscillators: self.oscillators.map(Oscillator::converted),
             slow: self.slow.map(Slow::converted),
         }
+    }
+
+    /// Whether the second oscillator may swing the first one.
+    pub(super) fn is_swung(&self) -> bool {
+        self.common.by_other != 0.0 || self.common.envelope_to_other != 0.0
     }
 
     /// What holds after a share of the way to another moment.
@@ -214,11 +222,18 @@ pub(super) struct Places {
     slow_rates: [Place<Rate>; 2],
     slow_waves: [Place<SlowWave>; 2],
     slow_restarts: [Place<bool>; 2],
+    slow_fades: [Place<Seconds>; 2],
 }
 
 /// The place of a parameter for both of what there are two.
 fn both<T: Choice>(start: &Start<'_>, key: Key<T>) -> Result<[Place<T>; 2], NodeError> {
     Ok([start.place(key.at(0))?, start.place(key.at(1))?])
+}
+
+/// The seconds that something takes, which are none at the lowest value.
+fn seconds<S: Sample>(controls: &Controls<'_, S>, place: Place<Seconds>) -> f64 {
+    let Seconds(seconds) = controls.parameter(place).now;
+    if seconds > AT_ONCE { seconds } else { 0.0 }
 }
 
 impl Places {
@@ -254,16 +269,18 @@ impl Places {
                 start.place(SLOW_RESTART.at(0))?,
                 start.place(SLOW_RESTART.at(1))?,
             ],
+            slow_fades: [
+                start.place(SLOW_FADE_IN.at(0))?,
+                start.place(SLOW_FADE_IN.at(1))?,
+            ],
         })
     }
 
     pub(super) fn playing<S: Sample>(&self, controls: &Controls<'_, S>) -> Playing {
-        let Seconds(seconds) = controls.parameter(self.glide).now;
-        let seconds = if seconds > NO_GLIDE { seconds } else { 0.0 };
         Playing {
             mode: controls.parameter(self.mode).now,
             glide: Glide {
-                seconds,
+                seconds: seconds(controls, self.glide),
                 time: controls.parameter(self.glide_time).now,
                 notes: controls.parameter(self.glide_notes).now,
             },
@@ -301,6 +318,7 @@ impl Places {
             restarts: self
                 .slow_restarts
                 .map(|place| controls.parameter(place).now),
+            fades: self.slow_fades.map(|place| seconds(controls, place)),
             bars,
             chance: controls.chance(),
         }
@@ -351,6 +369,8 @@ pub(super) struct Begins {
     pub(super) colour: NoiseColour,
     pub(super) phase: StartPhase,
     pub(super) restarts: [bool; 2],
+    /// In seconds.
+    pub(super) fades: [f64; 2],
     pub(super) bars: [Option<f64>; 2],
     /// That of the node.
     pub(super) chance: Chance,

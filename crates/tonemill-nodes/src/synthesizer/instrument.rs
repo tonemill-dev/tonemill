@@ -325,8 +325,9 @@ impl<S: Sample> Ensemble<S> {
             Need::Driven
         } else if is_used(|moment| {
             let common = &moment.common;
-            common.ring + common.by_other + common.by_input
-        }) || motions.any(|motion| is_fast(motion, 0) || is_fast(motion, 1))
+            common.ring + common.by_input
+        }) || shared.moments.iter().any(Moment::is_swung)
+            || motions.any(|motion| is_fast(motion, 0) || is_fast(motion, 1))
         {
             Need::Modulated
         } else {
@@ -469,6 +470,7 @@ impl<S: Sample> Ensemble<S> {
             slope,
             phase,
             restarts,
+            fades,
             chance,
             ..
         } = step.begins;
@@ -478,11 +480,14 @@ impl<S: Sample> Ensemble<S> {
             counts,
             filter,
             slope,
-            // With a fixed phase, a second one that is bound to the first one starts at its peak.
+            // With a fixed phase, a second one that is bound to the first one starts at its peak, and
+            // an envelope on their bond moves the first one away from 0.
             is_soft: phase == StartPhase::Chance
                 || counts != [1, 1]
+                || step.shared.moments[1].common.envelope_to_other != 0.0
                 || (is_bound(&step.shared) && is_second_heard(&step.shared)),
             restarts,
+            fades,
             slow_chances: [0, 1].map(|slow: usize| {
                 let chance = if restarts[slow] {
                     own
@@ -639,7 +644,43 @@ fn is_second_heard(shared: &Shared) -> bool {
 /// Whether the second oscillator swings the first one, or is multiplied with it.
 fn is_bound(shared: &Shared) -> bool {
     let mut moments = shared.moments.iter();
-    moments.any(|moment| moment.common.by_other + moment.common.ring != 0.0)
+    moments.any(|moment| moment.is_swung() || moment.common.ring != 0.0)
+}
+
+/// By how much what the envelope adds to a swing would move the first oscillator to one side, as it
+/// comes in when the second one is at `now` and not at its `peak`.
+///
+/// Each part counts from where it is added. Over a whole cycle and more that is even.
+fn swung_by_envelope(
+    motion: &Motion,
+    shared: &Shared,
+    modulator: &Harmonics,
+    [peak, now]: [f64; 2],
+) -> f64 {
+    /// In seconds. A second oscillator with longer cycles does not make a tone.
+    const LONGEST: f64 = 0.05;
+
+    let step = number(shared.step.samples()) / f64::from(shared.rate.hz());
+    let cycles = motion.ends[1].hertz[1] * step;
+    let mut left = whole((math::min(1.0 / cycles, LONGEST / step)).ceil());
+    let held = shared.held(shared.step.samples());
+    let (mut ahead, mut place, mut swung) = (*motion, now, 0.0);
+    let mut way = cycles * motion.rest(shared);
+    let mut further = 0.0;
+    loop {
+        let more = ahead.ends[1].further - further;
+        if more != 0.0 {
+            swung += more * (modulator.mean_sum(place, place + way) - modulator.sum(peak));
+        }
+        if left == 0 {
+            return swung;
+        }
+        left -= 1;
+        further = ahead.ends[1].further;
+        place += way;
+        way = cycles;
+        ahead.begin_step(&held);
+    }
 }
 
 /// Where the oscillators of a note begin.
@@ -666,15 +707,19 @@ fn phases(
         };
         let modulator = modulator();
         let [first, second] = motion.ends[1].hertz;
-        let (ratio, depth) = (second / first, step.shared.moments[1].common.by_other);
         let aim = &motion.ends[1];
+        let ratio = second / first;
         let wave = usize::from(aim.positions[1] >= 0.5);
         let peak = match motion.chosen.waves[wave] {
             Waveform::Pulse => 0.5 * aim.widths[wave],
             _ => 0.25,
         };
         let now = peak + ago * ratio;
-        let swung = depth / ratio * (modulator.sum(now) - modulator.sum(peak));
+        let common = &step.shared.moments[1].common;
+        let mut swung = common.by_other / ratio * (modulator.sum(now) - modulator.sum(peak));
+        if common.envelope_to_other != 0.0 {
+            swung += swung_by_envelope(motion, &step.shared, &modulator, [peak, now]) / ratio;
+        }
         return [ago + swung, now].map(|cycles| {
             let mut phases = [Phase::default(); UNISON];
             phases[0] = Phase::new(Phase::offset(cycles));

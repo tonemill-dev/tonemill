@@ -76,6 +76,8 @@ pub(super) struct Chosen {
     pub(super) is_soft: bool,
     /// Whether the slow oscillators start with the note.
     pub(super) restarts: [bool; 2],
+    /// The seconds in which their movement grows to its full depth.
+    pub(super) fades: [f64; 2],
     /// What the random waves of these follow from.
     pub(super) slow_chances: [Chance; 2],
 }
@@ -88,6 +90,10 @@ pub(super) struct Aim {
     pub(super) widths: [f64; 2],
     /// Where each oscillator is between the two waves.
     pub(super) positions: [f64; 2],
+    /// The share of its level that the envelope leaves each oscillator.
+    pub(super) shares: [f64; 2],
+    /// How much further the envelope lets the second oscillator swing the first one.
+    pub(super) further: f64,
     pub(super) level: f64,
     /// The frequency of the filter in hertz.
     pub(super) cutoff: f64,
@@ -104,6 +110,8 @@ impl Aim {
             hertz: ways(self.hertz, other.hertz),
             widths: ways(self.widths, other.widths),
             positions: ways(self.positions, other.positions),
+            shares: ways(self.shares, other.shares),
+            further: way(self.further, other.further),
             level: way(self.level, other.level),
             cutoff: way(self.cutoff, other.cutoff),
         }
@@ -124,7 +132,7 @@ pub(super) struct Motion {
     began: [Option<f64>; 2],
     /// What pressure and timbre still have of the note from which this one has taken over.
     left: [f64; 2],
-    /// The envelope for the filter and the pitch, before sample `since` of the control step.
+    /// The envelope for all but the level of the note, before sample `since` of the control step.
     envelope: Envelope,
     since: usize,
     /// The same at the end of the control step, if nothing happens until then.
@@ -153,6 +161,8 @@ impl Motion {
             hertz: [0.0; 2],
             widths: [0.0; 2],
             positions: [0.0; 2],
+            shares: [0.0; 2],
+            further: 0.0,
             level: 0.0,
             cutoff: 0.0,
         };
@@ -278,6 +288,11 @@ impl Motion {
         self.ends[0].on_way(&self.ends[1], shared.share(self.since))
     }
 
+    /// The share of the control step that was left at the latest event.
+    pub(super) fn rest(&self, shared: &Shared) -> f64 {
+        1.0 - shared.share(self.since)
+    }
+
     /// Lines, given at both ends of the control step, for numbers that follow from an aim in curves.
     ///
     /// They are right where the voice is and at the end. The start of the step can be a place where
@@ -292,22 +307,24 @@ impl Motion {
             return [of(&self.ends[0]), end];
         }
         let now = of(&self.now(shared));
-        let back = 1.0 / (1.0 - shared.share(self.since));
+        let back = 1.0 / self.rest(shared);
         let start = std::array::from_fn(|place| end[place] + (now[place] - end[place]) * back);
         [start, end]
     }
 
-    /// How many seconds the voice sounds already, at both ends of the control step.
+    /// The seconds since the voice started, at both ends of the control step.
+    pub(super) fn ages(&self, shared: &Shared) -> [f64; 2] {
+        let end = shared.time + shared.step.samples() as u64;
+        [shared.time, end].map(|time| self.age(shared, time))
+    }
+
+    /// The seconds since the voice started, or 0 before that.
     #[expect(
         clippy::cast_precision_loss,
         reason = "exact for longer than any session"
     )]
-    pub(super) fn ages(&self, shared: &Shared) -> [f64; 2] {
-        let end = shared.time + shared.step.samples() as u64;
-        [shared.time, end].map(|time| {
-            let samples = time.saturating_sub(self.started);
-            samples as f64 / f64::from(shared.rate.hz())
-        })
+    fn age(&self, shared: &Shared, time: u64) -> f64 {
+        time.saturating_sub(self.started) as f64 / f64::from(shared.rate.hz())
     }
 
     /// By how much a width changes in each second at most.
@@ -347,6 +364,17 @@ impl Motion {
         self.later = self.envelope;
         run(&mut self.later, shared, sample..shared.step.samples());
         self.later.level()
+    }
+
+    /// The share of its depth that a slow oscillator has reached at a time.
+    fn slow_depth(&self, which: usize, shared: &Shared, time: u64) -> f64 {
+        let fade = self.chosen.fades[which];
+        if fade == 0.0 {
+            return 1.0;
+        }
+        let passed = math::min(self.age(shared, time) / fade, 1.0);
+        // It begins and arrives without a corner.
+        passed * passed * (3.0 - 2.0 * passed)
     }
 
     /// Where the voice should stand before a sample, or at the end of the control step.
@@ -389,11 +417,12 @@ impl Motion {
             };
             let chance = self.chosen.slow_chances[which];
             let value = shared.slow[which].value(shared.slow_waves[which], phase, chance);
-            pitch += value * slow.pitch;
-            width += value * slow.width;
-            position += value * slow.position;
-            octaves += value * slow.cutoff;
-            level -= 0.5 * (1.0 - value) * slow.level;
+            let depth = self.slow_depth(which, shared, time);
+            pitch += value * slow.pitch * depth;
+            width += value * slow.width * depth;
+            position += value * slow.position * depth;
+            octaves += value * slow.cutoff * depth;
+            level -= 0.5 * (1.0 - value) * slow.level * depth;
         }
         octaves += (pitch - MIDDLE) / 12.0 * common.key_to_cutoff;
 
@@ -406,10 +435,17 @@ impl Motion {
         let widths = |oscillator: &Oscillator| math::clamp(oscillator.width + width, 0.02, 0.98);
         let positions =
             |oscillator: &Oscillator| math::clamp(oscillator.position + position, 0.0, 1.0);
+        let heard = |oscillator: &Oscillator| {
+            let depth = oscillator.envelope_to_level;
+            1.0 - math::max(depth, 0.0) + depth * envelope
+        };
+        let swing = common.by_other + envelope * common.envelope_to_other;
         Aim {
             hertz: moment.oscillators.each_ref().map(hertz),
             widths: moment.oscillators.each_ref().map(widths),
             positions: moment.oscillators.each_ref().map(positions),
+            shares: moment.oscillators.each_ref().map(heard),
+            further: math::clamp(swing, 0.0, 2.0) - common.by_other,
             level: VOICE_LEVEL * math::db_to_gain(level),
             cutoff: math::clamp(math::exp2(common.cutoff + octaves), 5.0, 100_000.0),
         }

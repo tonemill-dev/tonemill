@@ -174,12 +174,26 @@ pub const ENVELOPE_TO_CUTOFF: Key<Octaves> = Key::new("envelope to cutoff");
 /// The parameter for how far the filter envelope moves the pitch, from -48 to 48 semitones. It begins
 /// at 0.
 pub const ENVELOPE_TO_PITCH: Key<Semitones> = Key::new("envelope to pitch");
+/// The parameter for how much further the second oscillator swings the first one at the top of the
+/// filter envelope, from -2 to 2. It begins at 0. Together with [`FREQUENCY_MODULATION`] it stays
+/// between 0 and 2.
+///
+/// The phases at the start allow for the way of the envelope up, so that a note does not thump.
+pub const ENVELOPE_TO_FREQUENCY_MODULATION: Key<Ratio> =
+    Key::new("envelope to frequency modulation");
+/// The parameter for how far each oscillator follows the filter envelope, from -1 to 1. It begins at
+/// 0, where the envelope leaves its level alone.
+///
+/// At 1 the oscillator is as loud as [`OSCILLATOR_LEVEL`] says at the top of the envelope, and silent
+/// where the envelope is at 0. At -1 it is the other way round.
+pub const ENVELOPE_TO_OSCILLATOR_LEVEL: Key<Ratio> = Key::new("envelope to oscillator level");
 
 /// The parameter for how long a note takes to its full level, from 0.0001 to 10 seconds. It begins
 /// at 0.005.
 ///
 /// Below 0.001 it needs [`StartPhase::Fixed`], no unison, and a silent second oscillator if that
-/// modulates or rings. Otherwise a note would begin with a click, and takes 0.001.
+/// modulates or rings. [`ENVELOPE_TO_FREQUENCY_MODULATION`] has to be 0. Otherwise a note would begin
+/// with a click, and takes 0.001.
 pub const ATTACK: Key<Seconds> = Key::new("attack");
 /// The parameter for how long it takes from there to the level of [`SUSTAIN`], from 0.001 to 20
 /// seconds. It begins at 0.6.
@@ -189,13 +203,14 @@ pub const SUSTAIN: Key<Ratio> = Key::new("sustain");
 /// The parameter for how long a note fades after its end, from 0.001 to 20 seconds. It
 /// begins at 0.3.
 pub const RELEASE: Key<Seconds> = Key::new("release");
-/// As [`ATTACK`], for the envelope of the filter and the pitch. It begins at 0.005.
+/// As [`ATTACK`], for the filter envelope, which moves what the parameters from
+/// [`ENVELOPE_TO_CUTOFF`] on say. It begins at 0.005.
 pub const FILTER_ATTACK: Key<Seconds> = Key::new("filter attack");
-/// As [`DECAY`], for the envelope of the filter and the pitch. It begins at 0.6.
+/// As [`DECAY`], for the filter envelope. It begins at 0.6.
 pub const FILTER_DECAY: Key<Seconds> = Key::new("filter decay");
-/// As [`SUSTAIN`], for the envelope of the filter and the pitch. It begins at 0.3.
+/// As [`SUSTAIN`], for the filter envelope. It begins at 0.3.
 pub const FILTER_SUSTAIN: Key<Ratio> = Key::new("filter sustain");
-/// As [`RELEASE`], for the envelope of the filter and the pitch. It begins at 0.3.
+/// As [`RELEASE`], for the filter envelope. It begins at 0.3.
 pub const FILTER_RELEASE: Key<Seconds> = Key::new("filter release");
 
 /// The parameter for how fast each slow oscillator, or LFO, swings, from 0.01 to 20 Hz or from 1/16 to 64
@@ -210,6 +225,12 @@ pub const SLOW_WAVE: Key<SlowWave> = Key::new("slow wave");
 /// The parameter that lets a slow oscillator start with each note, for that note alone. It begins
 /// switched off: then all voices move together, and it starts with the first note after silence.
 pub const SLOW_RESTART: Key<bool> = Key::new("slow restart");
+/// The parameter for how long the movement of each slow oscillator takes to its full depth in a note,
+/// up to 10 seconds. It begins at 0.001, where it is there from the start.
+///
+/// It grows slowly at first. Notes that sound keep their time, and a legato note goes on with the
+/// movement of the one before.
+pub const SLOW_FADE_IN: Key<Seconds> = Key::new("slow fade in");
 /// The parameter for how far each slow oscillator moves the pitch, up to 12 semitones in both
 /// directions. This and the other depths begin at 0.
 pub const SLOW_TO_PITCH: Key<Semitones> = Key::new("slow to pitch");
@@ -242,8 +263,8 @@ pub const TIMBRE_TO_WIDTH: Key<Ratio> = Key::new("timbre to width");
 /// The parameter for the level of everything, down to silence and up to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
 
-/// The value of [`GLIDE`] at which there is none.
-const NO_GLIDE: f64 = 0.001;
+/// The value at which [`GLIDE`] and [`SLOW_FADE_IN`] take no time.
+const AT_ONCE: f64 = 0.001;
 
 /// The wave of an oscillator.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -485,9 +506,9 @@ fn playing() -> Described {
             GLIDE,
             "How long the pitch slides from one note to the next, where the lowest value lets it \
              jump.",
-            [NO_GLIDE, 5.0],
+            [AT_ONCE, 5.0],
             0.001,
-            NO_GLIDE,
+            AT_ONCE,
         )?,
         Description::choice(
             GLIDE_TIME,
@@ -696,6 +717,21 @@ fn filter() -> Described {
             1.0,
             0.0,
         )?,
+        ratio(
+            ENVELOPE_TO_FREQUENCY_MODULATION,
+            "How much further the second oscillator makes the pitch of the first one swing while the \
+             filter envelope is up, so that a note begins bright and settles.",
+            [-2.0, 2.0],
+            0.0,
+        )?,
+        ratio(
+            ENVELOPE_TO_OSCILLATOR_LEVEL,
+            "How far the oscillator follows the filter envelope: at 1 it fades out with it, as the \
+             strike of a key does, and at -1 it comes in when the envelope has gone.",
+            [-1.0, 1.0],
+            0.0,
+        )?
+        .repeated(2),
     ])
 }
 
@@ -732,29 +768,28 @@ fn envelopes() -> Described {
         )?,
         seconds(
             FILTER_ATTACK,
-            "How long the filter envelope takes to its highest point, from where it moves the \
-             filter and the pitch.",
+            "How long the filter envelope, which can also move the pitch and the oscillators, takes to \
+             its highest point.",
             [0.0001, 10.0],
             0.0001,
             0.005,
         )?,
         seconds(
             FILTER_DECAY,
-            "How long the filter envelope, for filter and pitch, then takes down to where it is held.",
+            "How long the filter envelope then takes down to where it is held.",
             [0.001, 20.0],
             0.001,
             0.6,
         )?,
         ratio(
             FILTER_SUSTAIN,
-            "Where the filter envelope, for filter and pitch, stays while a note is held.",
+            "Where the filter envelope stays while a note is held.",
             [0.0, 1.0],
             0.3,
         )?,
         seconds(
             FILTER_RELEASE,
-            "How long the filter envelope, for filter and pitch, takes back to its start after the end \
-             of a note.",
+            "How long the filter envelope takes back to its start after the end of a note.",
             [0.001, 20.0],
             0.001,
             0.3,
@@ -789,6 +824,15 @@ fn slow_oscillators() -> Described {
              together.",
             false,
         )
+        .repeated(2),
+        seconds(
+            SLOW_FADE_IN,
+            "How long the slow oscillator takes to its full depth after a note has started, as when \
+             a player lets the vibrato come in late.",
+            [AT_ONCE, 10.0],
+            0.001,
+            AT_ONCE,
+        )?
         .repeated(2),
         semitones(
             SLOW_TO_PITCH,
