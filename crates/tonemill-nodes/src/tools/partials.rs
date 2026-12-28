@@ -68,6 +68,8 @@ pub struct Partials<S> {
     /// Samples in a control step.
     step: usize,
     lines: Box<[Decay<S>]>,
+    /// From this one on, all of them are silent.
+    used: usize,
     /// How many samples of their block all partials have passed.
     passed: usize,
     /// How many samples of the way to other tones are left.
@@ -246,6 +248,10 @@ impl<S: Sample> Decay<S> {
             self.state = self.state.by(self.turn);
         }
     }
+
+    fn is_sounding(&self) -> bool {
+        self.state != Turn::NOTHING
+    }
 }
 
 impl<S: Sample> Partials<S> {
@@ -256,6 +262,7 @@ impl<S: Sample> Partials<S> {
             rate,
             step: step.samples(),
             lines: vec![Decay::SILENT; most].into(),
+            used: 0,
             passed: 0,
             left: 0,
         }
@@ -272,8 +279,12 @@ impl<S: Sample> Partials<S> {
     pub fn strike(&mut self, partials: impl IntoIterator<Item = Partial>) {
         self.reset();
         let mut partials = partials.into_iter();
-        for (line, partial) in self.lines.iter_mut().zip(partials.by_ref()) {
+        let lines = self.lines.iter_mut().zip(1..);
+        for ((line, number), partial) in lines.zip(partials.by_ref()) {
             *line = Decay::new(partial, self.rate);
+            if line.is_sounding() {
+                self.used = number;
+            }
         }
         assert!(partials.next().is_none(), "room for each partial");
     }
@@ -295,7 +306,9 @@ impl<S: Sample> Partials<S> {
         }
         let mut tones = tones.into_iter();
         for (line, tone) in self.lines.iter_mut().zip(tones.by_ref()) {
-            line.target = Motion::new::<S>(tone, self.rate);
+            if line.is_sounding() {
+                line.target = Motion::new::<S>(tone, self.rate);
+            }
         }
         assert!(tones.next().is_none(), "room for each tone");
         if self.left == 0 && self.sounding().all(|line| line.now == line.target) {
@@ -351,7 +364,7 @@ impl<S: Sample> Partials<S> {
     /// It tells which of several sounds is the quietest.
     #[must_use]
     pub fn level(&self) -> f64 {
-        let lines = self.lines.iter();
+        let lines = self.lines[..self.used].iter();
         let squares = lines.map(|line| {
             let Turn { across, up } = line.state;
             (across * across + up * up) * line.now.gain * line.now.gain
@@ -360,28 +373,30 @@ impl<S: Sample> Partials<S> {
     }
 
     fn sounding(&mut self) -> impl Iterator<Item = &mut Decay<S>> {
-        let lines = self.lines.iter_mut();
-        lines.filter(|line| line.state != Turn::NOTHING)
+        let lines = self.lines[..self.used].iter_mut();
+        lines.filter(|line| line.is_sounding())
     }
 }
 
 impl<S: Sample> Memory for Partials<S> {
     fn reset(&mut self) {
-        self.lines.fill(Decay::SILENT);
+        self.lines[..self.used].fill(Decay::SILENT);
+        self.used = 0;
         self.passed = 0;
         self.left = 0;
     }
 
     /// Silent once every partial has faded.
     fn end_step(&mut self) -> bool {
-        let mut is_silent = true;
-        for line in self.sounding() {
+        let mut used = 0;
+        for (line, number) in self.lines[..self.used].iter_mut().zip(1..) {
             if line.state.is_silent() {
                 *line = Decay::SILENT;
             } else {
-                is_silent = false;
+                used = number;
             }
         }
-        is_silent
+        self.used = used;
+        used == 0
     }
 }
