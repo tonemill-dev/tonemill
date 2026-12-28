@@ -1498,6 +1498,7 @@ fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
             .with(synth::FILTER_SUSTAIN, Ratio(0.0))
     };
     let moved_below = |attack| moved(attack).with(synth::TUNING.at(1), below);
+    let by_saw = moved(0.005).with(synth::WAVE.at(1), Waveform::Saw);
     // Up to a pitch of which cycles are whole here too, and it stays there.
     let bent = moved(0.001)
         .with(synth::ENVELOPE_TO_PITCH, Semitones(24.0))
@@ -1528,6 +1529,7 @@ fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
         ("5 ms, an octave below", moved_below(0.005), -21.0),
         ("10 ms, an octave below", moved_below(0.01), -21.0),
         ("an envelope that moves the pitch too", bent, -28.0),
+        ("an envelope on a saw", by_saw, -20.0),
         ("a ring", ring(StartPhase::Chance), -28.0),
         ("a fixed ring", ring(StartPhase::Fixed), -28.0),
     ] {
@@ -1586,6 +1588,28 @@ fn a_knob_for_modulation_does_not_thump() {
         let mean = db(mean.abs()) - level(sound);
         assert!(mean < -24.0, "{mean} dB");
     }
+}
+
+/// A width that moves in step with the pitch raises this note a little while its modulation fades. If
+/// what the second oscillator adds up to grew from one control step to the next, it would pull the note
+/// below its pitch.
+#[test]
+fn a_moving_width_does_not_lead_the_pitch_away() {
+    let (hz, samples) = (48_000, 2 * SAMPLES);
+    let rig = plain(hz)
+        .with(synth::WAVE.at(0), Waveform::Sine)
+        .with(synth::WAVE.at(1), Waveform::Pulse)
+        .with(synth::SLOW_RATE.at(0), Rate::Hertz(20.0))
+        .with(synth::SLOW_TO_WIDTH.at(0), Ratio(0.4))
+        .with(synth::ENVELOPE_TO_FREQUENCY_MODULATION, Ratio(1.5))
+        .with(synth::FILTER_DECAY, Seconds(5.0))
+        .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+        .play([(0, start(1, semitones(40.0), 1.0))]);
+    let sound = listen(&rig, 48_000 + samples).swap_remove(0);
+    let lines = tones(&sound[48_000..]);
+    let strongest = (1..samples / 2).max_by(|one, other| lines[*one].total_cmp(&lines[*other]));
+    let hertz = number(strongest.expect("a tone")) * f64::from(hz) / number(samples);
+    assert!((40.0..43.0).contains(&hertz), "{hertz} Hz");
 }
 
 /// The second oscillator starts at its peak when it swings the first one. If it is heard, no attack is

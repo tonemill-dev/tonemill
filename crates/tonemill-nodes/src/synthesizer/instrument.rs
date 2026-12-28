@@ -12,10 +12,10 @@ use tonemill_core::{NoteEvent, Sample, SampleRate, math};
 
 use super::moment::{Begins, Moment, Numbers, Places};
 use super::slow::SlowPhase;
-use super::sound::{Modulator, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
+use super::sound::{self, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
 use super::unison::UNISON;
 use super::voice::{Chosen, Motion, Shared};
-use super::waves::{OwnWaves, Waves};
+use super::waves::{Harmonics, OwnWaves, Waves};
 use super::{MODULATION, OUT, StartPhase, Waveform};
 use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
 use crate::tools::{
@@ -417,7 +417,7 @@ impl<S: Sample> Ensemble<S> {
             VoiceAction::Start { place: slot, voice } => {
                 let motion = self.start(&voice, step, sample);
                 let phases = phases(&motion, step, || {
-                    Modulator::new(&motion, &self.waves, &self.own)
+                    sound::modulator(&motion, &self.waves, &self.own)
                 });
                 let chance = step.begins.chance.of_note(voice.note());
                 let breath = chance.of(BREATH);
@@ -649,7 +649,7 @@ fn is_bound(shared: &Shared) -> bool {
 fn phases(
     motion: &Motion,
     step: &Step,
-    modulator: impl FnOnce() -> Modulator,
+    modulator: impl FnOnce() -> Harmonics,
 ) -> [[Phase; UNISON]; 2] {
     let begins = &step.begins;
     let chance = match begins.phase {
@@ -669,10 +669,15 @@ fn phases(
         };
         let modulator = modulator();
         let [first, second] = motion.ends[1].hertz;
-        let ratio = second / first;
-        let now = modulator.peak + ago * ratio;
-        let depth = motion.now(&step.shared).swing;
-        let swung = depth / ratio * modulator.sum_since_peak(now);
+        let (ratio, depth) = (second / first, motion.now(&step.shared).swing);
+        let aim = &motion.ends[1];
+        let wave = usize::from(aim.positions[1] >= 0.5);
+        let peak = match motion.chosen.waves[wave] {
+            Waveform::Pulse => 0.5 * aim.widths[wave],
+            _ => 0.25,
+        };
+        let now = peak + ago * ratio;
+        let swung = depth / ratio * (modulator.sum(now) - modulator.sum(peak));
         return [ago + swung, now].map(|cycles| {
             let mut phases = [Phase::default(); UNISON];
             phases[0] = Phase::new(Phase::offset(cycles));
