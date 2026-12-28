@@ -1,5 +1,8 @@
 //! What nodes share: names, and the way from a session and its parameters to what a tool needs.
 
+use std::any::Any;
+use std::sync::{Arc, PoisonError, Weak};
+
 use tonemill_core::node::{
     Activity, AudioInput, AudioKey, AudioOutput, NodeError, NoteInput, Place, Session, Start,
     Stretch,
@@ -467,5 +470,41 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
             *self = Self::new(key, compute);
         }
         self.value
+    }
+}
+
+/// Something for a sample rate, in one sample type or the other.
+type Known = (SampleRate, Weak<dyn Any + Send + Sync>);
+
+/// What nodes of a type share that takes long to compute, for all rates and sample types in use. It is
+/// freed with the last node that has it.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Library {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "only who makes a node locks it, and never the audio side"
+    )]
+    all: Arc<std::sync::Mutex<Vec<Known>>>,
+}
+
+impl Library {
+    /// What there is for a rate, or what `make` makes of it.
+    pub(crate) fn get<T: Any + Send + Sync>(
+        &self,
+        rate: SampleRate,
+        make: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        // Whoever failed while it was locked has left a list that still holds.
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|(_, one)| one.strong_count() > 0);
+        let known = all.iter().filter(|(other, _)| *other == rate);
+        let mut known = known.filter_map(|(_, one)| one.upgrade()?.downcast().ok());
+        if let Some(one) = known.next() {
+            return one;
+        }
+        let one = Arc::new(make());
+        let weak: Weak<T> = Arc::downgrade(&one);
+        all.push((rate, weak));
+        one
     }
 }
