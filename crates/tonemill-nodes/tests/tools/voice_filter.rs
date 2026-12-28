@@ -34,6 +34,7 @@ fn analog(band: &VoiceBand, frequency: f64) -> f64 {
             Pass::Low => 1.0,
             Pass::Band => widest * f,
             Pass::High => f * f,
+            _ => panic!("no formula for {:?}", band.pass),
         };
         let one = 1.0 - f * f;
         above / (one * one + width * width * f * f).sqrt()
@@ -43,6 +44,7 @@ fn analog(band: &VoiceBand, frequency: f64) -> f64 {
         Slope::Db24 => {
             section(widths[0], widths[0]) * section(widths[1], widths[1] * left * left.sqrt())
         }
+        _ => panic!("no formula for {:?}", band.slope),
     })
 }
 

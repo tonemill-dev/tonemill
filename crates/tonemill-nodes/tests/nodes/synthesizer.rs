@@ -2,10 +2,13 @@
 
 use std::f64::consts::TAU;
 
-use tonemill_core::data::{Data, DataId};
+use tonemill_core::control::Core;
+use tonemill_core::data::{Data, DataId, DataStore};
+use tonemill_core::graph::{Graph, NodeSpec};
 use tonemill_core::node::Session;
 use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::profile::Profile;
+use tonemill_core::registry::Registry;
 use tonemill_core::unit::{
     Decibels, Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Semitones,
 };
@@ -1022,4 +1025,32 @@ fn a_wave_can_be_given() {
     let (tone, sound) = held(plain(hz).with(synth::WAVE, Waveform::Own), hz, 440.0);
     let spectrum = spectrum(&sound);
     assert!(db(spectrum[2 * tone] / spectrum[tone]) < -120.0);
+}
+
+/// Who gives a wave that cannot be played hears why.
+#[test]
+fn a_wave_that_makes_no_sound_is_refused() {
+    let refusal = |levels: &[f64]| {
+        let id = DataId::new(7);
+        let mut types = Registry::<f32>::new();
+        types.insert(Synthesizer::default()).expect("a new name");
+        let mut data = DataStore::default();
+        data.insert(id, Data::Numbers(levels.into())).expect("room");
+        let mut graph = Graph::default();
+        let node = NodeSpec::new(synth::NAME).with_setting(synth::OWN_WAVE, id);
+        graph.nodes.insert(NODE, node);
+        let core = Core::new(Session::new(rate(48_000)), types).with_data(data);
+        let refused = core.start(&graph).expect_err("no such wave");
+        format!("{refused:?}")
+    };
+    for (levels, reason) in [
+        (&[1.0, f64::NAN][..], "harmonic 2 has the level NaN"),
+        (&[f64::NEG_INFINITY], "harmonic 1 has the level -inf"),
+        (&[], "no harmonic has a level"),
+        (&[0.0, 0.0], "no harmonic has a level"),
+        (&[1e-320], "too small"),
+    ] {
+        let refusal = refusal(levels);
+        assert!(refusal.contains(reason), "{levels:?}: {refusal}");
+    }
 }

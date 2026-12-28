@@ -19,10 +19,19 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+// The way of a note through these files: once in each control step, `instrument::Running` reads the
+// parameters (`moment`) and moves the slow oscillators (`slow`) and what each note moves of its own
+// (`voice::Motion`). It hears notes at their samples, and `Voices` tells it which slot plays them. The
+// parameters decide which `sound::Stage` computes all voices, by the rate that they need. For each
+// voice it reads the tables of both oscillators (`oscillate`, from `waves` and `unison`), adds ring
+// and noise (`fill_lanes`), and lets up to four channels side by side through filter, drive and
+// envelope into the sum (`pass_on`). That comes down to the rate of the session once.
+
 mod instrument;
 mod moment;
 mod slow;
 mod sound;
+mod unison;
 mod voice;
 mod waves;
 
@@ -31,12 +40,13 @@ use tonemill_core::node::{
     AudioInput, Channels, MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, Session,
     Start,
 };
-use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{
     Decibels, Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Semitones,
 };
 use tonemill_core::{Layout, Sample};
 
+use crate::choices::names;
 pub use crate::common::OUT;
 use crate::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 use instrument::Running;
@@ -196,21 +206,6 @@ pub const LEVEL: Key<Decibels> = Key::new("level");
 /// The value of [`GLIDE`] at which there is none.
 const NO_GLIDE: f64 = 0.001;
 
-/// Gives choices their permanent names.
-macro_rules! names {
-    ($($type:ident { $($choice:ident: $name:literal,)* })*) => {
-        $(impl Choice for $type {
-            const ALL: &'static [Self] = &[$(Self::$choice),*];
-
-            fn name(self) -> &'static str {
-                match self {
-                    $(Self::$choice => $name,)*
-                }
-            }
-        })*
-    };
-}
-
 /// The wave of an oscillator.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -300,27 +295,6 @@ names! {
         Square: "square",
         Random: "random",
     }
-    VoiceMode {
-        Poly: "poly",
-        Mono: "mono",
-        Legato: "legato",
-    }
-    GlideTime {
-        Step: "for each step",
-        Octave: "for each octave",
-    }
-    GlideNotes {
-        Overlapping: "overlapping",
-        All: "all",
-    }
-    NoiseColour {
-        White: "white",
-        Pink: "pink",
-    }
-    Slope {
-        Db12: "12 dB",
-        Db24: "24 dB",
-    }
 }
 
 /// A synthesizer with two oscillators, noise, a filter with drive for each voice, two envelopes and
@@ -338,7 +312,7 @@ names! {
 /// their waves.
 #[derive(Debug, Default, Clone)]
 pub struct Synthesizer {
-    waves: waves::Shared,
+    waves: waves::Library,
 }
 
 /// The settings of a [`Synthesizer`].
@@ -376,9 +350,10 @@ impl NodeType for Synthesizer {
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
+        let own_wave = settings.by_name(OWN_WAVE.name(), 0);
         Ok(Settings {
             voices: settings.get(VOICES)?,
-            own_wave: settings.get(OWN_WAVE).ok(),
+            own_wave: own_wave.map(|_| settings.get(OWN_WAVE)).transpose()?,
         })
     }
 
@@ -835,17 +810,14 @@ fn expression() -> Described {
 impl<S: Sample> MakeNode<S> for Synthesizer {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let rate = start.session().rate();
-        let own = match settings.own_wave {
-            None => None,
-            Some(id) => match &*start.data(id)? {
-                Data::Numbers(levels) => {
-                    let own = waves::own(levels, rate);
-                    let silent = || NodeError::refused(OWN_WAVE, "it has no sound");
-                    Some(own.ok_or_else(silent)?)
-                }
-                _ => None,
-            },
+        let own = |id| {
+            let refused = |reason| NodeError::refused(OWN_WAVE, reason);
+            match &*start.data(id)? {
+                Data::Numbers(levels) => waves::own(levels, rate).map_err(refused),
+                _ => Err(refused("it is no list of numbers".to_owned())),
+            }
         };
+        let own = settings.own_wave.map(own).transpose()?;
         let voices = usize::try_from(settings.voices).unwrap_or(usize::MAX);
         Running::new(start, voices, own, self.waves.waves(rate))
     }

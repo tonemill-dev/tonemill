@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod basic;
+mod choices;
 mod common;
 pub mod compressor;
 pub mod delay;

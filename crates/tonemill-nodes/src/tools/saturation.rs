@@ -37,6 +37,17 @@ impl<S: Sample> Default for SoftSaturation<S> {
     }
 }
 
+/// How [`SoftSaturation::bend`] moves through one control step.
+#[derive(Debug, Clone, Copy)]
+pub struct Bending<S> {
+    /// How far the sound goes into the curve, as a factor.
+    pub drive: Line<S>,
+    /// How loud what comes out of the curve is, as a factor.
+    pub level: Line<S>,
+    /// How much of the sound is bent, from 0 to 1.
+    pub share: Line<S>,
+}
+
 impl<S: Sample> SoftSaturation<S> {
     /// By how many samples the change comes later than the sound.
     pub const LATE: usize = 1;
@@ -92,8 +103,13 @@ impl<S: Sample> SoftSaturation<S> {
     /// Replaces a share of the sound by bent sound, for sound that has not gone another way: what
     /// comes out is `(1 - share) * x + share * level * curve(drive * x)`, one sample late. With a
     /// share of 0 it is the sound itself.
-    pub fn bend(&mut self, sound: &mut [S], [drive, level, share]: [Line<S>; 3], first: usize) {
+    pub fn bend(&mut self, sound: &mut [S], bending: Bending<S>, first: usize) {
         const LONGEST: usize = 32;
+        let Bending {
+            drive,
+            level,
+            share,
+        } = bending;
         let mut late = [S::ZERO; LONGEST + 1];
         let mut shares = [S::ZERO; LONGEST];
         for (part, sound) in sound.chunks_mut(LONGEST).enumerate() {

@@ -10,9 +10,9 @@ use tonemill_core::{
     Amount, ControlStep, Line, NoteAction, NoteEvent, NoteId, Pitch, Sample, math,
 };
 use tonemill_nodes::tools::{
-    Band, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor, Filter, FilterKind,
-    Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler, Partial, Partials,
-    Pass, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side, Slope,
+    Band, Bending, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor, Filter,
+    FilterKind, Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler, Partial,
+    Partials, Pass, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side, Slope,
     SoftSaturation, TableChoice, TableLine, Tail, Tone, TruePeak, VoiceBand, VoiceFilter,
     VoiceFilterPart, VoiceResponseLine, Voices, Wave,
 };
@@ -228,9 +228,13 @@ fn check_bend<S: Sample>() -> (String, u64) {
         &SoftSaturation::<S>::default(),
         |saturation, place, sound: &[S], result| {
             let line = |from: f64, to: f64| Line::new(S::from_f64(from), S::from_f64(to), step());
-            let shape = [line(1.0, 5.0), line(1.0, 0.7), line(0.2, 0.9)];
+            let bending = Bending {
+                drive: line(1.0, 5.0),
+                level: line(1.0, 0.7),
+                share: line(0.2, 0.9),
+            };
             let mut sound = sound.to_vec();
-            saturation.bend(&mut sound, shape, place % STEP);
+            saturation.bend(&mut sound, bending, place % STEP);
             result.extend(sound);
         },
     )
@@ -732,7 +736,12 @@ fn tools_take_no_memory_while_they_run() {
             change.process(&mut sound, |place, raised| {
                 saturation.change(raised, still, still, place);
             });
-            saturation.bend(&mut higher, [still; 3], 0);
+            let bending = Bending {
+                drive: still,
+                level: still,
+                share: still,
+            };
+            saturation.bend(&mut higher, bending, 0);
             let response = |gain| Band { gain, ..bell }.response(rate(48_000));
             let way = ResponseLine::new(response(gain), response(6.0), step);
             filter.process(&way, 0, [&mut sound[..]]);

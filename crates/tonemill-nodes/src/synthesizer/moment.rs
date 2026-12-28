@@ -1,15 +1,26 @@
-//! The parameters at the ends of a control step, as numbers with which a voice can be computed.
+//! The parameters: the numbers at both ends of a control step, as a voice needs them, and the choices
+//! with which its notes begin.
 
 use tonemill_core::node::{Controls, NodeError, Place, Start};
-use tonemill_core::unit::{Decibels, Hertz, Octaves, Ratio, Semitones};
-use tonemill_core::{Sample, math};
+use tonemill_core::parameter::{Choice, Key, Reading};
+use tonemill_core::unit::{
+    Decibels, Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Semitones,
+};
+use tonemill_core::{Flicks, Sample, math};
 
+use super::unison::UNISON;
 use super::{
-    CUTOFF, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER_SUSTAIN, FINE_TUNING,
-    FREQUENCY_MODULATION, INPUT_MODULATION, KEY_TO_CUTOFF, LEVEL, NOISE_LEVEL, OSCILLATOR_LEVEL,
-    PRESSURE_TO_CUTOFF, PRESSURE_TO_LEVEL, RESONANCE, RING_LEVEL, SLOW_TO_CUTOFF, SLOW_TO_LEVEL,
-    SLOW_TO_PITCH, SLOW_TO_WIDTH, SUSTAIN, TIMBRE_TO_CUTOFF, TIMBRE_TO_WIDTH, TUNING,
-    UNISON_DETUNE, UNISON_SPREAD, VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, WIDTH,
+    ATTACK, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER, FILTER_ATTACK,
+    FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION, Filtering,
+    GLIDE, GLIDE_NOTES, GLIDE_TIME, INPUT_MODULATION, KEY_TO_CUTOFF, LEVEL, MODE, NO_GLIDE,
+    NOISE_COLOUR, NOISE_LEVEL, OSCILLATOR_LEVEL, PRESSURE_TO_CUTOFF, PRESSURE_TO_LEVEL, RELEASE,
+    RESONANCE, RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART, SLOW_TO_CUTOFF, SLOW_TO_LEVEL,
+    SLOW_TO_PITCH, SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE, SUSTAIN, SlowWave, StartPhase,
+    TIMBRE_TO_CUTOFF, TIMBRE_TO_WIDTH, TUNING, UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD,
+    VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, WAVE, WIDTH, Waveform,
+};
+use crate::tools::{
+    EnvelopeTimes, Glide, GlideNotes, GlideTime, NoiseColour, Playing, Slope, VoiceMode,
 };
 
 fn plain(number: f64) -> f64 {
@@ -176,4 +187,161 @@ impl Numbers {
         self.latest = Some((now, end));
         [start, end]
     }
+}
+
+/// The parameters that are no numbers, and those that no voice follows.
+#[derive(Debug)]
+pub(super) struct Places {
+    mode: Place<VoiceMode>,
+    glide: Place<Seconds>,
+    glide_time: Place<GlideTime>,
+    glide_notes: Place<GlideNotes>,
+    start_phase: Place<StartPhase>,
+    waves: [Place<Waveform>; 2],
+    unison: [Place<u32>; 2],
+    noise_colour: Place<NoiseColour>,
+    filter: Place<Filtering>,
+    slope: Place<Slope>,
+    /// Attack, decay and release for the level, and then for the filter and the pitch.
+    times: [[Place<Seconds>; 3]; 2],
+    slow_rates: [Place<Rate>; 2],
+    slow_waves: [Place<SlowWave>; 2],
+    slow_restarts: [Place<bool>; 2],
+}
+
+/// The place of a parameter for both of what there are two.
+fn both<T: Choice>(start: &Start<'_>, key: Key<T>) -> Result<[Place<T>; 2], NodeError> {
+    Ok([start.place(key.at(0))?, start.place(key.at(1))?])
+}
+
+impl Places {
+    pub(super) fn new(start: &Start<'_>) -> Result<Self, NodeError> {
+        let times = |[attack, decay, release]: [Key<Seconds>; 3]| -> Result<_, NodeError> {
+            Ok([
+                start.place(attack)?,
+                start.place(decay)?,
+                start.place(release)?,
+            ])
+        };
+        Ok(Self {
+            mode: start.place(MODE)?,
+            glide: start.place(GLIDE)?,
+            glide_time: start.place(GLIDE_TIME)?,
+            glide_notes: start.place(GLIDE_NOTES)?,
+            start_phase: start.place(START_PHASE)?,
+            waves: both(start, WAVE)?,
+            unison: [
+                start.place(UNISON_COUNT.at(0))?,
+                start.place(UNISON_COUNT.at(1))?,
+            ],
+            noise_colour: start.place(NOISE_COLOUR)?,
+            filter: start.place(FILTER)?,
+            slope: start.place(SLOPE)?,
+            times: [
+                times([ATTACK, DECAY, RELEASE])?,
+                times([FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE])?,
+            ],
+            slow_rates: [start.place(SLOW_RATE.at(0))?, start.place(SLOW_RATE.at(1))?],
+            slow_waves: both(start, SLOW_WAVE)?,
+            slow_restarts: [
+                start.place(SLOW_RESTART.at(0))?,
+                start.place(SLOW_RESTART.at(1))?,
+            ],
+        })
+    }
+
+    pub(super) fn playing<S: Sample>(&self, controls: &Controls<'_, S>) -> Playing {
+        let Seconds(seconds) = controls.parameter(self.glide).now;
+        let seconds = if seconds > NO_GLIDE { seconds } else { 0.0 };
+        Playing {
+            mode: controls.parameter(self.mode).now,
+            glide: Glide {
+                seconds,
+                time: controls.parameter(self.glide_time).now,
+                notes: controls.parameter(self.glide_notes).now,
+            },
+            ..Playing::default()
+        }
+    }
+
+    pub(super) fn times<S: Sample>(&self, controls: &Controls<'_, S>) -> [EnvelopeTimes; 2] {
+        self.times.map(|times| {
+            let [attack, decay, release] = times.map(|place| controls.parameter(place).now.0);
+            EnvelopeTimes {
+                attack,
+                decay,
+                release,
+            }
+        })
+    }
+
+    pub(super) fn begins<S: Sample>(
+        &self,
+        controls: &Controls<'_, S>,
+        bars: [Option<f64>; 2],
+    ) -> Begins {
+        let count = |place| {
+            let count = usize::try_from(controls.parameter(place).now);
+            count.map_or(UNISON, |count| count.clamp(1, UNISON))
+        };
+        Begins {
+            waves: self.waves.map(|place| controls.parameter(place).now),
+            counts: self.unison.map(count),
+            filter: controls.parameter(self.filter).now,
+            slope: controls.parameter(self.slope).now,
+            colour: controls.parameter(self.noise_colour).now,
+            phase: controls.parameter(self.start_phase).now,
+            restarts: self
+                .slow_restarts
+                .map(|place| controls.parameter(place).now),
+            bars,
+        }
+    }
+
+    pub(super) fn slow_waves<S: Sample>(&self, controls: &Controls<'_, S>) -> [SlowWave; 2] {
+        self.slow_waves.map(|place| controls.parameter(place).now)
+    }
+
+    /// In hertz.
+    pub(super) fn slow_rates<S: Sample>(&self, controls: &Controls<'_, S>) -> [Reading<f64>; 2] {
+        self.slow_rates
+            .map(|place| controls.parameter(place).map(f64::from))
+    }
+
+    /// The length of a cycle of each slow oscillator, if it was sent in quarter notes.
+    pub(super) fn cycles<S: Sample>(
+        &self,
+        controls: &Controls<'_, S>,
+    ) -> [Option<QuarterNotes>; 2] {
+        self.slow_rates.map(|place| controls.cycle(place))
+    }
+
+    /// Where the bars say that oscillators with these cycles are at the end of the control step.
+    pub(super) fn bars<S: Sample>(
+        cycles: [Option<QuarterNotes>; 2],
+        controls: &Controls<'_, S>,
+    ) -> [Option<f64>; 2] {
+        let transports = controls.transports();
+        let transport = transports.at_end();
+        let end = controls.sample() + controls.session().step().samples() as u64;
+        cycles.map(|cycle| {
+            let QuarterNotes(length) = cycle?;
+            let time = Flicks::from_sample(end, controls.session().rate());
+            let position = transport.position(time).as_quarter_notes_f64();
+            (transport.is_running() && length > 0.0).then_some(position / length)
+        })
+    }
+}
+
+/// How the notes that start in a control step begin.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Begins {
+    pub(super) waves: [Waveform; 2],
+    pub(super) counts: [usize; 2],
+    pub(super) filter: Filtering,
+    pub(super) slope: Slope,
+    pub(super) colour: NoiseColour,
+    pub(super) phase: StartPhase,
+    pub(super) restarts: [bool; 2],
+    pub(super) bars: [Option<f64>; 2],
 }

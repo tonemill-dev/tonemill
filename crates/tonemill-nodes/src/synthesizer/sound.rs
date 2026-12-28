@@ -8,11 +8,12 @@ use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 
 use super::Waveform;
 use super::moment::Moment;
-use super::voice::{Motion, Shared, UNISON, Unison};
+use super::unison::{UNISON, Unison};
+use super::voice::{Motion, Shared};
 use super::waves::Waves;
 use crate::common::line;
 use crate::tools::{
-    Envelope, Factor, Lowerer, Memory, Noise, NoiseColour, Phase, PhaseResponse, Raiser,
+    Bending, Envelope, Factor, Lowerer, Memory, Noise, NoiseColour, Phase, PhaseResponse, Raiser,
     SoftSaturation, TableChoice, TableLine, Tail, VoiceBand, VoiceFilter, VoiceFilterPart,
     VoiceResponseLine, Wave, number,
 };
@@ -82,13 +83,13 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Lets the filter begin anew with a voice, before a sample of the control step.
-    pub(super) fn start(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, place: usize) {
-        if let Some(band) = motion.band(shared, place) {
+    pub(super) fn start(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, sample: usize) {
+        if let Some(band) = motion.band(shared, sample) {
             for filter in &mut self.filters {
                 filter.start(&band);
             }
         }
-        self.aim(motion, shared, stage, place);
+        self.aim(motion, shared, stage, sample);
     }
 
     pub(super) fn release(&mut self) {
@@ -112,9 +113,9 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Holds the filter where it stands before a sample of the control step.
-    pub(super) fn hold(&mut self, stage: &Rates, place: usize) {
+    pub(super) fn hold(&mut self, stage: &Rates, sample: usize) {
         if let Some(response) = &mut self.response {
-            let now = response.line.at(place * stage.factor.get());
+            let now = response.line.at(sample * stage.factor.get());
             response.line = VoiceResponseLine::new(now, now, 0, stage.step);
         }
     }
@@ -135,13 +136,13 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Leads the filter to where the voice should be at the end of the control step.
-    pub(super) fn aim(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, place: usize) {
+    pub(super) fn aim(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, sample: usize) {
         let Some(band) = motion.band(shared, shared.step.samples()) else {
             return;
         };
-        let first = place * stage.factor.get();
+        let first = sample * stage.factor.get();
         let from = match &self.response {
-            Some(response) if place == 0 && response.band == band => {
+            Some(response) if sample == 0 && response.band == band => {
                 // It has arrived there, and stays.
                 let there = response.line.at(stage.step.samples());
                 self.response = Some(Response {
@@ -150,10 +151,10 @@ impl<S: Sample> Sound<S> {
                 });
                 return;
             }
-            Some(response) if place == 0 => response.line.at(stage.step.samples()),
+            Some(response) if sample == 0 => response.line.at(stage.step.samples()),
             Some(response) => response.line.at(first),
             None => {
-                let start = motion.band(shared, place).unwrap_or(band);
+                let start = motion.band(shared, sample).unwrap_or(band);
                 start.response(stage.rate)
             }
         };
@@ -184,6 +185,18 @@ impl Rates {
     }
 }
 
+/// What the parameters need of the stage that computes the voices, from the least on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Need {
+    /// Waves as they are.
+    Plain,
+    /// Tones up to far above those of the waves, by modulation at audio rate, a ring, or a width that
+    /// moves fast.
+    Modulated,
+    /// Drive, with or without the others.
+    Driven,
+}
+
 /// What is told to all voices of a stage for a stretch.
 #[derive(Debug, Clone)]
 pub(super) struct Task<'a, S> {
@@ -193,7 +206,7 @@ pub(super) struct Task<'a, S> {
     /// The highest level of the modulating sound at both ends of the control step.
     pub(super) swing: [f64; 2],
     /// The samples of the control step.
-    pub(super) places: Range<usize>,
+    pub(super) samples: Range<usize>,
 }
 
 /// Memory for what is on its way.
@@ -254,8 +267,8 @@ pub(super) struct Stage<S> {
 
 impl<S: Sample> Stage<S> {
     pub(super) fn new(
+        need: Need,
         rates: Rates,
-        is_driven: bool,
         fidelity: Fidelity,
         rate: SampleRate,
         step: ControlStep,
@@ -265,7 +278,7 @@ impl<S: Sample> Stage<S> {
         let lowerer = || Lowerer::new(rates.factor, fidelity, PhaseResponse::Minimum);
         Self {
             rates,
-            is_driven,
+            is_driven: need == Need::Driven,
             choices: [choice, choice.with_end(TABLES_END)],
             further: choice.end() / math::min(TABLES_END, choice.end()),
             end: choice.end() / f64::from(rates.rate.hz()),
@@ -299,7 +312,7 @@ impl<S: Sample> Stage<S> {
         output: [&mut [S]; 2],
     ) {
         self.add_up(voices, task, scratch);
-        let samples = task.places.len() * self.rates.factor.get();
+        let samples = task.samples.len() * self.rates.factor.get();
         let sides = self.mix.iter_mut().zip(&mut self.tails);
         for (((mix, tail), lowerer), output) in sides.zip(&mut self.lowerers).zip(output) {
             let mix = &mut mix[..samples];
@@ -320,7 +333,7 @@ impl<S: Sample> Stage<S> {
         self.has_input = false;
         while !sound.envelope.is_over() {
             self.add_up(std::iter::once((motion, &mut *sound)), task, scratch);
-            let samples = task.places.len() * self.rates.factor.get();
+            let samples = task.samples.len() * self.rates.factor.get();
             for (mix, tail) in self.mix.iter().zip(&mut self.tails) {
                 tail.add(later, &mix[..samples]);
             }
@@ -351,7 +364,7 @@ impl<S: Sample> Stage<S> {
         task: &Task<'_, S>,
         scratch: &mut Scratch<S>,
     ) {
-        let samples = task.places.len() * self.rates.factor.get();
+        let samples = task.samples.len() * self.rates.factor.get();
         for mix in &mut self.mix {
             mix[..samples].fill(S::ZERO);
         }
@@ -388,8 +401,8 @@ impl<S: Sample> Stage<S> {
         lanes: Range<usize>,
     ) {
         let factor = self.rates.factor.get();
-        let samples = task.places.len() * factor;
-        let first = task.places.start * factor;
+        let samples = task.samples.len() * factor;
+        let first = task.samples.start * factor;
         let moments = &task.shared.moments;
         let of = |of: fn(&Moment) -> f64| moments.each_ref().map(of);
         let ring = of(|moment| moment.common.ring);
@@ -458,8 +471,8 @@ impl<S: Sample> Stage<S> {
         scratch: &mut Scratch<S>,
     ) -> Swing {
         let step = self.rates.step;
-        let samples = task.places.len() * self.rates.factor.get();
-        let first = task.places.start * self.rates.factor.get();
+        let samples = task.samples.len() * self.rates.factor.get();
+        let first = task.samples.start * self.rates.factor.get();
         let common = task.shared.moments.each_ref().map(|moment| &moment.common);
         let factors = &mut scratch.factors[..samples];
         let mut swing = Swing::default();
@@ -538,8 +551,8 @@ impl<S: Sample> Stage<S> {
         sides: usize,
     ) {
         let step = self.rates.step;
-        let samples = task.places.len() * self.rates.factor.get();
-        let first = task.places.start * self.rates.factor.get();
+        let samples = task.samples.len() * self.rates.factor.get();
+        let first = task.samples.start * self.rates.factor.get();
         let swing = self.modulate(which, motion, task, scratch);
 
         let moments = &task.shared.moments;
@@ -567,16 +580,16 @@ impl<S: Sample> Stage<S> {
             side[..samples].fill(S::ZERO);
         }
         let count = motion.chosen.counts[which];
-        for voice in 0..count {
-            let modulates = which == 1 && voice == count / 2;
+        for copy in 0..count {
+            let modulates = which == 1 && copy == count / 2;
             if !modulates && !is_heard {
                 continue;
             }
             let pitches = [0, 1].map(|end: usize| {
                 let hertz = motion.ends[end].hertz[which];
-                hertz * motion.unison[end][which].ratios[voice] / f64::from(self.rates.rate.hz())
+                hertz * motion.unison[end][which].ratios[copy] / f64::from(self.rates.rate.hz())
             });
-            let phase = &mut sound.phases[which][voice];
+            let phase = &mut sound.phases[which][copy];
             if swing.is_used() {
                 let pitch = &mut scratch.line[..samples];
                 line(pitches, step).write(first, pitch);
@@ -600,7 +613,7 @@ impl<S: Sample> Stage<S> {
             if is_heard {
                 for (side, sum) in sum.iter_mut().enumerate() {
                     let gains = [0, 1].map(|end: usize| {
-                        trim(waveform) * motion.unison[end][which].sides[voice][side]
+                        trim(waveform) * motion.unison[end][which].sides[copy][side]
                     });
                     let (sum, memory) = (&mut sum[..samples], &mut scratch.line);
                     add(sum, wave, line(gains, step), first, memory);
@@ -614,9 +627,9 @@ impl<S: Sample> Stage<S> {
     fn pass_on(&mut self, batch: &mut Batch<'_, S>, task: &Task<'_, S>, scratch: &mut Scratch<S>) {
         let shared = task.shared;
         let factor = self.rates.factor.get();
-        let frames = task.places.len();
+        let frames = task.samples.len();
         let samples = frames * factor;
-        let first = task.places.start * factor;
+        let first = task.samples.start * factor;
 
         let mut parts = [const { None }; LANES];
         for (_, sound, own) in batch.iter_mut().flatten() {
@@ -645,17 +658,19 @@ impl<S: Sample> Stage<S> {
             .moments
             .each_ref()
             .map(|moment| Shape::new(moment.common.drive));
-        let drive = [0, 1, 2].map(|part: usize| {
-            let [from, to] = shapes.map(|shape| shape.0[part]);
-            line([from, to], self.rates.step)
-        });
+        let way = |of: fn(&Shape) -> f64| line(shapes.each_ref().map(of), self.rates.step);
+        let bending = Bending {
+            drive: way(|shape| shape.drive),
+            level: way(|shape| shape.level),
+            share: way(|shape| shape.share),
+        };
         let sustain = shared.line(|moment| moment.common.sustain);
         let share = S::from_f64(1.0 / number(factor));
         for (motion, sound, own) in batch.iter_mut().flatten() {
             let lanes = &mut scratch.lanes[own.clone()];
             if self.is_driven {
                 for (lane, saturation) in lanes.iter_mut().zip(&mut sound.saturations) {
-                    saturation.bend(&mut lane[..samples], drive, first);
+                    saturation.bend(&mut lane[..samples], bending, first);
                 }
             }
             if own.len() == 1 {
@@ -673,9 +688,9 @@ impl<S: Sample> Stage<S> {
             let of_note = &mut scratch.line[..frames];
             sound
                 .envelope
-                .process(rates, sustain, task.places.start, levels);
+                .process(rates, sustain, task.samples.start, levels);
             let [from, to] = motion.ends.each_ref().map(|aim| aim.level);
-            line([from, to], shared.step).write(task.places.start, of_note);
+            line([from, to], shared.step).write(task.samples.start, of_note);
             let raised = &mut scratch.wave[..samples];
             for ((raised, level), of_note) in
                 raised.chunks_exact_mut(factor).zip(levels).zip(of_note)
@@ -725,10 +740,13 @@ impl<S: Sample> Sound<S> {
     }
 }
 
-/// How sound is driven at one moment: how far into the curve, how loud what comes out of it is, and
-/// what share of the sound that is.
+/// How sound is driven at one moment, as in [`Bending`].
 #[derive(Debug, Clone, Copy)]
-struct Shape([f64; 3]);
+struct Shape {
+    drive: f64,
+    level: f64,
+    share: f64,
+}
 
 impl Shape {
     fn new(decibels: f64) -> Self {
@@ -739,9 +757,12 @@ impl Shape {
         // The mean power of such a sine behind the curve.
         let driven = drive * KEPT;
         let power = 1.0 - 1.0 / (1.0 + driven * driven).sqrt();
-        let level = KEPT / (2.0 * power).sqrt();
-        // Nothing without a drive.
-        Self([drive, level, 1.0 - 1.0 / (drive * drive)])
+        Self {
+            drive,
+            level: KEPT / (2.0 * power).sqrt(),
+            // Nothing without a drive.
+            share: 1.0 - 1.0 / (drive * drive),
+        }
     }
 }
 

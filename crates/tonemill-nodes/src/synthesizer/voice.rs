@@ -5,13 +5,10 @@ use tonemill_core::{ControlStep, Line, SampleRate, math};
 
 use super::moment::{Moment, Oscillator};
 use super::slow::SlowPhase;
+use super::unison::Unison;
 use super::{Filtering, SlowWave, Waveform};
-use crate::basic::pan::Law;
 use crate::common::is;
 use crate::tools::{Envelope, EnvelopeRates, Memory, Pass, Slope, Voice, VoiceBand, number};
-
-/// Voices of an oscillator in unison, at most.
-pub(super) const UNISON: usize = 9;
 
 /// A voice alone, against full scale: a full chord then stays below it.
 const VOICE_LEVEL: f64 = 0.25;
@@ -21,8 +18,8 @@ const VOICE_LEVEL: f64 = 0.25;
 pub(super) struct Shared {
     pub(super) rate: SampleRate,
     pub(super) step: ControlStep,
-    /// The first sample of the step.
-    pub(super) sample: u64,
+    /// When its first sample sounds, counted from the start of the clock.
+    pub(super) time: u64,
     /// The parameters at both ends of the step.
     pub(super) moments: [Moment; 2],
     pub(super) slow: [SlowPhase; 2],
@@ -36,24 +33,24 @@ pub(super) struct Shared {
 
 impl Shared {
     /// The share of the control step that has passed before one of its samples.
-    fn share(&self, place: usize) -> f64 {
-        number(place) / number(self.step.samples())
+    fn share(&self, sample: usize) -> f64 {
+        number(sample) / number(self.step.samples())
     }
 
     /// The parameters before a sample of the control step.
-    fn moment(&self, place: usize) -> Moment {
+    fn moment(&self, sample: usize) -> Moment {
         let [start, end] = &self.moments;
-        if place == self.step.samples() {
+        if sample == self.step.samples() {
             *end
         } else {
-            start.between(end, self.share(place))
+            start.between(end, self.share(sample))
         }
     }
 
     /// The same, held where everything stands before a sample.
-    pub(super) fn held(&self, place: usize) -> Self {
+    pub(super) fn held(&self, sample: usize) -> Self {
         Self {
-            moments: [self.moment(place); 2],
+            moments: [self.moment(sample); 2],
             ..*self
         }
     }
@@ -68,7 +65,7 @@ impl Shared {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Chosen {
     pub(super) waves: [Waveform; 2],
-    /// Voices in unison.
+    /// Copies in unison.
     pub(super) counts: [usize; 2],
     pub(super) filter: Filtering,
     pub(super) slope: Slope,
@@ -107,60 +104,6 @@ impl Aim {
     }
 }
 
-/// How the voices of one oscillator lie beside each other at one moment.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Unison {
-    of: (usize, f64, f64),
-    /// By how much each one is higher than the note.
-    pub(super) ratios: [f64; UNISON],
-    /// How loud it is on the left and on the right.
-    pub(super) sides: [[f64; 2]; UNISON],
-}
-
-impl Unison {
-    fn new(count: usize, detune: f64, spread: f64) -> Self {
-        let gain = 1.0 / number(count).sqrt();
-        let mut unison = Self {
-            of: (count, detune, spread),
-            ratios: [1.0; UNISON],
-            sides: [[gain; 2]; UNISON],
-        };
-        if count == 1 {
-            return unison;
-        }
-        let places = unison.ratios.iter_mut().zip(&mut unison.sides);
-        for (voice, (ratio, sides)) in places.enumerate().take(count) {
-            let place = 2.0 * number(voice) / number(count - 1) - 1.0;
-            // With equal distances, all of them would beat together.
-            let bend = if place < 0.0 { 0.25 } else { 0.15 };
-            let distance = place * (1.0 - bend * (1.0 - place.abs()));
-            *ratio = math::semitones_to_ratio(detune * distance);
-            // The outermost ones are at the sides, and one after the other lies across, so that
-            // neither high nor low ones gather at one.
-            let is_across = voice.min(count - 1 - voice) % 2 == 1;
-            let side = spread * if is_across { -place } else { place };
-            if spread > 0.0 {
-                // In the centre it is as loud as without a spread.
-                let near = |side: f64| Law::Minus4_5.gain(1.0 + side) / Law::Minus4_5.gain(1.0);
-                *sides = [gain * near(-side), gain * near(side)];
-            }
-        }
-        unison
-    }
-
-    fn follow(&mut self, count: usize, oscillator: &Oscillator) {
-        let of = (count, oscillator.detune, oscillator.spread);
-        if self.of != of {
-            *self = Self::new(of.0, of.1, of.2);
-        }
-    }
-
-    /// Whether left and right are the same.
-    pub(super) fn is_mono(&self) -> bool {
-        self.of.0 == 1 || self.of.2 == 0.0
-    }
-}
-
 /// The movement of one voice.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Motion {
@@ -184,9 +127,9 @@ pub(super) struct Motion {
 }
 
 impl Motion {
-    /// A voice that starts before sample `place` of a control step.
-    pub(super) fn new(voice: Voice, chosen: Chosen, shared: &Shared, place: usize) -> Self {
-        let share = shared.share(place);
+    /// A voice that starts before `sample` of a control step.
+    pub(super) fn new(voice: Voice, chosen: Chosen, shared: &Shared, sample: usize) -> Self {
+        let share = shared.share(sample);
         let ahead = [0, 1].map(|slow| {
             if chosen.restarts[slow] {
                 -shared.slow[slow].at(share)
@@ -216,28 +159,28 @@ impl Motion {
             ahead,
             left: [0.0; 2],
             envelope,
-            since: place,
+            since: sample,
             later: envelope,
             ends: [nowhere; 2],
             unison,
         };
-        let start = motion.aim(shared, place, 0.0);
+        let start = motion.aim(shared, sample, 0.0);
         motion.ends = [start; 2];
-        motion.go(shared, place);
+        motion.go(shared, sample);
         motion
     }
 
     /// Ends the note before a sample. [`change`](Self::change) has to follow, as the voice is no
     /// longer held.
-    pub(super) fn release(&mut self, shared: &Shared, place: usize) {
-        self.run_to(shared, place);
+    pub(super) fn release(&mut self, shared: &Shared, sample: usize) {
+        self.run_to(shared, sample);
         self.envelope.release();
     }
 
     /// Takes over with another note, without an attack.
-    pub(super) fn go_on(&mut self, voice: &Voice, shared: &Shared, place: usize) {
-        let sample = shared.sample + place as u64;
-        let of = |voice: &Voice| [voice.note().pressure(sample), voice.note().timbre(sample)];
+    pub(super) fn go_on(&mut self, voice: &Voice, shared: &Shared, sample: usize) {
+        let time = shared.time + sample as u64;
+        let of = |voice: &Voice| [voice.note().pressure(time), voice.note().timbre(time)];
         let (before, now) = (of(&self.voice), of(voice));
         for (left, (before, now)) in self.left.iter_mut().zip(before.into_iter().zip(now)) {
             *left += before.get() - now.get();
@@ -271,17 +214,17 @@ impl Motion {
     }
 
     /// Hears that the note has changed before a sample.
-    pub(super) fn change(&mut self, voice: Voice, shared: &Shared, place: usize) {
+    pub(super) fn change(&mut self, voice: Voice, shared: &Shared, sample: usize) {
         self.voice = voice;
-        self.run_to(shared, place);
-        let share = shared.share(place);
+        self.run_to(shared, sample);
+        let share = shared.share(sample);
         self.ends[0] = self.ends[0].on_way(&self.ends[1], share);
-        self.go(shared, place);
+        self.go(shared, sample);
     }
 
     /// The same voice, held where it stands before a sample.
-    pub(super) fn held(&self, shared: &Shared, place: usize) -> Self {
-        let now = self.ends[0].on_way(&self.ends[1], shared.share(place));
+    pub(super) fn held(&self, shared: &Shared, sample: usize) -> Self {
+        let now = self.ends[0].on_way(&self.ends[1], shared.share(sample));
         Self {
             ends: [now; 2],
             since: 0,
@@ -290,20 +233,20 @@ impl Motion {
     }
 
     /// How loud the note makes the voice before a sample.
-    pub(super) fn level(&self, shared: &Shared, place: usize) -> f64 {
+    pub(super) fn level(&self, shared: &Shared, sample: usize) -> f64 {
         let [start, end] = &self.ends;
-        start.level + (end.level - start.level) * shared.share(place)
+        start.level + (end.level - start.level) * shared.share(sample)
     }
 
     /// The filter before a sample of the control step, or at its end.
-    pub(super) fn band(&self, shared: &Shared, place: usize) -> Option<VoiceBand> {
+    pub(super) fn band(&self, shared: &Shared, sample: usize) -> Option<VoiceBand> {
         let pass = match self.chosen.filter {
             Filtering::Off => return None,
             Filtering::Low => Pass::Low,
             Filtering::Band => Pass::Band,
             Filtering::High => Pass::High,
         };
-        let share = shared.share(place);
+        let share = shared.share(sample);
         let [from, to] = shared
             .moments
             .each_ref()
@@ -329,46 +272,46 @@ impl Motion {
     }
 
     /// From where it stands before a sample toward the end of the control step.
-    fn go(&mut self, shared: &Shared, place: usize) {
+    fn go(&mut self, shared: &Shared, sample: usize) {
         let samples = shared.step.samples();
-        let level = self.run_later(shared, place);
+        let level = self.run_later(shared, sample);
         let end = self.aim(shared, samples, level);
         let now = self.ends[0];
         // The line that passes here goes on to both sides.
-        let back = 1.0 / (1.0 - shared.share(place));
+        let back = 1.0 / (1.0 - shared.share(sample));
         self.ends = [end.on_way(&now, back), end];
-        if place == 0 {
+        if sample == 0 {
             self.ends[0] = now;
         }
     }
 
     /// Brings the envelope to a sample.
-    fn run_to(&mut self, shared: &Shared, place: usize) {
-        run(&mut self.envelope, shared, self.since..place);
-        self.since = place;
+    fn run_to(&mut self, shared: &Shared, sample: usize) {
+        run(&mut self.envelope, shared, self.since..sample);
+        self.since = sample;
     }
 
     /// Finds out where the envelope is at the end of the control step.
-    fn run_later(&mut self, shared: &Shared, place: usize) -> f64 {
+    fn run_later(&mut self, shared: &Shared, sample: usize) -> f64 {
         self.later = self.envelope;
-        run(&mut self.later, shared, place..shared.step.samples());
+        run(&mut self.later, shared, sample..shared.step.samples());
         self.later.level()
     }
 
     /// Where the voice should stand before a sample, or at the end of the control step.
-    fn aim(&self, shared: &Shared, place: usize, envelope: f64) -> Aim {
+    fn aim(&self, shared: &Shared, sample: usize, envelope: f64) -> Aim {
         /// The pitch at which the filter stays where the parameter says.
         const MIDDLE: f64 = 60.0;
 
-        let moment = shared.moment(place);
+        let moment = shared.moment(sample);
         let common = &moment.common;
-        let share = shared.share(place);
+        let share = shared.share(sample);
         let note = self.voice.note();
-        let sample = shared.sample + place as u64;
+        let time = shared.time + sample as u64;
 
-        let mut pitch = self.voice.pitch(sample).semitones() + envelope * common.envelope_to_pitch;
-        let pressure = note.pressure(sample).get() + self.left[0];
-        let timbre = 2.0 * (note.timbre(sample).get() + self.left[1]) - 1.0;
+        let mut pitch = self.voice.pitch(time).semitones() + envelope * common.envelope_to_pitch;
+        let pressure = note.pressure(time).get() + self.left[0];
+        let timbre = 2.0 * (note.timbre(time).get() + self.left[1]) - 1.0;
         let softer = 1.0 - self.velocity;
         let mut octaves = envelope * common.envelope_to_cutoff - softer * common.velocity_to_cutoff
             + pressure * common.pressure_to_cutoff
@@ -409,13 +352,13 @@ impl Motion {
 }
 
 /// Lets the envelope for the filter and the pitch go through some samples of a control step.
-fn run(envelope: &mut Envelope, shared: &Shared, places: std::ops::Range<usize>) {
+fn run(envelope: &mut Envelope, shared: &Shared, samples: std::ops::Range<usize>) {
     let sustain = shared.line(|moment| moment.common.filter_sustain);
     let mut levels = [0.0; 32];
-    let mut first = places.start;
-    while first < places.end {
-        let samples = levels.len().min(places.end - first);
-        envelope.process(&shared.filter_rates, sustain, first, &mut levels[..samples]);
-        first += samples;
+    let mut first = samples.start;
+    while first < samples.end {
+        let count = levels.len().min(samples.end - first);
+        envelope.process(&shared.filter_rates, sustain, first, &mut levels[..count]);
+        first += count;
     }
 }

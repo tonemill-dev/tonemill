@@ -41,7 +41,7 @@ type Known = (SampleRate, Weak<dyn Any + Send + Sync>);
 
 /// The waves of all rates and sample types in use, which are freed with the last node that has them.
 #[derive(Debug, Default, Clone)]
-pub(super) struct Shared {
+pub(super) struct Library {
     #[expect(
         clippy::disallowed_types,
         reason = "only who makes a node locks it, and never the audio side"
@@ -49,7 +49,7 @@ pub(super) struct Shared {
     waves: Arc<std::sync::Mutex<Vec<Known>>>,
 }
 
-impl Shared {
+impl Library {
     pub(super) fn waves<S: Sample>(&self, rate: SampleRate) -> Arc<Waves<S>> {
         // Whoever failed while it was locked has left a list that still holds.
         let mut all = self.waves.lock().unwrap_or_else(PoisonError::into_inner);
@@ -68,13 +68,22 @@ impl Shared {
 
 /// The wave with harmonics of these levels, whose highest point is as high as that of the others.
 ///
-/// None if it has no sound, or if a level is not a finite number.
-pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Option<Wave<S>> {
+/// # Errors
+///
+/// What is wrong with the levels.
+pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Result<Wave<S>, String> {
     const POINTS: u16 = 4_096;
 
+    if let Some(index) = levels.iter().position(|level| !level.is_finite()) {
+        let level = levels[index];
+        return Err(format!("harmonic {} has the level {level}", index + 1));
+    }
     let largest = levels
         .iter()
         .fold(0.0, |most, level| math::max(most, level.abs()));
+    if largest == 0.0 {
+        return Err("no harmonic has a level".to_owned());
+    }
     let wave = |scale: f64| {
         let harmonic = |level: &f64| Harmonic {
             cosine: 0.0,
@@ -82,14 +91,12 @@ pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Option<Wave<S>
         };
         let harmonics: Vec<_> = levels.iter().map(harmonic).collect();
         Wave::<S>::from_harmonics(&harmonics, rate)
+            .ok_or("the levels are too small to be scaled up")
     };
-    if largest == 0.0 {
-        return None;
-    }
     let scale = 1.0 / largest / number(levels.len());
     let first = wave(scale)?;
     // With all of its harmonics.
-    let step = ControlStep::new(1)?;
+    let step = ControlStep::for_rate(rate);
     let lowest = 1.0 / f64::from(rate.hz());
     let line = TableChoice::new(Factor::X2, rate, step).follow(Line::new(lowest, lowest, step));
     let phases: Vec<u32> = (0..POINTS).map(|point| u32::from(point) << 20).collect();
@@ -99,7 +106,7 @@ pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Option<Wave<S>
         .iter()
         .fold(0.0, |peak, point| math::max(peak, (*point).into().abs()));
     if peak == 0.0 {
-        return None;
+        return Err("no harmonic is low enough to be heard".to_owned());
     }
-    wave(scale / peak)
+    Ok(wave(scale / peak)?)
 }

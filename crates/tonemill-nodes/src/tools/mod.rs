@@ -37,7 +37,7 @@ pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };
 pub use partials::{Partial, Partials, Tone};
-pub use saturation::SoftSaturation;
+pub use saturation::{Bending, SoftSaturation};
 pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};
 pub use tail::Tail;

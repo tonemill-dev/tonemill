@@ -6,153 +6,26 @@ use std::sync::Arc;
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Controls, Node, NodeError, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Key};
-use tonemill_core::profile::Fidelity;
-use tonemill_core::unit::{QuarterNotes, Rate, Seconds};
-use tonemill_core::{Flicks, NoteEvent, Sample, math};
+use tonemill_core::unit::QuarterNotes;
+use tonemill_core::{NoteEvent, Sample, SampleRate, math};
 
-use super::moment::{Moment, Numbers};
+use super::moment::{Begins, Moment, Numbers, Places};
 use super::slow::SlowPhase;
-use super::sound::{Rates, Scratch, Sound, Stage, Task};
-use super::voice::{Chosen, Motion, Shared, UNISON};
+use super::sound::{Need, Rates, Scratch, Sound, Stage, Task};
+use super::unison::UNISON;
+use super::voice::{Chosen, Motion, Shared};
 use super::waves::Waves;
-use super::{
-    ATTACK, DECAY, FILTER, FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE, Filtering, GLIDE,
-    GLIDE_NOTES, GLIDE_TIME, MODE, MODULATION, NO_GLIDE, NOISE_COLOUR, OUT, RELEASE, SLOPE,
-    SLOW_RATE, SLOW_RESTART, SLOW_WAVE, START_PHASE, SlowWave, StartPhase, UNISON_COUNT, WAVE,
-    Waveform,
-};
-use crate::common::{activity, fade, hold, line, steps_per_second};
+use super::{MODULATION, OUT, StartPhase, Waveform};
+use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
 use crate::tools::{
-    EnvelopeTimes, Factor, Glide, GlideNotes, GlideTime, Held, Memory, NoiseColour, Phase, Playing,
-    Slope, Voice, VoiceAction, VoiceMode, Voices, Wave, number, scatter, whole,
+    EnvelopeRates, EnvelopeTimes, Factor, Held, Memory, Phase, Playing, Voice, VoiceAction, Voices,
+    Wave, number, scatter, whole,
 };
 
-/// The parameters that are no numbers, and those that no voice follows.
-#[derive(Debug)]
-struct Places {
-    mode: Place<VoiceMode>,
-    glide: Place<Seconds>,
-    glide_time: Place<GlideTime>,
-    glide_notes: Place<GlideNotes>,
-    start_phase: Place<StartPhase>,
-    waves: [Place<Waveform>; 2],
-    unison: [Place<u32>; 2],
-    noise_colour: Place<NoiseColour>,
-    filter: Place<Filtering>,
-    slope: Place<Slope>,
-    /// Attack, decay and release for the level, and then for the filter and the pitch.
-    times: [[Place<Seconds>; 3]; 2],
-    slow_rates: [Place<Rate>; 2],
-    slow_waves: [Place<SlowWave>; 2],
-    slow_restarts: [Place<bool>; 2],
-}
-
-/// The place of a parameter for both of what there are two.
-fn both<T: Choice>(start: &Start<'_>, key: Key<T>) -> Result<[Place<T>; 2], NodeError> {
-    Ok([start.place(key.at(0))?, start.place(key.at(1))?])
-}
-
-impl Places {
-    fn new(start: &Start<'_>) -> Result<Self, NodeError> {
-        let times = |[attack, decay, release]: [Key<Seconds>; 3]| -> Result<_, NodeError> {
-            Ok([
-                start.place(attack)?,
-                start.place(decay)?,
-                start.place(release)?,
-            ])
-        };
-        Ok(Self {
-            mode: start.place(MODE)?,
-            glide: start.place(GLIDE)?,
-            glide_time: start.place(GLIDE_TIME)?,
-            glide_notes: start.place(GLIDE_NOTES)?,
-            start_phase: start.place(START_PHASE)?,
-            waves: both(start, WAVE)?,
-            unison: [
-                start.place(UNISON_COUNT.at(0))?,
-                start.place(UNISON_COUNT.at(1))?,
-            ],
-            noise_colour: start.place(NOISE_COLOUR)?,
-            filter: start.place(FILTER)?,
-            slope: start.place(SLOPE)?,
-            times: [
-                times([ATTACK, DECAY, RELEASE])?,
-                times([FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE])?,
-            ],
-            slow_rates: [start.place(SLOW_RATE.at(0))?, start.place(SLOW_RATE.at(1))?],
-            slow_waves: both(start, SLOW_WAVE)?,
-            slow_restarts: [
-                start.place(SLOW_RESTART.at(0))?,
-                start.place(SLOW_RESTART.at(1))?,
-            ],
-        })
-    }
-
-    fn playing<S: Sample>(&self, controls: &Controls<'_, S>) -> Playing {
-        let Seconds(seconds) = controls.parameter(self.glide).now;
-        let seconds = if seconds > NO_GLIDE { seconds } else { 0.0 };
-        Playing {
-            mode: controls.parameter(self.mode).now,
-            glide: Glide {
-                seconds,
-                time: controls.parameter(self.glide_time).now,
-                notes: controls.parameter(self.glide_notes).now,
-            },
-            ..Playing::default()
-        }
-    }
-
-    fn times<S: Sample>(&self, controls: &Controls<'_, S>) -> [EnvelopeTimes; 2] {
-        self.times.map(|times| {
-            let [attack, decay, release] = times.map(|place| controls.parameter(place).now.0);
-            EnvelopeTimes {
-                attack,
-                decay,
-                release,
-            }
-        })
-    }
-
-    /// The length of a cycle of each slow oscillator, if it was sent in quarter notes.
-    fn cycles<S: Sample>(&self, controls: &Controls<'_, S>) -> [Option<QuarterNotes>; 2] {
-        self.slow_rates.map(|place| controls.cycle(place))
-    }
-
-    /// Where the bars say that oscillators with these cycles are at the end of the control step.
-    fn bars<S: Sample>(
-        cycles: [Option<QuarterNotes>; 2],
-        controls: &Controls<'_, S>,
-    ) -> [Option<f64>; 2] {
-        let transports = controls.transports();
-        let transport = transports.at_end();
-        let end = controls.sample() + controls.session().step().samples() as u64;
-        cycles.map(|cycle| {
-            let QuarterNotes(length) = cycle?;
-            let time = Flicks::from_sample(end, controls.session().rate());
-            let position = transport.position(time).as_quarter_notes_f64();
-            (transport.is_running() && length > 0.0).then_some(position / length)
-        })
-    }
-}
-
-/// How the notes that start in a control step begin.
-#[derive(Debug, Clone, Copy)]
-struct Begins {
-    waves: [Waveform; 2],
-    counts: [usize; 2],
-    filter: Filtering,
-    slope: Slope,
-    colour: NoiseColour,
-    phase: StartPhase,
-    restarts: [bool; 2],
-    bars: [Option<f64>; 2],
-}
-
-/// The states of all places at the rate of a stage.
+/// The states of all voices at the rate of a stage.
 #[derive(Debug, Clone, Copy)]
 struct At {
-    stage: usize,
+    stage: Need,
     /// Which of the two lists of states belongs to it.
     states: usize,
 }
@@ -160,11 +33,11 @@ struct At {
 /// All voices, and how they are computed together.
 #[derive(Debug)]
 struct Ensemble<S> {
+    /// One for each slot of [`Voices`], as are the states.
     motions: Box<[Option<Motion>]>,
     /// Twice, for the time in which the voices change from one rate to another.
     states: [Box<[Option<Sound<S>>]>; 2],
-    /// As they are, with a few sines, with modulation at audio rate, and with drive.
-    stages: [Stage<S>; 3],
+    stages: Stages<S>,
     now: At,
     /// The stage from which the voices change, and how many control steps have passed since.
     before: Option<(At, usize)>,
@@ -189,10 +62,27 @@ struct Step {
     playing: Playing,
 }
 
-/// The rates at which voices are computed.
-const PLAIN: usize = 0;
-const MODULATED: usize = 1;
-const DRIVEN: usize = 2;
+/// A stage for each [`Need`].
+#[derive(Debug)]
+struct Stages<S>([Stage<S>; 3]);
+
+impl<S> std::ops::Index<Need> for Stages<S> {
+    type Output = Stage<S>;
+
+    fn index(&self, need: Need) -> &Stage<S> {
+        &self.0[need as usize]
+    }
+}
+
+impl<S> std::ops::IndexMut<Need> for Stages<S> {
+    fn index_mut(&mut self, need: Need) -> &mut Stage<S> {
+        &mut self.0[need as usize]
+    }
+}
+
+/// The rates of the envelope for the level, of the one for notes that could click with that, and of
+/// the one for the filter and the pitch.
+type AllRates = [EnvelopeRates; 3];
 
 /// A synthesizer in a graph.
 #[derive(Debug)]
@@ -204,6 +94,7 @@ pub(super) struct Running<S> {
     slow: [SlowPhase; 2],
     /// The lengths of their cycles in the latest control step.
     cycles: [Option<QuarterNotes>; 2],
+    rates: Latest<[EnvelopeTimes; 2], AllRates>,
     voices: Voices,
     ensemble: Ensemble<S>,
     step: Option<Step>,
@@ -211,21 +102,29 @@ pub(super) struct Running<S> {
     gains: Box<[S]>,
 }
 
-fn stages<S: Sample>(session: &Session) -> Option<[Stage<S>; 3]> {
+/// None if a control step gets too long at the rate of one of them.
+fn stages<S: Sample>(session: &Session) -> Option<Stages<S>> {
     let (rate, step, profile) = (session.rate(), session.step(), session.profile());
     let most = profile.oversampling();
     // From 88.2 kHz up, half of it leads as far.
     let most_driven = if rate.hz() < 88_200 { 32 } else { 16 };
-    let stage = |factor: u32, is_driven| {
+    let stage = |need, factor: u32| {
         let rates = Rates::new(Factor::at_most(factor), rate, step)?;
-        let fidelity: Fidelity = profile.fidelity();
-        Some(Stage::new(rates, is_driven, fidelity, rate, step))
+        Some(Stage::new(need, rates, profile.fidelity(), rate, step))
     };
-    Some([
-        stage(2, false)?,
-        stage((most / 4).min(8), false)?,
-        stage(most.min(most_driven), true)?,
-    ])
+    Some(Stages([
+        stage(Need::Plain, 2)?,
+        stage(Need::Modulated, (most / 4).min(8))?,
+        stage(Need::Driven, most.min(most_driven))?,
+    ]))
+}
+
+fn all_rates([level, filter]: [EnvelopeTimes; 2], rate: SampleRate) -> AllRates {
+    let soft = EnvelopeTimes {
+        attack: math::max(level.attack, EnvelopeTimes::SHORTEST),
+        ..level
+    };
+    [level, soft, filter].map(|times| times.rates(rate))
 }
 
 impl<S: Sample> Running<S> {
@@ -240,10 +139,10 @@ impl<S: Sample> Running<S> {
         let voices = Voices::new(voices, rate, step);
         let too_long = || NodeError::Other("the control step is too long".into());
         let stages = stages(session).ok_or_else(too_long)?;
-        let raised = stages.iter().map(|stage| stage.rates.factor.get()).max();
+        let raised = stages.0.iter().map(|stage| stage.rates.factor.get()).max();
         let raised = raised.unwrap_or(1) * step.samples();
         let sound = || vec![S::ZERO; step.samples()].into_boxed_slice();
-        let places = voices.places();
+        let slots = voices.places();
         Ok(Self {
             output: start.place(OUT)?,
             input: start.place(MODULATION)?,
@@ -251,12 +150,15 @@ impl<S: Sample> Running<S> {
             numbers: Numbers::new(start)?,
             slow: [SlowPhase::default(); 2],
             cycles: [None; 2],
+            rates: Latest::new([EnvelopeTimes::default(); 2], |times| {
+                all_rates(times, rate)
+            }),
             ensemble: Ensemble {
-                motions: vec![None; places].into(),
-                states: [vec![None; places].into(), vec![None; places].into()],
+                motions: vec![None; slots].into(),
+                states: [vec![None; slots].into(), vec![None; slots].into()],
                 stages,
                 now: At {
-                    stage: PLAIN,
+                    stage: Need::Plain,
                     states: 0,
                 },
                 before: None,
@@ -281,53 +183,32 @@ impl<S: Sample> Node<S> for Running<S> {
         let seconds = 1.0 / steps_per_second(session);
         let cycles = self.places.cycles(controls);
         let bars = Places::bars(cycles, controls);
+        let rates = self.places.slow_rates(controls);
         for (which, slow) in self.slow.iter_mut().enumerate() {
-            let hertz = controls
-                .parameter(self.places.slow_rates[which])
-                .map(f64::from);
             // While the length of a cycle moves, the bars would lead it through many cycles.
             let stands = cycles[which] == self.cycles[which];
-            slow.begin(hertz, seconds, bars[which].filter(|_| stands));
+            slow.begin(rates[which], seconds, bars[which].filter(|_| stands));
         }
         self.cycles = cycles;
-        let [level, filter] = self.places.times(controls);
-        let soft = EnvelopeTimes {
-            attack: math::max(level.attack, EnvelopeTimes::SHORTEST),
-            ..level
-        };
-        let now = |place| controls.parameter(place).now;
+        let times = self.places.times(controls);
+        let rates = self
+            .rates
+            .get(times, |times| all_rates(times, session.rate()));
+        let [level_rates, soft_rates, filter_rates] = rates;
         let shared = Shared {
             rate: session.rate(),
             step: session.step(),
-            sample: controls.sample(),
+            time: controls.sample(),
             moments: self.numbers.read(controls),
             slow: self.slow,
-            slow_waves: self
-                .places
-                .slow_waves
-                .map(|place| controls.parameter(place).now),
-            level_rates: level.rates(session.rate()),
-            soft_rates: soft.rates(session.rate()),
-            filter_rates: filter.rates(session.rate()),
+            slow_waves: self.places.slow_waves(controls),
+            level_rates,
+            soft_rates,
+            filter_rates,
         };
         let step = Step {
             shared,
-            begins: Begins {
-                waves: self.places.waves.map(now),
-                counts: self.places.unison.map(|place| {
-                    let count = usize::try_from(controls.parameter(place).now);
-                    count.map_or(UNISON, |count| count.clamp(1, UNISON))
-                }),
-                filter: controls.parameter(self.places.filter).now,
-                slope: controls.parameter(self.places.slope).now,
-                colour: controls.parameter(self.places.noise_colour).now,
-                phase: controls.parameter(self.places.start_phase).now,
-                restarts: self
-                    .places
-                    .slow_restarts
-                    .map(|place| controls.parameter(place).now),
-                bars,
-            },
+            begins: self.places.begins(controls, bars),
             playing: self.places.playing(controls),
         };
         self.ensemble.begin_step(&self.voices, &step.shared);
@@ -340,10 +221,10 @@ impl<S: Sample> Node<S> for Running<S> {
         };
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
-            let places = piece.offset()..piece.offset() + piece.frames();
+            let samples = piece.offset()..piece.offset() + piece.frames();
             if !piece.notes().is_empty() {
                 self.ensemble
-                    .hear(&mut self.voices, piece.notes(), step, places.start);
+                    .hear(&mut self.voices, piece.notes(), step, samples.start);
                 // They may have begun anew with a note.
                 self.slow = step.shared.slow;
             }
@@ -356,18 +237,18 @@ impl<S: Sample> Node<S> for Running<S> {
             self.ensemble.compute(
                 &self.voices,
                 &step.shared,
-                places.clone(),
+                samples.clone(),
                 input,
                 sides,
                 &mut self.gains,
             );
-            let level = &mut self.gains[..places.len()];
+            let level = &mut self.gains[..samples.len()];
             let ends = step
                 .shared
                 .moments
                 .each_ref()
                 .map(|moment| moment.common.level);
-            line(ends, step.shared.step).write(places.start, level);
+            line(ends, step.shared.step).write(samples.start, level);
             for side in output.channels_mut() {
                 for (sample, level) in side.iter_mut().zip(&*level) {
                     *sample *= *level;
@@ -392,17 +273,17 @@ impl<S: Sample> Ensemble<S> {
     }
 
     fn begin_step(&mut self, voices: &Voices, shared: &Shared) {
-        for (place, _) in voices.sounding() {
-            if let Some(motion) = &mut self.motions[place] {
+        for (slot, _) in voices.sounding() {
+            if let Some(motion) = &mut self.motions[slot] {
                 motion.begin_step(shared);
             }
         }
         self.choose_stage(voices, shared);
         for at in self.stages_in_use().into_iter().flatten() {
             let rates = self.stages[at.stage].rates;
-            for (place, _) in voices.sounding() {
-                let sound = &mut self.states[at.states][place];
-                if let (Some(sound), Some(motion)) = (sound, &self.motions[place]) {
+            for (slot, _) in voices.sounding() {
+                let sound = &mut self.states[at.states][slot];
+                if let (Some(sound), Some(motion)) = (sound, &self.motions[slot]) {
                     sound.aim(motion, shared, &rates, 0);
                 }
             }
@@ -432,21 +313,21 @@ impl<S: Sample> Ensemble<S> {
             |of: fn(&Moment) -> f64| shared.moments.iter().any(|moment| of(moment) != 0.0);
         let mut motions = voices
             .sounding()
-            .filter_map(|(place, _)| self.motions[place].as_ref());
+            .filter_map(|(slot, _)| self.motions[slot].as_ref());
         let is_fast = |motion: &Motion, which: usize| {
             motion.chosen.waves[which] == Waveform::Pulse
                 && motion.width_per_second(which, shared) > WIDTH * motion.ends[1].hertz[which]
         };
         let wanted = if is_used(|moment| moment.common.drive) {
-            DRIVEN
+            Need::Driven
         } else if is_used(|moment| {
             let common = &moment.common;
             common.ring + common.by_other + common.by_input
         }) || motions.any(|motion| is_fast(motion, 0) || is_fast(motion, 1))
         {
-            MODULATED
+            Need::Modulated
         } else {
-            PLAIN
+            Need::Plain
         };
 
         let seconds = number(shared.step.samples()) / f64::from(shared.rate.hz());
@@ -465,9 +346,9 @@ impl<S: Sample> Ensemble<S> {
             states: 1 - self.now.states,
         };
         self.stages[wanted].reset();
-        for (place, _) in voices.sounding() {
-            let sound = self.states[self.now.states][place].as_ref();
-            self.states[next.states][place] = sound.map(Sound::moved);
+        for (slot, _) in voices.sounding() {
+            let sound = self.states[self.now.states][slot].as_ref();
+            self.states[next.states][slot] = sound.map(Sound::moved);
         }
         if !is_idle {
             self.before = Some((self.now, 0));
@@ -477,26 +358,26 @@ impl<S: Sample> Ensemble<S> {
     }
 
     /// Hears the notes that change before a sample of the control step.
-    fn hear(&mut self, voices: &mut Voices, notes: &[NoteEvent], step: &mut Step, place: usize) {
-        let sample = step.shared.sample + place as u64;
+    fn hear(&mut self, voices: &mut Voices, notes: &[NoteEvent], step: &mut Step, sample: usize) {
+        let time = step.shared.time + sample as u64;
         let mut is_first = voices.sounding().next().is_none();
         voices.hear(
-            sample,
+            time,
             notes,
             step.playing,
             &mut (&mut *self, &mut *step),
-            |(ensemble, step), at| {
-                let motion = ensemble.motions[at].as_ref();
-                let sound = ensemble.states[ensemble.now.states][at].as_ref();
+            |(ensemble, step), slot| {
+                let motion = ensemble.motions[slot].as_ref();
+                let sound = ensemble.states[ensemble.now.states][slot].as_ref();
                 let (Some(motion), Some(sound)) = (motion, sound) else {
                     return 0.0;
                 };
-                motion.level(&step.shared, place) * sound.level()
+                motion.level(&step.shared, sample) * sound.level()
             },
             |(ensemble, step), action| {
                 match &action {
                     VoiceAction::Start { voice, .. } if std::mem::take(&mut is_first) => {
-                        let share = number(place) / number(step.shared.step.samples());
+                        let share = number(sample) / number(step.shared.step.samples());
                         for (slow, bars) in step.shared.slow.iter_mut().zip(step.begins.bars) {
                             slow.restart(share, bars);
                         }
@@ -504,56 +385,54 @@ impl<S: Sample> Ensemble<S> {
                     }
                     _ => {}
                 }
-                ensemble.act(action, step, place);
+                ensemble.act(action, step, sample);
             },
         );
         // What was told to a voice moves it from here on.
-        for (at, voice) in voices.sounding() {
-            let Some(motion) = &mut self.motions[at] else {
+        let in_use = self.stages_in_use();
+        for (slot, voice) in voices.sounding() {
+            let Some(motion) = &mut self.motions[slot] else {
                 continue;
             };
             if motion.voice == *voice {
                 continue;
             }
-            motion.change(*voice, &step.shared, place);
-            for used in [Some(self.now), self.before.map(|(at, _)| at)]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(sound) = &mut self.states[used.states][at] {
-                    sound.aim(motion, &step.shared, &self.stages[used.stage].rates, place);
+            motion.change(*voice, &step.shared, sample);
+            for used in in_use.into_iter().flatten() {
+                if let Some(sound) = &mut self.states[used.states][slot] {
+                    sound.aim(motion, &step.shared, &self.stages[used.stage].rates, sample);
                 }
             }
         }
     }
 
-    fn act(&mut self, action: VoiceAction, step: &Step, place: usize) {
+    fn act(&mut self, action: VoiceAction, step: &Step, sample: usize) {
         let shared = &step.shared;
         let in_use = self.stages_in_use().into_iter().flatten();
         match action {
-            VoiceAction::Start { place: at, voice } => {
-                let motion = self.start(&voice, step, place);
+            VoiceAction::Start { place: slot, voice } => {
+                let motion = self.start(&voice, step, sample);
                 let phases = phases(&voice, &step.begins);
                 let key = scatter(key_of(&voice) ^ NOISE);
                 for used in in_use {
                     let colour = step.begins.colour;
                     let mut sound = Sound::new(phases, key, colour, shared.rate);
-                    sound.start(&motion, shared, &self.stages[used.stage].rates, place);
-                    self.states[used.states][at] = Some(sound);
+                    sound.start(&motion, shared, &self.stages[used.stage].rates, sample);
+                    self.states[used.states][slot] = Some(sound);
                 }
-                self.motions[at] = Some(motion);
+                self.motions[slot] = Some(motion);
             }
-            VoiceAction::Continue { place: at, voice } => {
-                if let Some(motion) = &mut self.motions[at] {
-                    motion.go_on(&voice, shared, place);
+            VoiceAction::Continue { place: slot, voice } => {
+                if let Some(motion) = &mut self.motions[slot] {
+                    motion.go_on(&voice, shared, sample);
                 }
             }
-            VoiceAction::Release { place: at, .. } => {
-                if let Some(motion) = &mut self.motions[at] {
-                    motion.release(shared, place);
+            VoiceAction::Release { place: slot, .. } => {
+                if let Some(motion) = &mut self.motions[slot] {
+                    motion.release(shared, sample);
                 }
                 for used in in_use {
-                    if let Some(sound) = &mut self.states[used.states][at] {
+                    if let Some(sound) = &mut self.states[used.states][slot] {
                         sound.release();
                     }
                 }
@@ -568,13 +447,13 @@ impl<S: Sample> Ensemble<S> {
                     }
                 }
             }
-            VoiceAction::Finish { place: at, .. } => self.finish(at, shared, place),
+            VoiceAction::Finish { place: slot, .. } => self.finish(slot, shared, sample),
             // Another one starts there at once.
             VoiceAction::Drop { .. } => {}
         }
     }
 
-    fn start(&self, voice: &Voice, step: &Step, place: usize) -> Motion {
+    fn start(&self, voice: &Voice, step: &Step, sample: usize) -> Motion {
         let Begins {
             waves,
             counts,
@@ -597,28 +476,28 @@ impl<S: Sample> Ensemble<S> {
                 scatter(key ^ (SLOW + slow as u64))
             }),
         };
-        Motion::new(*voice, chosen, &step.shared, place)
+        Motion::new(*voice, chosen, &step.shared, sample)
     }
 
     /// Computes the rest of a fading voice at once, held as it is before a sample of the control step.
-    fn finish(&mut self, at: usize, shared: &Shared, place: usize) {
-        let Some(motion) = &self.motions[at] else {
+    fn finish(&mut self, slot: usize, shared: &Shared, sample: usize) {
+        let Some(motion) = &self.motions[slot] else {
             return;
         };
-        let motion = motion.held(shared, place);
-        let held = shared.held(place);
+        let motion = motion.held(shared, sample);
+        let held = shared.held(sample);
         for used in self.stages_in_use().into_iter().flatten() {
-            let Some(sound) = &mut self.states[used.states][at] else {
+            let Some(sound) = &mut self.states[used.states][slot] else {
                 continue;
             };
             let stage = &mut self.stages[used.stage];
-            sound.hold(&stage.rates, place);
+            sound.hold(&stage.rates, sample);
             let task = Task {
                 shared: &held,
                 waves: &self.waves,
                 own: self.own.as_ref(),
                 swing: [0.0; 2],
-                places: 0..shared.step.samples(),
+                samples: 0..shared.step.samples(),
             };
             stage.finish(&motion, sound, &task, &mut self.scratch);
         }
@@ -629,7 +508,7 @@ impl<S: Sample> Ensemble<S> {
         &mut self,
         voices: &Voices,
         shared: &Shared,
-        places: Range<usize>,
+        samples: Range<usize>,
         input: &[S],
         mut output: [&mut [S]; 2],
         gains: &mut [S],
@@ -641,13 +520,13 @@ impl<S: Sample> Ensemble<S> {
                 .iter()
                 .any(|moment| moment.common.by_input != 0.0);
         let input = is_modulated.then_some(input);
-        for sample in input.into_iter().flatten() {
-            let sample = (*sample).into().abs();
-            if sample.is_finite() {
-                self.swing.hear(sample);
+        for heard in input.into_iter().flatten() {
+            let level = (*heard).into().abs();
+            if level.is_finite() {
+                self.swing.hear(level);
             }
         }
-        let frames = places.len();
+        let frames = samples.len();
         let before = self.before;
         for (which, used) in self.stages_in_use().into_iter().enumerate() {
             let Some(At { stage, states }) = used else {
@@ -671,11 +550,11 @@ impl<S: Sample> Ensemble<S> {
                 waves: &self.waves,
                 own: self.own.as_ref(),
                 swing: self.swing.ends(),
-                places: places.clone(),
+                samples: samples.clone(),
             };
             let motions = self.motions.iter().zip(self.states[states].iter_mut());
-            let sounding = motions.enumerate().filter_map(|(place, (motion, sound))| {
-                voices.voice(place)?;
+            let sounding = motions.enumerate().filter_map(|(slot, (motion, sound))| {
+                voices.voice(slot)?;
                 Some((motion.as_ref()?, sound.as_mut()?))
             });
             stage.compute(sounding, &task, &mut self.scratch, output);
@@ -691,7 +570,7 @@ impl<S: Sample> Ensemble<S> {
         let gains = &mut gains[..frames];
         // The one that stays has its whole share at the end.
         line([1.0 - share(passed), 1.0 - share(passed + 1)], shared.step)
-            .write(places.start, gains);
+            .write(samples.start, gains);
         for (side, other) in output.into_iter().zip(&self.other) {
             fade(side, &other[..frames], gains);
         }
@@ -700,20 +579,20 @@ impl<S: Sample> Ensemble<S> {
     fn end_step(&mut self, voices: &mut Voices) {
         for used in self.stages_in_use().into_iter().flatten() {
             self.stages[used.stage].end_step();
-            for place in 0..voices.places() {
-                if voices.voice(place).is_none() {
+            for slot in 0..voices.places() {
+                if voices.voice(slot).is_none() {
                     continue;
                 }
-                if let Some(sound) = &mut self.states[used.states][place] {
+                if let Some(sound) = &mut self.states[used.states][slot] {
                     sound.end_step();
                 }
             }
         }
-        for place in 0..voices.places() {
-            let sound = &self.states[self.now.states][place];
+        for slot in 0..voices.places() {
+            let sound = &self.states[self.now.states][slot];
             let is_over = sound.as_ref().is_none_or(Sound::is_over);
-            if voices.voice(place).is_some() && is_over {
-                voices.free(place);
+            if voices.voice(slot).is_some() && is_over {
+                voices.free(slot);
             }
         }
         self.swing.end_step();
@@ -755,9 +634,9 @@ fn phases(voice: &Voice, begins: &Begins) -> [[Phase; UNISON]; 2] {
         if begins.phase == StartPhase::Fixed && begins.counts[which] == 1 {
             continue;
         }
-        for (voice, phase) in phases.iter_mut().enumerate() {
-            let place = (UNISON * which + voice) as u64;
-            let [a, b, c, d, ..] = scatter(key ^ scatter(PHASES + place)).to_be_bytes();
+        for (copy, phase) in phases.iter_mut().enumerate() {
+            let of = (UNISON * which + copy) as u64;
+            let [a, b, c, d, ..] = scatter(key ^ scatter(PHASES + of)).to_be_bytes();
             *phase = Phase::new(u32::from_be_bytes([a, b, c, d]));
         }
     }

@@ -10,6 +10,7 @@ use super::number;
 
 /// What a [`VoiceFilter`] lets through.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Pass {
     /// What lies below its frequency.
     #[default]
@@ -22,6 +23,7 @@ pub enum Pass {
 
 /// How steeply a [`VoiceFilter`] takes away the rest.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Slope {
     /// By 12 dB for each octave.
     Db12,

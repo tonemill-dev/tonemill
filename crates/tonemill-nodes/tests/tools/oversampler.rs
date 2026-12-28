@@ -5,7 +5,8 @@ use std::f64::consts::TAU;
 use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 use tonemill_nodes::tools::{
-    ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side, SoftSaturation,
+    Bending, ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
+    SoftSaturation,
 };
 
 use crate::support::{STEP, bin, db, false_tones, noise, number, rate, sine, spectrum, step};
@@ -553,11 +554,15 @@ fn a_factor_raises_rates_and_control_steps() {
 #[test]
 fn a_share_of_the_sound_is_bent_and_the_rest_stays_one_sample_late() {
     let still = |value: f64| Line::new(value, value, step());
+    let bending = |level: f64, share: f64| Bending {
+        drive: still(3.0),
+        level: still(level),
+        share: still(share),
+    };
     let sound = noise::<f64>(200);
     let bent = |level: f64, share: f64| {
         let mut bent = sound.clone();
-        let shape = [3.0, level, share].map(still);
-        SoftSaturation::default().bend(&mut bent, shape, 0);
+        SoftSaturation::default().bend(&mut bent, bending(level, share), 0);
         bent
     };
     let straight = bent(2.0, 0.0);
@@ -570,7 +575,6 @@ fn a_share_of_the_sound_is_bent_and_the_rest_stays_one_sample_late() {
     }
     // All of it goes along the curve, here for sound that stands still.
     let mut constant = [0.5; 8];
-    let shape = [3.0, 2.0, 1.0].map(still);
-    SoftSaturation::default().bend(&mut constant, shape, 0);
+    SoftSaturation::default().bend(&mut constant, bending(2.0, 1.0), 0);
     assert!((constant[7] - 3.0 / 3.25_f64.sqrt()).abs() < 1e-12);
 }
