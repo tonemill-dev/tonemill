@@ -36,6 +36,7 @@ names! {
     NoiseColour {
         White: "white",
         Pink: "pink",
+        Brown: "brown",
     }
     Slope {
         Db12: "12 dB",

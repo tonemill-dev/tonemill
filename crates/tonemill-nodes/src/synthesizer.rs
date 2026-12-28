@@ -23,10 +23,11 @@
 // parameters (`moment`) and moves the slow oscillators (`slow`) and what each note moves of its own
 // (`voice::Motion`). It hears notes at their samples, and `Voices` tells it which slot plays them. The
 // parameters decide which `sound::Stage` computes all voices, by the rate that they need. For each
-// voice it reads the tables of both oscillators (`oscillate`, from `waves` and `unison`), adds ring
-// and noise (`fill_lanes`), and lets up to four channels side by side through filter, drive and
+// voice it reads the tables of both oscillators (`oscillate`, from `waves` and `unison`), adds ring and
+// noise (`fill_lanes`), and lets up to four channels side by side through filter, `breath`, drive and
 // envelope into the sum (`pass_on`). That comes down to the rate of the session once.
 
+mod breath;
 mod instrument;
 mod moment;
 #[cfg(feature = "presets")]
@@ -36,6 +37,8 @@ mod sound;
 mod unison;
 mod voice;
 mod waves;
+
+use std::sync::Arc;
 
 use tonemill_core::data::{Content, Data, DataId};
 use tonemill_core::node::{
@@ -60,8 +63,9 @@ pub const MODULATION: Key<AudioInput> = Key::new("modulation");
 /// The setting for how many notes sound at once, from 1 to 64. It begins at 16. Notes that give way
 /// fade beside them.
 pub const VOICES: Key<u32> = Key::new("voices");
-/// The setting for the wave that [`Waveform::Own`] plays: the levels of its harmonics from the first
-/// one on, as [`Data::Numbers`]. Only their proportions count.
+/// The setting for the wave that each oscillator plays as [`Waveform::Own`]: the levels of its
+/// harmonics from the first one on, as [`Data::Numbers`]. Only their proportions count. A second
+/// oscillator without one takes that of the first.
 pub const OWN_WAVE: Key<DataId> = Key::new("own wave");
 
 /// The parameter for how many notes play at once. It begins as [`VoiceMode::Poly`].
@@ -79,9 +83,20 @@ pub const START_PHASE: Key<StartPhase> = Key::new("start phase");
 /// The parameter for the wave of each oscillator. Both begin as [`Waveform::Saw`]. Notes that sound
 /// keep theirs.
 pub const WAVE: Key<Waveform> = Key::new("wave");
+/// The parameter for the wave of each oscillator between both of them: 0 is the [`WAVE`] of the first
+/// one, and 1 that of the second one. It begins at 0 for the first and at 1 for the second one, so
+/// each plays its own.
+///
+/// On the way, the harmonics of one wave go over into those of the other, as in a wavetable with two
+/// waves, and the oscillator stays as strong as it is with its own. Only harmonics that are opposite in
+/// both waves take away from each other.
+pub const WAVE_POSITION: Key<Ratio> = Key::new("wave position");
 /// The parameter for how far each oscillator is above the note, from -36 to 36 semitones.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The same for small steps, from -1 to 1 semitone. The second oscillator begins 0.08 higher.
+///
+/// Harmonics of both that are equally strong cancel each other once in each beat. Many harmonics do so
+/// at different times, but two sines are gone altogether for a moment.
 pub const FINE_TUNING: Key<Semitones> = Key::new("fine tuning");
 /// The parameter for the level of each oscillator, up to 6 dB. It begins at -3 dB for both.
 ///
@@ -101,11 +116,18 @@ pub const UNISON_DETUNE: Key<Semitones> = Key::new("unison detune");
 pub const UNISON_SPREAD: Key<Ratio> = Key::new("unison spread");
 /// The parameter for the level of both oscillators multiplied with each other, up to 6 dB. It begins
 /// at silence.
+///
+/// Without unison, both start as they do for [`FREQUENCY_MODULATION`], so that a ring of two at the same
+/// pitch hardly thumps. Saws and pulses leave more of a constant part than the other waves.
 pub const RING_LEVEL: Key<Decibels> = Key::new("ring level");
 /// The parameter for how far the second oscillator swings the frequency of the first one, from 0 to 2
 /// times that frequency. It begins at 0.
 ///
-/// Only the wave of the second one counts, not its level.
+/// Only the wave of the second one counts, not its level. Without unison, both start so that a second
+/// one at the same pitch or an octave below leaves little of a constant part, with which a note would
+/// thump. With a fixed [`START_PHASE`] that is the second one at its peak and the first one at 0, and
+/// by chance it is anywhere in the same movement. It cannot work if the first one is a pulse with
+/// another width than 0.5, and a saw as the second one leaves some of it, more with a deeper swing.
 pub const FREQUENCY_MODULATION: Key<Ratio> = Key::new("frequency modulation");
 /// The same for the sound at [`MODULATION`], which swings both oscillators. It begins at 0.
 pub const INPUT_MODULATION: Key<Ratio> = Key::new("input modulation");
@@ -114,6 +136,17 @@ pub const NOISE_LEVEL: Key<Decibels> = Key::new("noise level");
 /// The parameter for the colour of the noise. It begins as [`NoiseColour::Pink`]. Notes that sound
 /// keep theirs.
 pub const NOISE_COLOUR: Key<NoiseColour> = Key::new("noise colour");
+/// The parameter for how much the noise differs between left and right, also that of the breath. It
+/// begins at 0, where both sides are the same. At 1 they have nothing in common, and in mono the noise
+/// is 3 dB softer.
+pub const NOISE_WIDTH: Key<Ratio> = Key::new("noise width");
+/// The parameter for the level of the breath against the tone, up to -10 dB. It begins at silence.
+///
+/// Breath is noise around each harmonic of a voice, behind its filter. It follows their pitch and their
+/// levels, so it stays as far below the tone however loud that is. The level is that on a sine, and
+/// waves with strong high harmonics get more. A note begins with more of it, most of which is gone
+/// after 0.1 seconds.
+pub const BREATH_LEVEL: Key<Decibels> = Key::new("breath level");
 
 /// The parameter for the kind of the filter. It begins as [`Filtering::Low`]. Notes that sound keep
 /// theirs.
@@ -145,8 +178,8 @@ pub const ENVELOPE_TO_PITCH: Key<Semitones> = Key::new("envelope to pitch");
 /// The parameter for how long a note takes to its full level, from 0.0001 to 10 seconds. It begins
 /// at 0.005.
 ///
-/// Below 0.001 it needs [`StartPhase::Fixed`] and no unison. Otherwise a note would begin with a
-/// click, and takes 0.001.
+/// Below 0.001 it needs [`StartPhase::Fixed`], no unison, and a silent second oscillator if that
+/// modulates or rings. Otherwise a note would begin with a click, and takes 0.001.
 pub const ATTACK: Key<Seconds> = Key::new("attack");
 /// The parameter for how long it takes from there to the level of [`SUSTAIN`], from 0.001 to 20
 /// seconds. It begins at 0.6.
@@ -182,6 +215,9 @@ pub const SLOW_RESTART: Key<bool> = Key::new("slow restart");
 pub const SLOW_TO_PITCH: Key<Semitones> = Key::new("slow to pitch");
 /// The same for the width of a pulse, up to 0.48.
 pub const SLOW_TO_WIDTH: Key<Ratio> = Key::new("slow to width");
+/// The same for the [position](WAVE_POSITION) between both waves, up to 1. It moves both
+/// oscillators, each as far as there is way left.
+pub const SLOW_TO_WAVE_POSITION: Key<Ratio> = Key::new("slow to wave position");
 /// The same for the filter, up to 5 octaves.
 pub const SLOW_TO_CUTOFF: Key<Octaves> = Key::new("slow to cutoff");
 /// The parameter for how much quieter each slow oscillator makes the voices at its lowest point, up
@@ -222,7 +258,7 @@ pub enum Waveform {
     Triangle,
     /// One harmonic.
     Sine,
-    /// The one from [`OWN_WAVE`], or a sine if there is none.
+    /// The one of the oscillator from [`OWN_WAVE`], or a sine if there is none.
     Own,
 }
 
@@ -270,6 +306,8 @@ pub enum SlowWave {
     Square,
     /// To another level at the start of each cycle.
     Random,
+    /// To another level with each cycle as well, but smoothly all the way.
+    Wander,
 }
 
 names! {
@@ -297,6 +335,7 @@ names! {
         Fall: "fall",
         Square: "square",
         Random: "random",
+        Wander: "wander",
     }
 }
 
@@ -322,7 +361,7 @@ pub struct Synthesizer {
 #[derive(Debug, Clone)]
 pub struct Settings {
     voices: u32,
-    own_wave: Option<DataId>,
+    own_waves: [Option<DataId>; 2],
 }
 
 impl NodeType for Synthesizer {
@@ -346,17 +385,22 @@ impl NodeType for Synthesizer {
         let meaning = "the level of each harmonic, from the first one on".into();
         let own_wave = Description::data(
             OWN_WAVE,
-            "A wave of your own, for oscillators whose wave is set to own.",
+            "A wave of your own, for an oscillator whose wave is set to own, where the second one takes \
+             that of the first if it has none.",
             Content::Numbers { meaning },
-        );
+        )
+        .repeated(2);
         Ok(Descriptions::settings([voices, own_wave])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
-        let own_wave = settings.by_name(OWN_WAVE.name(), 0);
+        let own_wave = |place| {
+            let given = settings.by_name(OWN_WAVE.name(), place);
+            given.map(|_| settings.get(OWN_WAVE.at(place))).transpose()
+        };
         Ok(Settings {
             voices: settings.get(VOICES)?,
-            own_wave: own_wave.map(|_| settings.get(OWN_WAVE)).transpose()?,
+            own_waves: [own_wave(0)?, own_wave(1)?],
         })
     }
 
@@ -364,6 +408,7 @@ impl NodeType for Synthesizer {
         let parameters = playing()?
             .into_iter()
             .chain(oscillators()?)
+            .chain(noise()?)
             .chain(filter()?)
             .chain(envelopes()?)
             .chain(slow_oscillators()?)
@@ -473,6 +518,14 @@ fn oscillators() -> Described {
             Waveform::default(),
         )?
         .repeated(2),
+        ratio(
+            WAVE_POSITION,
+            "Which wave the oscillator plays: 0 is that of the first oscillator, 1 that of the second \
+             one, and between them one turns into the other.",
+            [0.0, 1.0],
+            0.0,
+        )?
+        .repeated_with([0.0, 1.0].map(Ratio))?,
         semitones(
             TUNING,
             "How far the oscillator plays above or below the note, where 12 is an octave.",
@@ -484,7 +537,8 @@ fn oscillators() -> Described {
         semitones(
             FINE_TUNING,
             "How far the oscillator plays above or below the note in small steps, so that both \
-             beat slowly against each other and sound wider.",
+             beat slowly against each other and sound wider, or fade out and in as two equal sines \
+             do.",
             [-1.0, 1.0],
             0.01,
             0.0,
@@ -548,17 +602,37 @@ fn oscillators() -> Described {
             [0.0, 2.0],
             0.0,
         )?,
+    ])
+}
+
+/// What sounds beside it.
+fn noise() -> Described {
+    Ok(vec![
         level(
             NOISE_LEVEL,
-            "How loud noise is beside the oscillators, for breath, wind and attacks.",
+            "How loud noise is beside the oscillators, for wind and attacks.",
             6.0,
             f64::NEG_INFINITY,
         )?,
         Description::choice(
             NOISE_COLOUR,
-            "White noise hisses, and pink noise is as strong in the bass as in the highs, for notes \
-             that start from then on.",
+            "White noise hisses, pink noise is as strong in the bass as in the highs, and brown noise is \
+             dark as a distant waterfall, for notes that start from then on.",
             NoiseColour::default(),
+        )?,
+        ratio(
+            NOISE_WIDTH,
+            "How much the noise and the breath differ between left and right, from the middle to all \
+             around.",
+            [0.0, 1.0],
+            0.0,
+        )?,
+        level(
+            BREATH_LEVEL,
+            "How loud breath is around the tone, against the tone itself: -30 suits a flute, and much \
+             more sounds like wind.",
+            -10.0,
+            f64::NEG_INFINITY,
         )?,
     ])
 }
@@ -630,8 +704,8 @@ fn envelopes() -> Described {
     Ok(vec![
         seconds(
             ATTACK,
-            "How long a note takes to its full level, where less than 0.001 needs the fixed start phase \
-             and no unison.",
+            "How long a note takes to its full level, where less than 0.001 needs the fixed start phase, \
+             no unison, and a silent second oscillator if that modulates or rings.",
             [0.0001, 10.0],
             0.0001,
             0.005,
@@ -704,7 +778,8 @@ fn slow_oscillators() -> Described {
         .repeated_with([5.0, 0.2].map(Rate::Hertz))?,
         Description::choice(
             SLOW_WAVE,
-            "How the slow oscillator (LFO) moves: smoothly, in lines, in steps or by chance.",
+            "How the slow oscillator (LFO) moves: smoothly, in lines, in steps, or by chance, where random \
+             jumps and wander drifts.",
             SlowWave::default(),
         )?
         .repeated(2),
@@ -728,6 +803,14 @@ fn slow_oscillators() -> Described {
             "How far the slow oscillator moves the width of a pulse, which sounds like several \
              oscillators.",
             [0.0, 0.48],
+            0.0,
+        )?
+        .repeated(2),
+        ratio(
+            SLOW_TO_WAVE_POSITION,
+            "How far the slow oscillator moves both oscillators between their two waves, so that \
+             overtones come and go.",
+            [0.0, 1.0],
             0.0,
         )?
         .repeated(2),
@@ -803,7 +886,10 @@ impl<S: Sample> MakeNode<S> for Synthesizer {
                 _ => Err(refused("it is no list of numbers".to_owned())),
             }
         };
-        let own = settings.own_wave.map(own).transpose()?;
+        let [first, second] = settings.own_waves;
+        let first = first.map(own).transpose()?.map(Arc::new);
+        let second = second.map(own).transpose()?.map(Arc::new);
+        let own = [first.clone(), second.or(first)];
         let voices = usize::try_from(settings.voices).unwrap_or(usize::MAX);
         Running::new(start, voices, own, self.waves.waves(rate))
     }

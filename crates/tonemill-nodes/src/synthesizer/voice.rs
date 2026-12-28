@@ -86,6 +86,8 @@ pub(super) struct Aim {
     /// The frequency of both oscillators.
     pub(super) hertz: [f64; 2],
     pub(super) widths: [f64; 2],
+    /// Where each oscillator is between the two waves.
+    pub(super) positions: [f64; 2],
     pub(super) level: f64,
     /// The frequency of the filter in hertz.
     pub(super) cutoff: f64,
@@ -101,6 +103,7 @@ impl Aim {
         Self {
             hertz: ways(self.hertz, other.hertz),
             widths: ways(self.widths, other.widths),
+            positions: ways(self.positions, other.positions),
             level: way(self.level, other.level),
             cutoff: way(self.cutoff, other.cutoff),
         }
@@ -115,6 +118,8 @@ pub(super) struct Motion {
     pub(super) chosen: Chosen,
     /// How hard the note was struck with which the voice started.
     velocity: f64,
+    /// The sample at which it started.
+    started: u64,
     /// Where each slow oscillator was when the voice started, if it starts with the note.
     began: [Option<f64>; 2],
     /// What pressure and timbre still have of the note from which this one has taken over.
@@ -147,6 +152,7 @@ impl Motion {
         let nowhere = Aim {
             hertz: [0.0; 2],
             widths: [0.0; 2],
+            positions: [0.0; 2],
             level: 0.0,
             cutoff: 0.0,
         };
@@ -154,6 +160,7 @@ impl Motion {
             voice,
             chosen,
             velocity: voice.note().velocity().get(),
+            started: shared.time + sample as u64,
             began,
             left: [0.0; 2],
             envelope,
@@ -257,6 +264,52 @@ impl Motion {
         })
     }
 
+    /// Whether an oscillator plays one of the two waves in this control step, alone or mixed with the
+    /// other one.
+    pub(super) fn plays(&self, which: usize, wave: usize) -> bool {
+        let only_other = number(1 - wave);
+        self.ends
+            .iter()
+            .any(|aim| !is(aim.positions[which], only_other))
+    }
+
+    /// Where the voice is after its latest event in the control step.
+    pub(super) fn now(&self, shared: &Shared) -> Aim {
+        self.ends[0].on_way(&self.ends[1], shared.share(self.since))
+    }
+
+    /// Lines, given at both ends of the control step, for numbers that follow from an aim in curves.
+    ///
+    /// They are right where the voice is and at the end. The start of the step can be a place where
+    /// no voice ever is, such as one with a negative width, so nothing may follow from it.
+    pub(super) fn lines<const COUNT: usize>(
+        &self,
+        shared: &Shared,
+        of: impl Fn(&Aim) -> [f64; COUNT],
+    ) -> [[f64; COUNT]; 2] {
+        let end = of(&self.ends[1]);
+        if !self.is_bent() {
+            return [of(&self.ends[0]), end];
+        }
+        let now = of(&self.now(shared));
+        let back = 1.0 / (1.0 - shared.share(self.since));
+        let start = std::array::from_fn(|place| end[place] + (now[place] - end[place]) * back);
+        [start, end]
+    }
+
+    /// How many seconds the voice sounds already, at both ends of the control step.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "exact for longer than any session"
+    )]
+    pub(super) fn ages(&self, shared: &Shared) -> [f64; 2] {
+        let end = shared.time + shared.step.samples() as u64;
+        [shared.time, end].map(|time| {
+            let samples = time.saturating_sub(self.started);
+            samples as f64 / f64::from(shared.rate.hz())
+        })
+    }
+
     /// By how much a width changes in each second at most.
     pub(super) fn width_per_second(&self, which: usize, shared: &Shared) -> f64 {
         let [start, end] = self.ends.each_ref().map(|aim| aim.widths[which]);
@@ -316,10 +369,17 @@ impl Motion {
             + timbre * common.timbre_to_cutoff;
         let mut level = pressure * common.pressure_to_level - softer * common.velocity_to_level;
         let mut width = timbre * common.timbre_to_width;
+        let mut position = 0.0;
         for (which, slow) in moment.slow.iter().enumerate() {
-            let is_idle = [slow.pitch, slow.width, slow.cutoff, slow.level]
-                .iter()
-                .all(|depth| *depth == 0.0);
+            let is_idle = [
+                slow.pitch,
+                slow.width,
+                slow.position,
+                slow.cutoff,
+                slow.level,
+            ]
+            .iter()
+            .all(|depth| *depth == 0.0);
             if is_idle {
                 continue;
             }
@@ -331,6 +391,7 @@ impl Motion {
             let value = shared.slow[which].value(shared.slow_waves[which], phase, chance);
             pitch += value * slow.pitch;
             width += value * slow.width;
+            position += value * slow.position;
             octaves += value * slow.cutoff;
             level -= 0.5 * (1.0 - value) * slow.level;
         }
@@ -343,9 +404,12 @@ impl Motion {
             math::min(440.0 * math::semitones_to_ratio(semitones - 69.0), highest)
         };
         let widths = |oscillator: &Oscillator| math::clamp(oscillator.width + width, 0.02, 0.98);
+        let positions =
+            |oscillator: &Oscillator| math::clamp(oscillator.position + position, 0.0, 1.0);
         Aim {
             hertz: moment.oscillators.each_ref().map(hertz),
             widths: moment.oscillators.each_ref().map(widths),
+            positions: moment.oscillators.each_ref().map(positions),
             level: VOICE_LEVEL * math::db_to_gain(level),
             cutoff: math::clamp(math::exp2(common.cutoff + octaves), 5.0, 100_000.0),
         }

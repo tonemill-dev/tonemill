@@ -88,6 +88,10 @@ impl SlowPhase {
                 let [before, now] = [cycle - 1.0, cycle].map(|cycle| level(chance, cycle));
                 before + (now - before) * begins
             }
+            SlowWave::Wander => wander(
+                [-2.0, -1.0, 0.0, 1.0].map(|away| level(chance, cycle + away)),
+                place,
+            ),
         }
     }
 }
@@ -100,6 +104,24 @@ fn rise(place: f64, step: f64) -> f64 {
     } else {
         2.0 * (1.0 - place) / step - 1.0
     }
+}
+
+/// From the second of these levels to the third one, without a corner at either, and never beyond
+/// both. It passes a level at the pace of the ways before and after it, and rests for a moment only
+/// where it turns.
+fn wander([before, from, to, after]: [f64; 4], place: f64) -> f64 {
+    let speed = |came: f64, goes: f64| {
+        if came * goes > 0.0 {
+            2.0 * came * goes / (came + goes)
+        } else {
+            0.0
+        }
+    };
+    let way = to - from;
+    let [leaves, arrives] = [speed(from - before, way), speed(way, after - to)];
+    let second = 3.0 * way - 2.0 * leaves - arrives;
+    let third = leaves + arrives - 2.0 * way;
+    from + ((third * place + second) * place + leaves) * place
 }
 
 /// The level from -1 to 1 that belongs to a cycle.

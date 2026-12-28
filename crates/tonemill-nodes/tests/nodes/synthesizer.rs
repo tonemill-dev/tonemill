@@ -2,6 +2,7 @@
 
 use std::f64::consts::TAU;
 use std::num::NonZeroU32;
+use std::ops::Range;
 
 use tonemill_core::control::Core;
 use tonemill_core::data::{Data, DataId, DataStore};
@@ -92,6 +93,27 @@ fn listen<S: Sample>(rig: &Rig<S>, samples: usize) -> Vec<Vec<S>> {
     hear(rig, samples, |_| 0.0)
 }
 
+/// Only this oscillator is heard.
+fn only(which: u32, rig: Rig<f64>) -> Rig<f64> {
+    rig.with(synth::OSCILLATOR_LEVEL.at(1 - which), SILENCE)
+        .with(synth::OSCILLATOR_LEVEL.at(which), Decibels(0.0))
+}
+
+/// Both oscillators play the waves with these harmonics.
+fn own_waves(rig: Rig<f64>, waves: [&[f64]; 2]) -> Rig<f64> {
+    let rig = rig
+        .with(synth::WAVE.at(0), Waveform::Own)
+        .with(synth::WAVE.at(1), Waveform::Own);
+    waves
+        .into_iter()
+        .zip([0, 1])
+        .fold(rig, |rig, (levels, which)| {
+            let id = DataId::new(7 + u64::from(which));
+            rig.set(synth::OWN_WAVE.at(which), id)
+                .data(id, Data::Numbers(levels.into()))
+        })
+}
+
 fn semitones(hertz: f64) -> f64 {
     69.0 + 12.0 * math::log2(hertz / 440.0)
 }
@@ -111,11 +133,17 @@ fn tones(sound: &[f64]) -> Vec<f64> {
 /// The strongest tone below 0.9 of Nyquist that is no harmonic of the one in this bin, in decibels
 /// against the strongest one.
 fn false_tones(sound: &[f64], tone: usize) -> f64 {
+    // The window makes a tone nine bins wide.
+    false_tones_beyond(sound, tone, 5)
+}
+
+/// The same for harmonics that move, which are wider: so many bins to each side.
+fn false_tones_beyond(sound: &[f64], tone: usize, bins: usize) -> f64 {
     let tones = tones(sound);
     let loudest = tones[1..].iter().copied().fold(0.0, math::max);
     let beside = tones[..sound.len() * 9 / 20].iter().enumerate();
-    // The window makes a tone nine bins wide. What is constant is not heard.
-    let beside = beside.filter(|(bin, _)| (5..=tone - 5).contains(&(bin % tone)));
+    // What is constant is not heard.
+    let beside = beside.filter(|(bin, _)| (bins..=tone - bins).contains(&(bin % tone)));
     db(beside.map(|(_, level)| *level).fold(0.0, math::max) / loudest)
 }
 
@@ -217,6 +245,14 @@ fn tones_that_modulate_each_other_are_clean() {
                     by_saw < -95.0,
                     "{hertz} at {hz} Hz, {depth} by a saw: {by_saw}"
                 );
+                let between = modulated(hz, depth, Waveform::Sine)
+                    .with(synth::WAVE_POSITION.at(1), Ratio(0.5));
+                let (tone, sound) = held(between, hz, hertz);
+                let by_both = false_tones(&sound, tone);
+                assert!(
+                    by_both < -95.0,
+                    "{hertz} at {hz} Hz, {depth} by both waves: {by_both}"
+                );
             }
             for wave in WAVES {
                 let ring = plain(hz)
@@ -293,8 +329,16 @@ fn driven_voices_are_clean() {
             for (what, rig) in cases {
                 let (tone, sound) = held(rig, hz, hertz);
                 let false_tones = false_tones(&sound, tone);
+                // How two bound waves lie makes 50 dB of difference at 15 kHz. Where they begin so that
+                // nothing thumps, these tones are the strongest.
+                let is_bound = what == "modulated" || what == "a ring";
+                let limit = if is_bound && hertz > 5_000.0 {
+                    -85.0
+                } else {
+                    -100.0
+                };
                 assert!(
-                    false_tones < -100.0,
+                    false_tones < limit,
                     "{what}, {hertz} at {hz} Hz: {false_tones}"
                 );
             }
@@ -560,7 +604,7 @@ fn pressure_does_not_leap_in_legato() {
 /// A thousand notes at once sound as those that are left of them, and end with them.
 #[test]
 fn a_thousand_notes_at_once_are_no_more_than_the_voices() {
-    let play = |notes: std::ops::Range<usize>, apart: usize| {
+    let play = |notes: Range<usize>, apart: usize| {
         let melody = notes.flat_map(|note| {
             // The last ones are the lowest, so that no other one is kept for the bass.
             let pitch = if note < 984 {
@@ -1139,6 +1183,23 @@ fn a_wave_can_be_given() {
     );
     let (_, louder) = given(&[10.0, 0.0, 5.0, 2.5]);
     assert!((louder / peak - 1.0).abs() < 1e-6);
+    // Each oscillator has its own, but the second one takes that of the first if it has none.
+    let second = |rig: Rig<f64>| {
+        let rig = rig
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::OSCILLATOR_LEVEL.at(1), Decibels(0.0));
+        let (tone, sound) = held(rig, hz, 440.0);
+        let spectrum = spectrum(&sound);
+        spectrum[2 * tone] / spectrum[tone]
+    };
+    let share = second(own_waves(plain(hz), [&[1.0], &[1.0, 0.5]]));
+    assert!((share - 0.5).abs() < 1e-3, "{share}");
+    let one = plain(hz)
+        .with(synth::WAVE.at(1), Waveform::Own)
+        .set(synth::OWN_WAVE, id)
+        .data(id, Data::Numbers([1.0, 0.25].into()));
+    let share = second(one);
+    assert!((share - 0.25).abs() < 1e-3, "{share}");
     // Without one it is a sine.
     let (tone, sound) = held(plain(hz).with(synth::WAVE, Waveform::Own), hz, 440.0);
     let spectrum = spectrum(&sound);
@@ -1211,6 +1272,90 @@ fn nothing_constant_is_left_of_a_voice() {
     };
     let lost = bass(0.0) - bass(0.001);
     assert!((0.0..0.3).contains(&lost), "it loses {lost} dB");
+}
+
+/// Two oscillators at the same pitch, or an octave apart, could leave a constant part from the first
+/// cycle on when one swings the other or both ring, which would thump with each note.
+#[test]
+fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
+    let (hz, cycle, every) = (48_000, 240, 12_000);
+    let sines = |phase| {
+        plain(hz)
+            .with(synth::START_PHASE, phase)
+            .with(synth::WAVE.at(0), Waveform::Sine)
+            .with(synth::WAVE.at(1), Waveform::Sine)
+            .with(synth::WIDTH.at(0), Ratio(0.3))
+            .with(synth::WIDTH.at(1), Ratio(0.3))
+            .with(synth::RELEASE, Seconds(0.01))
+    };
+    let swung = |phase, depth| sines(phase).with(synth::FREQUENCY_MODULATION, Ratio(depth));
+    let by = |wave| swung(StartPhase::Chance, 0.8).with(synth::WAVE.at(1), wave);
+    let ring = |phase| {
+        sines(phase)
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::RING_LEVEL, Decibels(0.0))
+    };
+    let below = Semitones(-12.0);
+    // Each plays the wave of the other one.
+    let reached = by(Waveform::Sine)
+        .with(synth::WAVE.at(0), Waveform::Pulse)
+        .with(synth::WAVE_POSITION.at(0), Ratio(1.0))
+        .with(synth::WAVE_POSITION.at(1), Ratio(0.0));
+    for (what, rig, limit) in [
+        ("fixed", swung(StartPhase::Fixed, 0.8), -28.0),
+        ("a sine", by(Waveform::Sine), -28.0),
+        ("deeper", swung(StartPhase::Chance, 2.0), -28.0),
+        (
+            "an octave below",
+            by(Waveform::Sine).with(synth::TUNING.at(1), below),
+            -28.0,
+        ),
+        ("a triangle", by(Waveform::Triangle), -28.0),
+        ("a pulse", by(Waveform::Pulse), -28.0),
+        ("a saw", by(Waveform::Saw), -20.0),
+        ("a position", reached, -28.0),
+        ("a ring", ring(StartPhase::Chance), -28.0),
+        ("a fixed ring", ring(StartPhase::Fixed), -28.0),
+    ] {
+        let notes = (0..6_usize).flat_map(|note| {
+            let (at, id) = (every * note, note as u64);
+            [
+                (at, start(id, semitones(200.0), 1.0)),
+                (at + every / 2, end(id)),
+            ]
+        });
+        let sound = listen(&rig.play(notes.collect::<Vec<_>>()), 6 * every).swap_remove(0);
+        let notes: Vec<_> = sound.chunks_exact(every).collect();
+        for note in &notes {
+            // Whole cycles of both, behind the attack.
+            let sound = &note[cycle..][..4 * cycle];
+            let mean = sound.iter().sum::<f64>() / number(sound.len());
+            let mean = db(mean.abs()) - level(sound);
+            assert!(mean < limit, "{what}: {mean} dB");
+        }
+        // Where they start is a matter of chance all the same.
+        let unlike = notes[1..].iter().all(|note| {
+            let apart = note.iter().zip(notes[0]).map(|(one, other)| one - other);
+            level(&apart.collect::<Vec<_>>()) > level(notes[0]) - 40.0
+        });
+        assert_eq!(unlike, !what.contains("fixed"), "{what}");
+    }
+}
+
+/// The second oscillator starts at its peak when it swings the first one. If it is heard, no attack is
+/// so short that this clicks, and if not, the attack is as short as its parameter says.
+#[test]
+fn a_modulating_oscillator_does_not_click() {
+    let play = |loud, attack| {
+        let rig = plain(48_000)
+            .with(synth::OSCILLATOR_LEVEL.at(1), loud)
+            .with(synth::FREQUENCY_MODULATION, Ratio(0.5))
+            .with(synth::ATTACK, Seconds(attack))
+            .play([(0, start(1, 60.0, 1.0))]);
+        listen(&rig, 480)
+    };
+    assert_eq!(play(Decibels(0.0), 0.0001), play(Decibels(0.0), 0.001));
+    assert_ne!(play(SILENCE, 0.0001), play(SILENCE, 0.001));
 }
 
 /// A spread that goes to 0 leaves the right side as it is until both sides are the same.
@@ -1479,6 +1624,18 @@ fn slow_oscillators_reach_their_targets() {
                 "{width}: {share}, {expected}"
             );
         }
+
+        // From 0.8 to 0.2 of the way between a wave that has only the first harmonic and one that has
+        // only the second one.
+        let mixed = own_waves(only(which, plain(hz)), [&[1.0], &[0.0, 1.0]])
+            .with(synth::WAVE_POSITION.at(which), Ratio(0.5));
+        let colours = halves(mixed.with(synth::SLOW_TO_WAVE_POSITION.at(which), Ratio(0.3)));
+        let shares = colours.map(|part| harmonic(&part, 440.0, hz) - harmonic(&part, 220.0, hz));
+        let [second, first] = shares;
+        assert!(
+            (second - db(4.0)).abs() < 0.8 && (first + db(4.0)).abs() < 0.8,
+            "{second}, {first}"
+        );
     }
 }
 
@@ -1654,12 +1811,15 @@ fn each_synthesizer_has_its_own_chance() {
             .with(synth::SLOW_TO_LEVEL.at(0), Decibels(12.0))
             .with(synth::SLOW_RESTART.at(0), restarts)
     };
-    let cases: [(_, _, Make); 5] = [
+    let cases: [(_, _, Make); 6] = [
         ("phases", true, &|| {
             plain(48_000).with(synth::START_PHASE, StartPhase::Chance)
         }),
         ("noise", true, &|| {
             silent().with(synth::NOISE_LEVEL, Decibels(0.0))
+        }),
+        ("breath", true, &|| {
+            plain(48_000).with(synth::BREATH_LEVEL, Decibels(-20.0))
         }),
         ("a random wave", true, &|| leads(false)),
         ("one for each note", true, &|| leads(true)),
@@ -1673,4 +1833,345 @@ fn each_synthesizer_has_its_own_chance() {
         assert_eq!(one, again, "{what}");
         assert_eq!(one != other, differs, "{what}");
     }
+}
+
+/// Between any two waves an oscillator is as strong as with its own, and has no false tones, neither
+/// where it stands nor on its way.
+#[test]
+fn one_wave_turns_into_another() {
+    let hz = 48_000;
+    let organ: &[f64] = &[0.6, 1.0, 0.3, 0.5, 0.0, 0.2, 0.0, 0.2];
+    let reed: &[f64] = &[1.0, 0.7, -0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2];
+    let same: &[f64] = &[1.0; 64];
+    for (which, one, other, own) in [
+        (0, Waveform::Own, Waveform::Own, [organ, reed]),
+        (0, Waveform::Own, Waveform::Own, [same; 2]),
+        (0, Waveform::Saw, Waveform::Pulse, [organ, reed]),
+        (1, Waveform::Sine, Waveform::Saw, [organ, reed]),
+        (1, Waveform::Pulse, Waveform::Own, [organ, reed]),
+    ] {
+        let between = |position: f64, moves: f64| {
+            let rig = own_waves(only(which, plain(hz)), own)
+                .with(synth::WAVE.at(0), one)
+                .with(synth::WAVE.at(1), other)
+                .with(synth::WIDTH.at(0), Ratio(0.2))
+                .with(synth::WIDTH.at(1), Ratio(0.2))
+                .with(synth::WAVE_POSITION.at(which), Ratio(position))
+                .with(synth::SLOW_RATE.at(0), Rate::Hertz(0.5))
+                .with(synth::SLOW_TO_WAVE_POSITION.at(0), Ratio(moves));
+            held(rig, hz, 330.0)
+        };
+        let alone = level(&between(f64::from(which), 0.0).1);
+        for (position, moves) in [(0.0, 0.0), (0.25, 0.0), (0.5, 0.0), (1.0, 0.0), (0.5, 0.5)] {
+            let (tone, sound) = between(position, moves);
+            let case = format!("{one:?} to {other:?}, {position} and {moves}");
+            for part in sound.chunks_exact(4 * 1_024) {
+                let change = level(part) - alone;
+                assert!(change.abs() < 0.3, "{case}: {change} dB");
+            }
+            let false_tones = false_tones_beyond(&sound, tone, 20);
+            assert!(false_tones < -120.0, "{case}: {false_tones}");
+        }
+    }
+}
+
+/// It goes somewhere else with each cycle, but there is never a step or a corner.
+#[test]
+fn a_wandering_wave_is_smooth() {
+    /// Samples for each level, of which a cycle has 100.
+    const SHORT: usize = 160;
+
+    let hz = 48_000;
+    let rig = plain(hz)
+        .with(synth::WAVE, Waveform::Sine)
+        .with(synth::SLOW_WAVE.at(0), SlowWave::Wander)
+        .with(synth::SLOW_RATE.at(0), Rate::Hertz(3.0))
+        .with(synth::SLOW_TO_LEVEL.at(0), Decibels(12.0))
+        .play([(0, start(1, semitones(3_000.0), 1.0))]);
+    let sound = listen(&rig, 336_000).swap_remove(0);
+    let levels: Vec<_> = sound[16_000..].chunks_exact(SHORT).map(level).collect();
+    let ways: Vec<_> = levels.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let bends = ways.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+    // From one end to the other in a cycle it is 0.18 dB for each at the steepest.
+    let steepest = ways.iter().map(|way| way.abs()).fold(0.0, math::max);
+    assert!(steepest < 0.19, "{steepest}");
+    let sharpest = bends.fold(0.0, math::max);
+    assert!(sharpest < 0.02, "{sharpest}");
+    // Where it stands after each cycle.
+    let places: Vec<_> = levels.chunks_exact(100).map(|cycle| cycle[0]).collect();
+    let highest = places.iter().copied().fold(f64::MIN, math::max);
+    let lowest = places.iter().copied().fold(f64::MAX, math::min);
+    assert!((5.0..12.5).contains(&(highest - lowest)), "{places:?}");
+    for (cycle, place) in levels.chunks_exact(100).zip(places.windows(2)) {
+        let [low, high] = [math::min(place[0], place[1]), math::max(place[0], place[1])];
+        let is_between = |level: &f64| (low - 0.1..high + 0.1).contains(level);
+        assert!(cycle.iter().all(is_between), "{place:?}: {cycle:?}");
+    }
+    // It goes on through a level that is on its way.
+    let mut passed = 0;
+    for (cycle, place) in places.windows(3).enumerate() {
+        let [came, goes] = [place[1] - place[0], place[2] - place[1]];
+        if came * goes > 0.0 && math::min(came.abs(), goes.abs()) > 1.0 {
+            let way = ways[100 * (cycle + 1)];
+            assert!(way.abs() > 0.01, "it rests at {place:?}");
+            passed += 1;
+        }
+    }
+    assert!(passed > 0, "{places:?}");
+}
+
+/// It is as strong on each side at every width, and at most 3 dB softer in mono. The tone stays in the
+/// middle.
+#[test]
+fn noise_has_a_width() {
+    let play = |width: f64, tone, noise| {
+        let rig = plain(48_000)
+            .with(synth::OSCILLATOR_LEVEL.at(0), tone)
+            .with(synth::NOISE_LEVEL, noise)
+            .with(synth::NOISE_COLOUR, NoiseColour::White)
+            .with(synth::NOISE_WIDTH, Ratio(width))
+            .play([(0, start(1, 60.0, 1.0))]);
+        listen(&rig, 2 * SAMPLES)
+    };
+    let loud = Decibels(0.0);
+    let narrow = level(&play(0.0, SILENCE, loud)[0]);
+    for (width, in_mono) in [(0.0, 0.0), (0.5, -0.69), (1.0, -3.01)] {
+        let sound = play(width, SILENCE, loud);
+        for side in &sound {
+            let change = level(side) - narrow;
+            assert!(change.abs() < 0.15, "{width}: {change}");
+        }
+        let pairs = sound[0].iter().zip(&sound[1]);
+        let mono: Vec<_> = pairs.map(|(left, right)| 0.5 * (left + right)).collect();
+        let change = level(&mono) - narrow;
+        assert!((change - in_mono).abs() < 0.15, "{width}: {change}");
+    }
+    // What is different on both sides has no tone.
+    let sound = play(1.0, loud, Decibels(-40.0));
+    let pairs = || sound[0].iter().zip(&sound[1]);
+    let same: Vec<_> = pairs().map(|(left, right)| left + right).collect();
+    let away: Vec<_> = pairs().map(|(left, right)| left - right).collect();
+    let [same, away] = [same, away].map(|sound| harmonic(&sound[SAMPLES..], 261.6, 48_000));
+    assert!(away < same - 50.0, "{away} against {same}");
+}
+
+/// Breath is around the harmonics wherever they go, and as far below them as its level says.
+#[test]
+fn breath_surrounds_the_tone() {
+    // Which oscillator is heard, its wave, its frequency at a sample rate, its level, that of the
+    // breath, and the width. A wave with strong harmonics gets more.
+    for (which, wave, hertz, hz, tone, loud, width) in [
+        (0, Waveform::Sine, 880.0, 48_000, 0.0, -20.0, 0.0),
+        (0, Waveform::Sine, 1_760.0, 192_000, 0.0, -20.0, 0.0),
+        (0, Waveform::Sine, 110.0, 48_000, 0.0, -20.0, 0.0),
+        (0, Waveform::Sine, 880.0, 48_000, -12.0, -40.0, 1.0),
+        (0, Waveform::Own, 880.0, 48_000, 0.0, -20.0, 0.0),
+        (1, Waveform::Own, 880.0, 48_000, 0.0, -20.0, 0.0),
+        (1, Waveform::Pulse, 880.0, 48_000, 0.0, -20.0, 0.0),
+    ] {
+        let case = format!("{which}, {wave:?}, {hertz} at {hz} Hz, {tone}, {loud}, {width}");
+        let play = |breath: Decibels| {
+            // The other one has another pitch.
+            let rig = own_waves(only(which, plain(hz)), [&[1.0, 0.0, 0.5]; 2])
+                .with(synth::WAVE.at(which), wave)
+                .with(synth::TUNING.at(1 - which), Semitones(7.0))
+                .with(synth::OSCILLATOR_LEVEL.at(which), Decibels(tone))
+                .with(synth::BREATH_LEVEL, breath)
+                .with(synth::NOISE_WIDTH, Ratio(width))
+                .play([(0, start(1, semitones(hertz), 1.0))]);
+            listen(&rig, 20_000 + 8 * SAMPLES)
+        };
+        let (alone, sound) = (play(SILENCE), play(Decibels(loud)));
+        for (sound, alone) in sound.iter().zip(&alone) {
+            // All that breath adds, as the tone begins the same each time.
+            let added = sound.iter().zip(alone).map(|(sound, tone)| sound - tone);
+            let breath = &added.collect::<Vec<_>>()[20_000..][..8 * SAMPLES];
+            let below = level(breath) - level(&alone[20_000..]);
+            let more = match wave {
+                Waveform::Sine => 0.0,
+                _ => 1.7,
+            };
+            assert!((below - loud - more).abs() < 1.0, "{case}: {below}");
+
+            let lines = tones(breath);
+            let power = |from: f64, to: f64| {
+                let [from, to] = [from, to].map(|part| bin(part / f64::from(hz), breath.len()));
+                lines[from..to].iter().map(|one| one * one).sum::<f64>()
+            };
+            if wave == Waveform::Pulse {
+                continue;
+            }
+            // Close to each harmonic, and closer to those of a low note.
+            let reach = math::min(0.5 * hertz, 100.0);
+            let near = |harmonic: f64| power(harmonic * hertz - reach, harmonic * hertz + reach);
+            let [first, second, third] = [1.0, 2.0, 3.0].map(near);
+            let share = (first + third) / power(0.0, 20_000.0);
+            assert!(share > 0.42, "{case}: {share}");
+            // A low and dark tone hides nothing far above it, where noise would be a hiss of its own.
+            let hiss = power(1_000.0, 20_000.0) / power(0.0, 20_000.0);
+            assert!(hertz > 200.0 || hiss < 0.003, "{case}: {hiss}");
+            // Nothing where the wave has no harmonic.
+            if wave == Waveform::Own {
+                let apart = 0.5 * db(third / first);
+                assert!((apart + 0.6).abs() < 1.0, "{case}: {apart}");
+                assert!(second < 0.1 * first, "{case}: {second} of {first}");
+            }
+        }
+        assert_eq!(sound[0] == sound[1], width == 0.0, "{case}");
+    }
+}
+
+/// The air is there before the tone has settled.
+#[test]
+fn breath_is_strongest_at_the_start_of_a_note() {
+    const NOTES: usize = 24;
+    let every = 12_000;
+    let play = |breath| {
+        let notes = (0..NOTES).flat_map(|note| {
+            let id = note as u64;
+            [
+                (note * every, start(id, 72.0, 1.0)),
+                ((note + 1) * every - 1_000, end(id)),
+            ]
+        });
+        let rig = plain(48_000)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::BREATH_LEVEL, breath)
+            .play(notes);
+        listen(&rig, NOTES * every).swap_remove(0)
+    };
+    let (alone, sound) = (play(SILENCE), play(Decibels(-20.0)));
+    let breath: Vec<_> = sound
+        .iter()
+        .zip(&alone)
+        .map(|(sound, tone)| sound - tone)
+        .collect();
+    let of = |samples: Range<usize>| {
+        let notes = breath.chunks_exact(every);
+        level(
+            &notes
+                .flat_map(|note| &note[samples.clone()])
+                .copied()
+                .collect::<Vec<_>>(),
+        )
+    };
+    let more = of(480..1_440) - of(8_000..10_000);
+    assert!((8.0..14.0).contains(&more), "{more} dB more");
+}
+
+/// A leap of the pitch is no gust, however far it goes.
+#[test]
+fn breath_does_not_leap_with_the_pitch() {
+    const LEAPS: usize = 96;
+    let every = 6_000;
+    let play = |breath| {
+        let notes = (0..=LEAPS).map(|note| {
+            let pitch = if note % 2 == 0 { 24.0 } else { 96.0 };
+            (note * every, start(note as u64, pitch, 1.0))
+        });
+        let rig = plain(48_000)
+            .with(synth::MODE, VoiceMode::Legato)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::BREATH_LEVEL, breath)
+            .play(notes);
+        listen(&rig, (LEAPS + 1) * every).swap_remove(0)
+    };
+    let (alone, sound) = (play(SILENCE), play(Decibels(-30.0)));
+    let breath: Vec<_> = sound
+        .iter()
+        .zip(&alone)
+        .map(|(sound, tone)| sound - tone)
+        .collect();
+    let of = |down: usize, samples: Range<usize>| {
+        // Without the first note, which begins with more.
+        let notes = breath.chunks_exact(every).skip(1 + down).step_by(2);
+        let parts = notes.flat_map(|note| &note[samples.clone()]);
+        level(&parts.copied().collect::<Vec<_>>())
+    };
+    let more = [0, 1].map(|down| of(down, 0..64) - of(down, 3_000..6_000));
+    assert!(more.iter().all(|more| *more < 4.0), "{more:?} dB more");
+}
+
+/// The edges of a wave are its steepest places, and breath must not make them leap far above the note.
+/// A drive bends what breath has added.
+#[test]
+fn breath_does_not_make_peaks() {
+    let peak = |rig: Rig<f64>, breath| {
+        let rig = rig.with(synth::BREATH_LEVEL, breath);
+        let sound = listen(&rig.play([(0, start(1, 60.0, 1.0))]), 48_000);
+        db(sound[0]
+            .iter()
+            .fold(0.0, |peak, one| math::max(peak, one.abs())))
+    };
+    let pulse = || {
+        plain(48_000)
+            .with(synth::WAVE, Waveform::Pulse)
+            .with(synth::WIDTH, Ratio(0.1))
+    };
+    let sine = || plain(48_000).with(synth::WAVE, Waveform::Sine);
+    for (what, rig, limit) in [
+        ("a saw", &(|| plain(48_000)) as &dyn Fn() -> Rig<f64>, 9.0),
+        ("a thin pulse", &pulse, 9.0),
+        (
+            "a driven sine",
+            &|| sine().with(synth::DRIVE, Decibels(24.0)),
+            5.0,
+        ),
+    ] {
+        let more = peak(rig(), Decibels(-10.0)) - peak(rig(), SILENCE);
+        assert!(more < limit, "{what}: {more} dB");
+    }
+}
+
+/// Also around a tone that comes from the filter.
+#[test]
+fn a_filter_that_rings_has_breath() {
+    let play = |breath| {
+        let rig = plain(48_000)
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::NOISE_LEVEL, Decibels(-60.0))
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::CUTOFF, Hertz(261.625_565))
+            .with(synth::KEY_TO_CUTOFF, Ratio(0.0))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0))
+            .with(synth::RESONANCE, Ratio(1.0))
+            .with(synth::BREATH_LEVEL, breath)
+            .play([(0, start(1, 60.0, 1.0))]);
+        listen(&rig, 48_000 + 4 * SAMPLES)
+            .swap_remove(0)
+            .split_off(48_000)
+    };
+    let (alone, sound) = (play(SILENCE), play(Decibels(-20.0)));
+    let breath: Vec<_> = sound
+        .iter()
+        .zip(&alone)
+        .map(|(sound, tone)| sound - tone)
+        .collect();
+    let below = level(&breath) - level(&alone);
+    assert!((below + 20.0).abs() < 1.5, "{below}");
+}
+
+/// Between two waves, and with breath, a width may turn back at any sample of a control step. A line
+/// from there may start beyond any width there is, where a wave has no loudness. The instrument
+/// gives zeros in the place of what is no number.
+#[test]
+fn a_mix_follows_a_width_that_turns_within_a_control_step() {
+    let turns = (0..40_usize).map(|turn| {
+        let timbre = if turn % 2 == 0 {
+            Amount::ONE
+        } else {
+            Amount::ZERO
+        };
+        (4_800 + 231 * turn, change(1, NoteChange::Timbre(timbre)))
+    });
+    let rig = plain(48_000)
+        .with(synth::WAVE.at(0), Waveform::Pulse)
+        .with(synth::WAVE.at(1), Waveform::Triangle)
+        .with(synth::WAVE_POSITION.at(0), Ratio(0.5))
+        .with(synth::TIMBRE_TO_WIDTH, Ratio(0.48))
+        .with(synth::BREATH_LEVEL, Decibels(-20.0))
+        .play(std::iter::once((0, start(1, 57.0, 1.0))).chain(turns));
+    let sound = listen(&rig, 14_400).swap_remove(0);
+    let holes = sound[2_400..].iter().filter(|sample| **sample == 0.0);
+    assert_eq!(holes.count(), 0, "samples without sound");
 }

@@ -48,12 +48,13 @@ In `crates/tonemill-nodes/src`:
 | `tools/voices.rs` | Notes to voices: polyphony, mono, legato, glide, giving way |
 | `tools/tables.rs` | Tables for waves, and reading them |
 | `tools/envelope.rs` | Envelopes |
-| `tools/noise.rs` | Pink noise, which has the same strength in each octave, and white noise. Both sound equally loud at every rate |
+| `tools/noise.rs` | White noise, pink noise, which has the same strength in each octave, and brown noise, which is darker still. All sound equally loud at every rate |
 | `tools/partials.rs` | Many decaying sines at once |
 | `tools/burst.rs` | Short noise, as of a stick or of wires |
 | `tools/tail.rs` | The ends of voices that lost their place |
 | `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each, with a folder for its parts |
 | `struck/materials.rs`, `drums/kit.rs` | What the materials and the drums are, as numbers. To tune a sound, nothing else has to be read |
+| `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `synthesizer/presets.rs` | The presets of the synthesizer. Each effect has such a file as well |
 | `strike.rs` | What the struck instrument and the drum kit share |
 
@@ -93,7 +94,7 @@ In `crates/tonemill-nodes/src`:
 
 ### Synthesizer
 
-Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo.
+Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; a position between two waves for each oscillator, which a slow oscillator can move; noise in white, pink or brown, which can differ between left and right; breath around the tone; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo.
 
 While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose a little. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
 
@@ -107,13 +108,19 @@ The table holds for modulation by a sine with a wide margin. A saw or a pulse as
 
 In *draft* it is twice the rate, where deep modulation has false tones that can be heard.
 
-With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. A driven voice costs many times as much as one without drive, and most when it sounds alone, as voices are computed side by side. It is never mixed with the same voice without drive, as they do not line up.
+With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. Driven notes above 5 kHz with frequency modulation or a ring keep them below -85 dB. A driven voice costs many times as much as one without drive, and most when it sounds alone, as voices are computed side by side. It is never mixed with the same voice without drive, as they do not line up.
 
 The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate. Beyond that the highs get duller, so the synthesizer computes at eight times the rate when the width moves faster.
 
 Drive, modulation and rings can give a voice a constant offset, which adds up in a chord and thumps at the start and the end of a note. So such voices pass a high-pass at 5 Hz before the envelope of the level. The lowest tones lose next to nothing there.
 
 Without unison, both oscillators of a note begin nearly in step, at most a sixth of a cycle apart by chance. So the lowest harmonic of two that are slightly detuned starts each note at about the same level, where it could otherwise be missing in one note and full in the next, and repeated notes still do not sound alike. A fixed phase is the same in every synthesizer and for every seed.
+
+If the second oscillator modulates the first or rings with it, a start at any point would leave a constant part, and the note would thump. So both enter a movement that leaves little of it: the second one is at its peak while the first one is at 0. A fixed phase starts there, and chance enters the same movement anywhere, so repeated notes still differ. An uneven pulse as the first wave cannot be cured this way, and a saw as the second one leaves some of the thump. Where the second one is heard as well, the attack takes at least 1 ms.
+
+**Between two waves** an oscillator plays a mixture of their harmonics, and stays as strong as with one of them. Only harmonics that are opposite in both waves take away from each other. The slow wave *wander* goes to another level with each cycle, without a step.
+
+**Breath** is one noise that multiplies the slope of a voice, behind the filter and before the drive. So every harmonic has noise close around it, which follows pitch, level and colour, also in a tone that only the filter makes. The noise reaches half the pitch to each side, at most 100 Hz, and falls twice as fast beyond the pitch. It is bent so that it never exceeds the slope, or the edges of a saw would leap far above the note. Its level is the one on a sine, and waves with strong high harmonics get more. A note begins with more of it, most of which is gone after 0.1 seconds.
 
 A slow oscillator that follows the tempo returns to the bars within about two cycles after its rate has changed or the music has jumped, and never runs backwards. One that starts again with each note does not follow the bars.
 

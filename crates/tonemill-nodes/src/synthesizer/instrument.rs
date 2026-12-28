@@ -12,15 +12,15 @@ use tonemill_core::{NoteEvent, Sample, SampleRate, math};
 
 use super::moment::{Begins, Moment, Numbers, Places};
 use super::slow::SlowPhase;
-use super::sound::{Need, Rates, Scratch, Sound, Stage, Task};
+use super::sound::{self, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
 use super::unison::UNISON;
 use super::voice::{Chosen, Motion, Shared};
-use super::waves::Waves;
+use super::waves::{Harmonics, OwnWaves, Waves};
 use super::{MODULATION, OUT, StartPhase, Waveform};
 use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
 use crate::tools::{
     EnvelopeRates, EnvelopeTimes, Factor, Held, Memory, Phase, Playing, Voice, VoiceAction, Voices,
-    Wave, number, whole,
+    number, whole,
 };
 
 /// The states of all voices at the rate of a stage.
@@ -48,7 +48,7 @@ struct Ensemble<S> {
     /// One control step for each side of the stage from which the voices change.
     other: [Box<[S]>; 2],
     waves: Arc<Waves<S>>,
-    own: Option<Wave<S>>,
+    own: OwnWaves<S>,
     /// The highest level of the sound that modulates the voices.
     swing: Held,
     /// What the random waves of slow oscillators follow from that do not start with each note.
@@ -132,7 +132,7 @@ impl<S: Sample> Running<S> {
     pub(super) fn new(
         start: &Start<'_>,
         voices: usize,
-        own: Option<Wave<S>>,
+        own: OwnWaves<S>,
         waves: Arc<Waves<S>>,
     ) -> Result<Self, NodeError> {
         let session = start.session();
@@ -315,8 +315,11 @@ impl<S: Sample> Ensemble<S> {
             .sounding()
             .filter_map(|(slot, _)| self.motions[slot].as_ref());
         let is_fast = |motion: &Motion, which: usize| {
-            motion.chosen.waves[which] == Waveform::Pulse
-                && motion.width_per_second(which, shared) > WIDTH * motion.ends[1].hertz[which]
+            (0..2).any(|wave| {
+                motion.chosen.waves[wave] == Waveform::Pulse
+                    && motion.plays(which, wave)
+                    && motion.width_per_second(wave, shared) > WIDTH * motion.ends[1].hertz[which]
+            })
         };
         let wanted = if is_used(|moment| moment.common.drive) {
             Need::Driven
@@ -412,11 +415,18 @@ impl<S: Sample> Ensemble<S> {
         match action {
             VoiceAction::Start { place: slot, voice } => {
                 let motion = self.start(&voice, step, sample);
-                let phases = phases(&motion, &step.begins);
-                let chance = step.begins.chance.of_note(voice.note()).of(NOISE);
+                let phases = phases(&motion, step, || {
+                    sound::modulator(&motion, &self.waves, &self.own)
+                });
+                let chance = step.begins.chance.of_note(voice.note());
+                let breath = chance.of(BREATH);
+                let chances = NoiseChances {
+                    noise: [NOISE, OTHER_NOISE].map(|name| chance.of(name)),
+                    breath: [0, 1].map(|side| breath.of(side)),
+                };
                 for used in in_use {
                     let colour = step.begins.colour;
-                    let mut sound = Sound::new(phases, chance, colour, shared.rate);
+                    let mut sound = Sound::new(phases, &chances, colour, shared.rate);
                     sound.start(&motion, shared, &self.stages[used.stage].rates, sample);
                     self.states[used.states][slot] = Some(sound);
                 }
@@ -468,7 +478,10 @@ impl<S: Sample> Ensemble<S> {
             counts,
             filter,
             slope,
-            is_soft: phase == StartPhase::Chance || counts != [1, 1],
+            // With a fixed phase, a second one that is bound to the first one starts at its peak.
+            is_soft: phase == StartPhase::Chance
+                || counts != [1, 1]
+                || (is_bound(&step.shared) && is_second_heard(&step.shared)),
             restarts,
             slow_chances: [0, 1].map(|slow: usize| {
                 let chance = if restarts[slow] {
@@ -498,7 +511,7 @@ impl<S: Sample> Ensemble<S> {
             let task = Task {
                 shared: &held,
                 waves: &self.waves,
-                own: self.own.as_ref(),
+                own: &self.own,
                 swing: [0.0; 2],
                 samples: 0..shared.step.samples(),
             };
@@ -551,7 +564,7 @@ impl<S: Sample> Ensemble<S> {
             let task = Task {
                 shared,
                 waves: &self.waves,
-                own: self.own.as_ref(),
+                own: &self.own,
                 swing: self.swing.ends(),
                 samples: samples.clone(),
             };
@@ -613,9 +626,29 @@ impl<S: Sample> Ensemble<S> {
 const PHASES: u64 = 0;
 const NOISE: u64 = 1;
 const SLOW: u64 = 2;
+/// The noise that is opposite on both sides.
+const OTHER_NOISE: u64 = 3;
+const BREATH: u64 = 4;
+
+/// Whether the second oscillator is heard by itself.
+fn is_second_heard(shared: &Shared) -> bool {
+    let mut moments = shared.moments.iter();
+    moments.any(|moment| moment.oscillators[1].level != 0.0)
+}
+
+/// Whether the second oscillator swings the first one, or is multiplied with it.
+fn is_bound(shared: &Shared) -> bool {
+    let mut moments = shared.moments.iter();
+    moments.any(|moment| moment.common.by_other + moment.common.ring != 0.0)
+}
 
 /// Where the oscillators of a note begin.
-fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {
+fn phases(
+    motion: &Motion,
+    step: &Step,
+    modulator: impl FnOnce() -> Harmonics,
+) -> [[Phase; UNISON]; 2] {
+    let begins = &step.begins;
     let chance = match begins.phase {
         StartPhase::Chance => begins.chance.of_note(motion.voice.note()),
         // The same for each note, in every synthesizer.
@@ -623,6 +656,31 @@ fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {
     };
     let chance = chance.of(PHASES);
     let mut phases = [[Phase::default(); UNISON]; 2];
+    if begins.counts == [1, 1] && is_bound(&step.shared) {
+        // As if both had begun a part of a cycle ago, the second one at its peak and the first one at 0.
+        // From there, the first one swings the same way before as after. Otherwise a second one at the
+        // same pitch or an octave below could leave a constant part, and the note would thump.
+        let ago = match begins.phase {
+            StartPhase::Chance => chance.of(0).share(),
+            StartPhase::Fixed => 0.0,
+        };
+        let modulator = modulator();
+        let [first, second] = motion.ends[1].hertz;
+        let (ratio, depth) = (second / first, step.shared.moments[1].common.by_other);
+        let aim = &motion.ends[1];
+        let wave = usize::from(aim.positions[1] >= 0.5);
+        let peak = match motion.chosen.waves[wave] {
+            Waveform::Pulse => 0.5 * aim.widths[wave],
+            _ => 0.25,
+        };
+        let now = peak + ago * ratio;
+        let swung = depth / ratio * (modulator.sum(now) - modulator.sum(peak));
+        return [ago + swung, now].map(|cycles| {
+            let mut phases = [Phase::default(); UNISON];
+            phases[0] = Phase::new(Phase::offset(cycles));
+            phases
+        });
+    }
     for (which, phases) in phases.iter_mut().enumerate() {
         // Alone, with a fixed phase, it starts at 0, which is silent in every wave.
         if begins.phase == StartPhase::Fixed && begins.counts[which] == 1 {

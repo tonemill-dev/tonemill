@@ -11,14 +11,15 @@ use tonemill_core::{Flicks, Sample, math};
 
 use super::unison::UNISON;
 use super::{
-    ATTACK, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER, FILTER_ATTACK,
-    FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION, Filtering,
-    GLIDE, GLIDE_NOTES, GLIDE_TIME, INPUT_MODULATION, KEY_TO_CUTOFF, LEVEL, MODE, NO_GLIDE,
-    NOISE_COLOUR, NOISE_LEVEL, OSCILLATOR_LEVEL, PRESSURE_TO_CUTOFF, PRESSURE_TO_LEVEL, RELEASE,
-    RESONANCE, RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART, SLOW_TO_CUTOFF, SLOW_TO_LEVEL,
-    SLOW_TO_PITCH, SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE, SUSTAIN, SlowWave, StartPhase,
-    TIMBRE_TO_CUTOFF, TIMBRE_TO_WIDTH, TUNING, UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD,
-    VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, WAVE, WIDTH, Waveform,
+    ATTACK, BREATH_LEVEL, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER,
+    FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION,
+    Filtering, GLIDE, GLIDE_NOTES, GLIDE_TIME, INPUT_MODULATION, KEY_TO_CUTOFF, LEVEL, MODE,
+    NO_GLIDE, NOISE_COLOUR, NOISE_LEVEL, NOISE_WIDTH, OSCILLATOR_LEVEL, PRESSURE_TO_CUTOFF,
+    PRESSURE_TO_LEVEL, RELEASE, RESONANCE, RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART,
+    SLOW_TO_CUTOFF, SLOW_TO_LEVEL, SLOW_TO_PITCH, SLOW_TO_WAVE_POSITION, SLOW_TO_WIDTH, SLOW_WAVE,
+    START_PHASE, SUSTAIN, SlowWave, StartPhase, TIMBRE_TO_CUTOFF, TIMBRE_TO_WIDTH, TUNING,
+    UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD, VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, WAVE,
+    WAVE_POSITION, WIDTH, Waveform,
 };
 use crate::tools::{
     EnvelopeTimes, Glide, GlideNotes, GlideTime, NoiseColour, Playing, Slope, VoiceMode,
@@ -71,6 +72,9 @@ numbers! {
         by_other: Ratio = FREQUENCY_MODULATION, plain;
         by_input: Ratio = INPUT_MODULATION, plain;
         noise: Decibels = NOISE_LEVEL, math::db_to_gain;
+        noise_width: Ratio = NOISE_WIDTH, plain;
+        /// Against the tone.
+        breath: Decibels = BREATH_LEVEL, math::db_to_gain;
         /// In octaves above 1 Hz.
         cutoff: Hertz = CUTOFF, math::log2;
         resonance: Ratio = RESONANCE, plain;
@@ -98,6 +102,7 @@ numbers! {
         fine_tuning: Semitones = FINE_TUNING, plain;
         level: Decibels = OSCILLATOR_LEVEL, math::db_to_gain;
         width: Ratio = WIDTH, plain;
+        position: Ratio = WAVE_POSITION, plain;
         detune: Semitones = UNISON_DETUNE, plain;
         spread: Ratio = UNISON_SPREAD, plain;
     }
@@ -107,6 +112,7 @@ numbers! {
     SlowPlaces, Slow {
         pitch: Semitones = SLOW_TO_PITCH, plain;
         width: Ratio = SLOW_TO_WIDTH, plain;
+        position: Ratio = SLOW_TO_WAVE_POSITION, plain;
         cutoff: Octaves = SLOW_TO_CUTOFF, plain;
         level: Decibels = SLOW_TO_LEVEL, plain;
     }

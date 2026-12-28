@@ -19,14 +19,14 @@ use tonemill_core::preset::Preset;
 use tonemill_core::unit::{Decibels, Hertz, Octaves, QuarterNotes, Ratio, Seconds, Semitones};
 
 use super::{
-    ATTACK, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER, FILTER_ATTACK,
-    FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION, Filtering,
-    GLIDE, GLIDE_NOTES, GLIDE_TIME, KEY_TO_CUTOFF, LEVEL, MODE, NOISE_COLOUR, NOISE_LEVEL,
-    OSCILLATOR_LEVEL, OWN_WAVE, PRESSURE_TO_CUTOFF, PRESSURE_TO_LEVEL, RELEASE, RESONANCE,
-    RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART, SLOW_TO_CUTOFF, SLOW_TO_LEVEL, SLOW_TO_PITCH,
-    SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE, SUSTAIN, SlowWave, StartPhase, TIMBRE_TO_CUTOFF, TUNING,
-    UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD, VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, VOICES,
-    WAVE, WIDTH, Waveform,
+    ATTACK, BREATH_LEVEL, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER,
+    FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION,
+    Filtering, GLIDE, GLIDE_NOTES, GLIDE_TIME, KEY_TO_CUTOFF, LEVEL, MODE, NOISE_COLOUR,
+    NOISE_LEVEL, NOISE_WIDTH, OSCILLATOR_LEVEL, OWN_WAVE, PRESSURE_TO_CUTOFF, PRESSURE_TO_LEVEL,
+    RELEASE, RESONANCE, RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART, SLOW_TO_CUTOFF, SLOW_TO_LEVEL,
+    SLOW_TO_PITCH, SLOW_TO_WAVE_POSITION, SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE, SUSTAIN, SlowWave,
+    StartPhase, TIMBRE_TO_CUTOFF, TUNING, UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD,
+    VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, VOICES, WAVE, WAVE_POSITION, WIDTH, Waveform,
 };
 use crate::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 
@@ -39,6 +39,7 @@ pub(super) fn presets() -> Vec<Preset> {
         leads(),
         pads(),
         strings_and_brass(),
+        winds(),
         keys(),
         plucks_and_bells(),
         rhythms(),
@@ -605,6 +606,95 @@ fn strings_and_brass() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(1.0))
         .with_value(RELEASE, Seconds(2.0))
         .with_value(LEVEL, Decibels(-3.0)),
+    ]
+}
+
+fn winds() -> Vec<Preset> {
+    // The colour of each note wanders between two waves.
+    let wind = |name, text, dark: &[f64], bright: &[f64]| {
+        Preset::new(name)
+            .with_category("winds")
+            .with_text(text)
+            .with_numbers(OWN_WAVE.at(0), dark)
+            .with_numbers(OWN_WAVE.at(1), bright)
+            .with_value(WAVE.at(0), Waveform::Own)
+            .with_value(WAVE.at(1), Waveform::Own)
+            .with_value(OSCILLATOR_LEVEL.at(1), SILENCE)
+            .with_value(SLOPE, Slope::Db12)
+            .with_value(RESONANCE, Ratio(0.0))
+            .with_value(ENVELOPE_TO_CUTOFF, Octaves(0.0))
+            .with_value(SUSTAIN, Ratio(1.0))
+            .with_value(SLOW_WAVE.at(0), SlowWave::Wander)
+            .with_value(SLOW_RATE.at(0), Hertz(0.5).into())
+            .with_value(SLOW_RESTART.at(0), true)
+            .with_value(VELOCITY_TO_LEVEL, Decibels(12.0))
+    };
+    vec![
+        wind(
+            "Clear flute",
+            "A synthetic flute, light and with a little breath in the tone, for calm melodies.",
+            &[1.0, 0.24, 0.14, 0.08, 0.02, 0.012, 0.006],
+            &[1.0, 0.5, 0.36, 0.28, 0.1, 0.09, 0.045, 0.035, 0.015, 0.012],
+        )
+        .with_value(WAVE_POSITION.at(0), Ratio(0.5))
+        .with_value(SLOW_TO_WAVE_POSITION.at(0), Ratio(0.4))
+        .with_value(BREATH_LEVEL, Decibels(-32.5))
+        .with_value(NOISE_WIDTH, Ratio(0.5))
+        .with_value(CUTOFF, Hertz(7_000.0))
+        .with_value(ATTACK, Seconds(0.07))
+        .with_value(RELEASE, Seconds(0.25))
+        .with_value(SLOW_RATE.at(1), Hertz(4.8).into())
+        .with_value(SLOW_RESTART.at(1), true)
+        .with_value(SLOW_TO_PITCH.at(1), Semitones(0.12))
+        .with_value(SLOW_TO_LEVEL.at(1), Decibels(1.5)),
+        wind(
+            "Dark flute",
+            "A synthetic flute, round and with few highs, for lines that stay behind a voice.",
+            &[1.0, 0.2, 0.1, 0.05],
+            &[1.0, 0.5, 0.32, 0.25, 0.05, 0.04],
+        )
+        .with_value(WAVE_POSITION.at(0), Ratio(0.5))
+        .with_value(SLOW_TO_WAVE_POSITION.at(0), Ratio(0.4))
+        .with_value(BREATH_LEVEL, Decibels(-32.5))
+        .with_value(NOISE_WIDTH, Ratio(0.5))
+        .with_value(CUTOFF, Hertz(2_500.0))
+        .with_value(ATTACK, Seconds(0.09))
+        .with_value(RELEASE, Seconds(0.25))
+        .with_value(SLOW_RATE.at(1), Hertz(4.8).into())
+        .with_value(SLOW_RESTART.at(1), true)
+        .with_value(SLOW_TO_PITCH.at(1), Semitones(0.12))
+        .with_value(SLOW_TO_LEVEL.at(1), Decibels(1.5)),
+        wind(
+            "Airy flute",
+            "A synthetic flute with plenty of breath in the tone, for slow and sparse notes.",
+            &[1.0, 0.24, 0.14, 0.08, 0.02, 0.012, 0.006],
+            &[1.0, 0.5, 0.36, 0.28, 0.1, 0.09, 0.045, 0.035, 0.015, 0.012],
+        )
+        .with_value(WAVE_POSITION.at(0), Ratio(0.5))
+        .with_value(SLOW_TO_WAVE_POSITION.at(0), Ratio(0.4))
+        .with_value(BREATH_LEVEL, Decibels(-26.5))
+        .with_value(NOISE_WIDTH, Ratio(0.5))
+        .with_value(CUTOFF, Hertz(7_000.0))
+        .with_value(ATTACK, Seconds(0.07))
+        .with_value(RELEASE, Seconds(0.25))
+        .with_value(SLOW_RATE.at(1), Hertz(4.8).into())
+        .with_value(SLOW_RESTART.at(1), true)
+        .with_value(SLOW_TO_PITCH.at(1), Semitones(0.12))
+        .with_value(SLOW_TO_LEVEL.at(1), Decibels(1.5)),
+        wind(
+            "Blown bottle",
+            "Hollow and soft with breath around it, as if blown across a bottle, for low and slow notes.",
+            &[1.0, 0.02, 0.12, 0.05],
+            &[1.0, 0.06, 0.4, 0.25],
+        )
+        .with_value(WAVE_POSITION.at(0), Ratio(0.5))
+        .with_value(SLOW_TO_WAVE_POSITION.at(0), Ratio(0.5))
+        .with_value(BREATH_LEVEL, Decibels(-25.0))
+        .with_value(NOISE_WIDTH, Ratio(0.6))
+        .with_value(CUTOFF, Hertz(1_200.0))
+        .with_value(ATTACK, Seconds(0.25))
+        .with_value(RELEASE, Seconds(0.5))
+        .with_value(LEVEL, Decibels(-1.5)),
     ]
 }
 
