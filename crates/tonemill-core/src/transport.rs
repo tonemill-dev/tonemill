@@ -1,5 +1,6 @@
 //! Where the music is at a time, and when it reaches a position.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use crate::{Bars, Beat, ControlStep, Flicks, Position, SampleRate, Tempo, TempoLine};
@@ -190,6 +191,15 @@ impl Transport {
         self.line.has_arrived(self.on_line(time))
     }
 
+    /// The same for somebody who hears the music later by so much time.
+    fn later(self, by: Flicks) -> Self {
+        Self {
+            since: self.since + by,
+            line_start: self.line_start + by,
+            ..self
+        }
+    }
+
     /// The position of the music at a time.
     #[must_use]
     pub fn position(self, time: Flicks) -> Position {
@@ -354,17 +364,9 @@ impl TransportBuffer {
         self.first = first;
     }
 
-    /// Goes along with another one in its control step, and stops there at a sample.
-    pub(crate) fn stop_beside(&mut self, other: &Self, sample: u64) {
-        (self.first, self.before) = (other.first, other.before);
-        self.changes.clear();
-        let changes = other.changes.iter();
-        self.changes
-            .extend(changes.take_while(|change| change.sample < sample));
-        let present = self.present();
-        if present.is_running() {
-            self.change(present.stopped(Flicks::from_sample(sample, present.rate())));
-        }
+    /// The changes of the control step.
+    pub(crate) fn changes(&self) -> &[TransportChange] {
+        &self.changes
     }
 
     /// What holds after all changes so far.
@@ -420,5 +422,156 @@ impl TransportBuffer {
             at_start: held.map_or(self.before, |last| self.changes[last].transport),
             changes: &self.changes[from..to],
         }
+    }
+}
+
+/// The last changes of the transport, for nodes that hear the music later.
+#[derive(Debug)]
+pub(crate) struct TransportPast {
+    /// What held before the oldest one.
+    before: Transport,
+    /// In the order of time.
+    changes: VecDeque<TransportChange>,
+}
+
+/// From when a node hears the music by how much later.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shift {
+    /// In samples.
+    pub(crate) lag: u64,
+    /// Its first sample.
+    pub(crate) begin: u64,
+    /// If the node comes only there, the sample from which on it runs. Until it begins, the music
+    /// stands still for it where it was then.
+    pub(crate) stands_from: Option<u64>,
+}
+
+impl TransportPast {
+    /// So many changes are kept. If there are more of them on the way through the latency of a graph,
+    /// the oldest ones reach nodes early.
+    const MOST: usize = 256;
+
+    pub(crate) fn new(transport: Transport) -> Self {
+        Self {
+            before: transport,
+            changes: VecDeque::with_capacity(Self::MOST),
+        }
+    }
+
+    /// Keeps the changes of a control step.
+    pub(crate) fn keep(&mut self, changes: &[TransportChange]) {
+        for change in changes {
+            if self.changes.len() == Self::MOST {
+                if let Some(oldest) = self.changes.pop_front() {
+                    self.before = oldest.transport;
+                }
+            }
+            self.changes.push_back(*change);
+        }
+    }
+
+    /// The changes after a sample, or all. The first of them is the one with this place.
+    fn first_after(&self, sample: Option<u64>) -> usize {
+        sample.map_or(0, |sample| {
+            self.changes
+                .partition_point(|change| change.sample <= sample)
+        })
+    }
+
+    /// What holds at a sample. Without one, what did before the start of the clock.
+    fn at(&self, sample: Option<u64>) -> Transport {
+        let last = self.first_after(sample).checked_sub(1);
+        last.map_or(self.before, |last| self.changes[last].transport)
+    }
+
+    /// Finds out what the transport is, in the control step that begins at this sample, for a node
+    /// that hears the music later. Each shift takes the place of the one before it. If the node has
+    /// gone at a sample, the music stands still for it from there on.
+    pub(crate) fn shift(
+        &self,
+        shifts: &(impl Iterator<Item = Shift> + Clone),
+        gone: Option<u64>,
+        start: u64,
+        shifted: &mut TransportBuffer,
+    ) {
+        let end = start.saturating_add(shifted.step.samples() as u64);
+        let time = |sample| Flicks::from_sample(sample, self.before.rate);
+        // The last one that has begun, or the first one of all.
+        let active = |sample: u64| {
+            shifts.clone().reduce(
+                |found, shift| {
+                    if shift.begin <= sample { shift } else { found }
+                },
+            )
+        };
+        let of = |shift: Shift, sample: Option<u64>| {
+            let sample = sample.and_then(|sample| sample.checked_sub(shift.lag));
+            self.at(sample).later(time(shift.lag))
+        };
+        let at = |sample: Option<u64>| {
+            let shift = active(sample.unwrap_or(0));
+            let Some(shift) = shift else {
+                return self.at(sample);
+            };
+            match shift.stands_from {
+                Some(from) if sample.is_none_or(|sample| sample < shift.begin) => {
+                    of(shift, Some(from)).stopped(time(from))
+                }
+                _ => of(shift, sample),
+            }
+        };
+        let gone = gone.unwrap_or(u64::MAX);
+        let last_before = start.checked_sub(1);
+        shifted.first = start;
+        shifted.changes.clear();
+        if gone < start {
+            shifted.before = at(gone.checked_sub(1)).stopped(time(gone));
+            return;
+        }
+        shifted.before = at(last_before);
+        // The samples at which anything changes.
+        let mut next = start;
+        while next < end.min(gone) {
+            let sample = next;
+            let stands = |shift: &Shift| shift.stands_from.is_some() && sample < shift.begin;
+            let hears = active(sample).filter(|shift| !stands(shift));
+            let change = hears.and_then(|shift| {
+                let own = sample.checked_sub(shift.lag)?;
+                let found = self.first_after(own.checked_sub(1));
+                self.changes.get(found).filter(|found| found.sample == own)
+            });
+            let begins = shifts.clone().any(|shift| shift.begin == sample);
+            if begins && sample > 0 || change.is_some() {
+                let (transport, before) = (at(Some(sample)), shifted.present());
+                let jumps = before.position(time(sample)) != transport.position(time(sample));
+                let is_jump = change.is_some_and(|change| change.is_jump) || begins && jumps;
+                shifted.changes.push(TransportChange {
+                    sample,
+                    transport,
+                    is_jump,
+                });
+            }
+            next = self.next_change(shifts.clone(), sample).unwrap_or(end);
+        }
+        let present = shifted.present();
+        if gone < end && present.is_running() {
+            shifted.changes.push(TransportChange {
+                sample: gone,
+                transport: present.stopped(time(gone)),
+                is_jump: false,
+            });
+        }
+    }
+
+    /// The next sample after this one at which something can change under one of the shifts.
+    fn next_change(&self, shifts: impl Iterator<Item = Shift>, sample: u64) -> Option<u64> {
+        let next = shifts.flat_map(|shift| {
+            let begin = (shift.begin > sample).then_some(shift.begin);
+            let own = sample.checked_sub(shift.lag);
+            let change = self.changes.get(self.first_after(own));
+            let change = change.map(|change| change.sample + shift.lag);
+            [begin, change]
+        });
+        next.flatten().min()
     }
 }

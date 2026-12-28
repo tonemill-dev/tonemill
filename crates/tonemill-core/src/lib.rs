@@ -23,6 +23,7 @@ pub mod nodes;
 mod note;
 pub mod parameter;
 mod parts;
+mod past;
 pub mod preset;
 pub mod profile;
 mod queue;

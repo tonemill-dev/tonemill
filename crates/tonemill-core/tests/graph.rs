@@ -750,7 +750,6 @@ struct Wrong(Mistake);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mistake {
-    Late,
     Twice,
     Undeclared,
     Settings,
@@ -809,7 +808,6 @@ impl NodeType for Wrong {
             Channels::Fixed(Layout::mono()),
         );
         Ok(match self.0 {
-            Mistake::Late => description.with_latency(100),
             // The same name for sound and for CV would leave an edge with two ends.
             Mistake::Twice => description.with_cv_output(
                 Key::<CvOutput<Plain>>::new("out"),
@@ -880,10 +878,6 @@ fn mistakes_of_a_type_are_refused() {
         refusals.to_string()
     };
     let start = "node 0000000000001";
-    assert_eq!(
-        check(Mistake::Late),
-        format!("{start}: a latency of 100 samples")
-    );
     let twice = "the type gives the name \"out\" to two inputs or outputs";
     assert_eq!(
         check(Mistake::Twice),
@@ -944,8 +938,8 @@ fn mistakes_of_a_type_are_refused() {
         error.to_string(),
         "node type \"wrong\" has no text that says what it does"
     );
-    let mut types = types(Mistake::Late).expect("its settings are right");
-    let again = types.insert(Wrong(Mistake::Late));
+    let mut types = types(Mistake::Twice).expect("its settings are right");
+    let again = types.insert(Wrong(Mistake::Twice));
     assert_eq!(again, Err(RegistryError::Name("wrong")));
     assert_eq!(
         types.names().collect::<Vec<_>>(),

@@ -14,8 +14,6 @@ use tonemill_core::parameter::ValueType;
 use tonemill_core::registry::Registry;
 use tonemill_core::{Audio, AudioMut, Flicks, SampleRate, math};
 
-use crate::hidden::Hidden;
-
 pub(crate) use tonemill_core::parameter::{Choice, Key, ParameterType};
 pub(crate) use tonemill_core::profile::Profile;
 pub(crate) use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
@@ -34,10 +32,8 @@ pub(crate) struct Rig<S> {
     /// That of the node and of all that it hears.
     layout: Layout,
     spec: NodeSpec,
-    /// The type of the node, with its latency hidden.
+    /// The type of the node.
     types: fn() -> Registry<S>,
-    /// The same as it describes itself.
-    described: fn() -> Registry<S>,
     /// The inputs of the node, each fed by a source of its own.
     inputs: Vec<Key<AudioInput>>,
     output: Key<AudioOutput>,
@@ -82,8 +78,7 @@ impl<S: Sample> Rig<S> {
             session: Session::new(rate),
             layout,
             spec: NodeSpec::new(T::default().name()),
-            types: || only(Hidden(T::default())),
-            described: || only(T::default()),
+            types: || only(T::default()),
             inputs: inputs.to_vec(),
             output,
         }
@@ -132,7 +127,7 @@ impl<S: Sample> Rig<S> {
 
     fn describe(&self) -> NodeDescription {
         let description =
-            (self.described)().describe(&self.spec.type_name, &self.spec.settings, &self.session);
+            (self.types)().describe(&self.spec.type_name, &self.spec.settings, &self.session);
         description.expect("a node that can be")
     }
 
@@ -253,18 +248,20 @@ impl<S: Sample> Rig<S> {
             place: None,
             heard: vec![Vec::new(); channels],
         };
+        // A source gives everything one control step later, and what is sent reaches the node together
+        // with that.
+        let late = usize::from(!self.inputs.is_empty());
         // First the sources fade in within 10 ms, and then the sink, as always at the start.
         let hz = usize::try_from(self.session.rate().hz()).expect("a small number");
-        let lead = (2 * hz.div_ceil(100)).div_ceil(step) + 2;
+        let lead = (2 * hz.div_ceil(100)).div_ceil(step) + 3 - late;
         for _ in 0..lead {
             audio.compute(step, &mut device);
         }
-        // A source gives everything one control step later.
-        device.place = Some(0);
-        audio.compute(step, &mut device);
-        device.heard.iter_mut().for_each(Vec::clear);
-        for number in 0..samples.div_ceil(step) {
-            device.place = Some((number + 1) * step);
+        for number in 0..samples.div_ceil(step) + late {
+            if number == late {
+                device.heard.iter_mut().for_each(Vec::clear);
+            }
+            device.place = Some(number * step);
             let time = audio.time();
             send(
                 number,
@@ -274,7 +271,7 @@ impl<S: Sample> Rig<S> {
                 },
             );
             audio.compute(step, &mut device);
-            if is_done(&device.heard[0]) {
+            if number >= late && is_done(&device.heard[0]) {
                 break;
             }
         }

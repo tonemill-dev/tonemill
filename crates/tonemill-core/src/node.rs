@@ -246,17 +246,19 @@ pub struct Session {
     rate: SampleRate,
     step: ControlStep,
     profile: Profile,
+    delay_memory: usize,
 }
 
 impl Session {
-    /// A session with this rate, the [usual control step](ControlStep::for_rate) and the profile
-    /// *render*.
+    /// A session with this rate, the [usual control step](ControlStep::for_rate), the profile
+    /// *render* and up to 256 MiB of [memory for delays](Self::with_delay_memory).
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
             step: ControlStep::for_rate(rate),
             profile: Profile::render(),
+            delay_memory: 256 << 20,
         }
     }
 
@@ -270,6 +272,23 @@ impl Session {
     #[must_use]
     pub fn with_profile(self, profile: Profile) -> Self {
         Self { profile, ..self }
+    }
+
+    /// The same with another limit for the memory, in bytes, with which the core lines up paths of
+    /// different [latency](NodeDescription::latency). It takes no more than a graph needs, and refuses
+    /// a graph that needs more than this.
+    #[must_use]
+    pub fn with_delay_memory(self, bytes: usize) -> Self {
+        Self {
+            delay_memory: bytes,
+            ..self
+        }
+    }
+
+    /// The most memory for delays, in bytes.
+    #[must_use]
+    pub const fn delay_memory(&self) -> usize {
+        self.delay_memory
     }
 
     /// The sample rate.
@@ -830,7 +849,12 @@ impl NodeDescription {
         Self { layouts, ..self }
     }
 
-    /// The same for a node whose sound comes so many samples later than what it hears.
+    /// The same for a node whose sound comes so many samples later than what it hears, and its CV and
+    /// notes as well.
+    ///
+    /// The core delays every path that arrives early by as much as it has to, so that all of them
+    /// meet as if there were no latency. What is sent to the nodes behind it, the transport and edits
+    /// reach them as much later as their sound does.
     #[must_use]
     pub fn with_latency(self, latency: usize) -> Self {
         Self { latency, ..self }

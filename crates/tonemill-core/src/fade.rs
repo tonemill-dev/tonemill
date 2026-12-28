@@ -12,9 +12,9 @@ use crate::node::Session;
 use crate::parts::{Coming, Entrance};
 use crate::profile::Profile;
 use crate::queue::Message;
-use crate::schedule::{Book, LiveValues, Plan, Turn};
+use crate::schedule::{Book, ClockEdge, LiveValues, Plan, Turn};
 use crate::unit::Decibels;
-use crate::{AudioBuffer, Flicks, Sample, TransportBuffer, Transports, math};
+use crate::{AudioBuffer, Flicks, Sample, math};
 
 /// How many samples a fade lasts: 10 ms, rounded up to a whole number.
 pub(crate) fn length(session: &Session) -> u64 {
@@ -242,27 +242,6 @@ impl<S: Sample> Fades<S> {
         }
     }
 
-    /// Finds out what the transport is, in this control step, for nodes that have gone.
-    pub(crate) fn stop_transports(&mut self, present: &TransportBuffer, start: u64) {
-        for edit in &mut self.edits {
-            if edit.moment >= start {
-                edit.stopped.stop_beside(present, edit.moment);
-            } else {
-                edit.stopped.next_step(start);
-            }
-        }
-    }
-
-    /// The transport for a node that has gone with an edit.
-    pub(crate) fn transports(
-        &self,
-        edit: EditNumber,
-        frames: Range<usize>,
-    ) -> Option<Transports<'_>> {
-        let place = self.edits.binary_search_by_key(&edit, |edit| edit.number);
-        Some(self.edits[place.ok()?].stopped.read(frames))
-    }
-
     /// The next edit whose fades are over at the beginning of a control step, and whether it is the
     /// last one of all.
     pub(crate) fn end(&mut self, start: u64) -> Option<(Box<Transition<S>>, bool)> {
@@ -300,10 +279,37 @@ impl<S: Sample> Fades<S> {
         self.moment(edit).is_none()
     }
 
+    /// The first sample from which on a node that has gone with an edit hears nothing any more of what
+    /// is timed, if the last sound reaches it so many samples after the edit. `None` if its fades are
+    /// over.
+    pub(crate) fn gone(&self, (edit, delay): (EditNumber, u64)) -> Option<u64> {
+        Some(self.moment(edit)? + delay)
+    }
+
+    /// The first sample that the nodes of an edit have computed.
+    pub(crate) fn joined(&self, coming: Coming) -> u64 {
+        let moment = self.moment(coming.fade.edit).unwrap_or(0);
+        (moment - moment % self.step).saturating_sub(self.step)
+    }
+
+    /// The [number](crate::past::Past) of the control step before which something that comes knows
+    /// nothing. What it heard at its end counts as if it had always been so. 0 if that makes no
+    /// difference.
+    pub(crate) fn since(&self, coming: Option<Coming>) -> u64 {
+        let coming = coming.filter(|coming| coming.entrance == Entrance::WasThere);
+        coming.map_or(0, |coming| self.joined(coming) / self.step)
+    }
+
     /// The first sample of something that comes, or 0 if it has been there for long enough.
     pub(crate) fn first(&self, coming: Coming) -> u64 {
         let moment = self.moment(coming.fade.edit);
         moment.map_or(0, |moment| moment + coming.delay)
+    }
+
+    /// The first sample at which a node hears the music by so much later, or 0 if that has been so for
+    /// long enough.
+    pub(crate) fn first_of(&self, clock: &ClockEdge) -> u64 {
+        clock.arrival.coming.map_or(0, |coming| self.first(coming))
     }
 
     /// Finds out what there is to hear in a control step of edges that take the place of each other,
@@ -312,7 +318,10 @@ impl<S: Sample> Fades<S> {
         let mut stages = Stages::new(start..start + self.step, self.length);
         for edge in edges {
             edge.stage = stages.of(edge.coming.map_or(0, |coming| self.first(coming)));
-            if edge.stage != Stage::Gone && edge.enters() == Some(Entrance::WasThere) {
+            let was_there = edge
+                .enters()
+                .is_none_or(|enters| enters == Entrance::WasThere);
+            if edge.stage != Stage::Gone && was_there {
                 edge.stage = Stage::Whole;
             }
         }

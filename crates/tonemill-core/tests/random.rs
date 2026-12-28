@@ -12,7 +12,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use reference::{Reference, Sent, Sounds, Stopped, What, layouts_of};
-use simple::{Carried, Supported, registry};
+use simple::{By, Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
@@ -29,7 +29,7 @@ use tonemill_core::{
 };
 
 /// The length of one test in samples.
-const SAMPLES: usize = 2048;
+const SAMPLES: usize = 3072;
 /// In flicks.
 const FIVE_MS: u64 = Flicks::PER_SECOND / 200;
 /// How long a source has sound.
@@ -58,6 +58,7 @@ struct Chosen {
     layout: Layout,
     supported: Supported,
     carried: Carried,
+    by: By,
 }
 
 /// The application takes back what it sent ahead, and sends it again.
@@ -206,11 +207,12 @@ fn chosen() -> impl Strategy<Value = Chosen> {
         1 => Just(Layout::surround_7_1()),
     ];
     let supported = prop_oneof![4 => Just(Supported::Every), 1 => select(Supported::ALL)];
-    let carried = select(Carried::ALL);
-    (layout, supported, carried).prop_map(|(layout, supported, carried)| Chosen {
+    let (carried, by) = (select(Carried::ALL), select(By::ALL));
+    (layout, supported, carried, by).prop_map(|(layout, supported, carried, by)| Chosen {
         layout,
         supported,
         carried,
+        by,
     })
 }
 
@@ -319,8 +321,12 @@ fn change() -> impl Strategy<Value = Turn> {
 }
 
 /// The types of the nodes. Those that connect others are there more often.
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 22] = [
     source::NAME,
+    "late",
+    "late",
+    "late",
+    "late",
     "mix",
     "level",
     "level",
@@ -341,8 +347,11 @@ const KINDS: [&str; 18] = [
 ];
 
 /// The types that edits add: as above, and also other ways out.
-const EDITED: [&str; 14] = [
+const EDITED: [&str; 17] = [
     source::NAME,
+    "late",
+    "late",
+    "late",
     sink::NAME,
     "mix",
     "level",
@@ -392,6 +401,7 @@ impl Case {
             layout,
             supported: Supported::Every,
             carried: Carried::Plain,
+            by: By::Hundred,
         };
         let givers = [(3, source::NAME), (6, "harmony"), (4, "tone"), (5, "wave")];
         let givers = givers.map(|(id, kind)| (id, kind, usual(Layout::stereo()), 0.5));
@@ -998,6 +1008,9 @@ fn node_spec(
     if settings.get(simple::CARRIES.name()).is_some() {
         spec = spec.with_setting(simple::CARRIES, chosen.carried);
     }
+    if settings.get(simple::BY.name()).is_some() {
+        spec = spec.with_setting(simple::BY, chosen.by);
+    }
     let description = types.describe(kind, &spec.settings, session);
     let description = description.expect("the type is right");
     for parameter in description.parameters() {
@@ -1480,7 +1493,8 @@ proptest! {
         }
         let (sound, sent, lost) = case.play::<f64>(&odd, ahead);
         let (expected, expected_lost) = case.reference::<f64>(&sent);
-        prop_assert_eq!(first_difference(&sound, &expected), None);
+        let story = || format!("in f64, in calls of {odd:?}, {}", case.story(&sent));
+        prop_assert_eq!(first_difference(&sound, &expected), None, "{}", story());
         prop_assert_eq!(lost, expected_lost);
     }
 }

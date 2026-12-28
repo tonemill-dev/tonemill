@@ -10,8 +10,8 @@ use crate::graph::{EdgeId, Graph, NodeId};
 use crate::node::{Session, Signal};
 use crate::nodes::{sink, source};
 use crate::parts::{
-    Accounts, Coming, Entrance, Fade, Gain, Layer, Leaving, Link, LinkPlace, Part, PartKind, Parts,
-    Way,
+    Accounts, Clock, Coming, Entrance, Fade, Gain, Layer, Leaving, Link, LinkPlace, Part, PartKind,
+    Parts, Reach, Way,
 };
 use crate::schedule::{BySlot, Output, Slot, clusters};
 
@@ -123,6 +123,9 @@ pub(crate) struct Edited {
     pub(crate) fade: Fade,
     /// How many samples after that its first fade begins, and its last one is over.
     pub(crate) fades: Range<u64>,
+    /// How far anybody looked back before it, and after all earlier fades. Which of both the audio
+    /// side has by then is not known.
+    pub(crate) before: [Reach; 2],
 }
 
 impl Parts {
@@ -160,6 +163,7 @@ impl Parts {
             kept: Vec::new(),
             fade,
             fades: 0..0,
+            before: [self.reach.clone(), self.rest.clone()],
         };
         // In the order in which they run, so that they lie in this order as well.
         for &place in &checked.order {
@@ -186,6 +190,7 @@ impl Parts {
                 layouts: checked.layouts[place].clone(),
                 names: accounts.names.of(&node.description),
                 lag,
+                clocks: Vec::new(),
                 links: Vec::new(),
                 leaves: None,
             };
@@ -201,6 +206,7 @@ impl Parts {
         }
         edited.place_gains(self, checked, is_known, accounts);
         edited.connect(self, checked, is_fresh, session);
+        edited.parts.find_reach(self, edited.fade.edit);
         edited
     }
 }
@@ -266,7 +272,7 @@ impl Edited {
         let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh);
         let mut rewired = self.changes(&gone, checked, &edges_to, enters);
         if self.fade.edit == EditNumber::FIRST {
-            self.start_softly(&mut rewired, session);
+            self.start_softly(&mut rewired);
         }
 
         let mut present = Present::new(&self.parts, before, &rewired, self.fade.sample, session);
@@ -286,10 +292,12 @@ impl Edited {
         self.fades = begins.min().unwrap_or(0)..ends.max().unwrap_or(0) + length(session);
         // What an earlier edit has begun goes on until it is over.
         self.parts.over = self.parts.over.max(self.fade.sample + self.fades.end);
+        self.set_clocks(before, &rewired);
         let (edit, end) = (self.fade.edit, self.parts.over);
         for slot in gone {
             let part = self.parts.all.get_mut(slot).expect("it was in the graph");
-            Arc::make_mut(part).leaves = Some(Leaving { edit, end });
+            let delay = part.lag;
+            Arc::make_mut(part).leaves = Some(Leaving { edit, delay, end });
         }
         for rewired in rewired {
             let ends = before.lag(rewired.reader);
@@ -297,14 +305,50 @@ impl Edited {
         }
     }
 
-    /// Before the first graph there is no control step in which its nodes could run. So all sinks fade
-    /// in, whatever they hear, and a source does so with its first samples, which come one step late.
-    fn start_softly(&self, rewired: &mut [Rewired], session: &Session) {
+    /// Lets each node hear the music later by as much as it has to from now on, beginning when the
+    /// sound of the edit's moment reaches it. If what leads there waits, so does that.
+    fn set_clocks(&mut self, before: &Parts, rewired: &[Rewired]) {
+        let mut gaps = BTreeMap::new();
         for new in rewired {
-            let from = new.way.as_ref().map(|way| &self.parts.all[way.from.node]);
-            if from.is_some_and(|from| from.kind == PartKind::Source) {
-                new.delay += step_of(session);
+            let gap = gaps.entry(new.reader).or_insert(0);
+            *gap = new.gap.unwrap_or(0).max(*gap);
+        }
+        for &slot in self.parts.nodes.values() {
+            let old = before.all.get(slot).map(|part| part.lag);
+            let lag = self.parts.all[slot].lag;
+            if old == Some(lag) {
+                continue;
             }
+            let part = self.parts.all.get_mut(slot).expect("it is in the graph");
+            let clocks = &mut Arc::make_mut(part).clocks;
+            // If the node came with another edit at the same time, it is as if it came with this one.
+            let sample = self.fade.sample;
+            let came = clocks.last().and_then(|last| last.coming);
+            let is_twin = came.is_some_and(|coming| {
+                coming.entrance == Entrance::WasThere && coming.fade.sample == sample
+            });
+            if is_twin {
+                clocks.pop();
+            }
+            let is_new = old.is_none() || is_twin;
+            // Without latency, a new node hears the music as it is from its first step on.
+            let coming = (!is_new || lag > 0).then(|| Coming {
+                fade: self.fade,
+                delay: lag + gaps.get(&slot).copied().unwrap_or(0),
+                entrance: if is_new {
+                    Entrance::WasThere
+                } else {
+                    Entrance::Fades
+                },
+            });
+            clocks.push(Clock { lag, coming });
+        }
+    }
+
+    /// Before the first graph there is no control step in which its nodes could run. So all sinks fade
+    /// in, whatever they hear.
+    fn start_softly(&self, rewired: &mut [Rewired]) {
+        for new in rewired {
             if self.parts.all[new.reader].kind == PartKind::Sink {
                 new.entrance = Entrance::Fades;
             }
@@ -671,6 +715,8 @@ impl Parts {
             layout: checked.layout(edge).cloned(),
             gain: gain.slot,
             action: edge.action,
+            delay: edge.delay,
+            lag: checked.lags[edge.to],
         }
     }
 }

@@ -5,8 +5,9 @@
 
 use crate::curve::{Curve, TimedValue, blend};
 use crate::parameter::{CheckedCurve, CheckedValue, Description, Kind, Reading};
+use crate::past::{self, Past};
 use crate::unit::{Movement, QuarterNotes, Unit};
-use crate::{Flicks, Transport, math};
+use crate::{ControlStep, Flicks, Line, Transport, math};
 
 /// What CV does to a parameter in one control step. What is not a number does nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,7 +94,7 @@ struct Musical {
 }
 
 /// What base, CV and range give at one time.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Moment {
     /// In seconds for a time, and in hertz for a rate.
     value: f64,
@@ -101,6 +102,50 @@ struct Moment {
     cycle: Option<f64>,
     /// Whether the tempo has brought it beyond the range.
     is_held: bool,
+}
+
+/// Where the base of a value stood at the end of a control step, for a node that hears the music
+/// later.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Stand {
+    base: Moment,
+    /// How many seconds a quarter note lasted then, for a time and a rate.
+    quarter_note: f64,
+}
+
+impl Stand {
+    pub(crate) const VACANT: Self = Self {
+        base: Moment {
+            value: 0.0,
+            cycle: None,
+            is_held: false,
+        },
+        quarter_note: 0.0,
+    };
+}
+
+impl Past<Stand> {
+    /// What a gain is for somebody who hears the music later. What was before the step `since` counts
+    /// as if it had stood where it was then.
+    pub(crate) fn reading(
+        &self,
+        (number, step): (u64, ControlStep),
+        lag: u64,
+        since: u64,
+    ) -> Reading<f64> {
+        let stand = |number: u64| self.at(number.max(since)).unwrap_or(Stand::VACANT);
+        let at = |number| match past::Moment::behind(number, lag, step.samples()) {
+            past::Moment::AtEnd(of) => stand(of).base.value,
+            past::Moment::Within(of, sample) => {
+                let ends = [of - 1, of].map(|of| stand(of).base.value);
+                Line::new(ends[0], ends[1], step).at(sample)
+            }
+        };
+        Reading {
+            before: at(number - 1),
+            now: at(number),
+        }
+    }
 }
 
 impl From<f64> for Moment {
@@ -377,23 +422,115 @@ impl LiveValue {
         transport: &Transport,
         ways: impl Iterator<Item = (Option<Cv>, Option<f64>)>,
     ) -> Option<Curve> {
+        let base = self.moment_at(end, transport, None);
+        let next = ways.map(|(cv, share)| (self.moment_at(end, transport, cv), share));
+        let moment = self.go_through(base, next);
+        self.still = false;
+        self.move_to(moment, end)
+    }
+
+    /// Lets one after the other take the place of what was there before, each by its share if it is not
+    /// all there.
+    fn go_through(
+        &self,
+        first: Moment,
+        next: impl Iterator<Item = (Moment, Option<f64>)>,
+    ) -> Moment {
         // What takes no CV has only its base.
         let movement = self.number.map_or(Movement::Sum, |(_, movement)| movement);
-        let base = self.moment_at(end, transport, None);
-        let moment = ways.fold(base, |moment, (cv, share)| {
-            let next = self.moment_at(end, transport, cv);
+        next.fold(first, |moment, (next, share)| {
             let Some(share) = share else {
                 return next;
             };
+            if self.number.is_none() {
+                // There is nothing between two choices.
+                return next;
+            }
             let cycles = moment.cycle.zip(next.cycle);
             Moment {
                 value: blend(movement, [moment.value, next.value], share),
                 cycle: cycles.map(|(from, to)| blend(movement, [from, to], share)),
                 is_held: moment.is_held || next.is_held,
             }
+        })
+    }
+
+    /// Where the base stands at a time.
+    pub(crate) fn stand(&self, time: Flicks, transport: &Transport) -> Stand {
+        let quarter_note = match &self.musical {
+            Some(_) => transport.quarter_note(time),
+            None => 0.0,
+        };
+        Stand {
+            base: self.based(time, quarter_note),
+            quarter_note,
+        }
+    }
+
+    /// The same as [`step_through`](Self::step_through) for a node that hears the music later. It
+    /// follows from where the base stood by then.
+    ///
+    /// While an edit changes by how much later that is, there are several of these ways, each with its
+    /// lag in samples and its share. Each has its own CV.
+    pub(crate) fn step_behind<W>(
+        &mut self,
+        end: Flicks,
+        past: &Past<Stand>,
+        (number, step): (u64, ControlStep),
+        lags: impl Iterator<Item = (u64, Option<f64>, W)>,
+    ) -> Option<Curve>
+    where
+        W: Iterator<Item = (Option<Cv>, Option<f64>)>,
+    {
+        let ways = lags.map(|(lag, share, ways)| {
+            let at = |cv| self.behind(past, (number, step), lag, cv);
+            let next = ways.map(|(cv, share)| (at(cv), share));
+            (self.go_through(at(None), next), share)
         });
+        let moment = self.go_through(self.reading.now.into(), ways);
         self.still = false;
         self.move_to(moment, end)
+    }
+
+    /// What there is at the end of a control step for somebody who hears the music later. Between the
+    /// ends of two steps the value goes in a straight line, as it does for all others.
+    fn behind(
+        &self,
+        past: &Past<Stand>,
+        (number, step): (u64, ControlStep),
+        lag: u64,
+        cv: Option<Cv>,
+    ) -> Moment {
+        let at = |number| {
+            let stand = past.at(number).unwrap_or(Stand::VACANT);
+            self.with(stand.base, stand.quarter_note, cv)
+        };
+        match past::Moment::behind(number, lag, step.samples()) {
+            past::Moment::AtEnd(of) => at(of),
+            past::Moment::Within(of, sample) => {
+                let (before, next) = (at(of - 1), at(of));
+                if self.number.is_none() || before == next {
+                    return next;
+                }
+                let on_line = |from, to| Line::new(from, to, step).at(sample);
+                let cycles = before.cycle.zip(next.cycle);
+                Moment {
+                    value: on_line(before.value, next.value),
+                    cycle: cycles.map_or(next.cycle, |(from, to)| Some(on_line(from, to))),
+                    is_held: before.is_held || next.is_held,
+                }
+            }
+        }
+    }
+
+    /// Settles where it is, as neither its base nor anything else moves.
+    pub(crate) fn settle(&mut self) {
+        self.still = self.reading.is_still() && self.curve.is_none();
+    }
+
+    /// Whether it is a time or a rate, on which the tempo can act.
+    pub(crate) const fn is_musical(&self) -> bool {
+        self.musical.is_some()
     }
 
     fn move_to(&mut self, moment: Moment, end: Flicks) -> Option<Curve> {
@@ -460,28 +597,41 @@ impl LiveValue {
     }
 
     fn moment_at(&self, time: Flicks, transport: &Transport, cv: Option<Cv>) -> Moment {
-        let base = self.base_at(time);
-        let Some(musical) = &self.musical else {
-            // The base can come from another node, where the range was wider.
-            return self.under(self.within(base), cv).into();
-        };
-        let needs_tempo = musical.has_base || matches!(cv, Some(Cv::Replaces(..)));
+        let needs_tempo = self
+            .musical
+            .as_ref()
+            .is_some_and(|musical| musical.has_base || matches!(cv, Some(Cv::Replaces(..))));
         let quarter_note = if needs_tempo {
             transport.quarter_note(time)
         } else {
             0.0
         };
-        let base = if musical.has_base {
-            let length = musical.within(base);
-            Moment {
-                value: musical.in_own_unit(length, quarter_note),
-                cycle: musical.is_rate.then_some(length),
-                is_held: false,
+        self.with(self.based(time, quarter_note), quarter_note, cv)
+    }
+
+    /// The base at a time, while a quarter note lasts so many seconds.
+    fn based(&self, time: Flicks, quarter_note: f64) -> Moment {
+        let base = self.base_at(time);
+        match &self.musical {
+            Some(musical) if musical.has_base => {
+                let length = musical.within(base);
+                Moment {
+                    value: musical.in_own_unit(length, quarter_note),
+                    cycle: musical.is_rate.then_some(length),
+                    is_held: false,
+                }
             }
-        } else {
-            self.within(base).into()
-        };
-        self.in_tempo(musical, base, quarter_note, cv)
+            // The base can come from another node, where the range was wider.
+            _ => self.within(base).into(),
+        }
+    }
+
+    /// What CV and the range make of a base.
+    fn with(&self, base: Moment, quarter_note: f64, cv: Option<Cv>) -> Moment {
+        match &self.musical {
+            Some(musical) => self.in_tempo(musical, base, quarter_note, cv),
+            None => self.under(base.value, cv).into(),
+        }
     }
 
     /// What CV and the range make of the base of a time or a rate, while a quarter note lasts so many

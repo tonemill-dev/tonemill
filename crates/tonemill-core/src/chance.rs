@@ -59,8 +59,9 @@ impl Chance {
     /// The chance of a note.
     ///
     /// It follows from the id of the note, from its [origin](crate::NoteOrigin) and from the sample
-    /// at which it starts. The id alone would not do: the same one from two inputs names two notes,
-    /// and a key can use its own again and again.
+    /// at which it starts in the music. Where latency lets the node hear the music later, that is the
+    /// sample at which it would start without any. The id alone would not do: the same one from two
+    /// inputs names two notes, and a key can use its own again and again.
     #[must_use]
     pub fn of_note(self, note: &Note) -> Self {
         note.names().into_iter().fold(self, Self::of)

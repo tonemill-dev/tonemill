@@ -1,0 +1,346 @@
+//! What nodes have given and which values there were, kept for those that hear the music later.
+//!
+//! Whoever gives something keeps it, and each reader looks back as far as it has to. So several
+//! readers share one memory, and one that has to look back further than before finds what is there
+//! already. The memory is made on the control side. When an edit brings a longer one, the audio side
+//! moves over what the last one holds, and nothing of the sound is copied for that.
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
+use std::ops::Range;
+
+use crate::{AudioBuffer, ControlStep, Line, NoteAction, NoteEvent, Sample};
+
+/// How many events have to be kept for somebody who looks back by so many samples, if there can be so
+/// many in one control step. That is enough for some control steps that are full, but not for a long
+/// time of them, as nobody plays so much.
+pub(crate) fn events_for(most: usize, delay: u64, step: u64) -> usize {
+    const FULL_STEPS: u64 = 16;
+    let steps = steps_for(delay, step).min(FULL_STEPS);
+    most.saturating_mul(usize::try_from(steps).unwrap_or(0))
+}
+
+/// Something for each of the last control steps. The first one has the number 1. With 0 comes what
+/// there was before the start of the clock.
+#[derive(Debug)]
+pub(crate) struct Past<T> {
+    /// That of a control step is in the place of its number, counted around.
+    steps: Vec<T>,
+    /// The number of the first control step of which something is kept, and that of the last one.
+    /// `None` if there was none yet.
+    kept: Option<[u64; 2]>,
+    /// For how many control steps a value has stood where it is.
+    stood: u64,
+}
+
+/// No memory at all.
+impl<T> Default for Past<T> {
+    fn default() -> Self {
+        Self {
+            steps: Vec::new(),
+            kept: None,
+            stood: 0,
+        }
+    }
+}
+
+/// How many control steps have to be kept for somebody who looks back by so many samples: those in
+/// which the samples of one step can lie, and one more before them.
+pub(crate) const fn steps_for(delay: u64, step: u64) -> u64 {
+    if delay == 0 {
+        0
+    } else {
+        delay.div_ceil(step).saturating_add(2)
+    }
+}
+
+/// Where the end of a control step lies for somebody who hears it later.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Moment {
+    /// At the end of a control step, by its number.
+    AtEnd(u64),
+    /// Between the ends of the step before this one and of this one. The second number is the
+    /// sample, counted from the start of the step.
+    Within(u64, usize),
+}
+
+impl Moment {
+    /// The end of the control step with this number, for somebody who hears it so many samples
+    /// later. All before the start of the clock is as it was then.
+    pub(crate) fn behind(number: u64, delay: u64, step: usize) -> Self {
+        let length = step as u64;
+        let of = number.saturating_sub(delay / length);
+        match usize::try_from(delay % length).unwrap_or(0) {
+            rest if rest > 0 && of > 0 => Self::Within(of, step - rest - 1),
+            _ => Self::AtEnd(of),
+        }
+    }
+}
+
+impl<T> Past<T> {
+    pub(crate) fn new(steps: u64, empty: impl Fn() -> T) -> Self {
+        Self {
+            steps: (0..steps).map(|_| empty()).collect(),
+            kept: None,
+            stood: 0,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    fn place(&self, number: u64) -> usize {
+        // The remainder is below the length.
+        usize::try_from(number % self.steps.len() as u64).unwrap_or(0)
+    }
+
+    /// The place for a control step, which takes that of the oldest one. Steps come one after the
+    /// other.
+    pub(crate) fn next(&mut self, number: u64) -> Option<&mut T> {
+        if self.is_empty() {
+            return None;
+        }
+        let oldest = (number + 1).saturating_sub(self.steps.len() as u64);
+        let first = self.kept.map_or(number, |[first, _]| first);
+        self.kept = Some([first.max(oldest), number]);
+        let place = self.place(number);
+        self.steps.get_mut(place)
+    }
+
+    /// What there was in a control step, if it is kept.
+    pub(crate) fn exactly(&self, number: u64) -> Option<&T> {
+        let [first, last] = self.kept?;
+        let is_kept = first <= number && number <= last;
+        is_kept.then(|| &self.steps[self.place(number)])
+    }
+
+    /// Takes over what another one keeps, as far as there is room.
+    pub(crate) fn take_over(&mut self, other: &mut Self) {
+        let Some([first, last]) = other.kept.filter(|_| !self.is_empty()) else {
+            return;
+        };
+        let oldest = (last + 1).saturating_sub(self.steps.len() as u64);
+        let first = first.max(oldest);
+        for number in first..=last {
+            let (own, place) = (self.place(number), other.place(number));
+            std::mem::swap(&mut self.steps[own], &mut other.steps[place]);
+        }
+        self.kept = Some([first, last]);
+    }
+}
+
+impl<T: Copy + PartialEq> Past<T> {
+    /// Keeps the value at the end of a control step. For those since the last one that was kept, the
+    /// value stood where it was.
+    pub(crate) fn keep(&mut self, number: u64, value: T) {
+        if let Some([_, last]) = self.kept.filter(|[_, last]| last + 1 < number) {
+            let stood = self.steps[self.place(last)];
+            self.kept = None;
+            if let Some(place) = self.next(number - 1) {
+                *place = stood;
+            }
+        }
+        let stands = self.at(number) == Some(value);
+        self.stood = if stands { self.stood + 1 } else { 0 };
+        if let Some(place) = self.next(number) {
+            *place = value;
+        }
+    }
+
+    /// The value at the end of a control step. Before the first one that is kept, it stood where it
+    /// was then, and after the last one it stands where it is.
+    pub(crate) fn at(&self, number: u64) -> Option<T> {
+        let [first, last] = self.kept?;
+        Some(self.steps[self.place(number.clamp(first, last))])
+    }
+
+    /// Whether the value has stood still for as long as anything is kept.
+    pub(crate) fn is_still(&self) -> bool {
+        self.stood >= self.steps.len() as u64
+    }
+}
+
+impl<S: Sample> Past<S> {
+    /// The straight line of a signal through a control step, for somebody who hears it so many samples
+    /// later. What was before the step `since` counts as if it had stood where it was then.
+    pub(crate) fn line(
+        &self,
+        number: u64,
+        delay: u64,
+        since: u64,
+        step: ControlStep,
+    ) -> Option<Line<S>> {
+        let at = |number: u64| {
+            let value = |number: u64| self.at(number.max(since));
+            match Moment::behind(number, delay, step.samples()) {
+                Moment::AtEnd(of) => value(of),
+                Moment::Within(of, sample) => {
+                    let before = value(of - 1)?;
+                    Some(Line::new(before, value(of)?, step).at(sample))
+                }
+            }
+        };
+        Some(Line::new(at(number - 1)?, at(number)?, step))
+    }
+}
+
+/// The sound of an output in one control step.
+#[derive(Debug)]
+pub(crate) struct Taken<S> {
+    pub(crate) sound: AudioBuffer<S>,
+    /// Then the buffer holds anything.
+    pub(crate) is_silent: bool,
+}
+
+/// The events that a node has given, or that were sent to it, for those that hear them later.
+///
+/// Like a [`NoteBuffer`](crate::NoteBuffer), it takes a fixed number of events and loses no end of a
+/// note: if one finds no room, all notes end there.
+#[derive(Debug, Default)]
+pub(crate) struct NotePast {
+    /// In the order of time, with room for one more than `most`.
+    events: VecDeque<NoteEvent>,
+    most: usize,
+    /// How many samples back anybody looks.
+    depth: u64,
+    /// Whether the last event ends all notes, instead of ends that found no room.
+    ends_all: bool,
+}
+
+impl NotePast {
+    pub(crate) fn new(most: usize, depth: u64) -> Self {
+        if most == 0 {
+            return Self::default();
+        }
+        Self {
+            events: VecDeque::with_capacity(most + 1),
+            most,
+            depth,
+            ends_all: false,
+        }
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.most == 0
+    }
+
+    /// Makes room for at least so many events.
+    pub(crate) fn need(&mut self, most: usize) {
+        self.most = most.max(self.most);
+        let more = (self.most + 1).saturating_sub(self.events.len());
+        self.events.reserve(more);
+    }
+
+    /// Takes over what another one keeps, as far as there is room.
+    pub(crate) fn take_over(&mut self, other: &mut Self) {
+        for event in other.events.drain(..) {
+            self.push(&event);
+        }
+    }
+
+    /// Keeps an event, for which it can forget one to which nobody looks back any more. `false` if
+    /// there is no room for it.
+    pub(crate) fn push(&mut self, event: &NoteEvent) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let is_over = |other: &NoteEvent| other.sample.saturating_add(self.depth) < event.sample;
+        if self.events.len() >= self.most && self.events.front().is_some_and(is_over) {
+            self.events.pop_front();
+        }
+        if self.events.len() < self.most {
+            self.ends_all = false;
+            let later = self.events.iter().rev();
+            let later = later.take_while(|other| other.sample > event.sample);
+            let place = self.events.len() - later.count();
+            self.events.insert(place, *event);
+            return true;
+        }
+        if let NoteAction::End { .. } | NoteAction::AllEnd = event.action {
+            if self.ends_all {
+                self.events.pop_back();
+            }
+            if self.events.len() <= self.most {
+                let mut end = NoteEvent::new(event.sample, NoteAction::AllEnd);
+                end.origin = event.origin;
+                self.events.push_back(end);
+                self.ends_all = true;
+            }
+        }
+        false
+    }
+
+    /// Finds the events that somebody hears in some of the samples of a control step, each so many
+    /// samples later than it was given, with the sample and the place of each. `until` is the first
+    /// sample of which this reader has heard nothing yet, and moves on. What a shorter delay would
+    /// leave behind comes at the first of the samples.
+    pub(crate) fn arrive(
+        &self,
+        until: &mut u64,
+        delay: u64,
+        samples: Range<u64>,
+        mut hear: impl FnMut(u64, usize),
+    ) {
+        if samples.is_empty() {
+            return;
+        }
+        let first = self.events.partition_point(|event| event.sample < *until);
+        for (place, event) in self.events.iter().enumerate().skip(first) {
+            let sample = event.sample.saturating_add(delay).max(samples.start);
+            if sample >= samples.end {
+                break;
+            }
+            hear(sample, place);
+        }
+        *until = samples.end.saturating_sub(delay).max(*until);
+    }
+
+    pub(crate) fn event(&self, place: usize) -> Option<&NoteEvent> {
+        self.events.get(place)
+    }
+}
+
+/// Since when something is heard.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Onset {
+    /// The first sample of the present sound, before which it was silent for as many samples as a
+    /// control step has. `u64::MAX` if it is silent.
+    pub(crate) first: u64,
+    /// The first sample after the last one at which it sounded.
+    end: u64,
+}
+
+impl Default for Onset {
+    fn default() -> Self {
+        Self {
+            first: u64::MAX,
+            end: 0,
+        }
+    }
+}
+
+impl Onset {
+    /// Finds out more from the first and the last sample of a control step at which there is something
+    /// to hear.
+    pub(crate) fn go_on(&mut self, heard: Option<[u64; 2]>, step: u64) {
+        let Some([first, last]) = heard else {
+            self.first = u64::MAX;
+            return;
+        };
+        if self.first == u64::MAX || first.saturating_sub(self.end) >= step {
+            self.first = first;
+        }
+        self.end = last + 1;
+    }
+
+    /// Something that sounded up to a sample before anybody listened for its beginning.
+    pub(crate) const fn sounding_until(last: u64) -> Self {
+        Self {
+            first: 0,
+            end: last + 1,
+        }
+    }
+}

@@ -47,6 +47,9 @@ const FADE: usize = 480;
 /// The same for an edit by which effects change places, as what is new waits for a fade and a control
 /// step.
 const TWO_FADES: usize = 2 * FADE + 32;
+/// By how many samples a sink gives everything later where there is a source, whose sound takes one
+/// control step to come into the core.
+const LATENCY: usize = 32;
 
 fn rate() -> SampleRate {
     SampleRate::new(48_000).expect("a valid rate")
@@ -1196,7 +1199,7 @@ fn an_instrument_that_is_added_with_its_first_note_is_heard_as_if_it_had_always_
         assert_eq!(added.of(SINK), always.of(SINK));
         // The note is there, from its first sample.
         let heard = differing(always.of(SINK), without.of(SINK));
-        assert_eq!(heard.first(), Some(&time));
+        assert_eq!(heard.first(), Some(&(time + LATENCY)));
     }
 }
 
@@ -1225,7 +1228,7 @@ fn an_instrument_that_sounds_without_a_note_fades_in() {
             let sound = device.of(SINK);
             let before = play_with(&studio(), 3000, vec![]);
             let heard = differing(sound, before.of(SINK));
-            assert_eq!(heard.first(), Some(&1610));
+            assert_eq!(heard.first(), Some(&(1610 + LATENCY)));
             let clicks = above_6_khz(&sound[1100..]);
             assert!(clicks < -85.0, "{clicks} dB with a note at {note:?}");
         }
@@ -1397,7 +1400,7 @@ fn a_note_at_the_start_is_heard_under_the_fade_of_the_sink() {
         // The source is silent, so that only the note is heard.
         let mut device = Device::new(0.0);
         device.play(&mut audio, 1000);
-        device.of(SINK).to_vec()
+        device.of(SINK)[LATENCY..].to_vec()
     };
     // The same note, long after the sink has faded in.
     let whole = {
@@ -1406,7 +1409,7 @@ fn a_note_at_the_start_is_heard_under_the_fade_of_the_sink() {
         sent.expect("room");
         let mut device = Device::new(0.0);
         device.play(&mut audio, 5800);
-        device.of(SINK)[4800..].to_vec()
+        device.of(SINK)[4800 + LATENCY..].to_vec()
     };
     assert_eq!(whole.iter().position(|sample| *sample != 0.0), Some(0));
     for (at, (heard, whole)) in play(&[0]).iter().zip(&whole).enumerate() {
@@ -1516,6 +1519,8 @@ fn of_edits(conditions: Vec<Condition>) -> Vec<(&'static str, u64, u64)> {
 
 #[test]
 fn an_application_learns_when_an_edit_applied_and_when_its_fade_is_over() {
+    // So long after the moment of an edit the sink hears nothing more of what it takes away.
+    const SILENT: usize = LATENCY + FADE;
     let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
     let mut device = Device::new(1000.0);
     device.play(&mut audio, 100);
@@ -1538,12 +1543,12 @@ fn an_application_learns_when_an_edit_applied_and_when_its_fade_is_over() {
     // Its new filter runs for a control step before anything is heard of it.
     assert_eq!(until(129), [("late", first, 60), ("applied", first, 160)]);
     let both = [("applied", second, 330), ("applied", third, 340)];
-    assert_eq!(until(160 + FADE), both);
+    assert_eq!(until(160 + SILENT), both);
     // A control step finds what is over at its beginning.
-    assert_eq!(until(160 + FADE + 1), [("over", first, 0)]);
-    assert_eq!(until((340 + FADE).next_multiple_of(32)), []);
+    assert_eq!(until(160 + SILENT + 1), [("over", first, 0)]);
+    assert_eq!(until((340 + SILENT).next_multiple_of(32)), []);
     let both = [("over", second, 0), ("over", third, 0)];
-    assert_eq!(until((340 + FADE).next_multiple_of(32) + 1), both);
+    assert_eq!(until((340 + SILENT).next_multiple_of(32) + 1), both);
 }
 
 #[test]
@@ -1574,13 +1579,19 @@ fn an_edit_that_is_sent_says_when_it_applies_and_when_its_fades_begin_and_end() 
         let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
         let mut device = Device::new(1000.0);
         device.play(&mut audio, played);
+        let is_instrument = changes == instrument();
         let edit = prepare(&mut control, changes);
         let sent = control.send_edit(edit, at(TIME)).expect("there is room");
         assert_eq!(sent.at, at(applies));
-        assert_eq!(
-            (sent.begins, sent.ends),
-            (at(applies), at(applies + length))
-        );
+        // The sound of its moment reaches everything behind the source later, but not the echo of a
+        // new instrument.
+        let end = applies + LATENCY + length;
+        let begin = if is_instrument {
+            applies
+        } else {
+            applies + LATENCY
+        };
+        assert_eq!((sent.begins, sent.ends), (at(begin), at(end)));
         // The audio side does as it says.
         device.play(&mut audio, 3000);
         let told = of_edits(control.take_conditions());
@@ -1674,7 +1685,7 @@ fn a_note_waits_for_its_instrument_also_if_a_later_edit_is_on_its_way() {
     sent.expect("an edit brings it");
     device.play(&mut audio, 1100);
     let heard = device.of(SINK).iter().position(|sample| *sample != 0.0);
-    assert_eq!(heard, Some(1056));
+    assert_eq!(heard, Some(1056 + LATENCY));
 }
 
 #[test]
@@ -2501,7 +2512,10 @@ fn a_group_comes_and_is_replaced_as_a_whole() {
     assert!(pairs.into_iter().all(|(a, b)| (a - b).abs() < 1e-6));
     assert!(above_6_khz(&device.of(SINK)[1100..]) < -85.0);
     let never = play(&[]);
-    assert_eq!(gone.of(SINK)[2700..], never.of(SINK)[2700..]);
+    assert_eq!(
+        gone.of(SINK)[2700 + LATENCY..],
+        never.of(SINK)[2700 + LATENCY..]
+    );
 }
 
 #[test]
@@ -2555,7 +2569,7 @@ fn a_sink_that_goes_stays_until_what_faded_there_is_over() {
     let left = play_with(&studio(), 2000, vec![first()]);
     let gone = play_with(&studio(), 2000, vec![first(), (640, vec![remove(2)])]);
     let gone = gone.of(SINK);
-    assert_eq!(gone.len(), 640 + TWO_FADES);
+    assert_eq!(gone.len(), 640 + LATENCY + TWO_FADES);
     assert_eq!(differing(gone, left.of(SINK)), []);
 }
 
@@ -2584,7 +2598,7 @@ fn an_effect_that_has_faded_out_forms_no_loop_with_the_next_one_under_its_id() {
         (1120, vec![remove(4), edge(14, way(1, 5))]),
         // At the very sample at which that is over. The old effect 4 heard 3, and this one leads there.
         (
-            1120 + FADE,
+            1120 + LATENCY + FADE,
             vec![
                 half(4),
                 edge(15, way(5, 4)),
@@ -2645,7 +2659,7 @@ fn what_an_old_fade_leaves_behind_takes_nothing_from_a_later_edit() {
     assert!(
         heard
             .first()
-            .is_some_and(|first| (1416..1426).contains(first))
+            .is_some_and(|first| (1416..1426).contains(&(first - LATENCY)))
     );
     assert!(heard.len() > 1000, "{}", heard.len());
 }
@@ -2712,7 +2726,7 @@ fn a_device_hears_nothing_of_a_source_or_a_sink_that_has_faded_out() {
     send(&mut control, at(1152), [clear(3)]);
     audio.compute(2200, &mut device);
     let gone = [30, 31].map(|id| device.0[&NodeId::new(id)]);
-    assert_eq!(gone, [992 + FADE; 2]);
+    assert_eq!(gone, [992 + LATENCY + FADE; 2]);
     assert_eq!([SOURCE, SINK].map(|id| device.0[&id]), [2200; 2]);
     // Nothing was missing at any time.
     assert_eq!(of_edits(control.take_conditions()).len(), 4);
@@ -3514,7 +3528,7 @@ fn effects_that_change_places_leave_a_gap_of_13_ms_at_most() {
         let quiet = flat.taken[1500..].iter().filter(|sample| **sample < 0.5);
         let quiet = quiet.count();
         assert!(quiet <= 13 * 48, "{quiet} samples with an edit at {time}");
-        let after = &flat.taken[time + TWO_FADES..];
+        let after = &flat.taken[time + LATENCY + TWO_FADES..];
         assert!(after.iter().all(|sample| (sample - 1.0).abs() < 1e-6));
     }
 }
@@ -3572,7 +3586,9 @@ fn a_fade_has_a_whole_number_of_samples_at_every_rate_and_begins_at_its_own() {
         ]);
         for begin in [2000, 2001, 2015, 2047] {
             let rate = SampleRate::new(hz).expect("a valid rate");
-            let core = Core::<f64>::new(Session::new(rate), registry());
+            let session = Session::new(rate);
+            let latency = session.step().samples();
+            let core = Core::<f64>::new(session, registry());
             let (mut control, mut audio) = core.start(&start).expect("a right graph");
             let edit = control.preparer().expect("nothing is withdrawn");
             let edit = edit.prepare(Edit::new([lead(10, way(1, 2).with_gain(Ratio(0.25)))]));
@@ -3582,7 +3598,7 @@ fn a_fade_has_a_whole_number_of_samples_at_every_rate_and_begins_at_its_own() {
             let mut ones = Ones(Vec::new());
             audio.compute(4000, &mut ones);
             for (at, sample) in ones.0.iter().enumerate().skip(1500) {
-                let done = (at + 1).saturating_sub(begin).min(length);
+                let done = (at + 1).saturating_sub(begin + latency).min(length);
                 let [done, length] = [done, length]
                     .map(|count| f64::from(u32::try_from(count).expect("a short time")));
                 let x = done / length;
@@ -3715,10 +3731,10 @@ fn how_a_loop_is_cut_does_not_depend_on_when_the_application_asks() {
         let second = [lead(12, way(1, 5)), lead(10, way(5, 3))];
         send(&mut control, at(1100), first);
         if asks {
-            device.play(&mut audio, 1620);
+            device.play(&mut audio, 1640);
             assert_eq!(control.take_conditions().len(), 2);
         }
-        send(&mut control, at(1670), second);
+        send(&mut control, at(1702), second);
         device.play(&mut audio, 2800);
         device
     };

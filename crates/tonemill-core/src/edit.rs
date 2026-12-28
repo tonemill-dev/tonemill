@@ -12,11 +12,13 @@ use crate::graph::{
     Target,
 };
 use crate::layouts::{ConflictKind, Sender, Taker, Way, find};
+use crate::live::Stand;
 use crate::node::{
     Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::parts::{LinkPlace, PartKind};
+use crate::past::steps_for;
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{self, GAIN};
 use crate::unit::Unit;
@@ -454,13 +456,14 @@ pub enum Refusal {
     },
     /// Edges lead from these nodes back to them, each to the next one, without a loop delay.
     LoopWithoutDelay(Vec<NodeId>),
-    /// A node has latency, for which the core cannot make up.
+    /// To line up all paths takes more memory than the session
+    /// [allows](Session::with_delay_memory).
     #[non_exhaustive]
-    Latency {
-        /// The node.
-        id: NodeId,
-        /// Its latency in samples.
-        samples: usize,
+    DelayMemory {
+        /// What the graph needs. `usize::MAX` if it is more than can be counted.
+        bytes: usize,
+        /// The most that there can be.
+        most: usize,
     },
 }
 
@@ -518,9 +521,10 @@ impl fmt::Display for Refusal {
                 f.write_str("a loop without a loop delay:")?;
                 nodes.iter().try_for_each(|id| write!(f, " {id}"))
             }
-            Self::Latency { id, samples } => {
-                write!(f, "node {id}: a latency of {samples} samples")
-            }
+            Self::DelayMemory { bytes, most } => write!(
+                f,
+                "it takes {bytes} bytes to line up all paths, and there are {most}"
+            ),
         }
     }
 }
@@ -593,6 +597,8 @@ pub(crate) struct CheckedEdge {
     pub(crate) action: CvAction,
     pub(crate) gain: CheckedValue,
     pub(crate) gain_unit: Unit,
+    /// How many samples it waits for others that lead to the same node.
+    pub(crate) delay: u64,
 }
 
 impl Checked {
@@ -646,7 +652,6 @@ impl Checked {
                 refusals.push(Refusal::SecondEdge { id, other });
             }
         }
-        refusals.extend(nodes.iter().filter_map(refuse_latency));
         let pairs = edges.iter().map(|edge| (edge.from, edge.to));
         let order = schedule::order(nodes.len(), pairs).unwrap_or_else(|loops| {
             let ids = |places: Vec<usize>| places.into_iter().map(|node| nodes[node].id).collect();
@@ -661,15 +666,83 @@ impl Checked {
                 Vec::new()
             }
         };
-        let lags = lags(&nodes, &edges, &order);
-        let checked = Self {
+        let latencies: Vec<_> = nodes
+            .iter()
+            .map(|node| node.description.latency())
+            .collect();
+        let mut checked = Self {
             nodes,
             layouts,
             edges,
             order,
-            lags,
+            lags: Vec::new(),
         };
+        checked.line_up(&latencies);
+        let (bytes, most) = (checked.delay_memory::<S>(session), session.delay_memory());
+        if bytes > most {
+            let refusal = Refusal::DelayMemory { bytes, most };
+            Refusals::unless_empty(vec![refusal])?;
+        }
         Ok((checked, makes))
+    }
+
+    /// Finds out how much later each node hears the music, if they have these latencies, and how long
+    /// each edge waits. All sinks are lined up with each other.
+    pub(crate) fn line_up(&mut self, latencies: &[usize]) {
+        let latencies: Vec<_> = latencies.iter().map(|samples| *samples as u64).collect();
+        let edges = self.edges.iter().map(|edge| (edge.from, edge.to));
+        let sinks = self.nodes.iter().enumerate();
+        let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
+        let sinks = sinks.map(|(place, _)| place);
+        self.lags = schedule::lags(&self.order, &latencies, edges, sinks);
+        for edge in &mut self.edges {
+            let given = self.lags[edge.from].saturating_add(latencies[edge.from]);
+            edge.delay = self.lags[edge.to].saturating_sub(given);
+        }
+    }
+
+    /// How many bytes it takes to keep all that somebody hears later. `usize::MAX` if the latency is
+    /// more than can be counted.
+    fn delay_memory<S: Sample>(&self, session: &Session) -> usize {
+        let step = session.step().samples() as u64;
+        let is_countable = |lag: &u64| u32::try_from(*lag).is_ok();
+        if !self.lags.iter().all(is_countable) {
+            return usize::MAX;
+        }
+        let bytes = |delay: u64, each: usize| {
+            let steps = usize::try_from(steps_for(delay, step)).unwrap_or(usize::MAX);
+            steps.saturating_mul(each)
+        };
+        let mut outputs = BTreeMap::new();
+        for edge in self.edges.iter().filter(|edge| edge.delay > 0) {
+            let kind = match edge.signal {
+                Signal::Audio => 0,
+                Signal::Cv(_) => 1,
+                Signal::Notes => 2,
+            };
+            let known = outputs.entry((edge.from, kind, edge.output));
+            let (delay, _) = known.or_insert((0, edge));
+            *delay = edge.delay.max(*delay);
+        }
+        let sample = size_of::<S>();
+        let outputs = outputs.values().map(|&(delay, edge)| match edge.signal {
+            Signal::Audio => {
+                let layout = self.layout(edge);
+                let channels = layout.map_or(0, |layout| layout.channels().len());
+                bytes(delay, channels * session.step().samples() * sample)
+            }
+            Signal::Cv(_) => bytes(delay, sample),
+            // Of these there are never more than a fixed number.
+            Signal::Notes => 0,
+        });
+        let gains = self.edges.iter().map(|edge| (self.lags[edge.to], 1));
+        let parameters = self.nodes.iter().zip(&self.lags).map(|(node, lag)| {
+            let parameters = node.description.parameters();
+            (*lag, parameters.all_places().count())
+        });
+        let values = gains.chain(parameters);
+        let values = values.map(|(lag, count)| bytes(lag, count * size_of::<Stand>()));
+        outputs.chain(values).fold(0, usize::saturating_add)
     }
 
     /// The layout that an edge brings. `None` if it brings no sound.
@@ -814,28 +887,6 @@ fn find_layouts<S: Sample>(
     Ok(of_nodes(&found))
 }
 
-/// By how many samples each node hears the music later.
-fn lags(nodes: &[CheckedNode], edges: &[CheckedEdge], order: &[usize]) -> Vec<u64> {
-    // That of a source is not lined up.
-    let latency = |node: &CheckedNode| match node.kind {
-        PartKind::Source => 0,
-        _ => node.description.latency() as u64,
-    };
-    let latencies: Vec<_> = nodes.iter().map(latency).collect();
-    let edges = edges.iter().map(|edge| (edge.from, edge.to));
-    let sinks = nodes.iter().enumerate();
-    let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
-    schedule::lags(order, &latencies, edges, sinks.map(|(place, _)| place))
-}
-
-/// Refuses latency, as paths are not lined up. That of a source stays: it comes from how the
-/// application is called, and all sources have the same.
-fn refuse_latency(node: &CheckedNode) -> Option<Refusal> {
-    let (id, samples) = (node.id, node.description.latency());
-    let is_refused = samples > 0 && node.kind != PartKind::Source;
-    is_refused.then_some(Refusal::Latency { id, samples })
-}
-
 fn check_node<S: Sample>(
     id: NodeId,
     spec: &NodeSpec,
@@ -932,6 +983,7 @@ impl<'a> Ends<'a> {
             action,
             gain: gain.ok()?,
             gain_unit,
+            delay: 0,
         })
     }
 

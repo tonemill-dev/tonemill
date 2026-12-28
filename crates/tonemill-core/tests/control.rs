@@ -253,6 +253,7 @@ fn what_is_for_now_never_comes_too_late() {
 fn what_is_for_now_applies_in_the_order_of_sending() {
     let (mut control, mut audio) = core().start(&microphone()).expect("a right graph");
     play(&mut audio, 512);
+    let mut sound = Vec::new();
     for (when, gain) in [
         (at(512).into(), 0.25),
         (When::Now, 0.5),
@@ -261,10 +262,12 @@ fn what_is_for_now_applies_in_the_order_of_sending() {
         control.send_gain(WAY, when, Ratio(gain)).expect("room");
         if when == When::Now {
             // What comes later in the step has not been sent yet.
-            assert_eq!(play(&mut audio, 32)[31], 0.5);
+            sound = play(&mut audio, 32);
         }
     }
-    assert_eq!(play(&mut audio, 64)[63], 1.0);
+    sound.extend(play(&mut audio, 64));
+    // The sink hears each a control step later, as the sound of the source does.
+    assert_eq!([sound[63], sound[95]], [0.5, 1.0]);
 }
 
 fn late(conditions: Vec<Condition>) -> Vec<(Recipient, u64, Flicks)> {
@@ -301,7 +304,8 @@ fn a_curve_is_late_only_if_its_first_target_has_passed() {
         play(&mut audio, 640);
         let up = curve(from, to, Ratio(2.0));
         control.send_gain_curve(WAY, &up).expect("room");
-        let sound = play(&mut audio, 96);
+        // The sink hears it a control step later, as the sound of the source does.
+        let sound = play(&mut audio, 128).split_off(32);
         // It begins where the gain stands at 640, as everything before that is computed by then.
         assert_eq!(sound[95], 2.0);
         (sound, late(control.take_conditions()))

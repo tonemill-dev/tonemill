@@ -18,7 +18,7 @@ use crate::nodes::sink;
 use crate::parameter::{Key, Values};
 use crate::parts::{Accounts, Fade, Parts};
 use crate::registry::Registry;
-use crate::schedule::{BySlot, Plan, Pool, lags};
+use crate::schedule::{BySlot, Plan, Pool};
 use crate::{ControlStep, Layout, Sample, SampleRate};
 
 const INS: Key<AudioInputs> = Key::new("ins");
@@ -81,14 +81,14 @@ struct Next {
     /// Which of them lead to which other one, by their places in that order. Some lead with notes.
     edges: Vec<(usize, usize, bool)>,
     /// Those that others replace, each with its latency.
-    replaced: Vec<(usize, u64)>,
+    replaced: Vec<(usize, usize)>,
 }
 
 fn next() -> impl Strategy<Value = Next> {
     let after = prop_oneof![Just(0), 0..40u64, 0..700u64, 0..5000u64];
     let order = Just((0..NODES).collect::<Vec<_>>()).prop_shuffle();
     let edge = (0..NODES, 1..=NODES, any::<bool>());
-    let latency = prop_oneof![2 => Just(0), 1 => 1..64u64, 1 => 1..700u64, 1 => 1..5000u64];
+    let latency = prop_oneof![2 => Just(0), 1 => 1..64usize, 1 => 1..700usize, 1 => 1..5000usize];
     let replaced = vec((0..NODES, latency), 0..3);
     (after, order, vec(edge, 1..12), replaced).prop_map(|(after, order, edges, replaced)| Next {
         after,
@@ -198,8 +198,7 @@ proptest! {
             }
             let checked = Checked::new(&after, &types, &session);
             let (mut checked, _) = checked.map_err(|e| TestCaseError::fail(e.to_string()))?;
-            let edges = checked.edges.iter().map(|edge| (edge.from, edge.to));
-            checked.lags = lags(&checked.order, &latencies, edges, [SINK].into_iter());
+            checked.line_up(&latencies);
             let touched = Touched::by(&changes);
             let is_first = number == EditNumber::FIRST;
             let is_fresh = checked.nodes.iter().map(|node| is_first || touched.node(node.id));

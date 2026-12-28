@@ -1,6 +1,6 @@
 //! What the audio side has after an edit, as the control side keeps account of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::repeat_n;
 use std::ops::Range;
 use std::sync::Arc;
@@ -145,6 +145,137 @@ pub(crate) struct Parts {
     pub(crate) old_gains: BTreeMap<Slot, EditNumber>,
     /// The first sample at which all fades are over, as far as the control side can tell.
     pub(crate) over: u64,
+    /// How far anybody looks back until all fades are over. This never becomes less before that, as
+    /// what an edit brings is there a control step before anything goes.
+    pub(crate) reach: Reach,
+    /// The same afterwards.
+    pub(crate) rest: Reach,
+    /// The last edit of all. With its fades, all others are over as well.
+    pub(crate) last: Option<EditNumber>,
+}
+
+/// How many samples back somebody looks at each thing that is kept for that, in the order of these.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct Reach(Vec<(Kept, u64)>);
+
+/// Something that is kept for those who hear it later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kept {
+    Sound(Output),
+    Cv(Output),
+    Notes(Output),
+    /// Notes that the application sends to a node.
+    Sent(Slot),
+    /// A parameter or a gain.
+    Value(Slot),
+}
+
+impl Reach {
+    pub(crate) fn of(parts: &BySlot<Arc<Part>>) -> Self {
+        // Each list is almost in order.
+        let (mut of_nodes, mut of_edges, mut of_gains) = (Vec::new(), Vec::new(), Vec::new());
+        let look = |all: &mut Vec<_>, at, delay| {
+            if delay > 0 {
+                all.push((at, delay));
+            }
+        };
+        for (slot, part) in parts.iter() {
+            for clock in part.clocks.iter().filter(|clock| clock.lag > 0) {
+                for parameter in part.parameters.iter() {
+                    look(&mut of_nodes, Kept::Value(parameter), clock.lag);
+                }
+                if part.description.hears_notes() {
+                    look(&mut of_edges, Kept::Sent(slot), clock.lag);
+                }
+            }
+            for link in &part.links {
+                let place = match link.place {
+                    LinkPlace::Audio { .. } => Kept::Sound,
+                    LinkPlace::Cv { .. } | LinkPlace::Parameter(_) => Kept::Cv,
+                    LinkPlace::Notes { .. } => Kept::Notes,
+                };
+                // The last edge before a layer, and the sample until which it brings something.
+                let mut before: Option<(&Way, u64)> = None;
+                for (at, layer) in link.layers.iter().enumerate() {
+                    let Some(way) = &layer.way else { continue };
+                    look(&mut of_edges, place(way.from), way.delay);
+                    look(&mut of_gains, Kept::Value(way.gain), way.lag);
+                    if !link.is_for_notes() {
+                        continue;
+                    }
+                    // Notes that come while their edge waits for others to fade out wait as well.
+                    if let Some((last, end)) = before.filter(|(last, _)| last.key() == way.key()) {
+                        let waits = layer.begin().saturating_sub(end);
+                        look(&mut of_edges, place(way.from), last.delay + waits);
+                    }
+                    let later = link.layers[at + 1..].iter().map(Layer::begin);
+                    let end = later.min().unwrap_or(u64::MAX);
+                    if layer.begin() < end {
+                        before = Some((way, end));
+                    }
+                }
+            }
+        }
+        of_edges.append(&mut of_nodes);
+        of_edges.append(&mut of_gains);
+        Self::furthest(of_edges)
+    }
+
+    /// The furthest that anybody looks back at each.
+    fn furthest(mut all: Vec<(Kept, u64)>) -> Self {
+        // This one is fast where long parts are in order.
+        all.sort();
+        all.dedup_by(|next, first| {
+            let is_same = next.0 == first.0;
+            if is_same {
+                first.1 = next.1.max(first.1);
+            }
+            is_same
+        });
+        Self(all)
+    }
+
+    /// The further one of both, at each.
+    fn or(&self, other: &Self) -> Self {
+        Self::furthest(self.0.iter().chain(&other.0).copied().collect())
+    }
+
+    /// How far somebody looks back at something. 0 if nobody does.
+    pub(crate) fn at(&self, place: Kept) -> u64 {
+        let found = self.0.binary_search_by_key(&place, |(own, _)| *own);
+        found.map_or(0, |found| self.0[found].1)
+    }
+
+    /// All that is different in another one.
+    pub(crate) fn changes(&self, other: &Self) -> Vec<Kept> {
+        // Both are in order. Most of what thousands of nodes keep is the same.
+        let (mut own, mut others) = (&self.0[..], &other.0[..]);
+        let mut changes = Vec::new();
+        while let (Some(first), Some(second)) = (own.first(), others.first()) {
+            if first != second {
+                changes.push(first.0.min(second.0));
+            }
+            own = &own[usize::from(first.0 <= second.0)..];
+            others = &others[usize::from(second.0 <= first.0)..];
+        }
+        changes.extend(own.iter().chain(others).map(|(place, _)| *place));
+        changes
+    }
+
+    /// Forgets what others can come into the places of.
+    fn forget(&mut self, gone: &Returned) {
+        let values: BTreeSet<_> = gone.gains.iter().chain(&gone.parameters).collect();
+        let nodes: BTreeSet<_> = gone.nodes.iter().collect();
+        if !(values.is_empty() && nodes.is_empty()) {
+            self.0.retain(|(place, _)| match place {
+                Kept::Sound(output) | Kept::Cv(output) | Kept::Notes(output) => {
+                    !nodes.contains(&output.node)
+                }
+                Kept::Sent(node) => !nodes.contains(node),
+                Kept::Value(value) => !values.contains(value),
+            });
+        }
+    }
 }
 
 /// The gain of an edge. Another edge under the same id has another place.
@@ -167,10 +298,21 @@ pub(crate) struct Part {
     pub(crate) names: Arc<[Name]>,
     /// By how many samples it hears the music later, once the last edit has come through.
     pub(crate) lag: u64,
+    /// The same with what was before it. Each takes the place of the one before it.
+    pub(crate) clocks: Vec<Clock>,
     /// In the order of their places.
     pub(crate) links: Vec<Link>,
     /// If it is no longer in the graph.
     pub(crate) leaves: Option<Leaving>,
+}
+
+/// By how many samples a node hears the music later, from some moment on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Clock {
+    pub(crate) lag: u64,
+    /// How it takes the place of the one before it, or how a new node begins. `None` if it has done
+    /// so.
+    pub(crate) coming: Option<Coming>,
 }
 
 /// When a part is of no use any more.
@@ -178,7 +320,9 @@ pub(crate) struct Part {
 pub(crate) struct Leaving {
     /// Once the fades of this one are over, which is when those of all earlier ones are.
     pub(crate) edit: EditNumber,
-    /// The same as a sample, as far as the control side can tell.
+    /// How many samples after that edit it hears the last sound of the graph before it.
+    pub(crate) delay: u64,
+    /// The sample at which the fades are over, as far as the control side can tell.
     pub(crate) end: u64,
 }
 
@@ -220,8 +364,8 @@ pub(crate) enum LinkPlace {
 pub(crate) struct Layer {
     /// `None` if there is nothing from here on, or nothing to hear of an edge any more.
     pub(crate) way: Option<Way>,
-    /// Whether it is an edge, also when nothing of it is to hear any more.
-    pub(crate) is_edge: bool,
+    /// Which edge it is, also when nothing of it is to hear any more.
+    pub(crate) edge: Option<EdgeKey>,
     /// How it takes the place of what was there. `None` if it has done so.
     pub(crate) coming: Option<Coming>,
 }
@@ -249,6 +393,9 @@ pub(crate) enum Entrance {
     WasThere,
 }
 
+/// By what an edge is the same as another one, which can have another delay: its output and its gain.
+pub(crate) type EdgeKey = (Output, Slot);
+
 /// An edge, from the output of a part.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Way {
@@ -258,6 +405,10 @@ pub(crate) struct Way {
     pub(crate) gain: Slot,
     /// Counts only for a parameter.
     pub(crate) action: CvAction,
+    /// How many samples it waits for others that arrive later.
+    pub(crate) delay: u64,
+    /// By how many samples its reader hears the music later. The gain moves with that.
+    pub(crate) lag: u64,
 }
 
 impl Coming {
@@ -305,7 +456,7 @@ impl Link {
     /// Lets something take the place of what is there.
     pub(crate) fn push(&mut self, way: Option<Way>, coming: Coming) {
         self.layers.push(Layer {
-            is_edge: way.is_some(),
+            edge: way.as_ref().map(Way::key),
             way,
             coming: Some(coming),
         });
@@ -313,6 +464,11 @@ impl Link {
 }
 
 impl Way {
+    /// The same for all of its delays.
+    fn key(&self) -> EdgeKey {
+        (self.from, self.gain)
+    }
+
     /// The layout of its sound.
     pub(crate) fn layout(&self) -> &Layout {
         self.layout.as_ref().expect("it brings sound")
@@ -360,6 +516,7 @@ impl Part {
     pub(crate) fn is_fading(&self) -> bool {
         let mut layers = self.links.iter().flat_map(|link| &link.layers);
         layers.any(|layer| layer.coming.is_some())
+            || self.clocks.iter().any(|clock| clock.coming.is_some())
     }
 
     /// The unit of an input for CV.
@@ -374,15 +531,20 @@ impl Part {
         if this.leaves.is_some_and(|leaves| is_over(leaves.edit)) {
             return None;
         }
-        let is_over = |layer: &Layer| layer.coming.is_some_and(|coming| is_over(coming.fade.edit));
-        if !this
-            .links
-            .iter()
-            .any(|link| link.layers.iter().any(is_over))
+        let is_over =
+            |coming: &Option<Coming>| coming.is_some_and(|coming| is_over(coming.fade.edit));
+        let has_begun = |clock: &Clock| is_over(&clock.coming);
+        let is_over = |layer: &Layer| is_over(&layer.coming);
+        let mut links = this.links.iter();
+        if !links.any(|link| link.layers.iter().any(is_over)) && !this.clocks.iter().any(has_begun)
         {
             return Some(Arc::clone(this));
         }
         let mut part = Self::clone(this);
+        if let Some(last) = part.clocks.iter().rposition(has_begun) {
+            part.clocks.drain(..last);
+            part.clocks[0].coming = None;
+        }
         for link in &mut part.links {
             if let Some(last) = link.layers.iter().rposition(is_over) {
                 link.layers.drain(..last);
@@ -391,7 +553,7 @@ impl Part {
         }
         // An edge that a loop has cut off can still have notes to end.
         part.links
-            .retain(|link| link.layers.iter().any(|layer| layer.is_edge));
+            .retain(|link| link.layers.iter().any(|layer| layer.edge.is_some()));
         Some(Arc::new(part))
     }
 
@@ -444,11 +606,24 @@ impl Parts {
             nodes: self.nodes.clone(),
             edges: self.edges.clone(),
             over: self.over,
+            reach: if self.last.is_some_and(is_over) {
+                self.rest.clone()
+            } else {
+                self.reach.clone()
+            },
+            rest: self.rest.clone(),
+            last: self.last,
             old_gains: old_gains
                 .filter(|(_, edit)| !is_over(**edit))
                 .map(|(&slot, &edit)| (slot, edit))
                 .collect(),
         }
+    }
+
+    /// Finds out how far anybody looks back from an edit on, after these parts.
+    pub(crate) fn find_reach(&mut self, before: &Self, edit: EditNumber) {
+        self.reach = Reach::of(&self.all).or(&before.reach);
+        self.last = Some(edit);
     }
 
     /// By how many samples the node in a place hears the music later. 0 if there is none.
@@ -469,14 +644,26 @@ impl Parts {
         for slot in &gone.gains {
             self.old_gains.remove(slot);
         }
+        self.reach.forget(gone);
+        self.rest.forget(gone);
     }
 
-    /// The most edges for notes that one node can hear in one control step. It hears old ones until
+    /// The most events for notes that edges can bring to one node in one control step, if an output
+    /// gives so many in one and so many are kept for those who look back. It hears old edges until
     /// others take their places.
-    pub(crate) fn most_note_edges(&self) -> usize {
-        let counts = self.all.iter().map(|(_, part)| {
+    pub(crate) fn most_notes(&self, given: usize, kept: impl Fn(u64) -> usize) -> usize {
+        let of_layer = |layer: &Layer| {
+            let from = layer.way.as_ref().map(|way| way.from);
+            let reach = from.map_or(0, |from| self.reach.at(Kept::Notes(from)));
+            // An output gives one event more than its limit when it ends all notes, and the edge one
+            // when another takes its place.
+            (if reach > 0 { kept(reach) } else { given }) + 2
+        };
+        let counts = self.all.iter().map(|(slot, part)| {
             let links = part.links.iter().filter(|link| link.is_for_notes());
-            links.map(|link| link.layers.len()).sum()
+            let heard: usize = links.flat_map(|link| &link.layers).map(of_layer).sum();
+            let sent = self.reach.at(Kept::Sent(slot));
+            heard + if sent > 0 { kept(sent) + 1 } else { 0 }
         });
         counts.max().unwrap_or(0)
     }

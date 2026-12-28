@@ -10,15 +10,16 @@ use tracing::{debug, info, trace};
 use crate::audio::AudioSide;
 use crate::chance::Chance;
 use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
-use crate::crossing::{Edited, Fitted, Touched};
+use crate::crossing::{Edited, Fitted, Touched, step_of};
 use crate::curve::Curve;
 use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
-use crate::exchange::{Ingredients, Returned, Transition};
+use crate::exchange::{Ingredients, Most, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
-use crate::parts::{Accounts, Fade, Part, Parts};
+use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
+use crate::past::events_for;
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{GAIN, HandSize, Limits, describe_gain};
@@ -324,6 +325,11 @@ impl<S: Sample> Core<S> {
     }
 }
 
+/// A latency that the core has accepted, which can be counted.
+fn samples(latency: u64) -> usize {
+    usize::try_from(latency).unwrap_or(usize::MAX)
+}
+
 /// Music that stands still.
 fn standing(session: &Session) -> Transport {
     let tempo = Tempo::from_bpm(120).expect("a valid tempo");
@@ -442,6 +448,27 @@ impl<S: Sample> ControlSide<S> {
     #[must_use]
     pub fn time(&self) -> Flicks {
         Flicks::from_sample(self.queue.next_sample(), self.session().rate())
+    }
+
+    /// By how many samples the sinks give the sound later than it comes in, or than notes are sent for.
+    /// It is the same for all of them, as the core lines them up.
+    ///
+    /// This is that of the graph after all edits that were sent. A source has a latency of one control
+    /// step, which counts like that of any other node.
+    #[must_use]
+    pub fn latency(&self) -> usize {
+        let parts = &self.last().parts;
+        let mut nodes = parts.nodes.values().map(|slot| &parts.all[*slot]);
+        let sink = nodes.find(|part| part.kind == PartKind::Sink);
+        sink.map_or(0, |sink| samples(sink.lag))
+    }
+
+    /// By how many samples the outputs of a node give the sound later than it comes in, in the graph
+    /// after all edits that were sent. `None` if there is no such node.
+    #[must_use]
+    pub fn latency_of(&self, node: NodeId) -> Option<usize> {
+        let node = self.last().parts.node(node)?;
+        Some(samples(node.lag) + node.description.latency())
     }
 
     /// What holds from the start of the core to its end.
@@ -744,7 +771,8 @@ impl<S: Sample> ControlSide<S> {
         taken.expect("there was room, and only this side takes it");
         let number = self.last().edit;
         let (nodes, edges) = (fitted.checked.nodes.len(), fitted.checked.edges.len());
-        info!(edit = %number, nodes, edges, "accepted");
+        let latency = self.latency();
+        info!(edit = %number, nodes, edges, latency, "accepted");
         Ok(SentEdit {
             number,
             at,
@@ -981,12 +1009,14 @@ impl<S: Sample> ControlSide<S> {
             moment.sample = edited.fade.sample;
         }
 
-        // An output gives one event more than its limit when it ends all notes, and the edge one when
-        // another takes its place.
-        let from_edge = self.limits.note_events + 2;
-        let size = self.hands.max(HandSize {
+        let most = Most {
+            given: self.limits.note_events,
             sent: self.limits.messages,
-            heard: edited.parts.most_note_edges() * from_edge,
+        };
+        let kept = |reach| events_for(most.given, reach, step_of(session)).max(most.sent);
+        let size = self.hands.max(HandSize {
+            sent: most.sent,
+            heard: edited.parts.most_notes(most.given, kept),
         });
         let hands = (size != self.hands).then_some(size);
         self.hands = size;
@@ -996,7 +1026,7 @@ impl<S: Sample> ControlSide<S> {
             session,
             checked: &fitted.checked,
             sample: moment.sample,
-            note_events: self.limits.note_events,
+            most,
             transport: standing(session),
             made: nodes.collect(),
             hands,
