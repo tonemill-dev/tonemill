@@ -8,7 +8,7 @@
 
 A mix needs a small set of effects that are good enough to finish music with. They have to sound the same at 44.1 and at 192 kHz, take any layout, and leave nothing in the sound that does not belong there. An effect that computes at a fixed inner rate, or in steps that suit one block size, cannot do that.
 
-**Goals.** Six effects that each cover one need fully. One oversampler for everything that bends a wave. Measured promises on what each does to the sound.
+**Goals.** Seven effects that each cover one need fully. One oversampler for everything that bends a wave. Measured promises on what each does to the sound.
 
 **Done when**
 
@@ -37,7 +37,7 @@ The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines u
 
 **Only the change is oversampled.** A saturation sends the difference between what comes out of the curve and what came in through the filters, and adds it to the original, which is only delayed. So what is not changed passes untouched. Above the range of the filters, from 0.907 of Nyquist, sound passes more and more as it came, whatever the drive.
 
-**Six effects.**
+**Seven effects.**
 
 | Effect | What it does | Method | Latency |
 |---|---|---|---|
@@ -47,6 +47,7 @@ The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines u
 | Compressor | Evens out levels, makes room for another sound, holds a mix together | Mean level, or peaks | None, or its look ahead; with peaks also the delay of finding them |
 | Saturation | Warmth and distortion | A choice of curves in the oversampler | That of the oversampler |
 | Limiter | Keeps peaks below a ceiling | Looks ahead at true peaks | Its look ahead, 5 ms by default, and the delay of finding the peaks |
+| Resonators | Lets held notes ring out of any sound: noise becomes a wind harp, drums play chords | Narrow resonances for each note, held down to what comes in near their pitch | None |
 
 Beside them are the simple nodes that a graph needs: gain, mix, pan, width, multiply, meter, and a pure delay.
 
@@ -62,7 +63,7 @@ In `crates/tonemill-nodes/src`:
 | `tools/line.rs` | Lines that delay, read at whole places or between them |
 | `tools/level.rs` | Mean level, peaks, true peaks |
 | `basic/` | Gain, mix, pan, width, multiply, meter, pure delay |
-| `delay.rs`, `reverb.rs`, `equalizer.rs`, `compressor.rs`, `saturation.rs`, `limiter.rs` | One effect each |
+| `delay.rs`, `reverb.rs`, `equalizer.rs`, `compressor.rs`, `saturation.rs`, `limiter.rs`, `resonators.rs` | One effect each |
 | `dynamics.rs` | What the compressor and a reacting band share: threshold, ratio, knee, attack and release |
 | `common.rs` | What the nodes share: names, layouts, the delayed original |
 
@@ -74,7 +75,7 @@ In `crates/tonemill-nodes/src`:
 
   | Supports | Nodes |
   |---|---|
-  | Every layout, each channel alone | Gain, mix, multiply, meter, pure delay, saturation, equalizer, compressor, limiter |
+  | Every layout, each channel alone | Gain, mix, multiply, meter, pure delay, saturation, equalizer, compressor, limiter, resonators |
   | Every layout, with channels that share one room | Reverb. It knows nothing of positions. A room in which each sound has its place is a node of its own, for later |
   | Mono and stereo | Pan, whose output is stereo; delay, with the setting *output layout* |
   | Stereo | Width |
@@ -85,7 +86,7 @@ In `crates/tonemill-nodes/src`:
 - **Bands and taps** have parameters of their own, addressed by name and place, as many as the setting for their number says.
 - **Mix.** Effects that keep the original sound beside the changed one have a parameter for the share of each. The original is delayed by the latency of the effect, so nothing cancels.
 - **Movement.** Every parameter can move while sound plays without a click or a step that can be heard.
-- **Presets.** Each effect lists some, as [Instruments](07-instruments.md) describes, with a category that says what they are for. Those of the reverb and the delay give only the effect, for a send, but for the category *insert*.
+- **Presets.** Each effect but the resonators lists some, as [Instruments](07-instruments.md) describes, with a category that says what they are for. Those of the reverb and the delay give only the effect, for a send, but for the category *insert*.
 - **Rest.** An effect says how long it rings, and rests once it has. All tools with memory share one interface: at the end of each control step they set to zero what is below -300 dB or no number, and say whether they are silent. So one bad sample cannot spoil an effect for good. Whatever numbers come in, numbers come out: a result beyond the largest one is held there.
 - **Stretches.** An effect computes any number of samples up to a control step, and the number does not change its result.
 
@@ -160,6 +161,16 @@ Drive, a choice of curves, a bias for even harmonics, a tilt of the tone before 
 
 Ceiling, release, and the look ahead as a setting. A slow stage can be added, as in the compressor. It keeps the gain down between dense peaks, so that the sound does not dip at each of them, and lets go once a loud passage is over. A short single peak still goes with the release. It gives out its gain as CV like the compressor. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain. Sound above 0.9 of Nyquist can pass the ceiling: noise clipped up to Nyquist by 1.5 dB. In *draft* the promise is 0.1 dB.
 
+### Resonators
+
+Parameters: decay, release, how much of the octaves and of the fifth rings along, brightness, width and mix. The number of voices is a setting, and notes give way as in [Instruments](07-instruments.md). A held note opens resonances at its pitch, its octaves and its fifth, which ring out by the decay once nothing comes in. After its end a note hears nothing more and falls by the release. A channel for low effects does not ring.
+
+- Each resonance is held down to what comes in near its pitch, by as much in all channels. So a steady tone comes out about equally loud at every decay: about 10 dB louder than it went in when it is in tune, and little less when it is slightly out of tune.
+- White noise comes out quieter, because little of it is near a pitch, and the longer the decay the less: by about 20 dB for a note in the middle at a decay of 3 seconds. Where nothing but noise goes in, a gain behind the node makes up the level.
+- A chord is about as loud as its loudest note. Notes that share a resonance add up there.
+- A louder sound with partials within a few semitones of a note lifts it, as a bass does with a low chord, by some 8 dB. Low notes react to a wider range. While such a sound goes on, a tone that has stopped falls more slowly than by the decay.
+- At decays below about 0.3 seconds, tones that lie close together get rough.
+
 ## Critical procedures
 
 **A true-peak limiter** (protects the ceiling). The gain that each sample needs is found at eight times the rate, in *draft* at four times, and a parabola through three points finds the crest between them. The lowest gain within the look ahead is held, and then smoothed over the same time, so the gain is always down before the peak arrives. Only then is it applied, at the rate of the session.
@@ -182,7 +193,7 @@ Ceiling, release, and the look ahead as a setting. A slow stage can be added, as
 | Equalizer curves fitted to the analog ones | Known formulas | For bells near 20 kHz at 44.1 kHz the usual one misses by up to 12 dB, the best one found by 1.9 dB, the fit by 0.3 dB. The fit takes 0.6 µs, which a moving band can afford at every step |
 | A network of lines for the reverb | Convolution with recorded rooms | Its parameters can move, and it needs no files. A convolution can be added |
 | One delay for echoes, long and short | Several, by length | The memory follows from the longest time |
-| Six effects | More from the start | Chorus, flanger, phaser, gate and de-esser can largely be built from these with CV, and prove nothing more about the core |
+| Seven effects | More from the start | Chorus, flanger, phaser, gate and de-esser can largely be built from these with CV, and prove nothing more about the core |
 
 Smaller choices: [decisions file](06-effects.decisions.md).
 
@@ -206,7 +217,7 @@ Smaller choices: [decisions file](06-effects.decisions.md).
 | The conformance tests on every node | All shared rules |
 | False tones of every effect with the test tones and levels named here | Nyquist |
 | A drum loop, a chord and noise through each effect at 44.1, 48, 96 and 192 kHz, compared by spectrum and level | Every rate |
-| All six in a chain with all parameters under random CV for a minute | No click, no value that is not a number |
+| All of them in a chain with all parameters under random CV for a minute | No click, no value that is not a number |
 | Cost of each effect, against the version before | Speed |
 
 Nothing is faked.
@@ -220,6 +231,7 @@ Nothing is faked.
 3. The oversampler, saturation and limiter.
 4. The equalizer.
 5. The delay with all its modes.
+6. The resonators, which need the voices of the instruments.
 
 ## Out of scope
 
