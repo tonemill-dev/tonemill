@@ -123,6 +123,7 @@ fn other_fractions_of_a_whole_note_are_read_as_well() {
         "4294967295/1D",
         "1/99999999999",
     ] {
-        assert!(text.parse::<NoteValue>().is_err(), "{text}");
+        let refused = text.parse::<NoteValue>().expect_err(text).to_string();
+        assert!(refused.contains("1/8D"), "{refused}");
     }
 }

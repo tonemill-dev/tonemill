@@ -9,8 +9,8 @@ use std::ops::RangeInclusive;
 use crate::curve::{Curve, Point};
 use crate::data::{Content, DataId};
 use crate::unit::{
-    AnyQuantity, Decibels, Degrees, Hertz, Octaves, Plain, Quantity, QuarterNotes, Rate, Ratio,
-    Seconds, Semitones, Time, Unit,
+    AnyQuantity, Decibels, Degrees, Hertz, Movement, Octaves, Plain, Quantity, QuarterNotes, Rate,
+    Ratio, Seconds, Semitones, Time, Unit,
 };
 use crate::{ControlStep, Flicks, Line, Sample};
 
@@ -1215,10 +1215,11 @@ impl Number {
     /// How far it is from the lowest to the highest value in this unit. `None` if the unit neither
     /// counts it nor moves it. Nothing is that far from 0 or silence, which is no number then.
     fn width_in(&self, unit: Unit) -> Option<f64> {
-        if unit == self.unit {
-            return Some(self.high - self.low);
-        }
-        let movement = self.unit.movement(unit)?;
+        let movement = if unit == self.unit {
+            Movement::Sum
+        } else {
+            self.unit.movement(unit)?
+        };
         Some(movement.between(self.low, self.high))
     }
 
