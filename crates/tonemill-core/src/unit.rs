@@ -247,6 +247,14 @@ impl From<Decibels> for Ratio {
     }
 }
 
+/// The level of a gain: 0 dB for 1, and silence for 0. A gain below 0 turns a sound over, which is as
+/// loud as without the sign.
+impl From<Ratio> for Decibels {
+    fn from(gain: Ratio) -> Self {
+        Self(math::gain_to_db(gain.0.abs()))
+    }
+}
+
 quantities! {
     /// A number without a unit.
     Plain;

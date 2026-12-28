@@ -15,6 +15,7 @@ use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec, Owner, Target};
 use tonemill::node::Session;
 use tonemill::nodes::basic::gain;
 use tonemill::nodes::{self, reverb, sink, synthesizer};
+use tonemill::unit::{Decibels, Ratio};
 use tonemill::{Amount, Audio, Flicks, NoteAction, NoteId, Pitch, SampleRate, Transport};
 
 /// Where high tones do not matter, so that minutes of music take seconds.
@@ -458,7 +459,8 @@ impl AudioIo<f32> for Limited {
 }
 
 fn decibels(gain: f32) -> f64 {
-    20.0 * f64::from(gain).log10()
+    let Decibels(level) = Ratio(f64::from(gain)).into();
+    level
 }
 
 fn larger(one: f32, other: f32) -> f32 {
