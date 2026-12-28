@@ -477,7 +477,7 @@ synthesizer, late by 0
   parameter "envelope to pitch": -48 to 48 semitones, by 1 semitones; 0
     How far the filter envelope moves the pitch at the start of a note, for kicks and effects.
   parameter "attack": 0.0001 to 10 seconds, logarithmic, by 0.0001 seconds; 0.005
-    How long a note takes to its full level, where less than 0.001 needs the fixed start phase and no unison.
+    How long a note takes to its full level, where less than 0.001 needs the fixed start phase, no unison, and a silent second oscillator if that modulates or rings.
   parameter "decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.6
     How long a note then takes down to the level at which it is held.
   parameter "sustain": 0 to 1 ratio, by 0.01 ratio; 0.7

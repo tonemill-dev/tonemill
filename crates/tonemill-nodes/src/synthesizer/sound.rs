@@ -1067,6 +1067,23 @@ fn raise<S: Sample>(
     }
 }
 
+/// The harmonics with which the second oscillator of a voice begins.
+pub(super) fn modulator<S: Sample>(
+    motion: &Motion,
+    waves: &Waves<S>,
+    own: &OwnWaves<S>,
+) -> Harmonics {
+    let aim = &motion.ends[1];
+    let both = [0, 1].map(|wave: usize| {
+        waves.harmonics(
+            motion.chosen.waves[wave],
+            own[wave].as_deref(),
+            aim.widths[wave],
+        )
+    });
+    Harmonics::mixed(both, waves::mix(&both, 1, aim.positions[1]))
+}
+
 /// How much an oscillator plays of each of the two waves.
 fn shares<S: Sample>(which: usize, motion: &Motion, task: &Task<'_, S>, aim: &Aim) -> [f64; 2] {
     let waves = harmonics(motion, task, aim.widths);

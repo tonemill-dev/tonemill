@@ -116,9 +116,18 @@ pub const UNISON_DETUNE: Key<Semitones> = Key::new("unison detune");
 pub const UNISON_SPREAD: Key<Ratio> = Key::new("unison spread");
 /// The parameter for the level of both oscillators multiplied with each other, up to 6 dB. It begins
 /// at silence.
+///
+/// Without unison, both start as they do for [`FREQUENCY_MODULATION`], so that a ring of two at the same
+/// pitch hardly thumps. Saws and pulses leave more of a constant part than the other waves.
 pub const RING_LEVEL: Key<Decibels> = Key::new("ring level");
 /// The parameter for how far the second oscillator swings the frequency of the first one, from 0 to 2
 /// times that frequency. It begins at 0.
+///
+/// Only the wave of the second one counts, not its level. Without unison, both start so that a second
+/// one at the same pitch or an octave below leaves little of a constant part, with which a note would
+/// thump. With a fixed [`START_PHASE`] that is the second one at its peak and the first one at 0, and
+/// by chance it is anywhere in the same movement. It cannot work if the first one is a pulse with
+/// another width than 0.5, and a saw as the second one leaves some of it, more with a deeper swing.
 pub const FREQUENCY_MODULATION: Key<Ratio> = Key::new("frequency modulation");
 /// The same for the sound at [`MODULATION`], which swings both oscillators. It begins at 0.
 pub const INPUT_MODULATION: Key<Ratio> = Key::new("input modulation");
@@ -695,8 +704,8 @@ fn envelopes() -> Described {
     Ok(vec![
         seconds(
             ATTACK,
-            "How long a note takes to its full level, where less than 0.001 needs the fixed start phase \
-             and no unison.",
+            "How long a note takes to its full level, where less than 0.001 needs the fixed start phase, \
+             no unison, and a silent second oscillator if that modulates or rings.",
             [0.0001, 10.0],
             0.0001,
             0.005,

@@ -329,8 +329,16 @@ fn driven_voices_are_clean() {
             for (what, rig) in cases {
                 let (tone, sound) = held(rig, hz, hertz);
                 let false_tones = false_tones(&sound, tone);
+                // How two bound waves lie makes 50 dB of difference at 15 kHz. Where they begin so that
+                // nothing thumps, these tones are the strongest.
+                let is_bound = what == "modulated" || what == "a ring";
+                let limit = if is_bound && hertz > 5_000.0 {
+                    -85.0
+                } else {
+                    -100.0
+                };
                 assert!(
-                    false_tones < -100.0,
+                    false_tones < limit,
                     "{what}, {hertz} at {hz} Hz: {false_tones}"
                 );
             }
@@ -1264,6 +1272,90 @@ fn nothing_constant_is_left_of_a_voice() {
     };
     let lost = bass(0.0) - bass(0.001);
     assert!((0.0..0.3).contains(&lost), "it loses {lost} dB");
+}
+
+/// Two oscillators at the same pitch, or an octave apart, could leave a constant part from the first
+/// cycle on when one swings the other or both ring, which would thump with each note.
+#[test]
+fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
+    let (hz, cycle, every) = (48_000, 240, 12_000);
+    let sines = |phase| {
+        plain(hz)
+            .with(synth::START_PHASE, phase)
+            .with(synth::WAVE.at(0), Waveform::Sine)
+            .with(synth::WAVE.at(1), Waveform::Sine)
+            .with(synth::WIDTH.at(0), Ratio(0.3))
+            .with(synth::WIDTH.at(1), Ratio(0.3))
+            .with(synth::RELEASE, Seconds(0.01))
+    };
+    let swung = |phase, depth| sines(phase).with(synth::FREQUENCY_MODULATION, Ratio(depth));
+    let by = |wave| swung(StartPhase::Chance, 0.8).with(synth::WAVE.at(1), wave);
+    let ring = |phase| {
+        sines(phase)
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::RING_LEVEL, Decibels(0.0))
+    };
+    let below = Semitones(-12.0);
+    // Each plays the wave of the other one.
+    let reached = by(Waveform::Sine)
+        .with(synth::WAVE.at(0), Waveform::Pulse)
+        .with(synth::WAVE_POSITION.at(0), Ratio(1.0))
+        .with(synth::WAVE_POSITION.at(1), Ratio(0.0));
+    for (what, rig, limit) in [
+        ("fixed", swung(StartPhase::Fixed, 0.8), -28.0),
+        ("a sine", by(Waveform::Sine), -28.0),
+        ("deeper", swung(StartPhase::Chance, 2.0), -28.0),
+        (
+            "an octave below",
+            by(Waveform::Sine).with(synth::TUNING.at(1), below),
+            -28.0,
+        ),
+        ("a triangle", by(Waveform::Triangle), -28.0),
+        ("a pulse", by(Waveform::Pulse), -28.0),
+        ("a saw", by(Waveform::Saw), -20.0),
+        ("a position", reached, -28.0),
+        ("a ring", ring(StartPhase::Chance), -28.0),
+        ("a fixed ring", ring(StartPhase::Fixed), -28.0),
+    ] {
+        let notes = (0..6_usize).flat_map(|note| {
+            let (at, id) = (every * note, note as u64);
+            [
+                (at, start(id, semitones(200.0), 1.0)),
+                (at + every / 2, end(id)),
+            ]
+        });
+        let sound = listen(&rig.play(notes.collect::<Vec<_>>()), 6 * every).swap_remove(0);
+        let notes: Vec<_> = sound.chunks_exact(every).collect();
+        for note in &notes {
+            // Whole cycles of both, behind the attack.
+            let sound = &note[cycle..][..4 * cycle];
+            let mean = sound.iter().sum::<f64>() / number(sound.len());
+            let mean = db(mean.abs()) - level(sound);
+            assert!(mean < limit, "{what}: {mean} dB");
+        }
+        // Where they start is a matter of chance all the same.
+        let unlike = notes[1..].iter().all(|note| {
+            let apart = note.iter().zip(notes[0]).map(|(one, other)| one - other);
+            level(&apart.collect::<Vec<_>>()) > level(notes[0]) - 40.0
+        });
+        assert_eq!(unlike, !what.contains("fixed"), "{what}");
+    }
+}
+
+/// The second oscillator starts at its peak when it swings the first one. If it is heard, no attack is
+/// so short that this clicks, and if not, the attack is as short as its parameter says.
+#[test]
+fn a_modulating_oscillator_does_not_click() {
+    let play = |loud, attack| {
+        let rig = plain(48_000)
+            .with(synth::OSCILLATOR_LEVEL.at(1), loud)
+            .with(synth::FREQUENCY_MODULATION, Ratio(0.5))
+            .with(synth::ATTACK, Seconds(attack))
+            .play([(0, start(1, 60.0, 1.0))]);
+        listen(&rig, 480)
+    };
+    assert_eq!(play(Decibels(0.0), 0.0001), play(Decibels(0.0), 0.001));
+    assert_ne!(play(SILENCE, 0.0001), play(SILENCE, 0.001));
 }
 
 /// A spread that goes to 0 leaves the right side as it is until both sides are the same.

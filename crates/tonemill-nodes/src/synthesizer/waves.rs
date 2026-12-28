@@ -59,6 +59,31 @@ impl Harmonics {
         }
     }
 
+    /// Both of these, each with its share.
+    pub(super) fn mixed([one, other]: [Self; 2], shares: [f64; 2]) -> Self {
+        let of = |one: f64, other: f64| shares[0] * one + shares[1] * other;
+        Self {
+            first: std::array::from_fn(|place| {
+                let (one, other) = (one.first[place], other.first[place]);
+                Harmonic {
+                    cosine: of(one.cosine, other.cosine),
+                    sine: of(one.sine, other.sine),
+                }
+            }),
+            ..one
+        }
+    }
+
+    /// What the wave adds up to until a phase, in cycles.
+    pub(super) fn sum(&self, phase: f64) -> f64 {
+        let parts = self.first.iter().zip(1_u8..).map(|(harmonic, n)| {
+            let turn = TAU * f64::from(n);
+            let (sine, cosine) = (math::sin(turn * phase), math::cos(turn * phase));
+            (harmonic.cosine * sine - harmonic.sine * cosine) / turn
+        });
+        parts.sum()
+    }
+
     /// How alike two waves are, from 0 to 1. Those that would take away from each other count as
     /// waves that have nothing in common.
     fn likeness(&self, other: &Self) -> f64 {
