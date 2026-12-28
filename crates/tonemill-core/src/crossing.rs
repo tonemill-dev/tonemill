@@ -629,6 +629,7 @@ impl<'a> Present<'a> {
         if touched.is_empty() {
             return;
         }
+        let mut others = Vec::new();
         let stay = self.after.all.iter();
         for (reader, part) in stay.filter(|(_, part)| part.leaves.is_none()) {
             for link in &part.links {
@@ -640,17 +641,30 @@ impl<'a> Present<'a> {
                 }
                 let ends = self.heard(reader, link).chain([reader]);
                 let loops: Vec<_> = ends.filter_map(cluster).collect();
-                if loops.iter().any(|own| touched.contains(own)) {
-                    rewired.push(Rewired {
-                        reader,
-                        place: link.place,
-                        way: part.present(link.place).cloned(),
-                        entrance: Entrance::Begins,
-                        delay: part.lag,
-                        gap: gap(&loops),
-                    });
-                }
+                others.push((reader, part, link.place, loops));
             }
+        }
+        // One that leads from a loop to another one touches that as well.
+        loop {
+            let is_touched = |own: &usize| touched.contains(own);
+            let (next, rest): (Vec<_>, Vec<_>) = others
+                .into_iter()
+                .partition(|(.., loops)| loops.iter().any(is_touched));
+            if next.is_empty() {
+                break;
+            }
+            for (reader, part, place, loops) in next {
+                rewired.push(Rewired {
+                    reader,
+                    place,
+                    way: part.present(place).cloned(),
+                    entrance: Entrance::Begins,
+                    delay: part.lag,
+                    gap: gap(&loops),
+                });
+                touched.extend(loops);
+            }
+            others = rest;
         }
     }
 }

@@ -364,6 +364,12 @@ impl TransportBuffer {
         self.first = first;
     }
 
+    /// Goes on to the control step that begins at this sample, in which this transport holds.
+    pub(crate) fn stand(&mut self, first: u64, transport: Transport) {
+        self.next_step(first);
+        self.before = transport;
+    }
+
     /// The changes of the control step.
     pub(crate) fn changes(&self) -> &[TransportChange] {
         &self.changes
@@ -524,10 +530,7 @@ impl TransportPast {
         let last_before = start.checked_sub(1);
         shifted.first = start;
         shifted.changes.clear();
-        if gone < start {
-            shifted.before = at(gone.checked_sub(1)).stopped(time(gone));
-            return;
-        }
+        debug_assert!(gone >= start, "from then on it stands");
         shifted.before = at(last_before);
         // The samples at which anything changes.
         let mut next = start;

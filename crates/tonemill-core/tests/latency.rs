@@ -18,7 +18,7 @@ use tonemill_core::parameter::Choice;
 use tonemill_core::unit::{Hertz, Ratio};
 use tonemill_core::{
     Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, SampleRate, Tempo,
-    Transport,
+    TempoLine, Transport,
 };
 
 /// Of a control step, which is the latency of a source, and of a fade.
@@ -373,6 +373,14 @@ fn everything_moves_with_the_sound() {
             send_note(control, TONE, id, note);
         }
         control.send_transport(faster(1000)).expect("room");
+        let tempo = |bpm| Tempo::from_bpm(bpm).expect("not 0");
+        let line = TempoLine {
+            from: tempo(1500),
+            to: tempo(3000),
+            over: at(1000),
+        };
+        let faster_yet = faster(1000).with_tempo(at(1300), line);
+        control.send_transport(faster_yet).expect("room");
         send(control, 1801, vec![Change::ClearNode { id: tone }]);
         // A mute on a beat, whose fade the second edit meets on its way.
         send(control, 2920, vec![Change::RemoveNode { id: beats }]);
@@ -466,6 +474,41 @@ fn effects_behind_much_latency_are_exchanged_when_their_moment_is_heard() {
     }
 }
 
+/// Old edges of a loop fade out before others fade in. What was on its way through the effect that
+/// came first is lost with them, and no more than that.
+#[test]
+fn effects_that_change_places_are_silent_for_one_gap_and_the_latency_of_the_first_one() {
+    let lead = |id: u64, edge: Edge| Change::ReplaceEdge {
+        id: EdgeId::new(id),
+        edge,
+    };
+    for &by in By::ALL {
+        let start = graph(vec![
+            mono(SOURCE, source::NAME),
+            node(LATE, late(by)),
+            plain(9, "level"),
+            mono(SINK, sink::NAME),
+            edge(10, way(SOURCE, LATE)),
+            edge(11, way(LATE, 9)),
+            edge(12, way(9, SINK)),
+        ]);
+        let swap = vec![
+            lead(10, way(SOURCE, 9)),
+            lead(11, way(9, LATE)),
+            lead(12, way(LATE, SINK)),
+        ];
+        let heard = play_with(&start, |_| 1.0, 6000, |control| send(control, 2000, swap));
+        // From the middle of one fade to the middle of the other one.
+        let silent = heard[FADE + 1000..].iter().filter(|sample| **sample < 0.5);
+        let (silent, most) = (silent.count(), FADE + 4 * STEP + 8 + by.samples());
+        assert!(
+            (FADE..=most).contains(&silent),
+            "{by:?}: {silent} of {most}"
+        );
+        assert_eq!(heard[5000..], [1.0; 1000]);
+    }
+}
+
 #[test]
 fn an_application_learns_the_latency_of_the_core_and_of_every_node() {
     let start = sound_and_copy(By::Hundred);
@@ -519,6 +562,17 @@ fn a_graph_that_needs_too_much_memory_for_delays_is_refused() {
     );
     assert_eq!(refusals(bytes), None);
     assert!(refusals(bytes - 1).is_some());
+
+    // Only the sound takes twice as much in larger samples. It is kept in whole control steps.
+    let refused = graph.check(&registry::<f64>(), &session(100)).err();
+    let refused = refused.expect("too much");
+    let [Refusal::DelayMemory { bytes: larger, .. }] = *refused.reasons() else {
+        panic!("{refused}");
+    };
+    let step = STEP * size_of::<f32>();
+    let kept = larger - bytes;
+    assert!((sound..sound + 3 * step).contains(&kept), "{kept}");
+    assert_eq!(kept % step, 0);
 
     // While it plays, such an edit changes nothing.
     let start = sound_and_copy(By::One);

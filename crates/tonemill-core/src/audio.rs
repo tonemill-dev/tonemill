@@ -763,7 +763,7 @@ impl<S: Sample> Running<S> {
 
     /// Finds out what the transport is for a node that does not hear it as it is.
     #[inline(never)]
-    fn shift_transport(&self, step: &Step<'_>, fades: &Fades<S>, hands: &mut Hands<S>) {
+    fn shift_transport(&mut self, step: &Step<'_>, fades: &Fades<S>, hands: &mut Hands<S>) {
         let Wiring {
             clocks,
             settled,
@@ -772,6 +772,11 @@ impl<S: Sample> Running<S> {
         } = &self.wiring;
         let gone = leaves.and_then(|leaves| fades.gone(leaves));
         hands.lag = *settled;
+        if let Some(stood) = self.stood {
+            hands.transports.stand(step.start, stood);
+            hands.at_start = stood;
+            return;
+        }
         let shift = |clock: &ClockEdge| {
             let is_new = |coming: &Coming| coming.entrance == Entrance::WasThere;
             let new = clock.arrival.coming.filter(is_new);
@@ -790,6 +795,9 @@ impl<S: Sample> Running<S> {
         step.past
             .shift(&shifts, gone, step.start, &mut hands.transports);
         hands.at_start = hands.transports.read(0..step.samples()).at_start;
+        if gone.is_some_and(|gone| gone < step.start + step.samples() as u64) {
+            self.stood = Some(hands.transports.present());
+        }
     }
 
     /// Lets the node fill its outputs. `false` if some of it were not numbers, which are 0 then.
@@ -1326,6 +1334,7 @@ impl<S: Sample> Memory<S> {
         };
         if sent_past.is_empty() {
             let sent = sent.iter().enumerate();
+            let sent = sent.filter(|(_, note)| note.event.sample < leaves);
             order.extend(sent.map(|(event, note)| of_sent(note.event.sample, event)));
         } else {
             let mut hear = |lag, samples| {

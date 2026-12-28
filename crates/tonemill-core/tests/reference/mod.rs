@@ -229,9 +229,9 @@ struct Player<S> {
     lag: usize,
     /// The same with all that was before. Each takes the place of the one before it.
     clocks: Vec<Clock>,
-    /// By how much later it hears the music in its first step, before the edit applies. Another edit
-    /// at the same time can change that.
-    first_lag: usize,
+    /// The first of them, which counts in its first step, before the edit applies. Another edit at the
+    /// same time can put a different one in its place.
+    first_clock: Option<Clock>,
     /// If an edit took it away, the sample from which on it hears nothing any more, and the one from
     /// which on nobody can hear it.
     leaves: Option<[usize; 2]>,
@@ -943,9 +943,6 @@ impl<S: Sample> Reference<'_, S> {
         for (id, &player) in &world.latest.nodes {
             let own = &mut world.players[player];
             let mut is_new = fresh.contains(id);
-            if is_new {
-                own.first_lag = own.lag;
-            }
             if !is_new && before.lags[player] == own.lag {
                 continue;
             }
@@ -970,6 +967,9 @@ impl<S: Sample> Reference<'_, S> {
                 },
                 stands_from: (is_new && !is_there).then(|| moment.born * self.step()),
             });
+            if own.first_clock.is_none() {
+                own.first_clock = own.clocks.last().cloned();
+            }
         }
     }
 
@@ -1121,7 +1121,7 @@ impl<S: Sample> Reference<'_, S> {
                 touched.extend(ends);
             }
         }
-        let mut more = Vec::new();
+        let mut others = Vec::new();
         for (player, own) in world.players.iter().enumerate() {
             if own.leaves.is_some() {
                 continue;
@@ -1142,20 +1142,26 @@ impl<S: Sample> Reference<'_, S> {
                     continue;
                 }
                 let ends = ends(player, place, &Way::Nothing);
-                if ends
-                    .iter()
-                    .any(|end| touched.iter().any(|other| is_same(end, other)))
-                {
-                    more.push(Changed {
-                        player,
-                        place: place.clone(),
-                        way: last.way.clone(),
-                        after: own.lag,
-                        entrance: Entrance::Fades,
-                        waits: Some(gap(&ends)),
-                    });
-                }
+                let change = Changed {
+                    player,
+                    place: place.clone(),
+                    way: last.way.clone(),
+                    after: own.lag,
+                    entrance: Entrance::Fades,
+                    waits: Some(gap(&ends)),
+                };
+                others.push((ends, change));
             }
+        }
+        // What waits there can belong to another loop as well, on which all has to wait then.
+        let mut more = Vec::new();
+        while let Some(next) = others.iter().position(|(ends, _)| {
+            let is_touched = |end| touched.iter().any(|other| is_same(end, other));
+            ends.iter().any(is_touched)
+        }) {
+            let (ends, change) = others.swap_remove(next);
+            touched.extend(ends);
+            more.push(change);
         }
         for (at, gap) in waiting {
             changes[at].waits = Some(gap);
@@ -1214,8 +1220,8 @@ impl<S: Sample> Reference<'_, S> {
     /// By how many samples a node hears the music later in a control step, each with its first sample
     /// if that is not so from before.
     fn lags(&self, own: &Player<S>, step: usize) -> Vec<(usize, Option<usize>)> {
-        if step == own.born {
-            return vec![(own.first_lag, None)];
+        if let Some(first) = own.first_clock.as_ref().filter(|_| step == own.born) {
+            return vec![(first.lag, None)];
         }
         let clocks = own.clocks.iter();
         let clocks = clocks.map(|clock| {
@@ -1866,7 +1872,10 @@ impl<S: Sample> Reference<'_, S> {
     /// The same as long as the node is there: the music as it was so many samples before.
     fn music_before(&self, world: &World<S>, own: &Player<S>, at: usize) -> Music {
         let begun = own.clocks.iter().rev().find(|clock| clock.begin <= at);
-        let clock = begun.or(own.clocks.first()).expect("there is always one");
+        let first = own.first_clock.as_ref();
+        let first = first.filter(|_| at / self.step() == own.born);
+        let clock = first.or(begun).or(own.clocks.first());
+        let clock = clock.expect("there is always one");
         let stands_from = clock.stands_from.filter(|_| at < clock.begin);
         let sample = stands_from.unwrap_or(at).checked_sub(clock.lag);
         let mut known = world.transports.iter().rev();
@@ -2203,7 +2212,7 @@ fn new_player<S: Sample>(
         leaves: None,
         lag: 0,
         clocks: Vec::new(),
-        first_lag: 0,
+        first_clock: None,
         given: BTreeMap::new(),
         description,
         layouts,

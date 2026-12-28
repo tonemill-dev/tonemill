@@ -135,13 +135,18 @@ impl BySlot<Arc<Part>> {
                 let length = if link.is_for_notes() { 0 } else { length };
                 let mut next = u64::MAX;
                 for (layer, own) in link.layers.iter().zip(&mut own.layers).rev() {
+                    if layer.begin() >= next {
+                        // Another one has its place before it begins, so it takes none itself.
+                        own.way = None;
+                        continue;
+                    }
                     let begin = link.needs_from(layer);
                     // In the control step in which another one takes its place both are needed.
                     let is_over = next.saturating_add(length) <= samples.start;
-                    if begin >= samples.end || begin >= next || is_over {
+                    if begin >= samples.end || is_over {
                         own.way = None;
                     }
-                    next = begin.min(next);
+                    next = begin;
                 }
             }
             parts.insert(slot, Arc::new(view));

@@ -1461,6 +1461,36 @@ fn notes_that_were_sent_ahead_play_on_what_takes_the_place_of_an_instrument() {
 }
 
 #[test]
+fn an_instrument_that_goes_plays_no_note_that_comes_too_late() {
+    let voice = NodeId::new(4);
+    let mut changes = before_the_instrument();
+    changes.extend([
+        add(4, mono("tone")),
+        edge(21, Edge::new((voice, OUT), (NodeId::new(5), INS.at(1)))),
+    ]);
+    let play = |note: Option<usize>| {
+        let mut graph = Graph::default();
+        apply(changes.clone(), &mut graph);
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 960);
+        // Both are late, and the edit needs a control step more. So they apply at the same sample,
+        // and the note was meant for the instrument as it was before the edit.
+        send(&mut control, at(500), [clear(4)]);
+        device.play(&mut audio, 992);
+        if let Some(note) = note {
+            let sent = control.send_note(voice, at(note), start(1, 72.0));
+            sent.expect("there is room");
+        }
+        device.play(&mut audio, 3000);
+        device.of(SINK).to_vec()
+    };
+    let [without, before, after] = [None, Some(400), Some(600)].map(play);
+    assert_eq!(differing(&before, &without), []);
+    assert_ne!(differing(&after, &without), [], "it is for the other one");
+}
+
+#[test]
 fn filters_that_come_and_go_leave_nothing_behind() {
     let mut control_and_audio = core().start(&studio()).expect("a right graph");
     let (control, audio) = (&mut control_and_audio.0, &mut control_and_audio.1);

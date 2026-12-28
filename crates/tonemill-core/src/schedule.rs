@@ -566,6 +566,9 @@ pub(crate) struct Running<S> {
     pub(crate) sent: Range<usize>,
     /// The first sample for which none of what was sent to it has reached it, where that comes later.
     pub(crate) heard_until: u64,
+    /// Where the music stands still for it, once an edit has taken it away. It is found while all
+    /// edits are known that decide on it.
+    pub(crate) stood: Option<Transport>,
     /// Note events that found no room, and of which the application was not told yet.
     pub(crate) dropped: u64,
     /// Set while there are values that are not numbers, and for a second after the last one.
@@ -597,6 +600,7 @@ impl<S> Default for Running<S> {
             names: Arc::default(),
             is_new: false,
             waits: false,
+            stood: None,
             rests: false,
             keeps_past: false,
             sent: 0..0,
