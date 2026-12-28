@@ -190,7 +190,7 @@ impl<S: Sample> Sound<S> {
     /// The sound of a voice that starts.
     pub(super) fn new(
         phases: [[Phase; UNISON]; 2],
-        key: u64,
+        chance: Chance,
         colour: NoiseColour,
         rate: SampleRate,
     ) -> Self {
@@ -204,7 +204,7 @@ impl<S: Sample> Sound<S> {
             response: None,
             saturations: [SoftSaturation::default(); 2],
             offsets: [S::ZERO; 2],
-            noise: Noise::new(Chance::new(key), colour, raised),
+            noise: Noise::new(chance, colour, raised),
             heard_noise: [S::ZERO; 3],
             envelope,
             level: S::ZERO,

@@ -2,11 +2,11 @@
 
 use std::f64::consts::TAU;
 
+use tonemill_core::chance::Chance;
 use tonemill_core::math;
 use tonemill_core::parameter::Reading;
 
 use super::SlowWave;
-use crate::tools::scatter;
 
 /// The phase of a slow oscillator through a control step.
 #[derive(Debug, Default, Clone, Copy)]
@@ -68,8 +68,8 @@ impl SlowPhase {
     }
 
     /// The value of a wave at a phase, from -1 to 1. Its steps take about 2 ms, so that they do not
-    /// click. `key` is for the random one.
-    pub(super) fn value(&self, wave: SlowWave, phase: f64, key: u64) -> f64 {
+    /// click. `chance` is for the random one.
+    pub(super) fn value(&self, wave: SlowWave, phase: f64, chance: Chance) -> f64 {
         const STEP: f64 = 0.002;
 
         let step = math::clamp(STEP * self.hertz, 1e-9, 0.25);
@@ -85,7 +85,7 @@ impl SlowPhase {
             SlowWave::Square if place < 0.5 => 2.0 * begins - 1.0,
             SlowWave::Square => 1.0 - 2.0 * math::min((place - 0.5) / step, 1.0),
             SlowWave::Random => {
-                let [before, now] = [cycle - 1.0, cycle].map(|cycle| chance(key, cycle));
+                let [before, now] = [cycle - 1.0, cycle].map(|cycle| level(chance, cycle));
                 before + (now - before) * begins
             }
         }
@@ -102,9 +102,8 @@ fn rise(place: f64, step: f64) -> f64 {
     }
 }
 
-/// A number from -1 to 1 that belongs to a cycle.
-fn chance(key: u64, cycle: f64) -> f64 {
+/// The level from -1 to 1 that belongs to a cycle.
+fn level(chance: Chance, cycle: f64) -> f64 {
     // Two whole numbers are never the same bits.
-    let [a, b, c, d, ..] = scatter(key ^ scatter(cycle.to_bits())).to_be_bytes();
-    f64::from(i32::from_be_bytes([a, b, c, d])) / 2_147_483_648.0
+    2.0 * chance.of(cycle.to_bits()).share() - 1.0
 }

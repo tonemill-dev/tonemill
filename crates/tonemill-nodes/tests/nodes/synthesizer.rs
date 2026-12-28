@@ -1565,3 +1565,40 @@ fn a_width_that_moves_fast_keeps_the_highs() {
         assert!((here - there).abs() < 0.2, "{here}, {there}");
     }
 }
+
+/// Two synthesizers with the same notes differ in all that is left to chance, and in nothing else.
+#[test]
+fn each_synthesizer_has_its_own_chance() {
+    type Make<'a> = &'a dyn Fn() -> Rig<f64>;
+
+    let play = |rig: Rig<f64>, seed| {
+        let rig = rig.seed(seed).play([(0, start(1, 45.0, 1.0))]);
+        listen(&rig, 9_600).swap_remove(0)
+    };
+    let silent = || plain(48_000).with(synth::OSCILLATOR_LEVEL.at(0), SILENCE);
+    let leads = |restarts| {
+        plain(48_000)
+            .with(synth::SLOW_WAVE.at(0), SlowWave::Random)
+            .with(synth::SLOW_TO_LEVEL.at(0), Decibels(12.0))
+            .with(synth::SLOW_RESTART.at(0), restarts)
+    };
+    let cases: [(_, _, Make); 5] = [
+        ("phases", true, &|| {
+            plain(48_000).with(synth::START_PHASE, StartPhase::Chance)
+        }),
+        ("noise", true, &|| {
+            silent().with(synth::NOISE_LEVEL, Decibels(0.0))
+        }),
+        ("a random wave", true, &|| leads(false)),
+        ("one for each note", true, &|| leads(true)),
+        // Attacks that are fixed are the same everywhere, also those of a unison.
+        ("fixed phases", false, &|| {
+            plain(48_000).with(synth::UNISON_COUNT.at(0), 3_u32)
+        }),
+    ];
+    for (what, differs, rig) in cases {
+        let [one, again, other] = [5, 5, 6].map(|seed| play(rig(), seed));
+        assert_eq!(one, again, "{what}");
+        assert_eq!(one != other, differs, "{what}");
+    }
+}

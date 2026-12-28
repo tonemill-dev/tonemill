@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use tonemill_core::chance::Chance;
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Controls, Node, NodeError, Place, Session, Start, Stretch,
 };
@@ -19,7 +20,7 @@ use super::{MODULATION, OUT, StartPhase, Waveform};
 use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
 use crate::tools::{
     EnvelopeRates, EnvelopeTimes, Factor, Held, Memory, Phase, Playing, Voice, VoiceAction, Voices,
-    Wave, number, scatter, whole,
+    Wave, number, whole,
 };
 
 /// The states of all voices at the rate of a stage.
@@ -51,7 +52,7 @@ struct Ensemble<S> {
     /// The highest level of the sound that modulates the voices.
     swing: Held,
     /// What the random waves of slow oscillators follow from that do not start with each note.
-    slow_key: u64,
+    slow_chance: Chance,
 }
 
 /// What there is during a control step.
@@ -168,7 +169,7 @@ impl<S: Sample> Running<S> {
                 waves,
                 own,
                 swing: Held::new(rate, step),
-                slow_key: 0,
+                slow_chance: Chance::new(0),
             },
             voices,
             step: None,
@@ -381,7 +382,7 @@ impl<S: Sample> Ensemble<S> {
                         for (slow, bars) in step.shared.slow.iter_mut().zip(step.begins.bars) {
                             slow.restart(share, bars);
                         }
-                        ensemble.slow_key = key_of(voice);
+                        ensemble.slow_chance = step.begins.chance.of_note(voice.note());
                     }
                     _ => {}
                 }
@@ -413,10 +414,10 @@ impl<S: Sample> Ensemble<S> {
             VoiceAction::Start { place: slot, voice } => {
                 let motion = self.start(&voice, step, sample);
                 let phases = phases(&motion, &step.begins);
-                let key = scatter(key_of(&voice) ^ NOISE);
+                let chance = step.begins.chance.of_note(voice.note()).of(NOISE);
                 for used in in_use {
                     let colour = step.begins.colour;
-                    let mut sound = Sound::new(phases, key, colour, shared.rate);
+                    let mut sound = Sound::new(phases, chance, colour, shared.rate);
                     sound.start(&motion, shared, &self.stages[used.stage].rates, sample);
                     self.states[used.states][slot] = Some(sound);
                 }
@@ -461,9 +462,10 @@ impl<S: Sample> Ensemble<S> {
             slope,
             phase,
             restarts,
+            chance,
             ..
         } = step.begins;
-        let key = key_of(voice);
+        let own = chance.of_note(voice.note());
         let chosen = Chosen {
             waves,
             counts,
@@ -471,9 +473,13 @@ impl<S: Sample> Ensemble<S> {
             slope,
             is_soft: phase == StartPhase::Chance || counts != [1, 1],
             restarts,
-            slow_keys: [0, 1].map(|slow: usize| {
-                let key = if restarts[slow] { key } else { self.slow_key };
-                scatter(key ^ (SLOW + slow as u64))
+            slow_chances: [0, 1].map(|slow: usize| {
+                let chance = if restarts[slow] {
+                    own
+                } else {
+                    self.slow_chance
+                };
+                chance.of(SLOW).of(slow as u64)
             }),
         };
         Motion::new(*voice, chosen, &step.shared, sample)
@@ -613,21 +619,18 @@ impl<S: Sample> Ensemble<S> {
 }
 
 // What the chance of a note is for.
-const PHASES: u64 = 0x5048_4153;
-const NOISE: u64 = 0x4E4F_4953;
-const SLOW: u64 = 0x534C_4F57;
-
-/// What the chance of a note follows from: its id, and the sample at which it began to sound.
-fn key_of(voice: &Voice) -> u64 {
-    scatter(voice.note().id().0 ^ scatter(voice.start()))
-}
+const PHASES: u64 = 0;
+const NOISE: u64 = 1;
+const SLOW: u64 = 2;
 
 /// Where the oscillators of a note begin.
 fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {
-    let key = match begins.phase {
-        StartPhase::Chance => key_of(&motion.voice),
-        StartPhase::Fixed => 0,
+    let chance = match begins.phase {
+        StartPhase::Chance => begins.chance.of_note(motion.voice.note()),
+        // The same for each note, in every synthesizer.
+        StartPhase::Fixed => Chance::new(0),
     };
+    let chance = chance.of(PHASES);
     let mut phases = [[Phase::default(); UNISON]; 2];
     for (which, phases) in phases.iter_mut().enumerate() {
         // Alone, with a fixed phase, it starts at 0, which is silent in every wave.
@@ -636,15 +639,14 @@ fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {
         }
         for (copy, phase) in phases.iter_mut().enumerate() {
             let of = (UNISON * which + copy) as u64;
-            let [a, b, c, d, ..] = scatter(key ^ scatter(PHASES + of)).to_be_bytes();
+            let [a, b, c, d, ..] = chance.of(of).bits().to_be_bytes();
             *phase = Phase::new(u32::from_be_bytes([a, b, c, d]));
         }
     }
     if begins.phase == StartPhase::Chance && begins.counts == [1, 1] {
         // As if both had begun together, a part of a cycle of the first one ago. If each had a chance
         // of its own, a bass would now and then begin without its lowest tone.
-        let [a, b, c, d, ..] = scatter(key ^ scatter(PHASES)).to_be_bytes();
-        let ago = f64::from(u32::from_be_bytes([a, b, c, d])) / 4_294_967_296.0;
+        let ago = chance.of(0).share();
         let [first, second] = motion.ends[1].hertz;
         phases[1][0] = Phase::new(Phase::offset(ago * second / first));
     }

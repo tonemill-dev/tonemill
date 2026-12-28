@@ -1,6 +1,7 @@
 //! What moves a voice: its note, its envelope, the slow oscillators and the parameters, from one
 //! control step to the next.
 
+use tonemill_core::chance::Chance;
 use tonemill_core::{ControlStep, Line, SampleRate, math};
 
 use super::moment::{Moment, Oscillator};
@@ -75,7 +76,7 @@ pub(super) struct Chosen {
     /// Whether the slow oscillators start with the note.
     pub(super) restarts: [bool; 2],
     /// What the random waves of these follow from.
-    pub(super) slow_keys: [u64; 2],
+    pub(super) slow_chances: [Chance; 2],
 }
 
 /// Where a voice stands at one moment.
@@ -325,8 +326,8 @@ impl Motion {
                 Some(began) => shared.slow[which].alone_at(share) - began,
                 None => shared.slow[which].at(share),
             };
-            let key = self.chosen.slow_keys[which];
-            let value = shared.slow[which].value(shared.slow_waves[which], phase, key);
+            let chance = self.chosen.slow_chances[which];
+            let value = shared.slow[which].value(shared.slow_waves[which], phase, chance);
             pitch += value * slow.pitch;
             width += value * slow.width;
             octaves += value * slow.cutoff;

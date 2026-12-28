@@ -1,6 +1,7 @@
 //! The parameters: the numbers at both ends of a control step, as a voice needs them, and the choices
 //! with which its notes begin.
 
+use tonemill_core::chance::Chance;
 use tonemill_core::node::{Controls, NodeError, Place, Start};
 use tonemill_core::parameter::{Choice, Key, Reading};
 use tonemill_core::unit::{
@@ -295,6 +296,7 @@ impl Places {
                 .slow_restarts
                 .map(|place| controls.parameter(place).now),
             bars,
+            chance: controls.chance(),
         }
     }
 
@@ -344,4 +346,6 @@ pub(super) struct Begins {
     pub(super) phase: StartPhase,
     pub(super) restarts: [bool; 2],
     pub(super) bars: [Option<f64>; 2],
+    /// That of the node.
+    pub(super) chance: Chance,
 }

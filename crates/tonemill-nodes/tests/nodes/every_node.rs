@@ -139,9 +139,11 @@ fn effects<S: Sample>() -> Vec<Case<S>> {
 /// Those that make sound of notes. What they hear beside them only moves something.
 fn instruments<S: Sample>() -> Vec<Case<S>> {
     vec![
-        // So few voices that most notes have to take one.
+        // So few voices that most notes have to take one. Long attacks would leave them unheard.
         ("synthesizer", |session, _| {
-            Rig::in_session::<Synthesizer>(session, Layout::mono()).set(synthesizer::VOICES, 2)
+            Rig::in_session::<Synthesizer>(session, Layout::mono())
+                .set(synthesizer::VOICES, 2)
+                .still(synthesizer::ATTACK)
         }),
         // It would hide the rate at which voices are computed while something modulates them.
         ("synthesizer without drive", |session, _| {
@@ -485,8 +487,8 @@ const DIGESTS: [&str; 26] = [
     "convert: 600074D4739EF0C0",
     "split: 90D29610D6373C2E",
     "combine: 425301F193BF9371",
-    "synthesizer: A29F4ACE85FFC35C",
-    "synthesizer without drive: 655C9798758EEC05",
+    "synthesizer: 75FAB545B0D42AD9",
+    "synthesizer without drive: 55516F55DA7A8FBD",
 ];
 
 #[test]
