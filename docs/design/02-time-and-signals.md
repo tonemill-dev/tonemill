@@ -58,6 +58,8 @@ In `crates/tonemill-core/src`:
 
 **The present.** Each sample that the application asks for moves the clock on by one sample. So it knows the clock time of every buffer, and can place a key that was pressed. Nothing else moves the clock: a test can advance it as it likes, and a render can take longer than its sound lasts. What was sent before the clock reaches it gives the same samples each time.
 
+**What is heard** at a time on the clock is music of an earlier time, because of the latency of the graph. The control side tells which, for any time of the last minute. A display asks with the time that its device plays, and then asks the transport that it sent for that music. So a jump, also that of a loop, shows when it is heard. The answers never go back, also while an edit changes the latency. Where a part is heard twice, they stand still until the music comes to something that was not heard before. Where a part is left out, they jump over it as the fade begins.
+
 **Positions** are whole numbers and may be negative, for a count-in. A position says how many quarter notes the music has moved, and the meter says which bar and beat that is. No rounding adds up, also not while the tempo moves.
 
 **The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. A value holds from one change to the next, and an application that plans several changes keeps their values in order. In a loop, each round has a value of its own. So a position has at most one time in each value, and another one in each round. The answer to the second question is "never" when the transport stands still or begins after that position. For planning there is one more question: which beats are heard in these samples, and at which. Applications and nodes ask it alike, so both leave out the same ones. For this the value knows the rate of the session.
@@ -130,6 +132,7 @@ An end or a change for a note that does not sound has no effect. A second start 
 | Messages have clock time | Bars and beats as times | A message would move when the tempo does, and the queue could not be kept in order |
 | The core knows the present transport only | A map of all tempos and meters in the core | The map belongs to the piece, which the application owns |
 | Changes of the transport reach nodes with their sample | Changes that wait for the next step; steps that the core cuts for every node | A loop would be up to a step too long, and nodes would disagree with the application about a beat. A CV signal that follows a sound needs the whole step |
+| The core tells which music is heard | The application subtracts the latency from the clock | What is heard can still have the latency of an earlier graph, and a playhead would go back when it rises |
 | Withdrawing by time | Applications that send only a little ahead; changes that erase what waits | How far ahead to send depends on the application. Erasing everything would also take what should stay |
 | Tempo moves in a straight line over time | Over beats, or in any curve | One exact formula. Other curves are made of several lines |
 | Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |

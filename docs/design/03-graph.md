@@ -52,6 +52,7 @@ In `crates/tonemill-core/src`:
 | `profile.rs` | Quality profiles |
 | `schedule.rs` | Order, loops, latency, buffers |
 | `past.rs` | What is kept for those that hear the music later |
+| `heard.rs` | Which music is heard at a time on the clock |
 | `parts.rs` | What the audio side computes: nodes, edges and their gains |
 | `crossing.rs` | From one graph to the next: what changes, and when each edge begins and ends |
 | `exchange.rs` | From one schedule to the next |
@@ -118,17 +119,17 @@ An edit has one moment, to the sample.
 
 ### Latency
 
-Each node declares its latency for given settings and profile. It cannot change while the node exists. The core delays every path that arrives early, for audio, notes and CV. All sinks are lined up with each other, so the core has one latency to report. It also knows the latency up to every output. In a bounce, taps are delayed to the highest of them, outside the graph.
+Each node declares its latency for given settings and profile. It cannot change while the node exists. The core delays every path that arrives early, for audio, notes and CV. All sinks are lined up with each other, so the core has one latency to report. It also knows the latency up to every output. A node declares its latency in samples, and the core reports times. In a bounce, taps are delayed to the highest of them, outside the graph.
 
 Where CV or a curve arrives between two control steps, the core reads its straight line at the end of each step. So every value is exact, and only a corner of the line is rounded within a step.
 
-When an edit changes a delay, the old and the new one fade over like everything else, and the taps of a bounce all together. Where latency rises, a short part is heard twice, and where it falls, one is left out. In a fade between two delays some tones can become quieter for a few milliseconds.
+When an edit changes a delay, the old and the new one fade over like everything else, and the taps of a bounce all together. Where latency rises, a short part is heard twice, and where it falls, one is left out. What a display shows meanwhile is in [Time and signals](02-time-and-signals.md). In a fade between two delays some tones can become quieter for a few milliseconds.
 
 Notes reach a node in the order of their times, each exactly once, also when an edit changes a delay. Those that a shorter delay would leave behind come together when the fade begins, as do messages. Values and curves of a node whose latency changes fade from one time to the other.
 
 What has to wait is kept once, at the output that gave it, and each reader looks back as far as it needs. An edit that changes a delay brings other memory, which goes in front of what is there, and moves nothing. So the work for it in one control step does not grow with the latency. Many such edits within the time of one latency cost more than the same edits further apart: all of them are on their way together, and a reader can have to look back through the memory of each.
 
-Before the control side accepts an edit, it counts the memory that the graph needs for its delays. It refuses the edit if that is more than the session allows, which is 256 MiB unless the application chooses another number. The memory of the graph before the edit stays for as long as somebody can look back to it, and is not counted. That holds for each edit that is still on its way, so many of them together can take several times what the session allows. When an edit is sent, the answer says which latency the core has from then on.
+Before the control side accepts an edit, it counts the memory that the graph needs for its delays. It refuses the edit if that is more than the session allows, which is 256 MiB unless the application chooses another number. The memory of the graph before the edit stays for as long as somebody can look back to it, and is not counted. That holds for each edit that is still on its way, so many of them together can take several times what the session allows. A prepared edit says which latency the core has with it, before it is sent.
 
 ### What a node does
 
@@ -271,6 +272,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 | `queue.rs` | Order of random messages; withdrawing; a full queue | 95% |
 | `control.rs`, `audio.rs` | Covered by the integration tests | 90% |
 | `condition.rs` | Beginning, end and counting | 95% |
+| `heard.rs` | What is forgotten makes no difference | 95% |
 | `nodes/` | Conformance tests | 95% |
 
 **Integration tests**
@@ -281,6 +283,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 | Random graphs, edits, notes, loops and layouts, at several block sizes, with and without skipping silent nodes, every call checked for allocations | One result, loops, rest, real time |
 | Six pairs of loops, nested and overlapping, against a program that computes sample by sample | Order with loops |
 | A sound cancels its copy on paths of audio, notes and CV with different latency, while an edit makes one longer or shorter. CV in a straight line cancels at every latency, CV with corners at whole steps | Latency, notes given once and in order |
+| Random edits change the latency under a loop of the transport, and what the core says is heard is compared with the sound | Time of what is heard |
 | An effect behind 100 ms of latency is exchanged on a beat, and a second one 20 ms later | Edits move with the sound, and none waits |
 | A steady tone while effects around it and sinks are added, removed, exchanged and swapped; what is heard above 6 kHz stays at least 50 dB below the tone, and nothing gets louder than both old and new sound | Fades |
 | An instrument is added with its first note, with a sidechain and CV from nodes that were there, or replaces another for which notes were sent ahead. It is compared with a graph that always had it | Wholly new parts, time of messages |
