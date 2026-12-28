@@ -237,7 +237,8 @@ impl<S: Sample> Core<S> {
     ///
     /// Everything runs from the first control step on, and a source is heard from the second one on.
     /// Only the sinks fade in, within 10 ms, so a note at the very beginning is heard under that
-    /// fade.
+    /// fade. An instrument that hums without a note begins hard, which an echo behind it repeats after
+    /// the fade. An edit that adds it lets it fade in.
     ///
     /// # Errors
     ///
@@ -663,8 +664,13 @@ impl<S: Sample> ControlSide<S> {
     /// goes into an edit of its own.
     ///
     /// No edit waits for the fades of another, and until they are over the audio side also computes
-    /// all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41 times. So
-    /// changes that belong together go into one edit.
+    /// all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41 times. Their
+    /// fades also multiply: two effects one behind the other that come within a few milliseconds, each
+    /// with an edit of its own, let the sound dip by up to 2.5 dB, and five by up to 14 dB. So changes
+    /// that belong together go into one edit, which does not dip.
+    ///
+    /// An effect that makes noise of its own fades in at its input and at its output, and dips by up
+    /// to 2.5 dB as well.
     ///
     /// The answer also holds the graph that comes of it, for an application that shows or saves it.
     ///

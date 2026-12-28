@@ -109,6 +109,9 @@ pub enum Change {
     },
     /// Lets a node start again from silence. It keeps its settings and the present values of its
     /// parameters.
+    ///
+    /// What it knew of the sound is gone too. A compressor has to find the level again, so it lets
+    /// more through for as long as its attack takes.
     ClearNode {
         /// The node.
         id: NodeId,

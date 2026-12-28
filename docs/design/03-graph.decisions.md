@@ -13,3 +13,4 @@
 | 9 | Resting is decided at the end of a control step | design | Decided at the end of a call, it changed the sound with the block |
 | 10 | An instrument that already hums above -100 dB loses the attack of a note at the moment of the edit | edits | Nothing tells its hum from its note. Without a fade the hum would begin with a click |
 | 11 | A sink fades in at the start of a core, but follows the rule for edges when an edit adds it | edits | Two paths that are exchanged with their sinks would otherwise dip |
+| 12 | Effects that come one behind the other with an edit for each let the sound dip, by 2.5 dB for two at the same sample | edits | Each hears the one before it fade in. In one edit nothing dips, and that is what an application should send |
