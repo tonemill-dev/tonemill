@@ -681,8 +681,16 @@ impl Reader {
         }
     }
 
-    /// Begins a control step, with a time in samples.
+    /// Begins a control step, with a time in samples. If it leaps, it is there at once, and knows
+    /// nothing of any time before.
     fn begin(&mut self, wanted: f64, motion: &Motion, leaps: bool) {
+        if leaps {
+            self.stand(wanted.round());
+            self.wanted = wanted;
+            self.waited = 0.0;
+            self.has_leapt = false;
+            return;
+        }
         self.waited += motion.step;
         let is_still = is(wanted, self.wanted);
         if !is_still {
@@ -693,7 +701,6 @@ impl Reader {
         self.wanted = wanted;
         let place = wanted.round();
         match self.next {
-            _ if leaps => self.stand(place),
             Some((next, share)) if is(share.value(), 1.0) => self.stand(next),
             _ => {}
         }

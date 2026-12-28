@@ -1359,3 +1359,27 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
         assert!(heard[0] == heard[1], "{hz} Hz: cuts change the sound");
     }
 }
+
+/// The time goes to where it no longer is a whole number of samples, while the delay rests or hears
+/// zeros that nobody announces.
+#[test]
+fn what_moves_in_silence_is_the_same_whether_it_rests_or_not() {
+    let mut sound = noise::<f64>(6_000);
+    sound[1_000..5_000].fill(0.0);
+    let heard = [Way::Awake, Way::Whole].map(|way| {
+        let rig = mono()
+            // It rests once so much is silent.
+            .set(delay::LONGEST, Seconds(0.02))
+            .with(delay::TIME, Seconds(0.001))
+            .way(way);
+        run_with(&rig, sound.clone(), |step, at, control| {
+            if (50..140).contains(&step) {
+                let time = Seconds(0.001 + 2e-7 * number(step));
+                control
+                    .send_value(NODE, delay::TIME, at, time.into())
+                    .expect("room");
+            }
+        })
+    });
+    assert!(heard[0] == heard[1], "something is left of the rest");
+}
