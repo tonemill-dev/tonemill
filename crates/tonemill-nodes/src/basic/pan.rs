@@ -64,7 +64,7 @@ impl Choice for Law {
 impl Law {
     /// The gain of one side. `near` goes from 0, where the sound is at the other one, to 2, where it
     /// is at this one.
-    fn gain(self, near: f64) -> f64 {
+    pub(crate) fn gain(self, near: f64) -> f64 {
         let sine = math::sin(near * FRAC_PI_4);
         match self {
             Self::Minus3Compensated => sine / math::sin(FRAC_PI_4),

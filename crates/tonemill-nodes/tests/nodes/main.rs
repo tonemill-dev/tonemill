@@ -18,3 +18,4 @@ mod struck;
 #[path = "../tools/support.rs"]
 #[expect(dead_code, reason = "tools need more of it")]
 mod support;
+mod synthesizer;

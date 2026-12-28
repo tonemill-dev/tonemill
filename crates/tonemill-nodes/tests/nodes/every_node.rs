@@ -17,6 +17,7 @@ use tonemill_nodes::equalizer::{self, Equalizer};
 use tonemill_nodes::limiter::{self, Limiter};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::{self, Saturation};
+use tonemill_nodes::synthesizer::{self, Synthesizer};
 
 use crate::rig::{Heard, Rig, Way};
 use crate::support::{noise, sine};
@@ -25,6 +26,13 @@ type Case<S> = (&'static str, fn(Session, Layout) -> Rig<S>);
 
 /// Every node, with settings that take other ways through it.
 fn nodes<S: Sample>() -> Vec<Case<S>> {
+    let mut nodes = effects();
+    nodes.extend(instruments());
+    nodes
+}
+
+/// Those that change sound.
+fn effects<S: Sample>() -> Vec<Case<S>> {
     vec![
         ("gain", Rig::in_session::<Gain>),
         ("mix", Rig::in_session::<Mix>),
@@ -126,6 +134,28 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
                 .set(combine::PAIRS, true)
         }),
     ]
+}
+
+/// Those that make sound of notes. What they hear beside them only moves something.
+fn instruments<S: Sample>() -> Vec<Case<S>> {
+    vec![
+        // So few voices that most notes have to take one. Long attacks would leave them unheard.
+        ("synthesizer", |session, _| {
+            Rig::in_session::<Synthesizer>(session, Layout::mono())
+                .set(synthesizer::VOICES, 2)
+                .still(synthesizer::ATTACK)
+        }),
+        // It would hide the rate at which voices are computed while something modulates them.
+        ("synthesizer without drive", |session, _| {
+            Rig::in_session::<Synthesizer>(session, Layout::mono()).still(synthesizer::DRIVE)
+        }),
+    ]
+}
+
+/// Whether a node makes sound of notes.
+fn is_instrument(name: &str) -> bool {
+    let mut instruments = instruments::<f32>().into_iter();
+    instruments.any(|(instrument, _)| instrument == name)
 }
 
 /// The layout for a node that takes nothing larger than stereo.
@@ -394,10 +424,11 @@ fn every_node_supports_the_layouts_that_it_says() {
     }
 }
 
-/// Slow sound stays slow, however the parameters jump.
+/// Slow sound stays slow, however the parameters jump. The waves of an instrument have steps of their
+/// own.
 #[test]
 fn jumps_of_parameters_leave_no_step() {
-    for (name, make) in nodes::<f64>() {
+    for (name, make) in effects::<f64>() {
         for (session, layout) in &sessions()[1..3] {
             let rig = make(session.clone(), layout.clone()).moved();
             let samples = 256 * rig.step();
@@ -431,7 +462,7 @@ fn jumps_of_parameters_leave_no_step() {
 /// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
 /// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 24] = [
+const DIGESTS: [&str; 26] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: E251508D6DE726D4",
@@ -456,6 +487,8 @@ const DIGESTS: [&str; 24] = [
     "convert: 600074D4739EF0C0",
     "split: 90D29610D6373C2E",
     "combine: 425301F193BF9371",
+    "synthesizer: 75FAB545B0D42AD9",
+    "synthesizer without drive: 55516F55DA7A8FBD",
 ];
 
 /// FNV-1a of all bits.
@@ -560,7 +593,11 @@ fn every_node_works_at_8_khz() {
                 .map(|channels| (0..channels).map(sound).collect())
                 .collect();
             let heard = rig.run(&slices(&sounds)).sound;
-            if ["mix", "multiply", "multiply by mono", "pan from mono"].contains(&name) {
+            if is_instrument(name) {
+                let loudest = heard.iter().flatten().copied().map(f32::abs);
+                let loudest = loudest.fold(0.0, math::max);
+                assert!((0.05..1.0).contains(&loudest), "{name}: {loudest}");
+            } else if ["mix", "multiply", "multiply by mono", "pan from mono"].contains(&name) {
                 let loudest = heard.iter().flatten().copied().map(f32::abs);
                 let expected = match name {
                     "mix" => 0.03,

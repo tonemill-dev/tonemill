@@ -20,6 +20,7 @@ use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::struck::Struck;
+use tonemill_nodes::synthesizer::Synthesizer;
 
 fn value(kind: &Kind, value: Option<&Value>) -> String {
     match value {
@@ -93,7 +94,7 @@ fn line(what: &str, one: &Description, repeated: &str) -> String {
         Kind::Choice { names, .. } => names.join(" | "),
         Kind::Switch => "off | on".to_owned(),
         Kind::Layout => "any layout".to_owned(),
-        Kind::Data(Content::Numbers { meaning }) => meaning.clone(),
+        Kind::Data(Content::Numbers { meaning }) => format!("numbers, {meaning}"),
         kind => numbers(kind),
     };
     let defaults =
@@ -194,6 +195,7 @@ fn every_type() -> Vec<Shown> {
         show::<Delay>(&first),
         show::<Drums>(&first),
         show::<Struck>(&first),
+        show::<Synthesizer>(&first),
     ]
 }
 

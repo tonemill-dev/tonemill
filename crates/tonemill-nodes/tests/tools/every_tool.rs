@@ -10,10 +10,11 @@ use tonemill_core::{
     Amount, ControlStep, Line, NoteAction, NoteEvent, NoteId, Pitch, Sample, math,
 };
 use tonemill_nodes::tools::{
-    Band, Blow, Burst, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor, Filter,
-    FilterKind, Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler, Partial,
-    Partials, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side, SoftSaturation,
-    Strokes, TableChoice, TableLine, Tail, Tone, TruePeak, Voices, Wave,
+    Band, Bending, Blow, Burst, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor,
+    Filter, FilterKind, Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler,
+    Partial, Partials, Pass, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side,
+    Slope, SoftSaturation, Strokes, TableChoice, TableLine, Tail, Tone, TruePeak, VoiceBand,
+    VoiceFilter, VoiceFilterPart, VoiceResponseLine, Voices, Wave,
 };
 
 use crate::support::{STEP, noise, number, rate, step};
@@ -221,6 +222,24 @@ fn check_oversampler<S: Sample>(factor: Factor, fidelity: Fidelity) -> [(String,
     [saturation, both_ways, side]
 }
 
+fn check_bend<S: Sample>() -> (String, u64) {
+    check(
+        "bent sound",
+        &SoftSaturation::<S>::default(),
+        |saturation, place, sound: &[S], result| {
+            let line = |from: f64, to: f64| Line::new(S::from_f64(from), S::from_f64(to), step());
+            let bending = Bending {
+                drive: line(1.0, 5.0),
+                level: line(1.0, 0.7),
+                share: line(0.2, 0.9),
+            };
+            let mut sound = sound.to_vec();
+            saturation.bend(&mut sound, bending, place % STEP);
+            result.extend(sound);
+        },
+    )
+}
+
 fn check_minimum_phase<S: Sample>(factor: Factor, fidelity: Fidelity) -> (String, u64) {
     let of = format!("minimum phase, {factor:?}, {fidelity:?}");
     check(
@@ -262,6 +281,66 @@ fn check_filter<S: Sample>(kind: FilterKind) -> (String, u64) {
             result.extend(&channels[1]);
         },
     )
+}
+
+/// The filters of two voices, with the responses at which they arrived.
+#[derive(Debug, Clone, PartialEq)]
+struct VoiceFilters {
+    filters: [VoiceFilter; 2],
+    lines: Option<[VoiceResponseLine; 2]>,
+}
+
+impl Memory for VoiceFilters {
+    fn reset(&mut self) {
+        self.filters.iter_mut().for_each(VoiceFilter::reset);
+        self.lines = None;
+    }
+
+    fn end_step(&mut self) -> bool {
+        self.filters
+            .iter_mut()
+            .fold(true, |is_silent, filter| filter.end_step() & is_silent)
+    }
+}
+
+fn check_voice_filters<S: Sample>() -> (String, u64) {
+    let hz = rate(96_000);
+    // One is steep, and the other one is not.
+    let band = |voice: usize, step: usize| VoiceBand {
+        pass: [Pass::Low, Pass::Band][voice],
+        slope: [Slope::Db24, Slope::Db12][voice],
+        hertz: 300.0 * (1.0 + number(step * step % 97)),
+        resonance: 0.9,
+    };
+    let new = VoiceFilters {
+        filters: [VoiceFilter::default(); 2],
+        lines: None,
+    };
+    check("voice filters", &new, |tool, place, sound: &[S], result| {
+        let (index, first) = (place / STEP, place % STEP);
+        if first == 0 {
+            tool.lines = Some(std::array::from_fn(|voice| {
+                let from = tool.lines.map(|lines| lines[voice].at(STEP));
+                let to = band(voice, index).response(hz);
+                VoiceResponseLine::new(from.unwrap_or(to), to, 0, step())
+            }));
+        }
+        let lines = tool.lines.expect("set at the start of the step");
+        let mut sounds = [sound.to_vec(), sound.to_vec()];
+        let parts = tool.filters.iter_mut().zip(&lines).zip(&mut sounds);
+        let parts = parts.map(|((filter, line), sound)| VoiceFilterPart {
+            filter,
+            line,
+            sound,
+        });
+        VoiceFilter::process_all(parts, first);
+        result.extend(
+            sounds[0]
+                .iter()
+                .zip(&sounds[1])
+                .map(|(one, two)| *one + *two),
+        );
+    })
 }
 
 fn check_mean_level<S: Sample>() -> (String, u64) {
@@ -491,6 +570,7 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
     digests.push(check_minimum_phase::<S>(Factor::X2, Fidelity::Full));
     digests.push(check_minimum_phase::<S>(Factor::X32, Fidelity::Full));
     digests.push(check_minimum_phase::<S>(Factor::X4, Fidelity::Reduced));
+    digests.push(check_bend::<S>());
     for kind in [
         FilterKind::LowCut,
         FilterKind::HighCut,
@@ -500,6 +580,7 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
     ] {
         digests.push(check_filter::<S>(kind));
     }
+    digests.push(check_voice_filters::<S>());
     digests.push(check_mean_level::<S>());
     for fidelity in [Fidelity::Full, Fidelity::Reduced] {
         digests.extend(check_levels::<S>(fidelity));
@@ -519,7 +600,7 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
 
 /// The digests of each tool in `f32` and `f64`. CI computes them on every platform. A change that is
 /// meant to change the sound changes them too.
-const DIGESTS: [&str; 32] = [
+const DIGESTS: [&str; 34] = [
     "saturation, X2, Full: 7E8BBE6E677079A0 08A0DB8ACFAAF34D",
     "raised and lowered, X2, Full: 1F2DAD134FDEC08F 04B2DFE280182177",
     "side, X2, Full: C4E0FF5C1DCDE655 2DBC2BF6CB983C2E",
@@ -532,11 +613,13 @@ const DIGESTS: [&str; 32] = [
     "raised and lowered, minimum phase, X2, Full: EE2135515266DE1E 6BD95C589E6694EF",
     "raised and lowered, minimum phase, X32, Full: BD6AEE9DFE7D5E96 9E3C7306A33FCBEE",
     "raised and lowered, minimum phase, X4, Reduced: 5A72937441292BE6 57A45345EDD9C95B",
+    "bent sound: EFDA4BA9AAD6BA91 5F5618619AB57D7C",
     "LowCut: 363961619619EBDF 33389DC7E7416D18",
     "HighCut: 986024B27D250A6A D5B4270D89A154A3",
     "Bell: 304A26AE503B8B3E 50B4B442637B43EF",
     "LowShelf: EDC380989ECD4FA7 FB0C2E3AB424BE7B",
     "HighShelf: 0C2245B56DEA8FB3 1EB2B41EF8A49DCC",
+    "voice filters: 43A57A72316D9DF9 D6D0A5F382115DAF",
     "mean level: C186811B944D47AC D0405A0A90A4CD92",
     "peak level, Full: F0EEBD55AF9219D3 0DBC68C0D8882B23",
     "true peak, Full: 642D12543E8A0CAD B5F10F57DA6CA44E",
@@ -686,6 +769,12 @@ fn tools_take_no_memory_while_they_run() {
             change.process(&mut sound, |place, raised| {
                 saturation.change(raised, still, still, place);
             });
+            let bending = Bending {
+                drive: still,
+                level: still,
+                share: still,
+            };
+            saturation.bend(&mut higher, bending, 0);
             let response = |gain| Band { gain, ..bell }.response(rate(48_000));
             let way = ResponseLine::new(response(gain), response(6.0), step);
             filter.process(&way, 0, [&mut sound[..]]);
@@ -733,6 +822,13 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
     let tone = |hertz| Tone::new(hertz, 1.0);
     let mut voices = Voices::new(4, rate(48_000), step);
     let mut tail = Tail::new(rate(48_000));
+    let mut filter = VoiceFilter::default();
+    let band = VoiceBand {
+        pass: Pass::Low,
+        slope: Slope::Db24,
+        hertz: 900.0,
+        resonance: 1.0,
+    };
 
     let info = allocation_counter::measure(|| {
         for gain in [0.0, 6.0] {
@@ -755,6 +851,18 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
             partials.add_to(&mut sound);
             tail.add(3, &sound);
             tail.add_to(&mut sound);
+            filter.start(&band);
+            let response = band.response(rate(48_000));
+            let line = VoiceResponseLine::new(response, response, 0, step);
+            let (filter, sound) = (&mut filter, &mut sound[..]);
+            VoiceFilter::process_all(
+                [VoiceFilterPart {
+                    filter,
+                    line: &line,
+                    sound,
+                }],
+                0,
+            );
             for id in 0..20 {
                 let start = NoteAction::Start {
                     id: NoteId(id),
@@ -771,7 +879,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
                 );
             }
         }
-        let tools: [&mut dyn Memory; 3] = [&mut envelope, &mut partials, &mut voices];
+        let tools: [&mut dyn Memory; 4] = [&mut envelope, &mut partials, &mut voices, &mut filter];
         for tool in tools {
             tool.end_step();
             tool.reset();

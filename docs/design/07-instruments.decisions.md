@@ -13,3 +13,6 @@
 | 9 | Not measured: drive and ring modulation behind the tables at twice the rate, modulation of waves other than the saw beyond single cases | design | The tests of the build order do it before a promise is published |
 | 10 | A held note stays alive at a sustain of zero, decay and release take at least 1 ms, an attack can take no time, the instrument chooses who gives way | design | A slow oscillator that touches zero ended every held note. Shorter releases click |
 | 11 | Pink noise ends its slope near 10 Hz | design | Almost half of its power lay below 20 Hz. Its peaks still come close to 2 |
+| 12 | The synthesizer works in stretches of any length | synthesizer | Nothing in it needs whole control steps, so a loop may cut them |
+| 13 | A flood of driven notes, one for each sample, takes longer than a control step | synthesizer | Each note that gives way is computed to the end of its fade at once. A limit would bring back clicks |
+| 14 | Slow to pitch reaches an octave | synthesizer | With two octaves, all vibrato lay in the lowest 2% of the control. CV reaches further |
