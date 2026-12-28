@@ -117,6 +117,39 @@ fn a_steep_cut_has_the_level_that_its_q_says() {
     }
 }
 
+/// At the places where it misses by most, for a `q` up to 2. The errors of its two filters add up.
+#[test]
+fn a_steep_cut_stays_close_to_its_analog_model_up_to_20_khz() {
+    for (hz, kind, cutoff, hertz) in [
+        (44_100, Kind::LowCut24, 12_100.0, 19_990.0),
+        (48_000, Kind::HighCut24, 9_300.0, 19_700.0),
+        (50_000, Kind::HighCut24, 11_800.0, 19_990.0),
+    ] {
+        let filter = if kind == Kind::LowCut24 {
+            FilterKind::LowCut
+        } else {
+            FilterKind::HighCut
+        };
+        let more = (2.0 / std::f64::consts::FRAC_1_SQRT_2).sqrt();
+        let model = [0.541_196, 1.306_563].map(|q| Band {
+            kind: filter,
+            hertz: cutoff,
+            q: q * more,
+            gain: 0.0,
+        });
+        let rig = single(hz)
+            .with(equalizer::KIND, kind)
+            .with(equalizer::FREQUENCY, Hertz(cutoff))
+            .with(equalizer::Q, Plain(2.0));
+        let (_, level) = tone(&rig, hz, hertz);
+        #[expect(clippy::cast_precision_loss, reason = "a small number")]
+        let hertz = bin(hertz / f64::from(hz), SAMPLES) as f64 * f64::from(hz) / SAMPLES as f64;
+        let model: f64 = model.iter().map(|band| band.level(hertz)).sum();
+        let error = (level - model).abs();
+        assert!(error < 0.6, "{kind:?} at {hz} Hz misses by {error} dB");
+    }
+}
+
 #[test]
 fn a_band_that_is_off_does_nothing() {
     let rig = single(48_000)

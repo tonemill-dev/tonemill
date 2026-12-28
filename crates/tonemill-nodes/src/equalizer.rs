@@ -89,7 +89,8 @@ pub enum Kind {
     HighShelf,
     /// Takes away what lies below its frequency, by 12 dB for each octave.
     LowCut12,
-    /// The same by 24 dB.
+    /// The same by 24 dB. Its two filters miss their analog models by up to 0.6 dB together close to
+    /// 20 kHz, for a [`Q`] up to 2. So do those of the high cut.
     LowCut24,
     /// Takes away what lies above its frequency, by 12 dB for each octave.
     HighCut12,
