@@ -1,0 +1,560 @@
+//! What the audio side exchanges for an edit, and which plans follow each other until its fades are
+//! over.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+use crate::condition::{Condition, ParameterNumber, Phase};
+use crate::crossing::{Edited, step_of};
+use crate::edit::{Checked, EditNumber};
+use crate::fade::{Stage, length};
+use crate::graph::NodeId;
+use crate::live::LiveValue;
+use crate::node::{Node, Session};
+use crate::parameter::Kind;
+use crate::parts::{Coming, Layer, LinkPlace, Part, PartKind, Parts, Rooms};
+use crate::schedule::{
+    Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, Outputs, Plan, Playing, Pool, Role,
+    Running, Schedule, Slot, Timed, Turn, Wiring, describe_gain, order,
+};
+use crate::{AudioBuffer, Flicks, Sample, Transport, TransportBuffer};
+
+impl Parts {
+    /// The plans of an edit that begins in this control step: the first one, and those that follow
+    /// it, each with what begins in its first step. Also the order in which the nodes run in the last
+    /// one.
+    fn plans<S: Sample>(
+        &mut self,
+        step: Range<u64>,
+        length: u64,
+        pool: &mut Pool<'_, S>,
+    ) -> (Plan, Vec<(Coming, Plan)>, Vec<Slot>) {
+        if let Ok(order) = self.all.order() {
+            return (Plan::new(&self.all, &order, pool), Vec::new(), order);
+        }
+        // Old and new edges form loops, but not at the same time.
+        self.cut_silent(&step, length);
+        let boundaries = self.all.boundaries();
+        let edits = || boundaries.iter().map(|coming| Some(coming.fade.edit));
+        let mut order = Vec::new();
+        let ends = [None].into_iter().chain(edits());
+        let plans = ends.zip(edits().chain([None])).map(|(after, before)| {
+            let all = self.all.during(after, before);
+            order = all.order().expect("new edges wait for old ones on a loop");
+            Plan::new(&all, &order, pool)
+        });
+        let mut plans = plans.collect::<Vec<_>>().into_iter();
+        let first = plans.next().expect("there is one more than boundaries");
+        (first, boundaries.into_iter().zip(plans).collect(), order)
+    }
+
+    /// Takes away edges that should be silent by a control step. The audio side can still hear them
+    /// if an edit came to it late.
+    fn cut_silent(&mut self, step: &Range<u64>, length: u64) {
+        for (slot, part) in self.all.clone().iter() {
+            for (at, link) in part.links.iter().enumerate() {
+                let stages = link.stages(step.clone(), length).map(|(_, stage)| stage);
+                for (layer, stage) in (0..link.layers.len()).rev().zip(stages) {
+                    if stage == Stage::Gone {
+                        let part = self.all.get_mut(slot).expect("it is the same");
+                        Arc::make_mut(part).links[at].layers[layer].way = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl BySlot<Arc<Part>> {
+    /// All edges, from one node to another.
+    fn edges(&self) -> impl Iterator<Item = (Slot, Slot)> {
+        self.iter().flat_map(|(reader, part)| {
+            let layers = part.links.iter().flat_map(|link| &link.layers);
+            let ways = layers.filter_map(|layer| layer.way.as_ref());
+            ways.map(move |way| (way.from.node, reader))
+        })
+    }
+
+    /// The nodes in an order in which they can run.
+    ///
+    /// # Errors
+    ///
+    /// If edges form loops, which old and new ones can do together.
+    fn order(&self) -> Result<Vec<Slot>, Vec<Vec<usize>>> {
+        let slots: Vec<_> = self.iter().map(|(slot, _)| slot).collect();
+        let places: BySlot<usize> = slots.iter().copied().zip(0..).collect();
+        let edges = self.edges().map(|(from, to)| (places[from], places[to]));
+        let order = order(slots.len(), edges)?;
+        Ok(order.into_iter().map(|place| slots[place]).collect())
+    }
+
+    /// For each edit that has them, in their order, what begins only when old edges have faded out.
+    fn boundaries(&self) -> Vec<Coming> {
+        let links = self.iter().flat_map(|(_, part)| &part.links);
+        let comings = links.flat_map(|link| link.layers.iter().filter_map(|layer| layer.coming));
+        let second = comings.filter(|coming| coming.is_second);
+        let edits: BTreeMap<_, _> = second.map(|coming| (coming.fade.edit, coming)).collect();
+        edits.into_values().collect()
+    }
+
+    /// The parts with the edges that can be heard after the boundary of one edit and before that of
+    /// another.
+    fn during(&self, after: Option<EditNumber>, before: Option<EditNumber>) -> Self {
+        let mut parts = self.clone();
+        for (slot, part) in self.iter().filter(|(_, part)| part.is_fading()) {
+            let mut view = Part::clone(part);
+            for link in &mut view.links {
+                let mut is_over = false;
+                for Layer { way, coming, .. } in link.layers.iter_mut().rev() {
+                    let edit = coming.map(|coming| coming.fade.edit);
+                    let is_second = coming.is_some_and(|coming| coming.is_second);
+                    // What begins later than its edit can still fade in the control step in which the
+                    // boundary lies.
+                    let is_prompt = coming.is_none_or(|coming| coming.delay == 0);
+                    if is_over || is_second && before.is_some() && edit >= before {
+                        *way = None;
+                    }
+                    is_over |= is_prompt && edit <= after;
+                }
+            }
+            parts.insert(slot, Arc::new(view));
+        }
+        parts
+    }
+}
+
+/// What the audio side exchanges at one moment. Afterwards this holds what was there before.
+pub(crate) struct Exchange<S> {
+    pub(crate) plan: Plan,
+    pub(crate) wiring: Vec<(Slot, Wiring<S>)>,
+    pub(crate) places: Filling<S>,
+}
+
+/// What comes into places, or leaves them empty. Afterwards this holds what was there before.
+pub(crate) struct Filling<S> {
+    pub(crate) nodes: Vec<(Slot, Running<S>)>,
+    outputs: Vec<(Slot, Outputs<S>)>,
+    /// Of parameters.
+    values: Vec<(Slot, Playing)>,
+    gains: Vec<(Slot, Playing)>,
+}
+
+impl<S> Default for Filling<S> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            outputs: Vec::new(),
+            values: Vec::new(),
+            gains: Vec::new(),
+        }
+    }
+}
+
+impl<S: Sample> Exchange<S> {
+    /// What is different between two states, but without what is not there yet.
+    fn between(from: &Parts, to: &Parts, plan: Plan, pool: &mut Pool<'_, S>) -> Self {
+        let mut exchange = Self {
+            plan,
+            wiring: Vec::new(),
+            places: Filling::default(),
+        };
+        let places = &mut exchange.places;
+        for (slot, part) in from.all.iter() {
+            match to.all.get(slot) {
+                Some(next) if Arc::ptr_eq(part, next) => {}
+                Some(next) => {
+                    if part.links != next.links || part.leaves != next.leaves {
+                        exchange.wiring.push((slot, Wiring::new(next, pool)));
+                    }
+                }
+                None => {
+                    places.nodes.push((slot, Running::default()));
+                    places.outputs.push((slot, Outputs::default()));
+                    let parameters = part.parameters.iter();
+                    let empty = parameters.map(|slot| (slot, Playing::default()));
+                    places.values.extend(empty);
+                }
+            }
+        }
+        for slot in from.old_gains.keys() {
+            if !to.old_gains.contains_key(slot) {
+                places.gains.push((*slot, Playing::default()));
+            }
+        }
+        exchange
+    }
+}
+
+/// Places that the audio side takes in as soon as an edit arrives, long before it needs them.
+pub(crate) struct Growth<S> {
+    pub(crate) nodes: Vec<Vec<Running<S>>>,
+    pub(crate) outputs: Vec<Vec<Outputs<S>>>,
+    pub(crate) values: Vec<Vec<Playing>>,
+    /// Longer lists for the values that move, and for those that wait for another tempo.
+    pub(crate) waiting: Option<[Vec<Slot>; 2]>,
+    pub(crate) hands: Option<Hands<S>>,
+}
+
+/// Everything that an edit brings to the audio side. It comes back with what was there before.
+pub(crate) struct Transition<S> {
+    pub(crate) number: EditNumber,
+    /// The sample from which on it is to apply.
+    pub(crate) sample: u64,
+    /// The sample at which it does. If it came too late, that is a later one.
+    pub(crate) moment: u64,
+    /// How many samples later its fades are over.
+    pub(crate) length: u64,
+    pub(crate) growth: Growth<S>,
+    /// Adds what the edit brings to what is there. Its nodes come before the rest.
+    pub(crate) first: Exchange<S>,
+    /// The turns of these nodes in the first plan.
+    pub(crate) turns: Vec<Turn>,
+    /// The plans that take the place of the first one, each as soon as something begins.
+    pub(crate) plans: Vec<(Coming, Plan)>,
+    pub(crate) next_plan: usize,
+    pub(crate) book: Book,
+    /// For all plans.
+    pub(crate) buffers: Vec<AudioBuffer<S>>,
+    /// The values of old nodes and those of new ones under the same ids that go on from there.
+    pub(crate) kept: Vec<(Slot, Slot)>,
+    /// The transport for those nodes that have gone.
+    pub(crate) stopped: TransportBuffer,
+    /// Takes away what has faded out.
+    pub(crate) after: Exchange<S>,
+}
+
+/// What a transition is made of, besides the parts.
+pub(crate) struct Ingredients<'a, S> {
+    pub(crate) session: &'a Session,
+    pub(crate) checked: &'a Checked,
+    /// The sample from which on the edit is to apply.
+    pub(crate) sample: u64,
+    pub(crate) note_events: usize,
+    /// Any one, as the audio side knows which.
+    pub(crate) transport: Transport,
+    /// The nodes that were made for this edit.
+    pub(crate) made: BTreeMap<NodeId, Box<dyn Node<S>>>,
+    /// The size of longer lists, if the audio side needs them.
+    pub(crate) hands: Option<HandSize>,
+}
+
+impl<S: Sample> Transition<S> {
+    pub(crate) fn new(
+        from: &Parts,
+        edited: Edited,
+        rooms: &mut Rooms,
+        mut ingredients: Ingredients<'_, S>,
+    ) -> (Self, Parts) {
+        let session = ingredients.session;
+        let mut to = edited.parts;
+        let mut pool = Pool::new(session);
+        let (fade, step) = (edited.fade, step_of(session));
+        let start = fade.sample - fade.sample % step;
+        let (plan, plans, mut order) = to.plans(start..start + step, length(session), &mut pool);
+        let mut first = Exchange::between(from, &to, plan, &mut pool);
+        // The audio side can have finished these fades by then, which the plan does not know.
+        for (slot, part) in to.all.iter() {
+            let before = from.all.get(slot);
+            if before.is_some_and(|before| before.links == part.links) && part.is_fading() {
+                first.wiring.push((slot, Wiring::new(part, &mut pool)));
+            }
+        }
+        for &(place, slot) in &edited.fresh {
+            first
+                .places
+                .add_node(slot, &to, &mut ingredients, place, &mut pool);
+        }
+        let slots: BTreeSet<_> = edited.fresh.iter().map(|(_, slot)| *slot).collect();
+        let turns = first.plan.turns.iter().copied();
+        let turns = turns.filter(|turn| slots.contains(&turn.node)).collect();
+        for &(place, slot) in &edited.gains {
+            let edge = &ingredients.checked.edges[place];
+            let description = describe_gain(edge.gain_unit);
+            let description = description.get(GAIN).expect("it is the only one");
+            let gain = LiveValue::waiting(description, edge.gain);
+            first.places.gains.push((slot, Playing::new(gain, false)));
+        }
+        let settled = to.settled(|_| true);
+        order.retain(|slot| settled.all.get(*slot).is_some());
+        let plan = Plan::new(&settled.all, &order, &mut pool);
+        let after = Exchange::between(&to, &settled, plan, &mut pool);
+        let transition = Self {
+            number: fade.edit,
+            sample: ingredients.sample,
+            moment: 0,
+            length: edited.fades.end,
+            growth: Growth::new(rooms, ingredients.hands, session),
+            first,
+            turns,
+            plans,
+            next_plan: 0,
+            book: Book::new(&to),
+            buffers: pool.buffers,
+            kept: edited.kept,
+            stopped: TransportBuffer::new(session.step(), ingredients.transport),
+            after,
+        };
+        (transition, to)
+    }
+}
+
+/// What the audio side does with it. Nothing here allocates or frees.
+impl<S: Sample> Transition<S> {
+    /// Takes in the places that it brings.
+    pub(crate) fn arrive(&mut self, schedule: &mut Schedule<S>, hands: &mut Hands<S>) {
+        let (growth, memory) = (&mut self.growth, &mut schedule.memory);
+        schedule.nodes.grow(&mut growth.nodes);
+        memory.values.all.grow(&mut growth.values);
+        memory.outputs.grow(&mut growth.outputs);
+        if let Some(longer) = &mut growth.waiting {
+            let own = [&mut memory.values.moving, &mut memory.values.in_music];
+            for (longer, own) in longer.iter_mut().zip(own) {
+                longer.extend_from_slice(own);
+                std::mem::swap(longer, own);
+            }
+        }
+        if let Some(own) = &mut growth.hands {
+            std::mem::swap(own, hands);
+        }
+    }
+
+    /// Puts what it brings in its places, at the beginning of a control step at this time. Nothing
+    /// of it is heard before this edit applies at a sample.
+    pub(crate) fn join(
+        &mut self,
+        schedule: &mut Schedule<S>,
+        moment: u64,
+        begin: Flicks,
+        transport: &Transport,
+    ) {
+        self.moment = moment;
+        self.first.places.exchange(schedule);
+        let values = &mut schedule.memory.values;
+        for (slot, _) in &self.first.places.values {
+            // Some places are only made empty, which this leaves as they are.
+            values.all[*slot].value.start(begin, transport, None);
+        }
+        for &(from, to) in &self.kept {
+            values.with(to, from, |value, old| value.go_on_from(old));
+        }
+    }
+
+    /// Leads to what it has brought, in a control step that ends at this time.
+    pub(crate) fn apply(&mut self, schedule: &mut Schedule<S>, end: Flicks) {
+        self.first.exchange(schedule);
+        for turn in &self.turns {
+            schedule.nodes[turn.node].waits = false;
+        }
+        std::mem::swap(&mut schedule.book, &mut self.book);
+        let memory = &mut schedule.memory;
+        std::mem::swap(&mut memory.buffers, &mut self.buffers);
+        for &(from, to) in &self.kept {
+            let take_base = |value: &mut LiveValue, old: &mut LiveValue| value.take_base(old, end);
+            memory.values.with(to, from, take_base);
+            memory.values.wake(to);
+        }
+    }
+
+    /// Takes away what has faded out, if no other edit has applied since.
+    pub(crate) fn finish(&mut self, schedule: &mut Schedule<S>) {
+        self.after.places.exchange(schedule);
+        self.after.exchange(schedule);
+    }
+}
+
+impl<S: Sample> Growth<S> {
+    fn new(rooms: &mut Rooms, hands: Option<HandSize>, session: &Session) -> Self {
+        let (nodes, values) = (rooms.nodes.grown(), rooms.values.grown());
+        // Room for every value, as each can begin to move, or to wait.
+        let list = || Vec::with_capacity(rooms.values.total());
+        let waiting = (!values.is_empty()).then(|| [list(), list()]);
+        Self {
+            nodes: segments(&nodes),
+            outputs: segments(&nodes),
+            values: segments(&values),
+            waiting,
+            hands: hands.map(|size| Hands::new(size, session)),
+        }
+    }
+}
+
+/// Segments of these sizes, with nothing in their places.
+fn segments<T: Default>(sizes: &[u32]) -> Vec<Vec<T>> {
+    let segment = |&size| (0..size).map(|_| T::default()).collect();
+    sizes.iter().map(segment).collect()
+}
+
+fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Running<S> {
+    let parameters = part.description.parameters().all_places();
+    let places = part.names.iter().zip(part.parameters.iter());
+    let timed = parameters.zip(places).filter(|((parameter, _), _)| {
+        matches!(parameter.kind(), Kind::Time { .. } | Kind::Rate { .. })
+    });
+    let timed = timed.map(|(_, (name, slot))| Timed {
+        slot,
+        number: ParameterNumber(name.name),
+        held: None,
+    });
+    Running {
+        id: part.id,
+        role,
+        wiring: Wiring::new(part, pool),
+        hears_notes: part.description.hears_notes(),
+        parameters: part.parameters,
+        names: Arc::clone(&part.names),
+        is_new: true,
+        waits: true,
+        timed: timed.collect(),
+        ..Running::default()
+    }
+}
+
+impl<S: Sample> Exchange<S> {
+    fn exchange(&mut self, schedule: &mut Schedule<S>) {
+        std::mem::swap(&mut schedule.plan, &mut self.plan);
+        let memory = &mut schedule.memory;
+        for (slot, wiring) in &mut self.wiring {
+            let node = &mut schedule.nodes[*slot];
+            if node.waits {
+                // It has come with a later edit, and the one for whom this is has faded out.
+                continue;
+            }
+            std::mem::swap(&mut node.wiring, wiring);
+            // First those that CV has left, as some of them can be among the others.
+            for steered in &wiring.steered {
+                memory.values.all[steered.parameter].is_steered = false;
+                memory.values.wake(steered.parameter);
+            }
+            for steered in &node.wiring.steered {
+                memory.values.all[steered.parameter].is_steered = true;
+            }
+        }
+    }
+}
+
+impl<S: Sample> Filling<S> {
+    fn exchange(&mut self, schedule: &mut Schedule<S>) {
+        let memory = &mut schedule.memory;
+        schedule.nodes.exchange(&mut self.nodes);
+        memory.values.exchange(&mut self.values);
+        memory.values.exchange(&mut self.gains);
+        memory.outputs.exchange(&mut self.outputs);
+    }
+
+    /// Adds a node of the graph that is not there yet.
+    fn add_node(
+        &mut self,
+        slot: Slot,
+        parts: &Parts,
+        ingredients: &mut Ingredients<'_, S>,
+        place: usize,
+        pool: &mut Pool<'_, S>,
+    ) {
+        let (session, node) = (ingredients.session, &ingredients.checked.nodes[place]);
+        let part = &parts.all[slot];
+        let role = match node.kind {
+            PartKind::Source => {
+                let layout = part.audio_outputs().next().expect("it brings sound");
+                Role::Source(Gathered::new(layout, session))
+            }
+            PartKind::Sink => Role::Sink,
+            PartKind::Node => {
+                let made = ingredients.made.remove(&node.id);
+                Role::Node(made.expect("it was made before"))
+            }
+        };
+        let parameters = node.description.parameters();
+        let places = part.parameters.iter().enumerate();
+        for ((description, place), (index, slot)) in parameters.all_places().zip(places) {
+            let name = description.name();
+            let value = node.values.by_name(name, place);
+            let value = value.and_then(|value| parameters.check(name, place, value).ok());
+            let value = value.expect("the first values are complete, and were checked");
+            let is_steered = part.present(LinkPlace::Parameter(index)).is_some();
+            let value = Playing::new(LiveValue::waiting(description, value), is_steered);
+            self.values.push((slot, value));
+        }
+        let outputs = Outputs::new(part, ingredients.note_events, session);
+        self.outputs.push((slot, outputs));
+        self.nodes.push((slot, running(part, role, pool)));
+    }
+
+    /// Makes the places free of all that has come back, and says what that was.
+    fn returned(self, rooms: &mut Rooms, returned: &mut Returned) {
+        for (slot, node) in self.nodes {
+            if let Role::Vacant = node.role {
+                continue;
+            }
+            rooms.give(slot, &node);
+            returned.nodes.push(slot);
+            returned.add_untold(node);
+        }
+        for (slot, gain) in &self.gains {
+            if gain.is_there {
+                rooms.values.give_one(*slot);
+                returned.gains.push(*slot);
+            }
+        }
+        let values = self.gains.iter().chain(&self.values);
+        returned.curves += values.filter(|(_, value)| value.value.has_curve()).count();
+    }
+}
+
+/// What the control side learns from a transition that has come back.
+#[derive(Debug, Default)]
+pub(crate) struct Returned {
+    /// The places of nodes that are no longer on the audio side.
+    pub(crate) nodes: Vec<Slot>,
+    pub(crate) gains: Vec<Slot>,
+    /// Curves that were still in progress.
+    pub(crate) curves: usize,
+    /// What nodes had no room to tell.
+    pub(crate) conditions: Vec<Condition>,
+}
+
+impl Returned {
+    /// Frees all that a transition has brought back.
+    pub(crate) fn from<S: Sample>(transition: Transition<S>, rooms: &mut Rooms) -> Self {
+        let mut returned = Self::default();
+        transition.first.places.returned(rooms, &mut returned);
+        transition.after.places.returned(rooms, &mut returned);
+        returned
+    }
+
+    /// What a node has not told the application yet. Its faults are over in any case.
+    fn add_untold<S>(&mut self, running: Running<S>) {
+        let node = running.id;
+        if running.dropped > 0 {
+            let count = running.dropped;
+            self.conditions
+                .push(Condition::NotesDropped { node, count });
+        }
+        let mut add = |fault: Option<Fault>, condition: &dyn Fn(Phase) -> Condition| {
+            let Some(fault) = fault else { return };
+            let begins = (!fault.is_told).then_some(Phase::Begins);
+            let phases = begins.into_iter().chain([Phase::Ends]);
+            self.conditions.extend(phases.map(condition));
+        };
+        add(running.fault, &|phase| Condition::NotANumber {
+            node,
+            phase,
+        });
+        for timed in running.timed {
+            let parameter = timed.number;
+            add(timed.held, &|phase| Condition::Held {
+                node,
+                parameter,
+                phase,
+            });
+        }
+        if let Role::Source(Gathered { missing, .. }) = running.role {
+            if missing > 0 {
+                self.conditions.push(Condition::SourceTooShort {
+                    source: node,
+                    samples: missing,
+                });
+            }
+        }
+    }
+}

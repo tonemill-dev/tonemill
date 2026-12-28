@@ -425,7 +425,7 @@ const WAVE: NodeId = NodeId::new(3);
 const WAY: EdgeId = EdgeId::new(10);
 const STEP: usize = 32;
 /// Until the first graph is heard whole.
-const FADE: usize = 256;
+const FADE: usize = 480;
 
 fn core() -> Core<f64> {
     Core::new(Session::new(rate()), registry())

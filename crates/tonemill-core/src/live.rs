@@ -70,6 +70,8 @@ pub struct LiveValue {
     still: bool,
     /// `None` for what is neither a time nor a rate.
     musical: Option<Musical>,
+    /// Whether it goes on from where another one was, and so has nothing to join.
+    goes_on: bool,
 }
 
 /// What a time and a rate have besides a number of seconds or hertz.
@@ -178,6 +180,7 @@ impl LiveValue {
             reading: Reading { before: now, now },
             still: false,
             musical,
+            goes_on: false,
         }
     }
 
@@ -196,23 +199,50 @@ impl LiveValue {
             },
             still: true,
             musical: None,
+            goes_on: false,
         }
     }
 
-    /// Goes on as another one would from this time on. That one gives its curve away, and stands
-    /// still where it is.
-    pub(crate) fn take_over(&mut self, other: &mut Self, time: Flicks, transport: &Transport) {
+    /// Goes on from the last step that another one has computed.
+    pub(crate) fn go_on_from(&mut self, other: &Self) {
+        // Another range can be narrower.
+        let now = self.within(other.reading.now);
+        self.reading = Reading { before: now, now };
+        self.still = false;
+        self.goes_on = true;
+    }
+
+    /// Takes over the base of another one, with its curve. That one stands from this time on.
+    pub(crate) fn take_base(&mut self, other: &mut Self, time: Flicks) {
         let begin = other.begin;
         self.curve = other.stop(time);
         self.begin = begin;
+        self.still = false;
         if let (Some(musical), Some(other)) = (&mut self.musical, &other.musical) {
             musical.has_base = other.has_base;
         }
-        self.start(time, transport, None);
+    }
+
+    /// Stands where the base of another one is at a time. `false` if it does so already.
+    pub(crate) fn stand_beside(&mut self, other: &Self, time: Flicks) -> bool {
+        let base = other.base_at(time);
+        let has_moved = self.begin.value.to_bits() != base.to_bits()
+            || self.has_quarter_notes() != other.has_quarter_notes();
+        if has_moved {
+            self.begin.value = base;
+            self.still = false;
+            if let Some(musical) = &mut self.musical {
+                musical.has_base = other.has_quarter_notes();
+            }
+        }
+        has_moved
     }
 
     /// Lets this CV be there from the beginning, before the first step is computed.
     pub(crate) fn join(&mut self, cv: Option<Cv>) {
+        if self.goes_on {
+            return;
+        }
         self.reading.now = match &self.musical {
             Some(musical) => {
                 let [base, quarter_note] = musical.joined;

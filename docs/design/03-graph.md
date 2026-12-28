@@ -31,9 +31,9 @@ The graph is what an application builds and changes while sound plays, and what 
 
 **An edit is a fade.** Old and new parts run side by side while one fades into the other for about 10 ms. What stays keeps its state and never notices.
 
-**A new effect listens first.** It hears the sound fade in for 10 ms while nobody hears the effect, and only then does its result replace what was there. Otherwise an echo would begin with a click and repeat it.
+**What was silent is heard at once.** An instrument that starts with its first note would lose its attack in a fade. So one rule decides for each edge that leaves a new node: if nothing came out of the node before the moment of the edit, all that comes from then on counts, and otherwise it fades in. Silent means below -100 dB. An instrument that replaces another is so heard from its first note on, while the old one fades out.
 
-**What is wholly new does not fade in.** An instrument that starts with its first note would lose its attack. So a new part fades in only if sound that was already there goes through it, or if it sounds without notes. An instrument that replaces another is heard at once, while the old one fades out.
+**A new effect hears the sound fade in.** Its own output was silent until then, so it is heard at once, and the old way fades out by as much as comes through the new one. An echo so begins without a click that it would repeat, and no edit has to wait.
 
 **Silent nodes are skipped.** A node says that it is silent, and the core wakes it when something reaches it.
 
@@ -50,7 +50,10 @@ In `crates/tonemill-core/src`:
 | `layouts.rs` | The layout of each node, from what reaches it |
 | `profile.rs` | Quality profiles |
 | `schedule.rs` | Order, loops, latency, buffers |
-| `fade.rs` | From one schedule to the next |
+| `parts.rs` | What the audio side computes: nodes, edges and their gains |
+| `crossing.rs` | From one graph to the next: what changes, and when each edge begins and ends |
+| `exchange.rs` | From one schedule to the next |
+| `fade.rs` | Fades |
 | `queue.rs` | What was sent, in order, and what is withdrawn |
 | `control.rs` | The control side |
 | `audio.rs` | The audio side |
@@ -90,16 +93,16 @@ A source, a sink and the nodes that convert, split and combine have their layout
 
 An edit has one moment, to the sample.
 
-- The audio side exchanges the schedule at the beginning of the control step in which this moment lies. New nodes are computed from there on, but nothing reaches them and nothing of them is heard before the moment. CV has one value for each step, so it follows at the end of the step. An edit that comes too late applies at the first step that is not computed yet.
-- If the edit has a new effect that hears old sound, everything in it crosses over one fade later, after about 11 ms, because the effect listens first. A prepared edit says so. What has to land exactly goes into an edit of its own.
-- What is timed before that moment goes to the graph as it was, and everything from then on to the graph as it is afterwards, whenever it was sent. So notes sent ahead for the next bars play on the new instrument.
+- The audio side exchanges the schedule at the beginning of the control step in which this moment lies. New nodes are computed from one step earlier on, but nothing reaches them and nothing of them is heard before the moment. CV and values that a node keeps have one value for each step, so they follow at the end of the step. An edit needs one whole control step of notice. If it comes later than that, it applies at the first step that allows it.
+- What is timed before that moment goes to the graph as it was, and everything from then on to the graph as it is afterwards, whenever it was sent. So notes sent ahead for the next bars play on the new instrument. A node that goes hears no notes from that moment on, and the transport stands still for it. So a drum machine that is exchanged on a beat plays this beat once, and it is the new one that does.
+- What an application moves goes to the old and the new node alike until the fade is over, so automation keeps its time.
 - Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment has come through the new parts at its place. By then new delays, and nodes that look ahead, have filled, and until then the old parts play on.
 - No edit waits for another. Fades in progress go on from where they stand, and the next edit takes them along. The control side keeps the graph as each edit leaves it until the audio side reports the end of its fade, and a snapshot uses the same data. Many edits at one moment cost the audio side time for each, so what belongs together goes into one edit.
 - For preparing, the control side gives out a value of its own, which can go to another thread and holds up nothing. It can also prepare an edit that builds on one that is prepared and not yet sent. Sending answers with the number of the edit, the graph as it will be, and the nodes that are exchanged. If it is refused, the prepared edit comes back with the reason. A core refuses edits that were prepared for another one.
 - For 3,000 nodes, preparing takes about 3 ms, and so does sending. If another edit was sent since, sending checks again. Nodes are not created a second time, unless an edit in between has changed their layout.
 - When an edge for notes goes, or the node that sends through it is replaced or cleared, its reader ends the notes of that input at that moment. In the step of the edit both edges for notes are there: the old one gives notes until the moment, and the new one from then on. What a new node sends before the moment is dropped. Notes that sound in a replaced node end with its fade.
-- If nodes for notes change places, there is no order in which that step could be computed with both. Only such an edit applies at the next step.
-- The application learns when an edit took effect and when its fade is over.
+- If nodes for notes change places, there is no order in which that step could be computed with both. Only such an edit applies at the next step. What has to land exactly goes into an edit of its own.
+- Sending an edit answers when it applies and when its fades begin and end, also where effects change places. When it did apply and when its fades were over comes as a condition.
 
 **Withdrawing** takes back waiting edits from one of them on. The edits that are taken back are freed with their nodes. The audio side answers with the last edit that has applied, and until then the control side refuses to prepare or send edits. At most 16 withdrawals can be on their way to the audio side, and one call to it takes them all in. So the application has to keep calling the audio side, or say that no device is running.
 
@@ -190,7 +193,7 @@ A graph can have any number of sinks, each with its own layout: the main output,
 
 With each call the application hands over one value of its own. The core asks it for the samples of each source and gives it those of each sink, by id and a part at a time. So nothing has to be collected in lists, and an application can write straight into the buffer of its device, however that is ordered. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink that nobody takes is computed all the same, so that nothing depends on who listens.
 
-A source that an edit adds fades in one control step later, when its first samples have come. A sink always fades in, when the core starts from a graph or when an edit adds it, also together with new instruments. An application sends its first note slightly later. A sink fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
+A source that an edit adds fades in from the moment of the edit on. When the core starts from a graph, every sink fades in, and nothing else does. An application sends its first note slightly later. A sink that an edit adds follows the rule for all edges, as sound that moves from one sink to another would otherwise lose level. A sink fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
 
 ## Critical procedures
 
@@ -209,9 +212,9 @@ So a node runs in stretches only as short as the loops that it is part of.
 (source: diagrams/03-graph-edit.mmd)
 
 1. The control side prepares a schedule with old and new parts together, one without the old parts for afterwards, and one between them if the order of computing has to change on the way.
-2. At the beginning of the step in which the edit lies, the audio side takes over the first. It exchanges only what changed. Fades begin at the sample of the edit.
-3. Nodes that stay go on. A new part is heard at once, from the exact sample, if it hears notes or other such new parts, and from what was there before at most CV and sound that it only listens to. All others, and every sink, fade when the sound of the edit's moment arrives. If one of the new parts hears sound that was there before, that sound first fades in at its input. Everything in the edit then crosses over together, one fade later, and what is replaced plays on until then.
-4. Old and new together can form a loop that neither has alone, as when two effects change places. Then the old edges of the loop, and those that lead out of it, fade out before the new ones fade in. So sound never goes around one of the effects. An effect that is replaced by one with another id while it changes places is not recognised as such a loop.
+2. At the beginning of the step before the one in which the edit lies, the audio side takes over the first. It exchanges only what changed. Fades begin at the sample of the edit.
+3. Nodes that stay go on. New nodes have run for one control step, unheard, so it is known which of their outputs are silent. Sound from these counts from the exact sample on. All other edges that are new fade in when the sound of the edit's moment arrives, and those that go fade out.
+4. Old and new together can form a loop that neither has alone, as when two effects change places. Then the old edges of the loop, and those that lead out of it, fade out before the new ones fade in. So sound never goes around one of the effects. This leaves a gap of about 13 ms. Its three fades cannot become two: the way into the first effect, the edge between them and the way out of the second have to close one after the other, or sound goes through one effect alone. An effect that is replaced by one with another id while it changes places is not recognised as such a loop.
 5. After the last fade the audio side takes over the last schedule, and sends everything old back to be freed. If another edit applied before that, its schedules have taken along what still fades, and the unused ones go back.
 
 **Finding the layouts** (protects one result).
@@ -233,8 +236,9 @@ So a node runs in stretches only as short as the loops that it is part of.
 | A node that no layout reaches keeps the one it had, and the graph holds it | It takes the smallest; the core remembers it; nodes only ever grow | An echo or a room would lose its tail when its input is unplugged. What only the core remembers would be gone after loading. If nodes only grew, two graphs that look the same would pan the same mono sound differently |
 | Nodes get notes and transport changes with their sample | The core cuts the step for every node | Same speed and same sound. CV keeps whole steps, and an author can choose |
 | Old and new run side by side | Fade out, exchange, fade in | No dip in the sound |
-| Effects that change places fade out and in | Holding the last value; a continuation that is computed; copies that play on | A held value clicks at up to -26 dB, and sound goes around an effect, up to 28 dB too loud. The dip of a few milliseconds is certain. Copies would leave no trace, and need nodes that can copy their state |
-| Wholly new parts start at once | Everything fades in | First attacks stay whole |
+| Effects that change places fade out and in | Holding the last value; a continuation that is computed; copies that play on | A held value clicks at up to -26 dB, and sound goes around an effect, up to 28 dB too loud. The gap of about 13 ms is certain. Copies would leave no trace, and need nodes that can copy their state |
+| What was silent before the moment is heard at once | Everything fades in; a fade for what sounds before its first note | First attacks stay whole. The other rule took the attack from a drum machine that is exchanged on a beat |
+| The transport stands still for a node that goes | It goes on during the fade | Old and new drum machine would both play the beat |
 | Clearing replaces nodes | Every node can reset itself | One duty less for authors, and one that is easily done wrong |
 | Groups exist only in the data | Groups as nodes that run a graph | No cost, and paths into a group line up like all others |
 | All sinks are lined up | A latency for each sink | Two devices, or a mix and its parts, stay together |
@@ -253,7 +257,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 | `node.rs`, `registry.rs` | None of their own: the conformance tests use them | |
 | `profile.rs` | Draft, render, own ones; refusals | 95% |
 | `schedule.rs` | Order; nested and overlapping loops; latencies on random graphs | 95% |
-| `fade.rs` | What starts at once and what fades; edits during fades; old and new forming a loop | 95% |
+| `crossing.rs`, `exchange.rs`, `fade.rs` | What starts at once and what fades; edits during fades; old and new forming a loop | 95% |
 | `queue.rs` | Order of random messages; withdrawing; a full queue | 95% |
 | `control.rs`, `audio.rs` | Covered by the integration tests | 90% |
 | `condition.rs` | Beginning, end and counting | 95% |

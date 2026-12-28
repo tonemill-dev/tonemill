@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use errors::chain;
 use simple::{
     CARRIES, CV, CV_OUT, Carried, DEPTH, HEIGHT, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT,
-    PITCH, PLAIN_CV, QUIET, SECONDS, SIDECHAIN, registry,
+    PITCH, PLAIN_CV, QUIET, SECONDS, SIDECHAIN, TIME, registry,
 };
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
@@ -34,7 +34,7 @@ use tonemill_core::node::{
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::registry::Registry;
-use tonemill_core::unit::{Hertz, Plain, Ratio, Semitones};
+use tonemill_core::unit::{Hertz, Plain, Ratio, Semitones, Time};
 use tonemill_core::{
     Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, Sample, SampleRate,
     Tempo, Transport, math,
@@ -43,8 +43,9 @@ use tonemill_core::{
 const SOURCE: NodeId = NodeId::new(1);
 const SINK: NodeId = NodeId::new(2);
 /// How many samples a fade lasts.
-const FADE: usize = 256;
-/// The same for an edit whose sound comes only after another fade, and a control step.
+const FADE: usize = 480;
+/// The same for an edit by which effects change places, as what is new waits for a fade and a control
+/// step.
 const TWO_FADES: usize = 2 * FADE + 32;
 
 fn rate() -> SampleRate {
@@ -58,10 +59,13 @@ fn at(sample: usize) -> Flicks {
 /// The simplest nodes and the ones of this file.
 fn types() -> Registry<f32> {
     let mut types = registry();
+    types.insert(Bounded).expect("an unused name");
     types.insert(Damp).expect("an unused name");
     types.insert(Duck).expect("an unused name");
     types.insert(Echo).expect("an unused name");
     types.insert(Gauge).expect("an unused name");
+    types.insert(Hum).expect("an unused name");
+    types.insert(Kicks).expect("an unused name");
     types
 }
 
@@ -337,6 +341,202 @@ impl<S: Sample> Node<S> for GaugeNode {
     }
 }
 
+/// Gives nothing, and relies on a parameter whose highest value is a setting.
+struct Bounded;
+
+const MOST: Key<Hertz> = Key::new("most");
+
+impl NodeType for Bounded {
+    type Settings = f64;
+
+    fn name(&self) -> &'static str {
+        "bounded"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let range = Hertz(100.0)..=Hertz(20_000.0);
+        let most = Description::number(MOST, "The highest value.", range, Hertz(20_000.0))?;
+        Ok(Descriptions::settings([most])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<f64, NodeError> {
+        Ok(settings.get(MOST)?.0)
+    }
+
+    fn describe(&self, most: &f64, _: &Session) -> Result<NodeDescription, NodeError> {
+        let range = Hertz(0.0)..=Hertz(*most);
+        let cutoff = Description::number(CUTOFF, "What it does.", range, Hertz(100.0))?;
+        Ok(NodeDescription::new()
+            .with_audio_output(OUT, "Nothing.", Channels::Fixed(Layout::mono()))
+            .with_parameters(Descriptions::parameters([cutoff])?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Bounded {
+    fn make(&self, most: &f64, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(BoundedNode {
+            cutoff: start.place(CUTOFF)?,
+            most: *most,
+        })
+    }
+}
+
+struct BoundedNode {
+    cutoff: Place<Hertz>,
+    most: f64,
+}
+
+impl<S: Sample> Node<S> for BoundedNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let cutoff = stretch.parameter(self.cutoff);
+        for value in [cutoff.before, cutoff.now] {
+            assert!(value.0 <= self.most, "{value:?} is above {}", self.most);
+        }
+    }
+}
+
+/// An instrument with a tone of 1,000 Hz that is always there. Each note adds a click.
+struct Hum;
+
+impl NodeType for Hum {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "hum"
+    }
+
+    fn text(&self) -> &'static str {
+        "A tone that is always there, and a click for each note."
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new()
+            .with_note_input(NOTES, "Notes that add a click.")
+            .with_audio_output(
+                OUT,
+                "The tone and the clicks.",
+                Channels::Fixed(Layout::mono()),
+            ))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Hum {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        let output = start.place(OUT)?;
+        Ok(HumNode { output })
+    }
+}
+
+struct HumNode {
+    output: Place<AudioOutput>,
+}
+
+impl<S: Sample> Node<S> for HumNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let first = stretch.sample();
+        for channel in stretch.output(self.output).channels_mut() {
+            for (sample, at) in channel.iter_mut().zip(first..) {
+                // 48 samples are a whole cycle.
+                let place = f64::from(u32::try_from(at % 48).expect("below 48"));
+                *sample = S::from_f64(0.5 * math::sin(TAU * (place + 0.5) / 48.0));
+            }
+        }
+    }
+}
+
+/// A drum machine that strikes on each beat. It also has a faint tone, whose level is a setting.
+struct Kicks;
+
+/// How loud the tone is.
+const HISS: Key<Ratio> = Key::new("hiss");
+
+impl NodeType for Kicks {
+    type Settings = f64;
+
+    fn name(&self) -> &'static str {
+        "kicks"
+    }
+
+    fn text(&self) -> &'static str {
+        "A low drum on each beat."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let range = Ratio(0.0)..=Ratio(1.0);
+        let hiss = Description::number(HISS, "How loud its faint tone is.", range, Ratio(0.0))?;
+        Ok(Descriptions::settings([hiss])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<f64, NodeError> {
+        Ok(settings.get(HISS)?.0)
+    }
+
+    fn describe(&self, _: &f64, _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new().with_audio_output(
+            OUT,
+            "The drum.",
+            Channels::Fixed(Layout::mono()),
+        ))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Kicks {
+    fn make(&self, hiss: &f64, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(KicksNode {
+            output: start.place(OUT)?,
+            hiss: *hiss,
+            played: 0,
+            struck: None,
+        })
+    }
+}
+
+struct KicksNode {
+    output: Place<AudioOutput>,
+    hiss: f64,
+    /// How many samples of its tone there have been.
+    played: u64,
+    /// The sample of the last beat.
+    struck: Option<u64>,
+}
+
+impl<S: Sample> Node<S> for KicksNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            let (first, transport) = (piece.sample(), piece.transport());
+            let mut output = piece.output(self.output);
+            let [output] = output.channel_array_mut().expect("mono");
+            for (sample, at) in output.iter_mut().zip(first..) {
+                if transport.beats(at..at + 1).next().is_some() {
+                    self.struck = Some(at);
+                }
+                let since = self.struck.map(|struck| at - struck);
+                let tone = self.hiss * math::cos(TAU * seconds(self.played) * 440.0);
+                self.played += 1;
+                *sample = S::from_f64(tone + since.map_or(0.0, |since| kick(seconds(since))));
+            }
+        }
+    }
+}
+
+fn seconds(samples: u64) -> f64 {
+    f64::from(u32::try_from(samples).expect("a short time")) / 48_000.0
+}
+
+/// One stroke, so long after its beginning.
+fn kick(seconds: f64) -> f64 {
+    0.8 * math::sin(TAU * 60.0 * seconds) * math::exp(-20.0 * seconds)
+}
+
 /// Adds a node with the defaults of its type.
 fn node(id: u64, type_name: &str) -> Change {
     add(id, NodeSpec::new(type_name))
@@ -602,15 +802,16 @@ fn swaps() -> Vec<Vec<Change>> {
 
 /// Checks that a tone stays free of anything above 6 kHz, by so many decibels.
 fn stays_clean(frequency: f64, changes: &[Vec<Change>], most: f64) {
-    let begin = 1000;
+    // In the middle of a control step, as most that follow.
+    let begin = 1610;
     // Each edit on its own, and then many whose fades overlap.
-    for apart in [600, 200, 40, 5] {
+    for apart in [1010, 200, 41, 5] {
         let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
         let mut device = Device::new(frequency);
         for (place, changes) in (0..).zip(changes) {
             send(&mut control, at(begin + apart * place), changes.clone());
         }
-        let end = begin + apart * changes.len() + 800;
+        let end = begin + apart * changes.len() + 1200;
         device.play(&mut audio, end);
         let mut sound = vec![0.0; end];
         for taken in device.taken.values() {
@@ -618,10 +819,10 @@ fn stays_clean(frequency: f64, changes: &[Vec<Change>], most: f64) {
                 *sum += sample;
             }
         }
-        let steady = &sound[500..begin];
+        let steady = &sound[1100..begin];
         assert!(above_6_khz(steady) < -90.0, "{}", above_6_khz(steady));
         assert!(steady.iter().copied().fold(0.0, math::max) > 0.5);
-        let heard = above_6_khz(&sound[500..]);
+        let heard = above_6_khz(&sound[1100..]);
         assert!(heard < most, "{heard} dB with edits every {apart} samples");
     }
 }
@@ -636,10 +837,10 @@ fn a_steady_tone_has_no_clicks_when_effects_change_places() {
     stays_clean(100.0, &swaps(), -85.0);
 }
 
-/// Plays a tone through a graph and from sample 9,600 on through another one. Checks that it never
+/// Plays a tone through a graph and from sample 9,610 on through another one. Checks that it never
 /// gets louder than in the louder one of them, and what there is above 6 kHz, in decibels.
 fn goes_over(frequency: f64, before: &[Change], changes: &[Change], most: f64) {
-    const TIME: usize = 9600;
+    const TIME: usize = 9610;
     let play = |changes: &[Change], edits: &[Change]| {
         let graph = graph(changes.to_vec());
         let (mut control, mut audio) = core().start(&graph).expect("a right graph");
@@ -758,15 +959,15 @@ fn cv_fades_in_the_unit_in_which_it_moves_a_parameter() {
     ]);
     let cutoff = Target::parameter(NodeId::new(4), CUTOFF, CvAction::Replaces);
     // Between 100 and 1600 Hz it is as many octaves from one end as from the other at the middle of
-    // each fade. No number of octaves leads to 0.
+    // each fade, where a control step ends. No number of octaves leads to 0.
     for (gain, expected) in [(800.0, 400.0), (0.0, 50.0)] {
         let cv = Edge::new((NodeId::new(3), CV_OUT), cutoff.clone()).with_gain(Ratio(gain));
         let comes = vec![edge(11, cv)];
         let goes = vec![Change::RemoveEdge {
             id: EdgeId::new(11),
         }];
-        let device = play_with(&graph, 2000, vec![(640, comes), (1280, goes)]);
-        for middle in [640, 1280].map(|time| device.of(SINK)[time + FADE / 2 - 1]) {
+        let device = play_with(&graph, 2000, vec![(656, comes), (1296, goes)]);
+        for middle in [656, 1296].map(|time| device.of(SINK)[time + FADE / 2 - 1]) {
             assert!((middle - expected).abs() < 0.1, "{middle}");
         }
     }
@@ -829,19 +1030,19 @@ fn a_value_stands_still_to_the_last_digit_while_one_cv_of_nothing_replaces_anoth
         edge(11, way(4, 2)),
         edge(12, cv(3)),
     ]);
-    // At this rate a fade has 7 control steps, so that no share of it is a short number.
+    // At this rate a fade has 441 samples, so that no share of it is a short number.
     let rate = SampleRate::new(44_100).expect("a valid rate");
     let core = Core::<f64>::new(Session::new(rate), registry());
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
     let mut ones = Ones(Vec::new());
-    audio.compute(640, &mut ones);
+    audio.compute(960, &mut ones);
     let edit = control.preparer().expect("nothing is withdrawn");
     let edit = edit.prepare(Edit::new([lead(12, cv(6))]));
     let edit = edit.expect("a right edit");
     control.send_edit(edit, When::Now).expect("there is room");
     audio.compute(640, &mut ones);
     // By then the sound has faded in.
-    assert_eq!(ones.0[600..], [level; 680]);
+    assert_eq!(ones.0[920..], [level; 680]);
 }
 
 #[test]
@@ -870,11 +1071,11 @@ fn nothing_is_heard_of_what_the_next_edit_at_the_same_time_takes_back() {
             }],
         ),
     ];
-    let expected = play_with(&studio(), 2000, vec![]);
+    let expected = play_with(&studio(), 2600, vec![]);
     for (comes, mut goes) in pairs {
         // Something else fades later than what goes.
         goes.extend([node(7, "damp"), edge(17, way(1, 7))]);
-        let device = play_with(&studio(), 2000, vec![(1000, comes), (1010, goes)]);
+        let device = play_with(&studio(), 2600, vec![(1010, comes), (1010, goes)]);
         let sounds = device.of(SINK).iter().zip(expected.of(SINK));
         for (heard, expected) in sounds {
             assert!((heard - expected).abs() < 1e-6, "{heard}, not {expected}");
@@ -925,13 +1126,13 @@ fn what_stays_does_not_notice() {
         edge(31, way(20, 21)),
     ];
     apply(beside, &mut graph);
-    let expected = play_with(&graph, 3000, vec![]);
+    let expected = play_with(&graph, 4000, vec![]);
     let changes = changes_of_a_studio().into_iter();
-    let edits = (0..).map(|place| 500 + 90 * place).zip(changes);
-    let device = play_with(&graph, 3000, edits.collect());
+    let edits = (0..).map(|place| 1100 + 90 * place).zip(changes);
+    let device = play_with(&graph, 4000, edits.collect());
     let other = NodeId::new(21);
     assert_eq!(device.of(other), expected.of(other));
-    assert_eq!(device.of(SINK)[..480], expected.of(SINK)[..480]);
+    assert_eq!(device.of(SINK)[..1100], expected.of(SINK)[..1100]);
 }
 
 /// CV and sound that were there before an instrument, and a mix that hears them.
@@ -963,8 +1164,8 @@ fn instrument() -> Vec<Change> {
 
 #[test]
 fn an_instrument_that_is_added_with_its_first_note_is_heard_as_if_it_had_always_been_there() {
-    let (time, end_of_note) = (704, 1300);
-    let play = |is_there: bool| {
+    let end_of_note = 1300;
+    let play = |time: usize, is_there: bool| {
         let mut changes = before_the_instrument();
         if is_there {
             changes.extend(instrument());
@@ -988,12 +1189,233 @@ fn an_instrument_that_is_added_with_its_first_note_is_heard_as_if_it_had_always_
         device.play(&mut audio, 1600);
         device
     };
-    let (added, always) = (play(false), play(true));
-    assert_eq!(added.of(SINK), always.of(SINK));
-    // The note is there, from its first sample.
     let without = play_with(&graph(before_the_instrument()), 1600, vec![]);
-    let heard = differing(always.of(SINK), without.of(SINK));
-    assert_eq!(heard.first(), Some(&time));
+    // At the beginning of a control step, in the middle and at its last sample.
+    for time in [704, 705, 717, 735] {
+        let (added, always) = (play(time, false), play(time, true));
+        assert_eq!(added.of(SINK), always.of(SINK));
+        // The note is there, from its first sample.
+        let heard = differing(always.of(SINK), without.of(SINK));
+        assert_eq!(heard.first(), Some(&time));
+    }
+}
+
+#[test]
+fn an_instrument_that_sounds_without_a_note_fades_in() {
+    let hum = |effect: &str| {
+        vec![
+            node(30, "hum"),
+            node(31, effect),
+            edge(32, way(30, 31)),
+            edge(33, into_mix(31, 5, 7)),
+        ]
+    };
+    let alone = vec![node(30, "hum"), edge(33, into_mix(30, 5, 7))];
+    for changes in [alone, hum("level"), hum("echo")] {
+        // Without a note, with one at the same time, and with one that comes later.
+        for note in [None, Some(1610), Some(1620), Some(1700)] {
+            let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
+            send(&mut control, at(1610), changes.clone());
+            if let Some(note) = note {
+                let sent = control.send_note(NodeId::new(30), at(note), start(1, 60.0));
+                sent.expect("it is there by then");
+            }
+            let mut device = Device::new(1000.0);
+            device.play(&mut audio, 3000);
+            let sound = device.of(SINK);
+            let before = play_with(&studio(), 3000, vec![]);
+            let heard = differing(sound, before.of(SINK));
+            assert_eq!(heard.first(), Some(&1610));
+            let clicks = above_6_khz(&sound[1100..]);
+            assert!(clicks < -85.0, "{clicks} dB with a note at {note:?}");
+        }
+    }
+}
+
+/// Plays drum machines at 120 beats a minute, with an edit around the second beat, which is at sample
+/// 24,000.
+fn play_kicks(first: NodeSpec, time: usize, changes: Vec<Change>) -> Vec<f32> {
+    let graph = graph([add(3, first), add(2, mono(sink::NAME)), edge(10, way(3, 2))]);
+    let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    let tempo = Tempo::from_bpm(120).expect("not 0");
+    let transport = Transport::new(rate(), tempo, Meter::new(4, 4).expect("a valid meter"));
+    let started = control.send_transport(transport.started(at(0)));
+    started.expect("room");
+    send(&mut control, at(time), changes);
+    let mut device = Device::new(1000.0);
+    device.play(&mut audio, 26_000);
+    device.of(SINK)[23_000..].to_vec()
+}
+
+#[test]
+fn a_drum_machine_that_is_exchanged_around_a_beat_gives_that_beat_once() {
+    const BEAT: usize = 24_000;
+    let kicks = || NodeSpec::new("kicks");
+    let (always, machine) = (play_kicks(kicks(), 100, vec![]), NodeId::new(3));
+    let changes = [
+        vec![clear(3)],
+        vec![replace(machine, kicks())],
+        vec![remove(3), add(4, kicks()), edge(11, way(4, 2))],
+        vec![
+            remove(3),
+            add(4, kicks()),
+            node(5, "echo"),
+            edge(11, way(4, 5)),
+            edge(12, way(5, 2)),
+        ],
+    ];
+    for changes in changes {
+        for time in BEAT - 40..=BEAT + 32 {
+            let heard = play_kicks(kicks(), time, changes.clone());
+            let apart = heard
+                .iter()
+                .zip(&always)
+                .map(|(a, b)| f64::from((a - b).abs()));
+            // Before the first echo.
+            let apart = apart.take(BEAT - 23_000 + 1500).fold(0.0, math::max);
+            // A stroke begins with a sample of 0. So right after that one, it looks as if the new
+            // machine began with the edit, and both are heard while the old one fades out.
+            let most = if time == BEAT + 1 { 0.8 } else { 0.01 };
+            assert!(apart < most, "{apart} with an edit at {time}");
+        }
+    }
+    // Without another one in its place, a machine gives no beat from then on.
+    let silent = play_kicks(kicks(), BEAT, vec![remove(3)]);
+    let loudest = silent.iter().map(|sample| f64::from(sample.abs()));
+    assert!(loudest.fold(0.0, math::max) < 0.001);
+}
+
+#[test]
+fn a_drum_machine_that_goes_hears_the_transport_start_only_before_the_edit() {
+    let graph = graph([
+        node(3, "kicks"),
+        add(2, mono(sink::NAME)),
+        edge(10, way(3, 2)),
+    ]);
+    // All in one control step.
+    for (begin, is_heard) in [(1605, true), (1609, true), (1610, false), (1615, false)] {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        let tempo = Tempo::from_bpm(120).expect("not 0");
+        let transport = Transport::new(rate(), tempo, Meter::new(4, 4).expect("a valid meter"));
+        let started = control.send_transport(transport.started(at(begin)));
+        started.expect("room");
+        send(&mut control, at(1610), [remove(3)]);
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 2400);
+        let was_heard = device.of(SINK).iter().any(|x| x.abs() > 0.01);
+        assert_eq!(was_heard, is_heard, "with a start at {begin}");
+    }
+}
+
+#[test]
+fn an_instrument_keeps_its_first_attack_only_if_it_was_silent_before() {
+    const BEAT: usize = 24_000;
+    let level = |sound: &[f32]| {
+        let attack = &sound[BEAT - 23_000..][..96];
+        let sum: f64 = attack.iter().map(|sample| f64::from(sample * sample)).sum();
+        10.0 * math::log10(sum)
+    };
+    let with = |hiss| NodeSpec::new("kicks").with_setting(HISS, Ratio(hiss));
+    let expected = level(&play_kicks(with(0.0), 100, vec![]));
+    for time in [BEAT, BEAT - 1, BEAT - 13, BEAT - 31] {
+        let exchanged = |hiss| {
+            let changes = vec![replace(NodeId::new(3), with(hiss))];
+            level(&play_kicks(with(0.0), time, changes)) - expected
+        };
+        // Nobody hears a tone at -120 dB.
+        let faint = exchanged(1e-6);
+        assert!(faint.abs() < 0.3, "{faint} dB with an edit at {time}");
+        // One that can be heard has to fade in, and the attack with it.
+        let heard = exchanged(1e-2);
+        assert!(heard < -12.0, "{heard} dB with an edit at {time}");
+    }
+}
+
+#[test]
+fn an_echo_behind_what_already_sounds_repeats_no_click() {
+    // On the first sample of a control step, on its last one and in between.
+    for time in [1600, 1610, 1631] {
+        let comes = vec![
+            node(30, "hum"),
+            node(31, "echo"),
+            edge(32, way(30, 31)),
+            edge(33, into_mix(31, 5, 7)),
+        ];
+        let source = vec![
+            add(30, mono(source::NAME)),
+            node(31, "echo"),
+            edge(32, way(30, 31)),
+            edge(33, into_mix(31, 5, 7)),
+        ];
+        for comes in [comes, source] {
+            let device = play_with(&studio(), 6000, vec![(time, comes)]);
+            let clicks = above_6_khz(&device.of(SINK)[1100..]);
+            assert!(clicks < -85.0, "{clicks} dB with an edit at {time}");
+        }
+    }
+}
+
+#[test]
+fn a_mute_takes_no_longer_if_its_effect_begins_again_with_it() {
+    let play = |time: usize, changes: Vec<Change>| {
+        let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
+        send(&mut control, at(time), changes);
+        let sent = control.send_value(NodeId::new(4), LEVEL, at(time), Ratio(0.0));
+        sent.expect("room");
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 3000);
+        device.of(SINK).to_vec()
+    };
+    for time in [1600, 1610, 1631] {
+        let [cleared, alone] = [vec![clear(4)], vec![]].map(|changes| play(time, changes));
+        for (at, (cleared, alone)) in cleared.iter().zip(&alone).enumerate() {
+            let apart = (cleared - alone).abs();
+            assert!(apart < 1e-6, "{cleared}, not {alone} at {at} of {time}");
+        }
+    }
+}
+
+#[test]
+fn a_note_at_the_start_is_heard_under_the_fade_of_the_sink() {
+    let song = || {
+        vec![
+            add(1, mono(source::NAME)),
+            add(4, mono("tone")),
+            node(5, "mix"),
+            add(2, mono(sink::NAME)),
+            edge(10, into_mix(1, 5, 0)),
+            edge(11, into_mix(4, 5, 1)),
+            edge(12, way(5, 2)),
+        ]
+    };
+    let play = |notes: &[usize]| {
+        let (mut control, mut audio) = core().start(&graph(song())).expect("a right graph");
+        for time in notes {
+            let sent = control.send_note(NodeId::new(4), at(*time), start(1, 60.0));
+            sent.expect("room");
+        }
+        // The source is silent, so that only the note is heard.
+        let mut device = Device::new(0.0);
+        device.play(&mut audio, 1000);
+        device.of(SINK).to_vec()
+    };
+    // The same note, long after the sink has faded in.
+    let whole = {
+        let (mut control, mut audio) = core().start(&graph(song())).expect("a right graph");
+        let sent = control.send_note(NodeId::new(4), at(4800), start(1, 60.0));
+        sent.expect("room");
+        let mut device = Device::new(0.0);
+        device.play(&mut audio, 5800);
+        device.of(SINK)[4800..].to_vec()
+    };
+    assert_eq!(whole.iter().position(|sample| *sample != 0.0), Some(0));
+    for (at, (heard, whole)) in play(&[0]).iter().zip(&whole).enumerate() {
+        let done = f64::from(u32::try_from(at + 1).expect("a short time")) / 480.0;
+        let done = math::min(done, 1.0);
+        let expected = f64::from(*whole) * done * done * (3.0 - 2.0 * done);
+        let apart = (f64::from(*heard) - expected).abs();
+        assert!(apart < 1e-3, "{heard}, not {expected} at {at}");
+    }
 }
 
 #[test]
@@ -1113,14 +1535,230 @@ fn an_application_learns_when_an_edit_applied_and_when_its_fade_is_over() {
         of_edits(control.take_conditions())
     };
     assert_eq!(until(128), []);
-    assert_eq!(until(160), [("late", first, 28), ("applied", first, 128)]);
-    let both = [("applied", second, 320), ("applied", third, 320)];
-    assert_eq!(until(128 + TWO_FADES), both);
-    // The fade ends with a control step, which the next one finds.
-    assert_eq!(until(128 + TWO_FADES + 1), [("over", first, 0)]);
-    assert_eq!(until(320 + TWO_FADES), []);
+    // Its new filter runs for a control step before anything is heard of it.
+    assert_eq!(until(129), [("late", first, 60), ("applied", first, 160)]);
+    let both = [("applied", second, 330), ("applied", third, 340)];
+    assert_eq!(until(160 + FADE), both);
+    // A control step finds what is over at its beginning.
+    assert_eq!(until(160 + FADE + 1), [("over", first, 0)]);
+    assert_eq!(until((340 + FADE).next_multiple_of(32)), []);
     let both = [("over", second, 0), ("over", third, 0)];
-    assert_eq!(until(320 + TWO_FADES + 1), both);
+    assert_eq!(until((340 + FADE).next_multiple_of(32) + 1), both);
+}
+
+#[test]
+fn an_edit_that_is_sent_says_when_it_applies_and_when_its_fades_begin_and_end() {
+    const TIME: usize = 1610;
+    let instrument = || {
+        vec![
+            node(30, "kicks"),
+            node(31, "echo"),
+            edge(32, way(30, 31)),
+            edge(33, into_mix(31, 5, 7)),
+        ]
+    };
+    let source = || replace(SOURCE, mono(source::NAME));
+    let swap = || swaps().swap_remove(0);
+    // How far the core has played by then, the edit, when it applies and how long its fades take.
+    let cases = [
+        (0, vec![clear(4)], TIME, FADE),
+        (0, vec![source(), clear(3), clear(4)], TIME, FADE),
+        (0, instrument(), TIME, FADE),
+        (0, swap(), TIME, TWO_FADES),
+        // Its nodes run for a whole control step first, for which 1,568 is the last beginning.
+        (1568, vec![clear(4)], TIME, FADE),
+        (1569, vec![clear(4)], 1632, FADE),
+        (2000, swap(), 2048, TWO_FADES),
+    ];
+    for (played, changes, applies, length) in cases {
+        let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, played);
+        let edit = prepare(&mut control, changes);
+        let sent = control.send_edit(edit, at(TIME)).expect("there is room");
+        assert_eq!(sent.at, at(applies));
+        assert_eq!(
+            (sent.begins, sent.ends),
+            (at(applies), at(applies + length))
+        );
+        // The audio side does as it says.
+        device.play(&mut audio, 3000);
+        let told = of_edits(control.take_conditions());
+        let applied = ("applied", sent.number.get(), applies as u64);
+        assert!(told.contains(&applied), "{told:?}");
+    }
+}
+
+#[test]
+fn an_edit_that_waits_says_so_and_what_is_sent_for_its_nodes_waits_with_it() {
+    const TIME: usize = 980;
+    let hands_on = |from: u64, to: u64| {
+        let from = (NodeId::new(from), NOTES_OUT);
+        Edge::new(from, (NodeId::new(to), NOTES))
+    };
+    let mut graph = two_senders();
+    let mix = [
+        lead(6, into_mix(4, 9, 0)),
+        node(9, "mix"),
+        edge(24, way(9, 2)),
+    ];
+    apply(mix, &mut graph);
+    apply([edge(8, hands_on(5, 3))], &mut graph);
+    let [new, effect] = [20, 22].map(NodeId::new);
+    let quiet = Curve::new(at(TIME), [Point::new(at(1300), Ratio(0.1), Shape::Linear)]);
+    let quiet = quiet.expect("a possible curve");
+    // Nodes for notes change places, for which the edit waits. Or it is in time, or too late.
+    let swap = vec![lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    for (played, others, applies) in [(0, swap, 992), (900, vec![], TIME), (1000, vec![], 1056)] {
+        let play = |level: f64, note: Option<usize>, messages: bool| {
+            let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+            let mut device = Device::new(1000.0);
+            device.play(&mut audio, played);
+            let mut changes = others.clone();
+            changes.extend([
+                add(20, mono("tone")),
+                add(22, NodeSpec::new("level").with_value(LEVEL, Ratio(level))),
+                edge(23, way(20, 22)),
+                edge(21, into_mix(22, 9, 1)),
+            ]);
+            let edit = prepare(&mut control, changes);
+            let sent = control.send_edit(edit, at(TIME)).expect("there is room");
+            if let Some(note) = note {
+                let sent = control.send_note(new, at(note), start(1, 60.0));
+                sent.expect("the edit brings it");
+            }
+            if messages {
+                let sent = control.send_value(effect, LEVEL, at(TIME), Ratio(0.5));
+                sent.expect("the edit brings it");
+                let sent = control.send_curve(effect, LEVEL, &quiet);
+                sent.expect("the edit brings it");
+                let gain = tonemill_core::parameter::Value::from(Ratio(0.5));
+                let sent = control.send_gain(EdgeId::new(21), at(TIME), gain);
+                sent.expect("the edit brings it");
+            }
+            device.play(&mut audio, 2000);
+            for condition in control.take_conditions() {
+                let is_lost = matches!(condition, Condition::NotFound { .. });
+                assert!(!is_lost, "{condition:?}");
+            }
+            (sent.at, device.of(SINK).to_vec())
+        };
+        let (_, silent) = play(1.0, None, false);
+        let (applied, heard) = play(1.0, Some(TIME), false);
+        assert_eq!(applied, at(applies));
+        let first = differing(&silent, &heard).first().copied();
+        assert_eq!(first.map(at), Some(applied));
+        // All else arrives as well.
+        let (_, moved) = play(1.0, Some(TIME), true);
+        let last = 1900..2000;
+        for (moved, heard) in moved[last.clone()].iter().zip(&heard[last]) {
+            assert!((moved - 0.05 * heard).abs() < 1e-3, "{moved} for {heard}");
+        }
+    }
+}
+
+#[test]
+fn a_note_waits_for_its_instrument_also_if_a_later_edit_is_on_its_way() {
+    let mut graph = studio();
+    apply([node(6, "damp")], &mut graph);
+    let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    let mut device = Device::new(0.0);
+    device.play(&mut audio, 1000);
+    // Both are too late, and the application learns of both before the first one applies.
+    let instrument = [add(20, mono("tone")), edge(21, into_mix(20, 5, 3))];
+    send(&mut control, at(980), instrument);
+    send(&mut control, at(1020), [remove(6)]);
+    device.play(&mut audio, 1025);
+    assert_eq!(control.take_conditions().len(), 4);
+    let sent = control.send_note(NodeId::new(20), at(990), start(1, 60.0));
+    sent.expect("an edit brings it");
+    device.play(&mut audio, 1100);
+    let heard = device.of(SINK).iter().position(|sample| *sample != 0.0);
+    assert_eq!(heard, Some(1056));
+}
+
+#[test]
+fn a_value_that_goes_on_in_another_node_stays_in_the_range_of_that_one() {
+    let bounded = |most| NodeSpec::new("bounded").with_setting(MOST, Hertz(most));
+    let start = [
+        add(3, bounded(20_000.0)),
+        add(2, mono(sink::NAME)),
+        edge(10, way(3, 2)),
+    ];
+    let edit = Change::ChangeSettings {
+        id: NodeId::new(3),
+        settings: Values::default().with(MOST, Hertz(500.0)),
+    };
+    let (mut control, mut audio) = core().start(&graph(start)).expect("a right graph");
+    let sent = control.send_value(NodeId::new(3), CUTOFF, at(100), Hertz(9000.0));
+    sent.expect("there is room");
+    send(&mut control, at(1610), [edit]);
+    // The node itself says if it gets a value that it cannot take.
+    Device::new(1000.0).play(&mut audio, 3000);
+}
+
+#[test]
+fn an_edit_counts_on_an_earlier_one_whose_fade_is_over_when_it_applies() {
+    let half = |from, to, number| into_mix(from, to, number).with_gain(Ratio(0.5));
+    // The first mix is heard twice, once through two effects that are computed in between.
+    let start = graph([
+        add(1, mono(source::NAME)),
+        node(5, "mix"),
+        node(3, "damp"),
+        node(4, "damp"),
+        node(6, "mix"),
+        add(2, mono(sink::NAME)),
+        edge(10, half(1, 5, 0)),
+        edge(11, half(1, 5, 1)),
+        edge(12, way(5, 3)),
+        edge(13, way(3, 4)),
+        edge(14, into_mix(5, 6, 0)),
+        edge(15, into_mix(4, 6, 1)),
+        edge(16, way(6, 2)),
+    ]);
+    // The mix loses one of its sounds. The second edit has nothing to do with it, and is sent before
+    // the core has begun with the first.
+    let id = EdgeId::new(10);
+    let first = || (1610, vec![Change::RemoveEdge { id }]);
+    let alone = play_with(&start, 4000, vec![first()]);
+    for time in [1610 + FADE, 1610 + FADE + 32, 3000] {
+        let both = play_with(&start, 4000, vec![first(), (time, vec![node(8, "damp")])]);
+        assert_eq!(differing(both.of(SINK), alone.of(SINK)), []);
+    }
+}
+
+#[test]
+fn a_node_can_take_the_place_of_one_of_which_an_edit_on_its_way_still_knows() {
+    // An effect begins again, goes and fades out. An edit that was sent before that still counts
+    // on it, while the next one brings two nodes that can have the places of the others.
+    let play = |is_early: bool, time: usize| {
+        let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
+        let mut device = Device::new(1000.0);
+        send(&mut control, at(1000), [clear(4), clear(3)]);
+        send(&mut control, at(1010), [remove(4), remove(3)]);
+        if is_early {
+            send(&mut control, at(1700), []);
+        }
+        device.play(&mut audio, 1600);
+        if !is_early {
+            send(&mut control, at(1700), []);
+        }
+        let _ = control.take_conditions();
+        let comes = [
+            node(20, "damp"),
+            add(21, NodeSpec::new("kicks").with_setting(HISS, Ratio(0.5))),
+            edge(22, way(1, 20)),
+            edge(23, into_mix(20, 5, 3)),
+            edge(24, into_mix(21, 5, 4)),
+        ];
+        send(&mut control, at(time), comes);
+        device.play(&mut audio, 4000);
+        device.of(SINK).to_vec()
+    };
+    // Its nodes run for the first time before the other edit applies, in that step and after it.
+    for time in [1700, 1720, 1740, 1800] {
+        assert_eq!(differing(&play(true, time), &play(false, time)), []);
+    }
 }
 
 #[test]
@@ -1130,9 +1768,9 @@ fn an_edit_that_changes_nothing_takes_one_fade() {
     device.play(&mut audio, 960);
     let _ = control.take_conditions();
     send(&mut control, When::Now, []);
-    device.play(&mut audio, 960 + FADE);
-    assert_eq!(of_edits(control.take_conditions()), [("applied", 1, 960)]);
-    device.play(&mut audio, 960 + FADE + 1);
+    device.play(&mut audio, 992 + FADE);
+    assert_eq!(of_edits(control.take_conditions()), [("applied", 1, 992)]);
+    device.play(&mut audio, 992 + FADE + 1);
     assert_eq!(of_edits(control.take_conditions()), [("over", 1, 0)]);
 }
 
@@ -1324,10 +1962,10 @@ fn what_is_to_apply_now_can_be_withdrawn_before_it_does() {
         control
             .withdraw(Selection::Everything, at(from))
             .expect("room");
-        device.play(&mut audio, 500);
+        device.play(&mut audio, 1100);
         let (_, mut audio) = core().start(&band()).expect("a right graph");
         let mut without = Device::new(1000.0);
-        without.play(&mut audio, 500);
+        without.play(&mut audio, 1100);
         let heard = differing(device.of(SINK), without.of(SINK));
         assert_eq!(!heard.is_empty(), is_heard, "from {from}");
     }
@@ -1418,8 +2056,8 @@ fn an_edit_that_is_refused_can_be_sent_later() {
     let text = format!("the last edit is for a later time: {}", at(640).get());
     assert_eq!(chain(&reason), text);
     assert_eq!(edit.edit().changes, changes);
-    // The same control step is not before it.
-    let other = send(&mut control, at(655), [clear(5)]);
+    // The same sample is not before it.
+    let other = send(&mut control, at(640), [clear(5)]);
 
     let (edit, reason) = refused(&mut control, edit, at(700));
     assert_eq!(chain(&reason), "the queue is full");
@@ -1444,11 +2082,11 @@ fn an_edit_that_is_refused_can_be_sent_later() {
     let last = last.number;
     assert_eq!(of_edits(control.take_conditions()), [("withdrawn", 2, 0)]);
     assert!(last > other);
-    device.play(&mut audio, 1300);
+    device.play(&mut audio, 1800);
     let conditions = of_edits(control.take_conditions());
     let expected = [
         ("applied", 1, 640),
-        ("applied", 3, 672),
+        ("applied", 3, 700),
         ("over", 1, 0),
         ("over", 3, 0),
     ];
@@ -1524,14 +2162,14 @@ fn edits_that_build_on_each_other_can_be_prepared_before_any_is_sent() {
     control.send_edit(first, at(320)).expect("room");
     control.send_edit(second, at(320)).expect("room");
     let mut device = Device::new(1000.0);
-    device.play(&mut audio, 1500);
+    device.play(&mut audio, 2000);
     let both = [
         node(40, "damp"),
         edge(41, way(3, 40)),
         edge(42, into_mix(40, 5, 7)),
     ];
-    let expected = play_with(&studio(), 1500, vec![(320, both.into())]);
-    assert_eq!(device.of(SINK)[1000..], expected.of(SINK)[1000..]);
+    let expected = play_with(&studio(), 2000, vec![(320, both.into())]);
+    assert_eq!(device.of(SINK)[1400..], expected.of(SINK)[1400..]);
 }
 
 #[test]
@@ -1620,7 +2258,7 @@ fn what_waits_for_a_node_that_never_comes_finds_nobody() {
         });
     assert_eq!(lost.collect::<Vec<_>>(), [(id.into(), 3), (own.into(), 1)]);
     // Everything has given its room back, and the ids are free.
-    send(&mut control, at(1024), voice);
+    send(&mut control, at(1056), voice);
     device.play(&mut audio, 2000);
     assert_eq!(control.take_conditions().len(), 2);
 }
@@ -1643,8 +2281,8 @@ fn level_after(first: NodeSpec, values: &[f64], change: Change) -> f64 {
         sent.expect("room");
     }
     send(&mut control, at(600), [change]);
-    device.play(&mut audio, 1500);
-    let peak = device.of(SINK)[1000..].iter().copied().fold(0.0, math::max);
+    device.play(&mut audio, 2200);
+    let peak = device.of(SINK)[1700..].iter().copied().fold(0.0, math::max);
     f64::from(peak)
 }
 
@@ -1687,10 +2325,12 @@ fn a_curve_goes_on_through_another_node_under_the_same_id() {
         device
     };
     let (cleared, left) = (play(&[clear(4), clear(4)]), play(&[]));
-    // While they fade, the old one stands still where the curve was.
-    let other = differing(cleared.of(SINK), left.of(SINK));
-    assert!(other.first().is_some_and(|first| *first >= 480));
-    assert!(other.last().is_some_and(|last| *last < 576 + TWO_FADES));
+    for (at, (cleared, left)) in cleared.of(SINK).iter().zip(left.of(SINK)).enumerate() {
+        assert!(
+            (cleared - left).abs() < 1e-6,
+            "{cleared}, not {left} at {at}"
+        );
+    }
 }
 
 /// Ends the other thread, also when a check fails.
@@ -1813,7 +2453,7 @@ fn a_control_side_can_be_left_alone() {
     // Nobody will answer, but nothing here waits for it.
     control.withdraw_edits(last).expect("room");
     let told = of_edits(control.take_conditions());
-    assert_eq!(told, [("applied", 1, 96)]);
+    assert_eq!(told, [("applied", 1, 100)]);
 }
 
 #[test]
@@ -1849,19 +2489,19 @@ fn a_group_comes_and_is_replaced_as_a_whole() {
         changes.extend(around());
         changes
     };
-    let play = |edits: &[(usize, Vec<Change>)]| play_with(&studio(), 3000, edits.to_vec());
+    let play = |edits: &[(usize, Vec<Change>)]| play_with(&studio(), 5000, edits.to_vec());
 
     let group = effects(-0.7);
     let replaced = Change::ReplaceGroup { id, group };
-    let device = play(&[(300, comes(0.4)), (800, vec![replaced])]);
-    let expected = play(&[(300, comes(-0.7))]);
-    let gone = play(&[(300, comes(0.4)), (800, vec![Change::RemoveGroup { id }])]);
-    let pairs = device.of(SINK).iter().zip(expected.of(SINK)).skip(2000);
+    let device = play(&[(1100, comes(0.4)), (2200, vec![replaced])]);
+    let expected = play(&[(1100, comes(-0.7))]);
+    let gone = play(&[(1100, comes(0.4)), (2200, vec![Change::RemoveGroup { id }])]);
+    let pairs = device.of(SINK).iter().zip(expected.of(SINK)).skip(3400);
     // The memory of the filters differs in the last digits.
     assert!(pairs.into_iter().all(|(a, b)| (a - b).abs() < 1e-6));
-    assert!(above_6_khz(&device.of(SINK)[400..]) < -85.0);
+    assert!(above_6_khz(&device.of(SINK)[1100..]) < -85.0);
     let never = play(&[]);
-    assert_eq!(gone.of(SINK)[1100..], never.of(SINK)[1100..]);
+    assert_eq!(gone.of(SINK)[2700..], never.of(SINK)[2700..]);
 }
 
 #[test]
@@ -1905,9 +2545,13 @@ fn nodes_for_cv_can_change_places() {
 
 #[test]
 fn a_sink_that_goes_stays_until_what_faded_there_is_over() {
-    // The filter begins in the middle of a sound, so all of this edit is heard one fade later.
+    // The first edit goes on for two fades, as effects change places.
     let id = EdgeId::new(14);
-    let first = || (640, vec![clear(3), Change::RemoveEdge { id }]);
+    let first = || {
+        let mut changes = swaps().swap_remove(0);
+        changes.push(Change::RemoveEdge { id });
+        (640, changes)
+    };
     let left = play_with(&studio(), 2000, vec![first()]);
     let gone = play_with(&studio(), 2000, vec![first(), (640, vec![remove(2)])]);
     let gone = gone.of(SINK);
@@ -1937,10 +2581,10 @@ fn chain_of_halves() -> Graph {
 #[test]
 fn an_effect_that_has_faded_out_forms_no_loop_with_the_next_one_under_its_id() {
     let edits = vec![
-        (640, vec![remove(4), edge(14, way(1, 5))]),
+        (1120, vec![remove(4), edge(14, way(1, 5))]),
         // At the very sample at which that is over. The old effect 4 heard 3, and this one leads there.
         (
-            640 + FADE,
+            1120 + FADE,
             vec![
                 half(4),
                 edge(15, way(5, 4)),
@@ -1949,9 +2593,9 @@ fn an_effect_that_has_faded_out_forms_no_loop_with_the_next_one_under_its_id() {
             ],
         ),
     ];
-    let device = play_with(&chain_of_halves(), 2000, edits);
+    let device = play_with(&chain_of_halves(), 2800, edits);
     // So nothing has to make way before something else comes.
-    for period in device.of(SINK)[640..].chunks_exact(48) {
+    for period in device.of(SINK)[1120..].chunks_exact(48) {
         let peak = period.iter().copied().fold(0.0, math::max);
         assert!(peak > 0.12, "{peak}");
     }
@@ -1962,15 +2606,15 @@ fn a_loop_through_an_effect_that_is_gone_but_still_heard_is_found() {
     let graph = chain_of_halves();
     let edits = vec![
         // The cleared effect begins in the middle of a sound, so that 4 is heard for two fades,
-        (640, vec![lead(12, way(1, 5)), clear(3)]),
+        (1120, vec![lead(12, way(1, 5)), clear(3)]),
         // although it goes with the next edit, which has nothing else to wait for.
-        (672, vec![remove(4)]),
+        (1152, vec![remove(4)]),
         // From 5 to 3, from there to 4, and back to 5.
-        (960, vec![lead(10, way(5, 3)), lead(13, way(3, 2))]),
+        (1700, vec![lead(10, way(5, 3)), lead(13, way(3, 2))]),
     ];
-    let device = play_with(&graph, 2000, edits);
-    let whole = play_with(&graph, 2000, vec![(0, vec![lead(13, way(1, 2))])]);
-    for (sample, whole) in device.of(SINK).iter().zip(whole.of(SINK)).skip(1600) {
+    let device = play_with(&graph, 3600, edits);
+    let whole = play_with(&graph, 3600, vec![(0, vec![lead(13, way(1, 2))])]);
+    for (sample, whole) in device.of(SINK).iter().zip(whole.of(SINK)).skip(2900) {
         assert_eq!(*sample, whole * 0.25);
     }
 }
@@ -1981,27 +2625,27 @@ fn what_an_old_fade_leaves_behind_takes_nothing_from_a_later_edit() {
     let mut device = Device::new(1000.0);
     // The second one takes along the fade of the first.
     send(&mut control, at(320), [clear(6)]);
-    send(&mut control, at(800), []);
-    device.play(&mut audio, 896);
+    send(&mut control, at(1000), []);
+    device.play(&mut audio, 1376);
     let told = of_edits(control.take_conditions());
     assert!(told.contains(&("over", 1, 0)) && !told.contains(&("over", 2, 0)));
     // By now nothing fades but the second one, and this one is heard at once.
     let voice = [add(90, mono("tone")), edge(91, into_mix(90, 5, 9))];
-    send(&mut control, at(928), voice);
-    let sent = control.send_note(NodeId::new(90), at(936), start(1, 60.0));
+    send(&mut control, at(1410), voice);
+    let sent = control.send_note(NodeId::new(90), at(1416), start(1, 60.0));
     sent.expect("room");
-    device.play(&mut audio, 2000);
+    device.play(&mut audio, 2800);
 
     let (mut control, mut audio) = core().start(&band()).expect("a right graph");
     let mut without = Device::new(1000.0);
     send(&mut control, at(320), [clear(6)]);
-    without.play(&mut audio, 2000);
+    without.play(&mut audio, 2800);
     let heard = differing(device.of(SINK), without.of(SINK));
     // It goes through 0 at times.
     assert!(
         heard
             .first()
-            .is_some_and(|first| (936..946).contains(first))
+            .is_some_and(|first| (1416..1426).contains(first))
     );
     assert!(heard.len() > 1000, "{}", heard.len());
 }
@@ -2063,13 +2707,13 @@ fn a_device_hears_nothing_of_a_source_or_a_sink_that_has_faded_out() {
     apply(more, &mut graph);
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     let mut device = Counting::default();
-    send(&mut control, at(320), [remove(30), remove(31)]);
+    send(&mut control, at(992), [remove(30), remove(31)]);
     // While this one fades, the places of both are still taken.
-    send(&mut control, at(480), [clear(3)]);
-    audio.compute(1100, &mut device);
+    send(&mut control, at(1152), [clear(3)]);
+    audio.compute(2200, &mut device);
     let gone = [30, 31].map(|id| device.0[&NodeId::new(id)]);
-    assert_eq!(gone, [320 + FADE; 2]);
-    assert_eq!([SOURCE, SINK].map(|id| device.0[&id]), [1100; 2]);
+    assert_eq!(gone, [992 + FADE; 2]);
+    assert_eq!([SOURCE, SINK].map(|id| device.0[&id]), [2200; 2]);
     // Nothing was missing at any time.
     assert_eq!(of_edits(control.take_conditions()).len(), 4);
 }
@@ -2107,14 +2751,14 @@ fn cv_goes_from_one_edge_to_the_other_by_the_same_curve_as_sound() {
         edge(11, source(0.5)),
     ]);
     let left = play_with(&graph, 1000, vec![]);
-    let changed = play_with(&graph, 1000, vec![(480, vec![lead(11, source(2.0))])]);
+    let changed = play_with(&graph, 1000, vec![(490, vec![lead(11, source(2.0))])]);
     let pairs = left.of(SINK).iter().zip(changed.of(SINK)).enumerate();
     // A control value holds at the last sample of each step.
     let ends = pairs.skip(31).step_by(32);
     let mut most = 0.0;
     for (sample, (left, changed)) in ends.map(|(at, (a, b))| (at, (f64::from(*a), f64::from(*b)))) {
-        let done = f64::from(u32::try_from((sample + 1).saturating_sub(480)).expect("a few"));
-        let x = math::min(done / 256.0, 1.0);
+        let done = f64::from(u32::try_from((sample + 1).saturating_sub(490)).expect("a few"));
+        let x = math::min(done / 480.0, 1.0);
         let share = x * x * (3.0 - 2.0 * x);
         let expected = left * (1.0 + 3.0 * share);
         assert!(
@@ -2392,6 +3036,7 @@ fn notes(from: u64, output: Key<NoteOutput>, to: u64, number: u32) -> Edge {
 fn there_is_room_for_all_notes_that_can_come_in_one_step() {
     const VOICE: u64 = 3;
     const FIRST: u64 = 100;
+    const OTHER: u64 = 99;
     let mut changes = vec![add(2, mono(sink::NAME)), add(VOICE, mono("tone"))];
     changes.extend([edge(4, way(VOICE, 2)), node(FIRST, "harmony")]);
     for number in 1..=12 {
@@ -2401,6 +3046,8 @@ fn there_is_room_for_all_notes_that_can_come_in_one_step() {
         changes.push(edge(id + 200, notes(id, NOTES_OUT, VOICE, number)));
     }
     let graph = graph(changes);
+    let mut with_other = graph.clone();
+    apply([node(OTHER, "harmony")], &mut with_other);
     // The device counts what is allocated.
     let mut device = Device::new(1000.0);
     let core = || core().with_queue_size(8).with_note_events(2);
@@ -2413,6 +3060,26 @@ fn there_is_room_for_all_notes_that_can_come_in_one_step() {
     device.play(&mut audio, 32);
     let dropped = control.take_conditions();
     assert_eq!(dropped.len(), 13, "{dropped:?}");
+
+    // Within one step, others take the places of all edges and give as much.
+    let core = || core().with_queue_size(8).with_note_events(1);
+    let (mut control, mut audio) = core().start(&with_other).expect("a right graph");
+    for (id, time) in [(FIRST, 325), (OTHER, 345)] {
+        for note in 1..=2 {
+            let sent = control.send_note(NodeId::new(id), at(time), start(note, 60.0));
+            sent.expect("room");
+        }
+    }
+    for note in 0..3 {
+        let sent = control.send_note(NodeId::new(VOICE), at(325), start(note, 60.0));
+        sent.expect("room");
+    }
+    let others = (1..=12).map(|number| {
+        let id = FIRST + u64::from(number) + 200;
+        lead(id, notes(OTHER, NOTES_OUT, VOICE, number))
+    });
+    send(&mut control, at(340), others.collect::<Vec<_>>());
+    Device::new(1000.0).play(&mut audio, 400);
 
     // Edges that go end their notes, in the same step in which many notes were sent.
     let ids: Vec<_> = (1..=12)
@@ -2462,6 +3129,569 @@ fn notes_end_with_the_edge_that_brought_them() {
     assert!(is_silent(play(vec![other])));
 }
 
+/// Two nodes that hand on notes, and an instrument that hears the first of them.
+fn two_senders() -> Graph {
+    graph([
+        add(2, mono(sink::NAME)),
+        node(3, "harmony"),
+        node(5, "harmony"),
+        add(4, mono("tone")),
+        edge(6, way(4, 2)),
+        edge(7, notes(3, NOTES_OUT, 4, 1)),
+    ])
+}
+
+/// Plays with notes that are sent to nodes at times.
+fn play_notes(
+    graph: &Graph,
+    edits: &[(usize, Vec<Change>)],
+    notes: &[(u64, usize, NoteAction)],
+) -> Vec<f32> {
+    let (mut control, mut audio) = core().start(graph).expect("a right graph");
+    for (time, changes) in edits {
+        send(&mut control, at(*time), changes.clone());
+    }
+    for (node, time, action) in notes {
+        let sent = control.send_note(NodeId::new(*node), at(*time), *action);
+        sent.expect("it is there");
+    }
+    let mut device = Device::new(1000.0);
+    device.play(&mut audio, 1500);
+    device.of(SINK).to_vec()
+}
+
+#[test]
+fn notes_go_the_old_way_until_the_sample_of_an_edit_and_the_new_one_from_then_on() {
+    let to = |from| vec![lead(7, notes(from, NOTES_OUT, 4, 1))];
+    let all = NoteAction::AllEnd;
+    // Three edits, of which two lie in one control step.
+    let edits = [(1000, to(5)), (1010, to(3)), (1040, to(5))];
+    let sent = [
+        // Before, at the last sample, and then too late for this edge.
+        (3, 700, start(1, 50.0)),
+        (3, 999, start(2, 60.0)),
+        (3, 1000, start(3, 70.0)),
+        // Too early for the other one, just in time, and too late.
+        (5, 999, start(4, 80.0)),
+        (5, 1000, start(5, 90.0)),
+        (5, 1010, start(6, 100.0)),
+        (3, 1010, start(7, 40.0)),
+        (3, 1039, start(8, 45.0)),
+        (5, 1040, start(9, 55.0)),
+        (5, 1200, start(10, 65.0)),
+    ];
+    let heard = [
+        (3, 700, start(1, 50.0)),
+        (3, 999, start(2, 60.0)),
+        (3, 1000, all),
+        (3, 1000, start(5, 90.0)),
+        (3, 1010, all),
+        (3, 1010, start(7, 40.0)),
+        (3, 1039, start(8, 45.0)),
+        (3, 1040, all),
+        (3, 1040, start(9, 55.0)),
+        (3, 1200, start(10, 65.0)),
+    ];
+    let graph = two_senders();
+    assert_eq!(
+        differing(
+            &play_notes(&graph, &edits, &sent),
+            &play_notes(&graph, &[], &heard)
+        ),
+        []
+    );
+}
+
+#[test]
+fn an_edge_that_comes_ends_no_notes_where_there_was_none() {
+    // The node between them hands on whatever it hears, without where that came from.
+    let way = || Edge::new((NodeId::new(3), NOTES_OUT), (NodeId::new(5), NOTES));
+    let first = edge(8, way());
+    let mut graph = two_senders();
+    apply([first, lead(7, notes(5, NOTES_OUT, 4, 1))], &mut graph);
+    let gone = Change::RemoveEdge { id: EdgeId::new(8) };
+    let again = edge(9, way());
+    let sent = [(5, 1200, start(1, 60.0))];
+    // The application does not learn in between that the first edge is gone for good.
+    let edits = [(700, vec![gone]), (1410, vec![again])];
+    let without = play_notes(&graph, &edits[..1], &sent);
+    assert!(without[1450..].iter().any(|sample| *sample != 0.0));
+    assert_eq!(differing(&play_notes(&graph, &edits, &sent), &without), []);
+}
+
+#[test]
+fn notes_end_with_their_edge_whatever_else_changes_in_that_step() {
+    let mut start_with = two_senders();
+    let effects = [
+        node(10, "level"),
+        node(11, "level"),
+        add(12, mono(sink::NAME)),
+        edge(13, way(10, 11)),
+        edge(14, way(11, 12)),
+    ];
+    apply(effects, &mut start_with);
+    // The effects change places, so old edges must not stand in the way of new ones.
+    let gone = Change::RemoveEdge { id: EdgeId::new(7) };
+    let swap = vec![gone, lead(13, way(11, 10)), lead(14, way(10, 12))];
+    let play = |after: Option<Change>| {
+        let (mut control, mut audio) = core().start(&start_with).expect("a right graph");
+        let mut device = Device::new(1000.0);
+        let sent = control.send_note(NodeId::new(3), at(100), start(1, 60.0));
+        sent.expect("it is there");
+        device.play(&mut audio, FADE - 1);
+        send(&mut control, at(512), swap.clone());
+        // Before the next edit, the control side learns that the fades of the start are over.
+        device.play(&mut audio, 512);
+        after.map(|change| send(&mut control, at(516), [change]));
+        device.play(&mut audio, 2000);
+        device.of(SINK).to_vec()
+    };
+    let ended = play(None);
+    assert_eq!(differing(&play(Some(node(20, "level"))), &ended), []);
+    assert!(ended[400..500].iter().any(|sample| *sample != 0.0));
+    assert_eq!(ended[1900..], [0.0; 100]);
+}
+
+#[test]
+fn an_instrument_that_goes_hears_no_note_from_then_on() {
+    let other = || add(4, mono("tone"));
+    let graph = two_senders();
+    let gone = [(1010, vec![remove(4), other()])];
+    let play = |notes: &[(u64, usize, NoteAction)]| play_notes(&graph, &gone, notes);
+    // What sounds in it fades out with it.
+    let sounding = [(3, 1009, start(1, 60.0))];
+    let both = [sounding[0], (3, 1010, start(2, 64.0))];
+    assert_eq!(differing(&play(&sounding), &play(&both)), []);
+    let heard = differing(&play(&sounding), &play(&[]));
+    assert_eq!(heard.first(), Some(&1009));
+    assert!(heard.last().is_some_and(|last| *last > 1300));
+    // Also if another edit at the same time leads its edge elsewhere.
+    let moved = (1010, vec![lead(7, notes(5, NOTES_OUT, 4, 1))]);
+    let edits = [moved, gone[0].clone()];
+    let moved = play_notes(&graph, &edits, &sounding);
+    assert_eq!(differing(&moved, &play(&sounding)), []);
+}
+
+#[test]
+fn nodes_for_notes_that_change_places_do_so_at_the_next_control_step() {
+    let hands_on = |from: u64, to: u64| {
+        let from = (NodeId::new(from), NOTES_OUT);
+        Edge::new(from, (NodeId::new(to), NOTES))
+    };
+    let mut graph = two_senders();
+    apply([edge(8, hands_on(5, 3))], &mut graph);
+    let swap = || vec![lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    let quieter = || {
+        let edge = way(4, 2).with_gain(Ratio(0.5));
+        vec![lead(6, edge)]
+    };
+    let applied = |edits: Vec<(usize, Vec<Change>)>| {
+        let device = {
+            let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+            for (time, changes) in edits {
+                send(&mut control, at(time), changes);
+            }
+            Device::new(1000.0).play(&mut audio, 1200);
+            of_edits(control.take_conditions())
+        };
+        let applied = device.into_iter();
+        let applied = applied.filter(|(what, ..)| *what != "over");
+        applied.map(|(what, _, at)| (what, at)).collect::<Vec<_>>()
+    };
+    // It is not late, and one that is sent for a time after it comes after it.
+    assert_eq!(
+        applied(vec![(970, quieter()), (980, swap()), (985, quieter())]),
+        [("applied", 970), ("applied", 992), ("applied", 992)]
+    );
+    // At the beginning of a step nothing has to wait, and neither if something else changes there.
+    assert_eq!(applied(vec![(992, swap())]), [("applied", 992)]);
+    let other = vec![lead(8, hands_on(5, 3)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    assert_eq!(applied(vec![(980, other)]), [("applied", 980)]);
+    // Notes from before it go the old way, which gives each a second one twice.
+    let edits = [(980, swap())];
+    let sent = [(5, 985, start(1, 60.0)), (5, 1000, end(1))];
+    let early = play_notes(&graph, &edits, &sent);
+    let never = play_notes(&graph, &edits, &[]);
+    assert_eq!(differing(&early, &never), (985..992).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_edit_waits_only_for_old_notes_that_would_go_around() {
+    let between = |from: u64, to: u64| {
+        let from = (NodeId::new(from), NOTES_OUT);
+        Edge::new(from, (NodeId::new(to), NOTES))
+    };
+    let gone = |id| Change::RemoveEdge {
+        id: EdgeId::new(id),
+    };
+    // Notes go from 3 to 5 and on to 9, which also hands them to the instrument.
+    let mut graph = two_senders();
+    let chain = [
+        node(9, "harmony"),
+        edge(20, between(3, 5)),
+        edge(21, between(5, 9)),
+        lead(7, notes(9, NOTES_OUT, 4, 1)),
+    ];
+    apply(chain, &mut graph);
+    let applied = |edits: &[(usize, Vec<Change>)]| {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        for (time, changes) in edits {
+            send(&mut control, at(*time), changes.clone());
+        }
+        Device::new(1000.0).play(&mut audio, 1100);
+        let told = of_edits(control.take_conditions()).into_iter();
+        let applied = told.filter(|(what, ..)| *what == "applied");
+        applied.map(|(.., at)| at).collect::<Vec<_>>()
+    };
+    let back = |from, to| vec![edge(22, between(from, to))];
+    let reversed = |id, from, to| vec![gone(id), edge(22, between(from, to))];
+    // The old edge itself is turned, or the loop also has one that stays.
+    assert_eq!(applied(&[(980, reversed(20, 5, 3))]), [992]);
+    assert_eq!(applied(&[(980, reversed(20, 9, 3))]), [992]);
+    // An edit before it in the same step has taken the edge away, right then or for good.
+    let cut = |time| (time, vec![gone(20)]);
+    assert_eq!(applied(&[cut(970), (980, back(5, 3))]), [970, 992]);
+    assert_eq!(applied(&[cut(960), (980, back(5, 3))]), [960, 980]);
+    assert_eq!(applied(&[cut(900), (980, back(5, 3))]), [900, 980]);
+    // An edge that is taken away before it has given anything is on no loop.
+    let mut turned = vec![gone(23), gone(20)];
+    turned.extend(back(5, 3));
+    let twice = [
+        (980, vec![edge(23, notes(3, SECONDS, 4, 2))]),
+        (980, turned),
+    ];
+    assert_eq!(applied(&twice), [980, 992]);
+    let come_and_go = [
+        cut(900),
+        (980, vec![edge(23, between(3, 5))]),
+        (980, vec![gone(23), edge(22, between(5, 3))]),
+    ];
+    assert_eq!(applied(&come_and_go), [900, 980, 980]);
+}
+
+#[test]
+fn nodes_for_notes_that_have_changed_places_hand_notes_on_at_once() {
+    let hands_on = |from: u64, to: u64| {
+        let from = (NodeId::new(from), NOTES_OUT);
+        Edge::new(from, (NodeId::new(to), NOTES))
+    };
+    let mut before = two_senders();
+    apply([edge(8, hands_on(5, 3))], &mut before);
+    let swap = [lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    let mut after = before.clone();
+    apply(swap.clone(), &mut after);
+    let sent = [(3, 1000, start(1, 60.0)), (3, 1100, end(1))];
+    let expected = play_notes(&after, &[], &sent);
+    assert!(expected.iter().any(|sample| *sample != 0.0));
+    for time in [980, 992] {
+        let edits = [(time, swap.to_vec())];
+        assert_eq!(
+            differing(&play_notes(&before, &edits, &sent), &expected),
+            []
+        );
+    }
+}
+
+/// Gives 1 for each sample, and adds up what all sinks give in their first channel.
+struct Flat {
+    first: usize,
+    taken: Vec<f32>,
+}
+
+impl AudioIo<f32> for Flat {
+    fn read(&mut self, _: NodeId, _: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+        sound.channels_mut().for_each(|channel| channel.fill(1.0));
+        sound.frames()
+    }
+
+    fn write(&mut self, _: NodeId, first: usize, sound: Audio<'_, f32>) {
+        let channel = sound.channel(0).expect("a sink has sound");
+        for (sum, sample) in self.taken[self.first + first..].iter_mut().zip(channel) {
+            *sum += sample;
+        }
+    }
+}
+
+#[test]
+fn a_sound_keeps_its_level_whatever_is_exchanged_along_its_way() {
+    const TIME: usize = 1610;
+    let stereo = |name: &str| NodeSpec::new(name).with_setting(LAYOUT, Layout::stereo());
+    let group = || Group {
+        graph: graph([
+            node(21, "level"),
+            node(22, "mix"),
+            edge(23, into_mix(21, 22, 0)),
+        ]),
+        inputs: [("in".into(), End::new(NodeId::new(21), IN.name()))].into(),
+        outputs: [("out".into(), End::new(NodeId::new(22), OUT.name()))].into(),
+        ..Group::default()
+    };
+    let id = GroupId::new(20);
+    let start = graph([
+        add(1, stereo(source::NAME)),
+        node(3, "level"),
+        Change::AddGroup {
+            id,
+            group: group(),
+            parent: None,
+        },
+        add(2, stereo(sink::NAME)),
+        edge(10, way(1, 3)),
+        edge(11, Edge::new((NodeId::new(3), OUT), (id, IN))),
+        edge(12, Edge::new((id, OUT), (SINK, IN))),
+    ]);
+    let source = || replace(SOURCE, stereo(source::NAME));
+    let again = |id| replace(NodeId::new(id), NodeSpec::new("level"));
+    let large = |id, name: &str| {
+        let layout = Layout::surround_5_1();
+        replace(id, NodeSpec::new(name).with_setting(LAYOUT, layout))
+    };
+    let groups = || Change::ReplaceGroup { id, group: group() };
+    let cases = [
+        vec![again(3)],
+        vec![source(), again(3)],
+        vec![again(3), groups()],
+        vec![source(), again(3), groups()],
+        // All between them gets another layout as well.
+        vec![large(SOURCE, source::NAME), large(SINK, sink::NAME)],
+        // A sink beside the old one, together with all that leads there.
+        vec![source(), again(3), groups(), large(SINK, sink::NAME)],
+        vec![
+            remove(2),
+            add(30, stereo(sink::NAME)),
+            edge(31, Edge::new((id, OUT), (NodeId::new(30), IN))),
+        ],
+        vec![
+            remove(1),
+            remove(3),
+            Change::RemoveGroup { id },
+            remove(2),
+            add(41, stereo(source::NAME)),
+            node(43, "level"),
+            add(42, stereo(sink::NAME)),
+            edge(44, way(41, 43)),
+            edge(45, way(43, 42)),
+        ],
+    ];
+    for (place, changes) in cases.into_iter().enumerate() {
+        let (mut control, mut audio) = core().start(&start).expect("a right graph");
+        send(&mut control, at(TIME), changes);
+        let mut flat = Flat {
+            first: 0,
+            taken: vec![0.0; 3000],
+        };
+        for _ in 0..30 {
+            audio.compute(100, &mut flat);
+            flat.first += 100;
+        }
+        for (at, sample) in flat.taken.iter().enumerate().skip(TWO_FADES) {
+            assert!(
+                (sample - 1.0).abs() < 1e-6,
+                "{sample} at {at} in case {place}"
+            );
+        }
+    }
+}
+
+#[test]
+fn effects_that_change_places_leave_a_gap_of_13_ms_at_most() {
+    let level = || NodeSpec::new("level").with_value(LEVEL, Ratio(1.0));
+    let start = graph(two_effects(level(), level()));
+    // On the first sample of a control step, on its last one and in between.
+    for time in [1600, 1610, 1631] {
+        let swap = [
+            lead(10, way(1, 4)),
+            lead(11, way(4, 3)),
+            lead(12, way(3, 2)),
+        ];
+        let (mut control, mut audio) = core().start(&start).expect("a right graph");
+        send(&mut control, at(time), swap);
+        let mut flat = Flat {
+            first: 0,
+            taken: vec![0.0; 3000],
+        };
+        audio.compute(3000, &mut flat);
+        let quiet = flat.taken[1500..].iter().filter(|sample| **sample < 0.5);
+        let quiet = quiet.count();
+        assert!(quiet <= 13 * 48, "{quiet} samples with an edit at {time}");
+        let after = &flat.taken[time + TWO_FADES..];
+        assert!(after.iter().all(|sample| (sample - 1.0).abs() < 1e-6));
+    }
+}
+
+#[test]
+fn a_source_is_there_to_the_end_of_its_fade_while_effects_change_places() {
+    let source = |layout| NodeSpec::new(source::NAME).with_setting(LAYOUT, layout);
+    let stereo = || NodeSpec::new(sink::NAME).with_setting(LAYOUT, Layout::stereo());
+    // The hum and its effects have nothing to do with the source. But they are computed before the
+    // last sink, and could write over the source if that were not needed any more.
+    let start = graph([
+        add(1, source(Layout::mono())),
+        add(2, stereo()),
+        node(3, "hum"),
+        node(4, "level"),
+        node(5, "level"),
+        add(6, mono(sink::NAME)),
+        add(7, stereo()),
+        edge(10, way(1, 2)),
+        edge(11, way(3, 4)),
+        edge(12, way(4, 5)),
+        edge(13, way(5, 6)),
+        edge(14, way(1, 7).with_gain(Ratio(0.5))),
+    ]);
+    let changes = [
+        replace(SOURCE, source(Layout::stereo())),
+        lead(11, way(3, 5)),
+        lead(12, way(5, 4)),
+        lead(13, way(4, 6)),
+    ];
+    // Its fade ends in the control step in which the effects are heard again, or right before that.
+    for time in [1600, 1601, 1610, 1631] {
+        let play = |changes: &[Change]| {
+            let device = play_with(&start, 3000, vec![(time, changes.to_vec())]);
+            device.of(NodeId::new(7)).to_vec()
+        };
+        assert_eq!(differing(&play(&changes), &play(&changes[..1])), []);
+    }
+}
+
+#[test]
+fn a_fade_has_a_whole_number_of_samples_at_every_rate_and_begins_at_its_own() {
+    // The last two have no whole number in 10 ms.
+    for (hz, length) in [
+        (48_000, 480),
+        (8000, 80),
+        (96_000, 960),
+        (44_100, 441),
+        (11_025, 111),
+    ] {
+        let start = graph([
+            add(1, mono(source::NAME)),
+            add(2, mono(sink::NAME)),
+            edge(10, way(1, 2)),
+        ]);
+        for begin in [2000, 2001, 2015, 2047] {
+            let rate = SampleRate::new(hz).expect("a valid rate");
+            let core = Core::<f64>::new(Session::new(rate), registry());
+            let (mut control, mut audio) = core.start(&start).expect("a right graph");
+            let edit = control.preparer().expect("nothing is withdrawn");
+            let edit = edit.prepare(Edit::new([lead(10, way(1, 2).with_gain(Ratio(0.25)))]));
+            let time = Flicks::from_sample(begin as u64, rate);
+            let sent = control.send_edit(edit.expect("a right edit"), time);
+            sent.expect("there is room");
+            let mut ones = Ones(Vec::new());
+            audio.compute(4000, &mut ones);
+            for (at, sample) in ones.0.iter().enumerate().skip(1500) {
+                let done = (at + 1).saturating_sub(begin).min(length);
+                let [done, length] = [done, length]
+                    .map(|count| f64::from(u32::try_from(count).expect("a short time")));
+                let x = done / length;
+                let share = x * x * (3.0 - 2.0 * x);
+                let expected = 1.0 - share + 0.25 * share;
+                assert!(
+                    (sample - expected).abs() < 1e-12,
+                    "{sample} and not {expected} at {at} of {begin}, {hz} Hz"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_value_goes_on_from_where_it_is_when_its_node_is_made_again() {
+    let graph = graph([
+        node(4, "gauge"),
+        add(2, mono(sink::NAME)),
+        edge(10, way(4, 2)),
+    ]);
+    let gauge = NodeId::new(4);
+    let play = |edits: &[usize]| {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        for time in edits {
+            send(&mut control, at(*time), [clear(4)]);
+        }
+        // Two values before the edits, in the same control step and in the one before.
+        for (time, value) in [(985, 300.0), (1000, 500.0)] {
+            let sent = control.send_value(gauge, CUTOFF, at(time), Hertz(value));
+            sent.expect("room");
+        }
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 2000);
+        device.of(SINK).to_vec()
+    };
+    let left = play(&[]);
+    for edits in [&[1010][..], &[1005, 1010, 1020], &[1024]] {
+        let made_again = play(edits);
+        assert_eq!(differing(&made_again[..edits[0]], &left[..edits[0]]), []);
+        for (at, (sample, left)) in made_again.iter().zip(&left).enumerate() {
+            assert!((sample - left).abs() < 1e-3, "{sample}, not {left} at {at}");
+        }
+    }
+}
+
+#[test]
+fn a_curve_goes_on_in_both_nodes_until_the_old_one_has_faded_out() {
+    let graph = graph([
+        node(4, "gauge"),
+        add(2, mono(sink::NAME)),
+        edge(10, way(4, 2)),
+    ]);
+    // The value rises by 5 with each sample.
+    let up = Curve::new(
+        at(900),
+        [Point::new(at(2900), Hertz(10_100.0), Shape::Linear)],
+    );
+    let up = up.expect("a possible curve");
+    let value = |sample: usize| {
+        let since = u32::try_from(sample.saturating_sub(900)).expect("a short time");
+        100.0 + 5.0 * f64::from(since)
+    };
+    for time in [992, 1010, 1023] {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        let sent = control.send_curve(NodeId::new(4), CUTOFF, &up);
+        sent.expect("room");
+        send(&mut control, at(time), [clear(4)]);
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 1500);
+        for (at, sample) in device.of(SINK).iter().enumerate().skip(992) {
+            let (sample, expected) = (f64::from(*sample), value(at));
+            assert!(
+                (sample - expected).abs() < 0.1,
+                "{sample} and not {expected} at {at} of {time}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_value_that_changes_only_its_unit_does_so_in_both_nodes() {
+    let swing = NodeId::new(4);
+    let graph = graph([
+        add(
+            4,
+            NodeSpec::new("swing").with_value(TIME, Time::QuarterNotes(1.0)),
+        ),
+        node(2, sink::NAME),
+        edge(10, way(4, 2)),
+    ]);
+    let play = |changes: Vec<Change>| {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        send(&mut control, at(1610), changes);
+        // Twice as long at the tempo of the start, although it is the same number.
+        let sent = control.send_value(swing, TIME, at(1700), Time::Seconds(1.0));
+        sent.expect("room");
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 2500);
+        device
+    };
+    let (once, both) = (play(vec![]), play(vec![clear(4)]));
+    let (before, after) = (once.of(SINK)[1600], once.of(SINK)[2400]);
+    assert!((after - before).abs() > 0.1, "from {before} to {after}");
+    for (at, (both, once)) in both.of(SINK).iter().zip(once.of(SINK)).enumerate() {
+        assert!((both - once).abs() < 1e-5, "{both} and not {once} at {at}");
+    }
+}
+
 #[test]
 fn how_a_loop_is_cut_does_not_depend_on_when_the_application_asks() {
     let way_out = |id| add(id, NodeSpec::new("level").with_value(LEVEL, Ratio(0.9)));
@@ -2483,13 +3713,13 @@ fn how_a_loop_is_cut_does_not_depend_on_when_the_application_asks() {
         // Together with the edge that this one takes away, the first one had formed a loop. But
         // nothing is heard through it any more.
         let second = [lead(12, way(1, 5)), lead(10, way(5, 3))];
-        send(&mut control, at(320), first);
+        send(&mut control, at(1100), first);
         if asks {
-            device.play(&mut audio, 620);
+            device.play(&mut audio, 1620);
             assert_eq!(control.take_conditions().len(), 2);
         }
-        send(&mut control, at(640), second);
-        device.play(&mut audio, 1500);
+        send(&mut control, at(1670), second);
+        device.play(&mut audio, 2800);
         device
     };
     let (told, untold) = (play(true), play(false));
@@ -2512,12 +3742,13 @@ fn a_sink_in_another_layout_gives_its_sound_beside_the_old_one_while_they_fade()
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     let mut layouts = Layouts::default();
     // The place of a sink that is gone is free for the next one.
-    send(&mut control, at(0), [remove(1)]);
+    send(&mut control, at(32), [remove(1)]);
     audio.compute(640, &mut layouts);
     let told = of_edits(control.take_conditions());
-    assert_eq!(told, [("applied", 1, 0), ("over", 1, 0)]);
+    assert_eq!(told, [("applied", 1, 32), ("over", 1, 0)]);
     let stereo = NodeSpec::new(sink::NAME).with_setting(LAYOUT, Layout::stereo());
     send(&mut control, When::Now, [replace(SINK, stereo)]);
+    audio.compute(32, &mut layouts);
     layouts.0.clear();
     audio.compute(32, &mut layouts);
     // In any order.
@@ -2582,7 +3813,7 @@ fn a_curve_that_goes_with_its_node_gives_its_room_back() {
         send(&mut control, When::Now, again);
         let refused = control.send_curve(effect, LEVEL, &long);
         assert_eq!(refused, Err(SendError::Full));
-        device.play(&mut audio, device.first + 600);
+        device.play(&mut audio, device.first + 1100);
     }
     for _ in 0..2 {
         control.send_curve(effect, LEVEL, &long).expect("room");

@@ -6,8 +6,8 @@ use tracing::{debug, info, warn};
 
 use crate::Flicks;
 use crate::edit::EditNumber;
-use crate::fade::Names;
 use crate::graph::{EdgeId, NodeId};
+use crate::parts::Names;
 
 /// Something that an application may want to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub enum Condition {
         /// How often it happened.
         count: u64,
     },
-    /// An edit has applied.
+    /// An edit has applied, or does so in the control step that comes next.
     #[non_exhaustive]
     EditApplied {
         /// The edit.

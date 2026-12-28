@@ -181,7 +181,7 @@ struct Running<S> {
 }
 
 /// The first sample at which a sink has faded in.
-const START: u64 = 256;
+const START: u64 = 480;
 
 impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
@@ -394,15 +394,15 @@ fn each_control_step_begins_and_ends_once_around_all_of_it() {
     let (_control, mut audio) = core.start(&graph).expect("a right graph");
     let (bare, mut speakers) = (NodeId::new(2), Speakers(BTreeMap::new()));
     // Whatever the application asks for.
-    for frames in [500, 1, 40, 259] {
+    for frames in [500, 1, 40, 899] {
         audio.compute(frames, &mut speakers);
     }
     // The steps from the one on in which the sink is heard whole.
-    let steps = speakers.0[&bare][0].chunks(32).zip(0_u16..).skip(9);
+    let steps = speakers.0[&bare][0].chunks(32).zip(0_u16..).skip(31);
     for (heard, step) in steps {
         assert_eq!(heard, [f32::from(step); 32]);
     }
-    assert_eq!(begun.load(Ordering::Relaxed), 800 / 32);
+    assert_eq!(begun.load(Ordering::Relaxed), 1440 / 32);
 }
 
 /// A device that has sound for the source, or none.

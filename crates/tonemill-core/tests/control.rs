@@ -36,7 +36,7 @@ const SINK: NodeId = NodeId::new(2);
 const VOICE: NodeId = NodeId::new(3);
 const OTHER: NodeId = NodeId::new(4);
 /// How many samples a fade lasts, and so how long it takes until a sink is heard whole.
-const FADE: usize = 256;
+const FADE: usize = 480;
 /// The edge that leads to the sink.
 const WAY: EdgeId = EdgeId::new(10);
 
@@ -252,11 +252,11 @@ fn what_is_for_now_never_comes_too_late() {
 #[test]
 fn what_is_for_now_applies_in_the_order_of_sending() {
     let (mut control, mut audio) = core().start(&microphone()).expect("a right graph");
-    play(&mut audio, FADE);
+    play(&mut audio, 512);
     for (when, gain) in [
-        (at(256).into(), 0.25),
+        (at(512).into(), 0.25),
         (When::Now, 0.5),
-        (at(257).into(), 1.0),
+        (at(513).into(), 1.0),
     ] {
         control.send_gain(WAY, when, Ratio(gain)).expect("room");
         if when == When::Now {
@@ -298,21 +298,21 @@ fn everything_late_is_counted_for_what_it_was_sent_to() {
 fn a_curve_is_late_only_if_its_first_target_has_passed() {
     let gains = |from, to| {
         let (mut control, mut audio) = core().start(&microphone()).expect("a right graph");
-        play(&mut audio, 320);
+        play(&mut audio, 640);
         let up = curve(from, to, Ratio(2.0));
         control.send_gain_curve(WAY, &up).expect("room");
         let sound = play(&mut audio, 96);
-        // It begins where the gain stands at 320, as everything before that is computed by then.
+        // It begins where the gain stands at 640, as everything before that is computed by then.
         assert_eq!(sound[95], 2.0);
         (sound, late(control.take_conditions()))
     };
     // The first one is there in the middle of its way.
-    let (sound, conditions) = gains(10, 384);
+    let (sound, conditions) = gains(10, 704);
     assert_eq!(conditions, []);
     assert!((1.4..1.6).contains(&sound[31]), "{}", sound[31]);
-    assert_eq!(gains(10, 320).1, []);
-    let by = at(320) - at(319);
-    assert_eq!(gains(10, 319).1, [(Recipient::Edge(WAY), 1, by)]);
+    assert_eq!(gains(10, 640).1, []);
+    let by = at(640) - at(639);
+    assert_eq!(gains(10, 639).1, [(Recipient::Edge(WAY), 1, by)]);
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn what_makes_no_sense_is_not_sent() {
 struct Faulty;
 
 /// Samples of the clock at which the sound is wrong: once, and long after that for a while.
-const WRONG: [u64; 4] = [296, 297, 100_000, 100_040];
+const WRONG: [u64; 4] = [520, 521, 100_000, 100_040];
 
 impl NodeType for Faulty {
     type Settings = ();

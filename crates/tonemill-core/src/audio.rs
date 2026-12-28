@@ -5,20 +5,22 @@ use std::ops::Range;
 
 use crate::condition::{Condition, Phase};
 use crate::curve::blend;
-use crate::fade::{Fades, Name, Stage, Transition, fade_in, fade_into};
+use crate::exchange::Transition;
+use crate::fade::{Fades, Lent, Stage, fade_in, fade_into};
 use crate::graph::{CvAction, NodeId};
 use crate::live::{Cv, LiveValue};
 use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
-use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Next, Selected};
+use crate::parts::{Entrance, Name};
+use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Selected};
 use crate::schedule::{
     AudioEdge, AudioWay, CvEdge, CvOut, CvWay, Fault, Gathered, HandSize, Hands, LiveValues,
-    Memory, NoteEdge, NotePlace, Outputs, Role, Running, Schedule, Slot, Steered,
+    Memory, NoteEdge, NotePlace, Outputs, Role, Running, Schedule, Slot, Steered, Turn, Wiring,
 };
 use crate::unit::Movement;
 use crate::{
-    Audio, AudioBuffer, AudioMut, Flicks, Line, NoteBuffer, NoteEvent, Sample, Transport,
-    TransportBuffer, Transports,
+    Audio, AudioBuffer, AudioMut, Flicks, Line, NoteAction, NoteBuffer, NoteEvent, NoteOrigin,
+    Sample, Transport, TransportBuffer, Transports,
 };
 
 /// How the audio side reaches sound outside the graph.
@@ -124,7 +126,9 @@ impl<S: Sample> AudioSide<S> {
             session,
         };
         first.arrive(&mut audio.schedule, &mut audio.hands);
-        audio.apply_edit(first, 0, Flicks::new(0));
+        let transport = audio.transports.present();
+        first.join(&mut audio.schedule, 0, Flicks::ZERO, &transport);
+        audio.apply_edit(first, 0);
         audio
     }
 
@@ -161,14 +165,19 @@ impl<S: Sample> AudioSide<S> {
                 self.given = 0;
             }
             let part = self.given..step.min(self.given.saturating_add(frames - done));
-            for &source in &self.schedule.plan.sources {
-                let node = &mut self.schedule.nodes[source];
-                if !node.plays(&self.schedule.memory.fades) {
-                    continue;
+            let Schedule {
+                nodes,
+                plan,
+                memory,
+                ..
+            } = &mut self.schedule;
+            for &source in &plan.sources {
+                if nodes[source].plays(&memory.fades) {
+                    nodes[source].gather(done, part.clone(), io);
                 }
-                if let Role::Source(gathered) = &mut node.role {
-                    gathered.gather(node.id, done, part.clone(), io);
-                }
+            }
+            for turn in memory.fades.coming().flat_map(|edit| &edit.turns) {
+                nodes[turn.node].gather(done, part.clone(), io);
             }
             for &sink in &self.schedule.plan.sinks {
                 let node = &self.schedule.nodes[sink];
@@ -191,6 +200,10 @@ impl Step<'_> {
     const fn samples(&self) -> usize {
         self.session.step().samples()
     }
+
+    const fn contains(&self, sample: u64) -> bool {
+        self.start <= sample && sample - self.start < self.samples() as u64
+    }
 }
 
 impl<S: Sample> AudioSide<S> {
@@ -203,29 +216,16 @@ impl<S: Sample> AudioSide<S> {
         self.transports.next_step(start);
         self.hands.sent.clear();
         self.end_fades(start);
-        while let Some(next) = self.queue.next_before(self.next_step) {
-            let message = match next {
-                Next::Edit(edit) => {
-                    self.queue.send_back(Back::Applied {
-                        edit: edit.number,
-                        sample: start,
-                    });
-                    self.apply_edit(edit, start, begin);
-                    continue;
-                }
-                Next::Message(message) => message,
-            };
-            let to = message.content.recipient();
-            if let Some(due) = message.due().filter(|due| due.sample(rate) < start) {
-                let (count, by) = (1, begin - due);
-                let late = Condition::Late { to, count, by };
-                tell(&mut self.queue, &mut self.late, late);
-            }
-            if !self.apply(message, start, begin) {
-                let lost = Condition::NotFound { to, count: 1 };
-                tell(&mut self.queue, &mut self.lost, lost);
+        // Before the messages, as some of them can be for what an edit brings.
+        self.join_edits(begin);
+        // At the same sample an edit comes before all messages.
+        while let Some(moment) = self.schedule.memory.fades.next_moment(self.next_step) {
+            self.apply_messages(moment, start, begin);
+            if let Some(edit) = self.schedule.memory.fades.next_coming() {
+                self.apply_edit(edit, start);
             }
         }
+        self.apply_messages(self.next_step, start, begin);
         for untold in [&mut self.late, &mut self.lost] {
             if untold.is_some_and(|condition| self.queue.report(condition)) {
                 *untold = None;
@@ -257,34 +257,79 @@ impl<S: Sample> AudioSide<S> {
             end: Flicks::from_sample(self.next_step - 1, rate),
         };
         let transport = step.transports.at_end();
+        memory.fades.stop_transports(&self.transports, start);
+        memory.fades.keep_together(&mut memory.values, step.end);
         memory.values.step(step.end, transport, &mut self.queue);
-        for turn in &plan.turns {
-            let node = &mut nodes[turn.node];
-            if !node.plays(&memory.fades) {
-                continue;
+        let mut run = |turns: &[Turn], buffers: &[usize], memory: &mut Memory<S>, waits: bool| {
+            for turn in turns {
+                let node = &mut nodes[turn.node];
+                if waits || node.plays(&memory.fades) {
+                    let buffers = &buffers[turn.buffers..];
+                    let (hands, queue) = (&mut self.hands, &mut self.queue);
+                    node.run(turn.node, &step, buffers, memory, hands, queue);
+                }
             }
-            let buffers = &plan.buffers[turn.buffers..];
-            node.run(
-                turn.node,
-                &step,
-                buffers,
-                memory,
-                &mut self.hands,
-                &mut self.queue,
-            );
+        };
+        run(&plan.turns, &plan.buffers, memory, false);
+        // What comes with the next step runs beside all that, on buffers of its own.
+        let mut lent = Lent::default();
+        let count = memory.fades.coming().len();
+        for place in 0..count {
+            memory.fades.lend(place, &mut lent);
+            std::mem::swap(&mut memory.buffers, &mut lent.buffers);
+            run(&lent.turns, &lent.places, memory, true);
+            std::mem::swap(&mut memory.buffers, &mut lent.buffers);
+            memory.fades.lend(place, &mut lent);
         }
     }
 
-    /// Takes over what an edit brings, at the beginning of a control step.
-    fn apply_edit(&mut self, mut edit: Box<Transition<S>>, start: u64, begin: Flicks) {
+    /// Applies all messages for samples before this one, in a control step that begins at `start`.
+    fn apply_messages(&mut self, before: u64, start: u64, begin: Flicks) {
+        while let Some(waiting) = self.queue.next_message(before) {
+            let message = &waiting.message;
+            let to = message.content.recipient();
+            let due = message.due().filter(|_| message.held == 0);
+            if let Some(due) = due.filter(|due| due.sample(self.session.rate()) < start) {
+                let (count, by) = (1, begin - due);
+                let late = Condition::Late { to, count, by };
+                tell(&mut self.queue, &mut self.late, late);
+            }
+            let Schedule { book, memory, .. } = &self.schedule;
+            if let Some(moment) = memory.fades.first_with(message, book) {
+                self.queue.hold(waiting, moment);
+                continue;
+            }
+            let message = self.queue.take_out(waiting);
+            if !self.apply(message, start, begin) {
+                let lost = Condition::NotFound { to, count: 1 };
+                tell(&mut self.queue, &mut self.lost, lost);
+            }
+        }
+    }
+
+    /// Takes in the nodes of all edits that apply in the next control step, or should have applied
+    /// by then. They run in this one already, so that it is known which of them sound before the edit,
+    /// and so that new sources have their first samples in time.
+    fn join_edits(&mut self, begin: Flicks) {
         let transport = self.transports.present();
-        edit.apply(
-            &mut self.schedule,
-            &mut self.hands,
-            start,
-            begin,
-            &transport,
-        );
+        let end = self.next_step + self.session.step().samples() as u64;
+        while let Some(mut edit) = self.queue.next_edit(end) {
+            let sample = edit.sample.max(self.next_step);
+            let applied = Back::Applied {
+                edit: edit.number,
+                sample,
+            };
+            self.queue.send_back(applied);
+            edit.join(&mut self.schedule, sample, begin, &transport);
+            self.schedule.memory.fades.wait(edit);
+        }
+    }
+
+    /// Leads to what an edit has brought, in the control step in which it applies.
+    fn apply_edit(&mut self, mut edit: Box<Transition<S>>, start: u64) {
+        let last = start + self.session.step().samples() as u64 - 1;
+        let end = Flicks::from_sample(last, self.session.rate());
+        edit.apply(&mut self.schedule, end);
         self.schedule.memory.fades.begin(edit);
     }
 
@@ -313,11 +358,12 @@ impl<S: Sample> AudioSide<S> {
             Address::Gain(edge, unit) => book.gain(edge, unit),
         };
         let values = &mut memory.values;
+        let applies = message.applies();
         match message.content {
             Content::Note(node, action) => {
                 let node = book.node(node).filter(|&node| nodes[node].hears_notes);
                 let Some(node) = node else { return false };
-                let event = NoteEvent::new(message.sample.max(start), action);
+                let event = NoteEvent::new(applies.max(start), action);
                 self.hands.send(node, event);
             }
             Content::Value(to, value) => {
@@ -451,11 +497,20 @@ impl<S: Sample> Gathered<S> {
 }
 
 impl<S: Sample> Running<S> {
+    /// Asks the application for a part of the next control step, if the node is a source.
+    fn gather(&mut self, first: usize, part: Range<usize>, io: &mut (impl AudioIo<S> + ?Sized)) {
+        if let Role::Source(gathered) = &mut self.role {
+            gathered.gather(self.id, first, part, io);
+        }
+    }
+
     /// Whether it is there in the control step that begins here. A plan can name nodes that have
     /// faded out, until the next one takes its place.
     fn plays(&self, fades: &Fades<S>) -> bool {
         let has_left = |fade| fades.is_over(fade);
-        !matches!(self.role, Role::Vacant) && !self.wiring.leaves.is_some_and(has_left)
+        !matches!(self.role, Role::Vacant)
+            && !self.waits
+            && !self.wiring.leaves.is_some_and(has_left)
     }
 
     /// The place of the parameter with such a name.
@@ -531,10 +586,17 @@ impl<S: Sample> Running<S> {
                 is_right
             }
             Role::Node(_) => {
-                memory.collect_notes(&self.wiring.inputs.notes, sent, step.start, hands);
+                memory.collect_notes(&self.wiring, sent, step, hands);
                 self.compute(place, step, memory, hands, is_new)
             }
         };
+        let fades = &memory.fades;
+        if fades.is_running() {
+            for output in &mut memory.outputs[place].audio {
+                let sound = memory.buffers[output.buffer].read(0..step.samples());
+                output.find_onset(sound, step.start, fades.inaudible);
+            }
+        }
         let node = self.id;
         if !is_right || self.fault.is_some() {
             let condition = |phase| Condition::NotANumber { node, phase };
@@ -583,14 +645,18 @@ impl<S: Sample> Running<S> {
         }
         notes.iter_mut().for_each(NoteBuffer::clear);
 
+        let frames = 0..step.samples();
+        let gone = self.wiring.leaves;
+        let gone = gone.and_then(|edit| memory.fades.transports(edit, frames));
+        let transports = gone.as_ref().unwrap_or(&step.transports);
         let heard = Heard {
             session: step.session,
             inputs: &self.wiring.inputs,
             buffers: &memory.buffers,
             parameters: memory.values.all.all(self.parameters),
             notes: &hands.notes,
-            transport: &step.transports.at_start,
-            changes: step.transports.changes,
+            transport: &transports.at_start,
+            changes: transports.changes,
             step_start: step.start,
             offset: 0,
             frames: step.session.step().samples(),
@@ -786,7 +852,15 @@ impl<S: Sample> Memory<S> {
             if !edge.arrival.is_heard() {
                 continue;
             }
-            let (stage, at_once) = (edge.arrival.stage, edge.arrival.is_at_once());
+            let stage = edge.arrival.stage;
+            let onset = |way: &AudioWay| self.outputs[way.from.node].audio[way.from.place].onset;
+            let at_once = match (edge.arrival.coming, &edge.way) {
+                (Some(coming), Some(way)) => match coming.entrance {
+                    Entrance::Begins => onset(way) >= self.fades.first(coming),
+                    entrance => entrance == Entrance::AtOnce,
+                },
+                _ => false,
+            };
             let next = edge.way.as_ref().and_then(|way| {
                 self.hear(way, own, way.may_share && !is_fading, step, gains, is_right)
             });
@@ -804,9 +878,7 @@ impl<S: Sample> Memory<S> {
                     Some(before)
                 }
                 (None, Some(next)) => {
-                    if !at_once {
-                        fade_in(&mut self.buffers[next], share);
-                    }
+                    fade_in(&mut self.buffers[next], share, at_once);
                     Some(next)
                 }
                 (None, None) => None,
@@ -862,15 +934,19 @@ impl<S: Sample> Memory<S> {
     }
 
     /// Everything of notes that reaches a node, in the order of time and with where it came from.
+    ///
+    /// Each edge gives notes until the sample at which another one takes its place. There, all notes
+    /// end that it has given. A node that an edit takes away hears nothing from then on, and what
+    /// sounds in it ends with its fade.
     fn collect_notes(
         &self,
-        edges: &[NoteEdge],
+        wiring: &Wiring<S>,
         sent: Range<usize>,
-        start: u64,
+        step: &Step<'_>,
         hands: &mut Hands<S>,
     ) {
         let Hands { notes, order, .. } = hands;
-        let sent = &hands.sent[sent];
+        let (sent, edges) = (&hands.sent[sent], &wiring.inputs.notes);
         notes.clear();
         if sent.is_empty() && edges.is_empty() {
             // As at most nodes.
@@ -880,27 +956,49 @@ impl<S: Sample> Memory<S> {
         order.extend(sent.iter().enumerate().map(|(event, note)| NotePlace {
             sample: note.event.sample,
             edge: None,
-            event,
+            event: Some(event),
         }));
-        let begun = edges.iter().enumerate();
-        let begun = begun.filter(|(_, edge)| self.fades.has_begun(edge.coming, start));
-        for (edge, NoteEdge { from, .. }) in begun {
-            let events = self.outputs.notes(*from).events().iter().enumerate();
-            order.extend(events.map(|(event, note)| NotePlace {
-                sample: note.sample,
-                edge: Some(edge),
+        let leaves = wiring.leaves.and_then(|edit| self.fades.moment(edit));
+        let leaves = leaves.unwrap_or(u64::MAX);
+        let mut next: Option<(NoteOrigin, u64)> = None;
+        for (place, edge) in edges.iter().enumerate().rev() {
+            let end = next.filter(|(origin, _)| *origin == edge.origin);
+            let end = end.map_or(u64::MAX, |(_, end)| end);
+            let begin = edge.coming.map_or(0, |coming| self.fades.first(coming));
+            next = Some((edge.origin, begin.min(end)));
+            if begin >= end {
+                continue;
+            }
+            let place = |sample, event| NotePlace {
+                sample,
+                edge: Some(place),
                 event,
-            }));
+            };
+            let heard = begin..end.min(leaves);
+            // The output of an edge that was there before can be gone.
+            if let Some((from, _)) = edge.way.filter(|_| heard.end > step.start) {
+                let events = self.outputs.notes(from).events().iter().enumerate();
+                let events = events.filter(|(_, note)| heard.contains(&note.sample));
+                order.extend(events.map(|(event, note)| place(note.sample, Some(event))));
+            }
+            if edge.has_given && end < leaves && step.contains(end) {
+                order.push(place(end, None));
+            }
         }
         // An event is large, so only its place is moved about.
         order.sort_unstable();
-        notes.extend(order.iter().map(|place| match place.edge {
-            None => sent[place.event].event,
-            Some(edge) => {
-                let edge = &edges[edge];
-                let gain = self.values.all[edge.gain].value.reading().now;
-                self.outputs.notes(edge.from).events()[place.event].through(edge.origin, gain)
-            }
+        notes.extend(order.iter().filter_map(|place| {
+            let Some(edge) = place.edge else {
+                return Some(sent[place.event?].event);
+            };
+            let NoteEdge { way, origin, .. } = &edges[edge];
+            let Some(event) = place.event else {
+                let end = NoteEvent::new(place.sample, NoteAction::AllEnd);
+                return Some(end.through(*origin, 1.0));
+            };
+            let (from, gain) = (*way)?;
+            let gain = self.values.all[gain].value.reading().now;
+            Some(self.outputs.notes(from).events()[event].through(*origin, gain))
         }));
     }
 }

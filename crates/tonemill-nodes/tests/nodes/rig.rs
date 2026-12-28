@@ -173,11 +173,11 @@ impl<S: Sample> Rig<S> {
         self.description().latency()
     }
 
-    /// Control steps of silence before the test begins. In them the sinks fade in, as they always do
-    /// at the start, which takes 5 ms and one step more for the sources.
+    /// Control steps of silence before the test begins. In them the sources fade in for the node, and
+    /// then the sinks, as they always do at the start. Each takes 10 ms, and the sources one step more.
     fn lead(&self) -> usize {
         let hz = usize::try_from(self.session.rate().hz()).expect("a small number");
-        hz.div_ceil(200).div_ceil(self.step()) + 2
+        (2 * hz.div_ceil(100)).div_ceil(self.step()) + 2
     }
 
     /// The channels of each sound that the node hears. An input that repeats does so three times.
