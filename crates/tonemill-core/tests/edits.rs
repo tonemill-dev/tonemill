@@ -59,6 +59,7 @@ fn at(sample: usize) -> Flicks {
 /// The simplest nodes and the ones of this file.
 fn types() -> Registry<f32> {
     let mut types = registry();
+    types.insert(Bounded).expect("an unused name");
     types.insert(Damp).expect("an unused name");
     types.insert(Duck).expect("an unused name");
     types.insert(Echo).expect("an unused name");
@@ -337,6 +338,64 @@ impl<S: Sample> Node<S> for GaugeNode {
         let mut output = stretch.output(self.output);
         let [output] = output.channel_array_mut().expect("mono");
         output.copy_from_slice(&sum);
+    }
+}
+
+/// Gives nothing, and relies on a parameter whose highest value is a setting.
+struct Bounded;
+
+const MOST: Key<Hertz> = Key::new("most");
+
+impl NodeType for Bounded {
+    type Settings = f64;
+
+    fn name(&self) -> &'static str {
+        "bounded"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let range = Hertz(100.0)..=Hertz(20_000.0);
+        let most = Description::number(MOST, "The highest value.", range, Hertz(20_000.0))?;
+        Ok(Descriptions::settings([most])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<f64, NodeError> {
+        Ok(settings.get(MOST)?.0)
+    }
+
+    fn describe(&self, most: &f64, _: &Session) -> Result<NodeDescription, NodeError> {
+        let range = Hertz(0.0)..=Hertz(*most);
+        let cutoff = Description::number(CUTOFF, "What it does.", range, Hertz(100.0))?;
+        Ok(NodeDescription::new()
+            .with_audio_output(OUT, "Nothing.", Channels::Fixed(Layout::mono()))
+            .with_parameters(Descriptions::parameters([cutoff])?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Bounded {
+    fn make(&self, most: &f64, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(BoundedNode {
+            cutoff: start.place(CUTOFF)?,
+            most: *most,
+        })
+    }
+}
+
+struct BoundedNode {
+    cutoff: Place<Hertz>,
+    most: f64,
+}
+
+impl<S: Sample> Node<S> for BoundedNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let cutoff = stretch.parameter(self.cutoff);
+        for value in [cutoff.before, cutoff.now] {
+            assert!(value.0 <= self.most, "{value:?} is above {}", self.most);
+        }
     }
 }
 
@@ -1594,6 +1653,56 @@ fn a_note_waits_for_its_instrument_also_if_a_later_edit_is_on_its_way() {
     device.play(&mut audio, 1100);
     let heard = device.of(SINK).iter().position(|sample| *sample != 0.0);
     assert_eq!(heard, Some(1056));
+}
+
+#[test]
+fn a_value_that_goes_on_in_another_node_stays_in_the_range_of_that_one() {
+    let bounded = |most| NodeSpec::new("bounded").with_setting(MOST, Hertz(most));
+    let start = [
+        add(3, bounded(20_000.0)),
+        add(2, mono(sink::NAME)),
+        edge(10, way(3, 2)),
+    ];
+    let edit = Change::ChangeSettings {
+        id: NodeId::new(3),
+        settings: Values::default().with(MOST, Hertz(500.0)),
+    };
+    let (mut control, mut audio) = core().start(&graph(start)).expect("a right graph");
+    let sent = control.send_value(NodeId::new(3), CUTOFF, at(100), Hertz(9000.0));
+    sent.expect("there is room");
+    send(&mut control, at(1610), [edit]);
+    // The node itself says if it gets a value that it cannot take.
+    Device::new(1000.0).play(&mut audio, 3000);
+}
+
+#[test]
+fn an_edit_counts_on_an_earlier_one_whose_fade_is_over_when_it_applies() {
+    let half = |from, to, number| into_mix(from, to, number).with_gain(Ratio(0.5));
+    // The first mix is heard twice, once through two effects that are computed in between.
+    let start = graph([
+        add(1, mono(source::NAME)),
+        node(5, "mix"),
+        node(3, "damp"),
+        node(4, "damp"),
+        node(6, "mix"),
+        add(2, mono(sink::NAME)),
+        edge(10, half(1, 5, 0)),
+        edge(11, half(1, 5, 1)),
+        edge(12, way(5, 3)),
+        edge(13, way(3, 4)),
+        edge(14, into_mix(5, 6, 0)),
+        edge(15, into_mix(4, 6, 1)),
+        edge(16, way(6, 2)),
+    ]);
+    // The mix loses one of its sounds. The second edit has nothing to do with it, and is sent before
+    // the core has begun with the first.
+    let id = EdgeId::new(10);
+    let first = || (1610, vec![Change::RemoveEdge { id }]);
+    let alone = play_with(&start, 4000, vec![first()]);
+    for time in [1610 + FADE, 1610 + FADE + 32, 3000] {
+        let both = play_with(&start, 4000, vec![first(), (time, vec![node(8, "damp")])]);
+        assert_eq!(differing(both.of(SINK), alone.of(SINK)), []);
+    }
 }
 
 #[test]
