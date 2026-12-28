@@ -8,6 +8,7 @@ use tonemill_core::{
     Amount, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, Sample, SampleRate, math,
 };
 use tonemill_nodes::drums::{self, Drums};
+use tonemill_nodes::piano::{self, Piano};
 use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::struck::{self, Material, Struck};
 use tonemill_nodes::synthesizer::{self, Synthesizer};
@@ -21,6 +22,12 @@ type Case<S> = (&'static str, fn(Session) -> Rig<S>);
 /// Every one of them, with settings that take other ways through it.
 fn instruments<S: Sample>() -> Vec<Case<S>> {
     vec![
+        ("piano", |session| {
+            Rig::in_session::<Piano>(session, Layout::stereo())
+        }),
+        ("piano with two voices", |session| {
+            Rig::in_session::<Piano>(session, Layout::stereo()).set(piano::VOICES, 2)
+        }),
         ("struck", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
         }),
@@ -28,7 +35,7 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         ("struck with two voices", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
                 .set(struck::VOICES, 2)
-                .with(struck::MATERIAL, Material::Piano)
+                .with(struck::MATERIAL, Material::PluckedString)
         }),
         ("drums", |session| {
             Rig::in_session::<Drums>(session, Layout::stereo())
@@ -170,9 +177,11 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 7] = [
-    "struck: 12E994FD65D3627C",
-    "struck with two voices: A184B070B3CF845B",
+const DIGESTS: [&str; 9] = [
+    "piano: 0BCB033A1BD5466D",
+    "piano with two voices: F7D939D40D263A85",
+    "struck: CEB635B67549585A",
+    "struck with two voices: 32443EF42004F88C",
     "drums: CC408D428E84D6EF",
     "drums with two voices: 4BC6E86BE6529BFA",
     "synthesizer with two voices: 0393B527B864D036",

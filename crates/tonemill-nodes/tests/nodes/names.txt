@@ -394,8 +394,44 @@ drums, late by 0
     How firmly pressing a key down further stops its sound, as a hand on a cymbal does.
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
     How much the timbre of each note makes its sound brighter or darker.
+piano, late by 0
+    Plays a grand piano.
+  input "notes": notes
+    The notes to play.
+  output "out": audio in stereo
+    The sound of all notes, always in stereo.
+  setting "voices": 1 to 64; 32
+    How many notes ring at once before the quietest one that has ended makes room.
+  parameter "pedal": 0 to 1 ratio, by 0.01 ratio; 0
+    Lifts the dampers, so that notes ring on after their end.
+  parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More strikes with harder felt, which sounds brighter, and half is usual.
+  parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
+    How loud the knock of the hammers is, where 0 is usual.
+  parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
+    How long notes ring, as a multiple of what is natural.
+  parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More stops a note sooner after its end, none lets it ring on, and half is usual.
+  parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
+    Moves all notes up or down.
+  parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0
+    How much wider each octave is than a tuner makes it.
+  parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
+    More makes soft notes quieter and darker than hard ones, and at 0 all are the same.
+  parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 0
+    How firmly pressing a key down further damps its note.
+  parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
+    How much the timbre of each note makes it brighter or darker while it rings.
+  parameter "seat": player | front; player
+    From where one hears the piano, for the notes that start from now on.
+  parameter "distance": 0 to 1 ratio, by 0.01 ratio; 0.25
+    Less has more hammer and edge, and more is darker, narrower and more of the soundboard.
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More spreads the keyboard and each note out to the sides, and 0 is mono.
+  parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
+    How loud the instrument is.
 struck, late by 0
-    Plays bells, mallets, plucked strings and a simple piano.
+    Plays bells, mallets and plucked strings.
   input "notes": notes
     The notes to play.
   output "out": audio in stereo
@@ -404,7 +440,7 @@ struck, late by 0
     How many notes ring at once before the quietest one that has ended makes room.
   setting "partials": numbers, for each partial its pitch as a multiple of the note, its level as a gain, and the seconds in which it falls by 60 dB; none
     Tones of your own, for a bell or a string that is not among the materials.
-  parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | piano | own; vibraphone
+  parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | own; vibraphone
     What is struck, for the notes that start from now on.
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
     How hard the strike is, from dull felt to metal that clicks, where half is usual for the material.
@@ -419,7 +455,7 @@ struck, late by 0
   parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
     Moves all notes up or down.
   parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0
-    How much wider each octave is than usual, which is pure for all materials except a piano.
+    How much wider than pure each octave is.
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
     More makes soft notes quieter and darker than hard ones, and at 0 all are the same.
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1

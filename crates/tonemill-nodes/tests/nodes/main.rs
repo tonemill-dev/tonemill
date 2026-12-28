@@ -11,6 +11,7 @@ mod every_node;
 mod limiter;
 mod measure;
 mod names;
+mod piano;
 #[cfg(feature = "presets")]
 mod presets;
 mod resonators;

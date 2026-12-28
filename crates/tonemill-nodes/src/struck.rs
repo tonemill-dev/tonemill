@@ -1,4 +1,4 @@
-//! An instrument that is struck or plucked: bells, mallets, strings, a simple piano.
+//! An instrument that is struck or plucked: bells, mallets, strings.
 
 use tonemill_core::chance::Chance;
 use tonemill_core::data::{Content, Data, DataId};
@@ -18,7 +18,7 @@ use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
 use crate::strike::{
-    Strike, Strikes, USUAL, audible, heard, phase, pressed, seconds, strength, tilted,
+    Loudness, Strike, Strikes, USUAL, audible, heard, phase, pressed, seconds, spread, strength,
 };
 use crate::tools::{
     Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, VoiceAction, Voices, number,
@@ -50,8 +50,8 @@ pub const DECAY: Key<Plain> = Key::new("decay");
 pub const DAMPING: Key<Ratio> = Key::new("damping");
 /// The parameter for the tuning, from -24 to 24 semitones. It begins at 0.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
-/// The parameter for how much wider an octave is than is usual for the material, from -0.5 to 0.5
-/// semitones, counted from the A at 440 Hz. It begins at 0.
+/// The parameter for how much wider than pure an octave is, from -0.5 to 0.5 semitones, counted from
+/// the A at 440 Hz. It begins at 0.
 pub const STRETCH: Key<Semitones> = Key::new("stretch");
 /// The parameter for how much velocity changes level and brightness, from 0 to 1. It begins at 1.
 pub const VELOCITY: Key<Ratio> = Key::new("velocity");
@@ -89,13 +89,11 @@ impl OwnPartial {
 
 /// The most partials of a note.
 const MOST: usize = 80;
-/// The seconds for which a note without a damper rings after its end.
-const UNDAMPED: f64 = 20.0;
 /// The mean level of a note at full velocity. It moves the whole instrument, so that chords have room
 /// below full scale.
 const LOUD: f64 = 0.08;
 
-/// What is struck, with the mallet, hammer or pick that is usual for it.
+/// What is struck, with the mallet or pick that is usual for it.
 ///
 /// The pitches of partials are those of real instruments, and so is how they change from low notes to
 /// high ones. How long they ring follows what is known of the losses in each material.
@@ -117,8 +115,6 @@ pub enum Material {
     SmallBell,
     /// A steel string, plucked and damped with a finger.
     PluckedString,
-    /// Strings struck by a hammer of felt, which fall fast at first and then slowly.
-    Piano,
     /// The partials of the setting. Without them it is silent.
     Own,
 }
@@ -132,12 +128,11 @@ names! {
         ChurchBell: "church bell",
         SmallBell: "small bell",
         PluckedString: "plucked string",
-        Piano: "piano",
         Own: "own",
     }
 }
 
-/// Bells, mallets, plucked strings and a simple piano, made of partials that decay.
+/// Bells, mallets and plucked strings, made of partials that decay.
 ///
 /// Every note is struck anew and rings until it has decayed, also while it is held. When it ends, it
 /// is damped. When there are too many notes, the quietest of those that have ended gives way.
@@ -159,7 +154,7 @@ impl NodeType for Struck {
     }
 
     fn text(&self) -> &'static str {
-        "Plays bells, mallets, plucked strings and a simple piano."
+        "Plays bells, mallets and plucked strings."
     }
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
@@ -256,7 +251,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         semitones(
             STRETCH,
-            "How much wider each octave is than usual, which is pure for all materials except a piano.",
+            "How much wider than pure each octave is.",
             [-0.5, 0.5],
             0.01,
             0.0,
@@ -417,9 +412,7 @@ struct Motion {
     decay: f64,
     /// The part of 60 dB that a hand or a damper takes away in a second.
     damped: f64,
-    /// By how many octaves of level each octave of pitch is raised.
-    tilt: f64,
-    gain: f64,
+    loudness: Loudness,
 }
 
 impl Motion {
@@ -431,7 +424,7 @@ impl Motion {
         let hertz = mode.ratio * self.hertz;
         let damped = self.damped * (1.0 + hertz / FELT);
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
-            .with_gain(self.gain * tilted(mode.octaves, self.tilt) * audible(hertz))
+            .with_gain(self.loudness.of(mode.octaves) * audible(hertz))
     }
 }
 
@@ -512,18 +505,14 @@ impl<S: Sample> Sound<S> {
 
         let recipe = now.material.recipe();
         let key = note.pitch(sample).semitones();
-        self.stretched = (recipe.stretch + now.stretch) * (key - 69.0) / 12.0;
+        self.stretched = now.stretch * (key - 69.0) / 12.0;
         self.is_released = false;
         let hertz = self.hertz(note, now, sample);
         // Far below and above what can be heard, a note is made like the last one that can.
         self.struck = math::clamp(hertz, 16.0, 16_000.0);
         let motion = self.motion_of(note, now, sample);
         let hertz = self.struck;
-        self.release = if hertz < recipe.undamped_from {
-            recipe.release.at(hertz)
-        } else {
-            UNDAMPED
-        };
+        self.release = recipe.release.at(hertz);
 
         let materials::Places {
             edge,
@@ -651,9 +640,10 @@ impl<S: Sample> Sound<S> {
             hertz,
             decay: now.decay,
             damped: released + pressed(pressure),
-            tilt: now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
-            // A bend to where the ear hears more makes it no louder.
-            gain: math::min(heard(self.struck) / heard(hertz), 1.0),
+            loudness: Loudness::new(
+                [self.struck, hertz],
+                now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
+            ),
         }
     }
 
@@ -803,20 +793,9 @@ impl<S: Sample> Node<S> for Running<S> {
                     });
             piece.write_line(piece.parameter(self.places.width), widths);
             piece.write_line(piece.parameter(self.places.level), levels);
-            for (side, (width, level)) in side.iter_mut().zip(widths.iter().zip(&*levels)) {
-                *side *= *width * *level;
-            }
-            for (middle, level) in middle.iter_mut().zip(&*levels) {
-                *middle *= *level;
-            }
             let mut output = piece.output(self.output);
-            let [left, right] = output.channel_array_mut().expect("it is stereo");
-            for ((left, right), (middle, side)) in
-                left.iter_mut().zip(right).zip(middle.iter().zip(&*side))
-            {
-                *left = *middle - *side;
-                *right = *middle + *side;
-            }
+            let sides = output.channel_array_mut().expect("it is stereo");
+            spread(sides, [&*middle, &*side], [&*widths, &*levels]);
         }
     }
 

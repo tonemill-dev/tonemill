@@ -1,0 +1,512 @@
+//! The sound of one note of a piano, as the force with which its strings move the soundboard.
+
+use std::array::from_fn;
+use std::f64::consts::LN_10;
+use std::ops::Add;
+
+use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
+
+use super::Now;
+use super::board::turn;
+use super::four::{Four, Points};
+use super::grand;
+use super::strings::{Grand, Key, PARTIALS, Shared, Stroke, TONES, hertz, wider};
+use crate::strike::{Loudness, Strike, pressed};
+use crate::tools::{TIMES, number};
+
+/// Tones that are computed side by side, in fours. With fewer the processor waits for the last sample of
+/// each.
+const LANES: usize = 4 * FOURS;
+const FOURS: usize = 4;
+/// Samples that are computed from one place of a tone on its circle.
+const TOGETHER: usize = 4;
+/// Tones that are as quiet as this together are over: -100 dB. With more, soft high notes break off.
+const OVER: f64 = 1e-5;
+/// A tone that is so much weaker than the strongest one is left out.
+const QUIET: f64 = 2e-3;
+
+/// How many control steps pass between two looks at which tones are over, as each look costs time.
+const CHECKS: u32 = 8;
+
+/// The seconds in which a note gets to where its end is.
+const LEANS: f64 = 0.06;
+
+/// What the motion of a note follows from, so that a note that stays as it is costs nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Causes {
+    now: Now,
+    pitch: f64,
+    pressure: f64,
+    timbre: f64,
+    is_released: bool,
+    /// Whether the hammer touches its strings for another note.
+    is_touched: bool,
+}
+
+/// What moves all tones of a note.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Motion {
+    hertz: f64,
+    /// How long it rings, as a multiple of what is natural.
+    decay: f64,
+    /// How much a hand and a damper add to the loss.
+    damped: f64,
+    loudness: Loudness,
+}
+
+/// Tones that ring side by side.
+#[derive(Debug, Clone, Copy)]
+struct Group<S> {
+    /// Where each one is on its circle, and how it turns with each sample.
+    places: [Points<S>; FOURS],
+    turns: [Points<S>; FOURS],
+    is_silent: bool,
+}
+
+impl<S: Sample> Group<S> {
+    const SILENT: Self = Self {
+        is_silent: true,
+        places: [Points::ZERO; FOURS],
+        turns: [Points::ZERO; FOURS],
+    };
+
+    /// Adds the next samples, each in four parts, of which the first is so many samples behind where the
+    /// tones are.
+    ///
+    /// Some samples are computed from one place, as this takes a third less than to move the tones with
+    /// each one. The sum is the same however a stretch of sound is cut.
+    #[inline]
+    fn add(&mut self, behind: usize, sums: &mut [Four<S>]) {
+        let by = |one: &[Points<S>; FOURS], turn: &[Points<S>; FOURS]| {
+            from_fn(|four| one[four].by(turn[four]))
+        };
+        let by_one = self.turns;
+        let by_two = by(&by_one, &by_one);
+        let by_three = by(&by_two, &by_one);
+        let next = by(&by_two, &by_two);
+        let mut places = self.places;
+        let at_once = |places: &[Points<S>; FOURS], sum: &mut Four<S>| {
+            for place in places {
+                *sum += place.up;
+            }
+        };
+        let up = |places: &[Points<S>; FOURS], turns: &[Points<S>; FOURS], sum: &mut Four<S>| {
+            for (place, turn) in places.iter().zip(turns) {
+                *sum += place.up_after(*turn);
+            }
+        };
+
+        let head = ((TOGETHER - behind) % TOGETHER).min(sums.len());
+        let (first, rest) = sums.split_at_mut(head);
+        let mut parts = rest.chunks_exact_mut(TOGETHER);
+        let one_by_one = |places: &mut [Points<S>; FOURS], from: usize, sums: &mut [Four<S>]| {
+            for (behind, sum) in (from..).zip(sums) {
+                match behind {
+                    0 => at_once(places, sum),
+                    1 => up(places, &by_one, sum),
+                    2 => up(places, &by_two, sum),
+                    _ => up(places, &by_three, sum),
+                }
+                if behind + 1 == TOGETHER {
+                    *places = by(places, &next);
+                }
+            }
+        };
+        one_by_one(&mut places, behind, first);
+        for sums in &mut parts {
+            let [one, two, three, four] = sums else {
+                unreachable!("there are four");
+            };
+            at_once(&places, one);
+            up(&places, &by_one, two);
+            up(&places, &by_two, three);
+            up(&places, &by_three, four);
+            places = by(&places, &next);
+        }
+        one_by_one(&mut places, 0, parts.into_remainder());
+        self.places = places;
+    }
+
+    /// Moves the tones by so many samples.
+    fn settle(&mut self, behind: usize) {
+        for (place, turn) in self.places.iter_mut().zip(&self.turns) {
+            for _ in 0..behind {
+                *place = place.by(*turn);
+            }
+        }
+    }
+
+    fn power(&self) -> f64 {
+        let powers = self.places.iter().map(|place| place.power());
+        powers.fold(Four::ZERO, Four::add).sum().into()
+    }
+}
+
+/// The sound of one note.
+#[derive(Debug)]
+pub(super) struct Sound<S> {
+    rate: SampleRate,
+    grand: Shared<S>,
+    /// Its key, and how the hammer struck it.
+    key: usize,
+    stroke: Option<Stroke>,
+    /// How loud its knock is.
+    knock: f64,
+    /// How many samples have passed, up to the end of the onset.
+    passed: usize,
+    /// The tones, each with the number of its part.
+    groups: [Group<S>; TONES / LANES],
+    parts: [u8; TONES],
+    count: usize,
+    /// From this one on, all groups are silent.
+    used: usize,
+    /// By how many samples the tones are behind what was heard.
+    behind: usize,
+    /// The gains that the tones have reached, and whether they are on the way to others.
+    gains: [f64; PARTIALS],
+    is_moving: bool,
+    /// How many control steps it has sounded.
+    steps: u32,
+    /// How far the note as a whole is to the right, where its end is, how much it moves there with each
+    /// sample of this control step, and which share of what is left that is.
+    lean: S,
+    lean_at_end: S,
+    leans: S,
+    leans_by: f64,
+    /// The note as it was when the tones last followed it, and whether more than that has changed.
+    note: Option<Note>,
+    is_stale: bool,
+    causes: Option<Causes>,
+    motion: Motion,
+    /// Its pitch at the strike, in semitones without the stretch and in hertz with everything.
+    pub(super) pitch: f64,
+    struck: f64,
+    is_released: bool,
+    /// The sample until which the hammer touches the strings again.
+    touched_until: u64,
+}
+
+impl<S: Sample> Sound<S> {
+    pub(super) fn new(rate: SampleRate, step: ControlStep, grand: Shared<S>) -> Self {
+        Self {
+            rate,
+            grand,
+            key: 0,
+            stroke: None,
+            knock: 0.0,
+            passed: 0,
+            groups: [Group::SILENT; TONES / LANES],
+            parts: [0; TONES],
+            count: 0,
+            used: 0,
+            behind: 0,
+            gains: [1.0; PARTIALS],
+            is_moving: false,
+            steps: 0,
+            lean: S::ZERO,
+            lean_at_end: S::ZERO,
+            leans: S::ZERO,
+            leans_by: {
+                let step = number(step.samples());
+                (1.0 - math::exp(-step / (LEANS * f64::from(rate.hz())))) / step
+            },
+            note: None,
+            is_stale: false,
+            causes: None,
+            motion: Motion::default(),
+            pitch: 0.0,
+            struck: 0.0,
+            is_released: false,
+            touched_until: 0,
+        }
+    }
+
+    fn key(&self) -> &Key<S> {
+        self.grand.key(self.key)
+    }
+
+    pub(super) fn release(&mut self) {
+        self.is_released = true;
+        self.is_stale = true;
+    }
+
+    /// The hammer strikes its strings at a sample, for another note.
+    pub(super) fn strike_again(&mut self, sample: u64) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a small number of samples"
+        )]
+        let touch = (grand::TOUCH * f64::from(self.rate.hz())) as u64;
+        self.touched_until = sample + touch;
+        self.is_stale = true;
+    }
+
+    /// Starts a note at a sample.
+    pub(super) fn strike(&mut self, note: &Note, now: &Now, sample: u64) {
+        self.pitch = note.pitch(sample).semitones();
+        self.key = Grand::<S>::nearest(self.pitch + now.tuning);
+        self.is_released = false;
+        self.touched_until = 0;
+        self.passed = 0;
+        self.knock = now.noise;
+        self.struck = math::clamp(self.hertz(self.pitch, now), 16.0, 16_000.0);
+        self.causes = None;
+        self.motion = self.motion_of(&self.causes(note, now, sample));
+        self.is_stale = true;
+
+        let velocity = 1.0 - now.velocity * (1.0 - note.velocity().get());
+        self.groups[..self.used].fill(Group::SILENT);
+        (self.count, self.used, self.behind, self.steps) = (0, 0, 0, 0);
+        if velocity <= 0.0 {
+            self.stroke = None;
+            return;
+        }
+        let grand = Shared::clone(&self.grand);
+        let key = grand.key(self.key);
+        let stroke = key.stroke(velocity, now.hardness);
+        // What is left of the lean of the soundboard is taken away, so that each key is in its place.
+        let place = math::tanh(key.place() * now.seat.span() * LN_10 / 40.0);
+        let place = place / now.seat.spread();
+        [self.lean, self.lean_at_end] = stroke.leans.map(|lean| S::from_f64(place - lean));
+        self.lean_on();
+        self.stroke = Some(stroke);
+        self.start_tones(key, &stroke);
+    }
+
+    /// Lets the tones begin, unheard until the onset is over.
+    fn start_tones(&mut self, key: &Key<S>, stroke: &Stroke) {
+        let mut strongest = 0.0;
+        for part in &key.parts {
+            strongest = math::max(strongest, key.start(stroke, part).level());
+        }
+        let motion = self.motion;
+        self.gains = from_fn(|partial| motion.loudness.of(math::log2(number(partial + 1))));
+        for (index, part) in (0_u8..).zip(&key.parts) {
+            let start = key.start(stroke, part);
+            let here = part.ratio * motion.hertz;
+            if start.level() <= QUIET * strongest || here > self.highest() {
+                continue;
+            }
+            let start = start.times(self.gains[part.partial]);
+            let turn = self.turn(part.ratio, part.loss, 0.0);
+            let (group, lane) = (self.count / LANES, self.count % LANES);
+            let group = &mut self.groups[group];
+            group.is_silent = false;
+            group.places[lane / 4].set(lane % 4, start);
+            group.turns[lane / 4].set(lane % 4, turn);
+            self.parts[self.count] = index;
+            self.count += 1;
+        }
+        self.used = self.count.div_ceil(LANES);
+    }
+
+    /// The highest pitch in hertz that is played.
+    fn highest(&self) -> f64 {
+        math::min(18_000.0, 0.45 * f64::from(self.rate.hz()))
+    }
+
+    /// How a tone turns with each sample, if its level grows by so many times *e* in a second beside
+    /// its loss.
+    fn turn(&self, ratio: f64, loss: f64, grows: f64) -> super::point::Point {
+        /// How fast something ends that is bent beyond what is heard.
+        const GONE: f64 = 2_000.0;
+        let motion = &self.motion;
+        let hertz = ratio * motion.hertz;
+        let gone = if hertz > self.highest() { GONE } else { 0.0 };
+        let damped = motion.damped * (1.0 + hertz / grand::RELEASE_DARKENS);
+        turn(
+            hertz,
+            loss / motion.decay + damped + gone - grows,
+            self.rate,
+        )
+    }
+
+    fn causes(&self, note: &Note, now: &Now, sample: u64) -> Causes {
+        Causes {
+            now: *now,
+            pitch: note.pitch(sample).semitones(),
+            pressure: note.pressure(sample).get(),
+            timbre: note.timbre(sample).get(),
+            is_released: self.is_released,
+            is_touched: sample < self.touched_until,
+        }
+    }
+
+    /// What moves the tones.
+    fn motion_of(&self, causes: &Causes) -> Motion {
+        let now = &causes.now;
+        let hertz = self.hertz(causes.pitch, now);
+        let released = if causes.is_released {
+            let lifted = 1.0 - now.pedal;
+            firmness(now.damping) * self.key().damper() * lifted * lifted
+        } else {
+            0.0
+        };
+        let touched = if causes.is_touched {
+            TIMES / grand::STRUCK_AGAIN
+        } else {
+            0.0
+        };
+        Motion {
+            hertz,
+            decay: now.decay,
+            damped: released + touched + TIMES * pressed(now.pressure * causes.pressure),
+            loudness: Loudness::new(
+                [self.struck, hertz],
+                now.timbre * grand::TIMBRE * (causes.timbre - 0.5),
+            ),
+        }
+    }
+
+    fn hertz(&self, pitch: f64, now: &Now) -> f64 {
+        let stretched = self.key().stretch + wider(self.pitch, now.stretch);
+        hertz(pitch + now.tuning + stretched)
+    }
+
+    /// Lets the tones go where the note and the parameters are at a sample that is so many samples
+    /// ahead.
+    pub(super) fn follow(&mut self, note: &Note, now: &Now, sample: u64, ahead: usize) {
+        self.is_stale = false;
+        self.note = Some(*note);
+        let causes = self.causes(note, now, sample);
+        if self.causes == Some(causes) && !self.is_moving {
+            return;
+        }
+        self.causes = Some(causes);
+        let motion = self.motion_of(&causes);
+        if motion == self.motion && !self.is_moving {
+            return;
+        }
+        let is_louder = motion.loudness != self.motion.loudness;
+        self.motion = motion;
+        self.is_moving = is_louder;
+        let mut grows = [0.0; PARTIALS];
+        if is_louder {
+            let each_second = f64::from(self.rate.hz()) / number(ahead);
+            for (partial, (grows, gain)) in grows.iter_mut().zip(&mut self.gains).enumerate() {
+                let wanted = motion.loudness.of(math::log2(number(partial + 1)));
+                *grows = math::ln(wanted / *gain) * each_second;
+                *gain = wanted;
+            }
+        }
+        self.settle();
+        let grand = Shared::clone(&self.grand);
+        let parts = &grand.key(self.key).parts;
+        for tone in 0..self.count.min(self.used * LANES) {
+            if self.groups[tone / LANES].is_silent {
+                continue;
+            }
+            let part = &parts[usize::from(self.parts[tone])];
+            let turn = self.turn(part.ratio, part.loss, grows[part.partial]);
+            self.groups[tone / LANES].turns[tone % LANES / 4].set(tone % 4, turn);
+        }
+    }
+
+    /// Lets all tones be where they are heard.
+    fn settle(&mut self) {
+        if self.behind > 0 {
+            for group in &mut self.groups[..self.used] {
+                group.settle(self.behind);
+            }
+            self.behind = 0;
+        }
+    }
+
+    /// Lets the note as a whole go on to where its end is, in a line for each control step, as the
+    /// processor would wait for each sample otherwise.
+    fn lean_on(&mut self) {
+        /// Nobody hears a step as small as this.
+        const THERE: f64 = 1e-4;
+        let left: f64 = (self.lean_at_end - self.lean).into();
+        if left.abs() < THERE {
+            (self.lean, self.leans) = (self.lean_at_end, S::ZERO);
+        } else {
+            self.leans = S::from_f64(left * self.leans_by);
+        }
+    }
+
+    /// Whether it has to follow a note.
+    pub(super) fn is_behind(&self, note: &Note) -> bool {
+        self.is_stale || self.note.as_ref() != Some(note)
+    }
+}
+
+/// How many times as fast as usual dampers of some firmness are, from 0 to 1.
+fn firmness(damping: f64) -> f64 {
+    let twice = 2.0 * damping;
+    if twice <= 1.0 {
+        twice * twice * twice
+    } else {
+        math::powf(grand::RELEASE_FIRMEST, twice - 1.0)
+    }
+}
+
+impl<S: Sample> Strike<S> for Sound<S> {
+    /// Adds the next samples of the force to the first channel, and what of it belongs to the sides to
+    /// the second one.
+    fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], [force, ..]: [&mut [S]; 3]) {
+        const BLOCK: usize = 32;
+        let force = &mut force[..middle.len()];
+        force.fill(S::ZERO);
+        let mut rings_from = 0;
+        if let Some(stroke) = &self.stroke {
+            let key = self.grand.key(self.key);
+            let [onset, end] = key.lasts();
+            key.add_onset(stroke, self.passed, self.knock, force);
+            rings_from = onset.saturating_sub(self.passed).min(force.len());
+            self.passed += force.len();
+            if self.passed >= end {
+                self.stroke = None;
+            }
+        }
+        for force in force[rings_from..].chunks_mut(BLOCK) {
+            let mut sums = [Four::ZERO; BLOCK];
+            let sums = &mut sums[..force.len()];
+            let groups = self.groups[..self.used].iter_mut();
+            for group in groups.filter(|group| !group.is_silent) {
+                group.add(self.behind, sums);
+            }
+            self.behind = (self.behind + sums.len()) % TOGETHER;
+            for (sample, sum) in force.iter_mut().zip(sums) {
+                *sample += sum.sum();
+            }
+        }
+        for (middle, force) in middle.iter_mut().zip(&*force) {
+            *middle += *force;
+        }
+        let sides = side.iter_mut().zip(&*force);
+        if self.leans == S::ZERO {
+            sides.for_each(|(side, force)| *side += *force * self.lean);
+        } else {
+            for (side, force) in sides {
+                *side += *force * self.lean;
+                self.lean += self.leans;
+            }
+        }
+    }
+
+    fn end_step(&mut self) -> bool {
+        self.settle();
+        self.lean_on();
+        self.steps = self.steps.wrapping_add(1);
+        if self.steps % CHECKS != 0 {
+            return self.used == 0 && self.stroke.is_none();
+        }
+        let mut used = 0;
+        for (group, number) in self.groups[..self.used].iter_mut().zip(1..) {
+            if group.is_silent || group.power() < OVER * OVER {
+                *group = Group::SILENT;
+            } else {
+                used = number;
+            }
+        }
+        self.used = used;
+        used == 0 && self.stroke.is_none()
+    }
+
+    fn level(&self) -> f64 {
+        let power: f64 = self.groups[..self.used].iter().map(Group::power).sum();
+        power.sqrt()
+    }
+}

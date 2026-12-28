@@ -141,7 +141,7 @@ fn strips() -> Vec<Strip> {
             equalizer: bands([(Kind::LowCut12, 60.0, 0.0), (Kind::HighShelf, 2_500.0, 6.0)]),
             pan: 0.0,
             // It stays about 4 LU behind the lead where both play the melody.
-            level: 0.0,
+            level: -4.0,
             ducked: false,
             to_room: -10.0,
             to_echo: None,
