@@ -12,6 +12,7 @@ const BLOCK: usize = 16;
 
 /// The pitch, the decay and the gain of a partial, all of which can move while it sounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Tone {
     /// The pitch. Close to Nyquist a partial becomes quieter, and from there on it is silent.
     pub hertz: f64,
@@ -21,6 +22,24 @@ pub struct Tone {
     /// How loud it is against its level at the strike, for a sound that gets brighter or darker. It is
     /// silent if this is not finite as a sample, and rings on unheard.
     pub gain: f64,
+}
+
+impl Tone {
+    /// One that falls by 60 dB in so many seconds, with a gain of 1.
+    #[must_use]
+    pub const fn new(hertz: f64, seconds: f64) -> Self {
+        Self {
+            hertz,
+            seconds,
+            gain: 1.0,
+        }
+    }
+
+    /// The same with another gain.
+    #[must_use]
+    pub const fn with_gain(self, gain: f64) -> Self {
+        Self { gain, ..self }
+    }
 }
 
 /// A partial at the moment of the strike.
@@ -47,7 +66,7 @@ pub struct Partial {
 /// let mut bell = Partials::<f32>::new(3, rate, ControlStep::for_rate(rate));
 /// let tones = [(440.0, 4.0), (1_210.0, 2.0), (2_378.0, 1.0)];
 /// bell.strike(tones.map(|(hertz, seconds)| Partial {
-///     tone: Tone { hertz, seconds, gain: 1.0 },
+///     tone: Tone::new(hertz, seconds),
 ///     level: 0.2,
 ///     phase: 0.0,
 /// }));
@@ -55,7 +74,7 @@ pub struct Partial {
 /// bell.add_to(&mut sound);
 ///
 /// // A semitone up within the next control step.
-/// let up = |(hertz, seconds)| Tone { hertz: hertz * 1.059_463, seconds, gain: 1.0 };
+/// let up = |(hertz, seconds)| Tone::new(hertz * 1.059_463, seconds);
 /// bell.go_to(tones.map(up));
 /// bell.add_to(&mut sound);
 ///

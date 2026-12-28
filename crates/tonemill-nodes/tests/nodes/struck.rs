@@ -3,10 +3,11 @@
 use std::f64::consts::TAU;
 
 use tonemill_core::control::ControlSide;
+use tonemill_core::data::{Data, DataId};
 use tonemill_core::parameter::Choice;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, math};
-use tonemill_nodes::struck::{self, Material, Struck};
+use tonemill_nodes::struck::{self, Material, OwnPartial, Struck};
 
 use crate::every_instrument::{amount, at, change, end, start};
 use crate::measure::tick;
@@ -661,14 +662,22 @@ fn what_is_struck_changes_only_with_the_next_note() {
 
 #[test]
 fn an_application_can_give_its_own_partials() {
-    let bell = [1.0, 1.0, 2.0, 1.63, 0.5, 1.0, 3.3, 0.25, 0.5];
-    let new = |numbers: &[f64]| {
+    let bell = [(1.0, 1.0, 2.0), (1.63, 0.5, 1.0), (3.3, 0.25, 0.5)];
+    let bell = bell.map(|(ratio, level, seconds)| OwnPartial {
+        ratio,
+        level,
+        seconds,
+    });
+    let with = |data: Data| {
+        let id = DataId::new(1);
         Rig::<f64>::new::<Struck>(HZ, Layout::stereo())
-            .numbers(struck::PARTIALS, numbers)
+            .data(id, data)
+            .set(struck::PARTIALS, id)
             .with(struck::NOISE, Decibels(f64::NEG_INFINITY))
             // Then the levels are those of the list.
             .with(struck::VELOCITY, Ratio(0.0))
     };
+    let new = |partials: &[OwnPartial]| with(OwnPartial::data(partials));
     let sound = ring(new(&bell), 0.6, 69.0);
     let early = |ratio: f64| level_at(part(&sound, 0.0, 0.2), HZ, ratio * 440.0);
     let late = |ratio: f64| level_at(part(&sound, 0.4, 0.2), HZ, ratio * 440.0);
@@ -680,7 +689,12 @@ fn an_application_can_give_its_own_partials() {
 
     // One that nobody can hear changes nothing, however far away it is.
     for far in [1e4, 1e155, 1e300] {
-        let more = [&bell[..], &[far, 1.0, 1.0]].concat();
+        let far_one = OwnPartial {
+            ratio: far,
+            level: 1.0,
+            seconds: 1.0,
+        };
+        let more = [&bell[..], &[far_one]].concat();
         assert_eq!(
             ring(new(&more), 0.1, 69.0),
             ring(new(&bell), 0.1, 69.0),
@@ -703,7 +717,7 @@ fn an_application_can_give_its_own_partials() {
         (&[1.0, f64::NAN, 1.0], "partial 0"),
         (&[1.0, 1.0, f64::INFINITY], "partial 0"),
     ] {
-        let refusal = new(numbers).refusal();
+        let refusal = with(Data::Numbers(numbers.into())).refusal();
         assert!(refusal.contains(reason), "{refusal}");
     }
 }

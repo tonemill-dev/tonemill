@@ -23,9 +23,8 @@ use crate::tools::{
 pub const NAME: &str = "struck";
 /// The setting for how many notes ring at once, from 1 to 64. It begins at 24.
 pub const VOICES: Key<u32> = Key::new("voices");
-/// The setting for partials of the application: three numbers for each, which are its pitch as a
-/// multiple of that of the note, its level as a gain, and the seconds in which it falls by 60 dB.
-/// There can be up to 80 of them. With them, [`MATERIAL`] begins at [`Material::Own`].
+/// The setting for up to 80 partials of the application, made with [`OwnPartial::data`]. With them,
+/// [`MATERIAL`] begins at [`Material::Own`].
 pub const PARTIALS: Key<DataId> = Key::new("partials");
 /// The parameter for what is struck, for the notes that start from then on.
 pub const MATERIAL: Key<Material> = Key::new("material");
@@ -59,6 +58,28 @@ pub const TIMBRE: Key<Ratio> = Key::new("timbre");
 pub const WIDTH: Key<Ratio> = Key::new("width");
 /// The parameter for the level, from silence to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
+
+/// A partial of an application, for [`PARTIALS`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OwnPartial {
+    /// Its pitch as a multiple of that of the note, above 0.
+    pub ratio: f64,
+    /// Its level as a gain, from 0 to 1,000,000. Only how it compares to the others matters.
+    pub level: f64,
+    /// The seconds in which it falls by 60 dB, above 0.
+    pub seconds: f64,
+}
+
+impl OwnPartial {
+    /// The data for a list of them: the three numbers of each, in the order of the fields.
+    #[must_use]
+    pub fn data(partials: &[Self]) -> Data {
+        let numbers = partials
+            .iter()
+            .flat_map(|partial| [partial.ratio, partial.level, partial.seconds]);
+        Data::Numbers(numbers.collect())
+    }
+}
 
 /// The most partials of a note.
 const MOST: usize = 80;
@@ -799,11 +820,8 @@ impl Motion {
         let hertz = mode.ratio * self.hertz;
         // Soft dampers take away the highs first.
         let damped = self.damped * (1.0 + hertz / 4_000.0);
-        Tone {
-            hertz,
-            seconds: seconds(mode.seconds * self.decay, damped),
-            gain: self.gain * tilted(mode.ratio, self.tilt) * audible(hertz),
-        }
+        Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
+            .with_gain(self.gain * tilted(mode.ratio, self.tilt) * audible(hertz))
     }
 }
 

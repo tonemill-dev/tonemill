@@ -69,8 +69,8 @@ pub(crate) struct Rig<S> {
     /// How long it runs if no sound goes in, in control steps.
     steps: usize,
     is_moved: bool,
-    /// Lists of numbers that settings can name.
-    numbers: Vec<(DataId, Vec<f64>)>,
+    /// What settings can name.
+    data: Vec<(DataId, Data)>,
     /// The tempo from the first sound on. Without it, it is 120 all the time.
     tempo: Option<TempoLine>,
     insert: fn(&mut Registry<S>, Way, Arc<AtomicU64>),
@@ -127,7 +127,7 @@ impl<S: Sample> Rig<S> {
             seed: 0,
             steps: 0,
             is_moved: false,
-            numbers: Vec::new(),
+            data: Vec::new(),
             tempo: None,
             insert: insert::<S, T>,
             describe: describe::<T>,
@@ -159,12 +159,10 @@ impl<S: Sample> Rig<S> {
         Self { seed, ..self }
     }
 
-    /// Lets a setting name a list of numbers.
-    pub(crate) fn numbers(self, key: Key<DataId>, numbers: &[f64]) -> Self {
-        let id = DataId::new(1 + self.numbers.len() as u64);
-        let mut rig = self.set(key, id);
-        rig.numbers.push((id, numbers.to_vec()));
-        rig
+    /// Lets settings name data.
+    pub(crate) fn data(mut self, id: DataId, data: Data) -> Self {
+        self.data.push((id, data));
+        self
     }
 
     /// Lets a node without an audio input run for so many control steps.
@@ -241,13 +239,12 @@ impl<S: Sample> Rig<S> {
     }
 
     /// What the settings can name.
-    fn data(&self) -> DataStore {
-        let mut data = DataStore::new();
-        for (id, numbers) in &self.numbers {
-            let numbers = Data::Numbers(numbers.as_slice().into());
-            data.insert(*id, numbers).expect("another id");
+    fn store(&self) -> DataStore {
+        let mut store = DataStore::new();
+        for (id, data) in &self.data {
+            store.insert(*id, data.clone()).expect("another id");
         }
-        data
+        store
     }
 
     /// Why the core refuses the node.
@@ -255,7 +252,7 @@ impl<S: Sample> Rig<S> {
         let mut types = Registry::new();
         (self.insert)(&mut types, self.way, Arc::default());
         let (graph, _) = self.graph(&self.description(), &mut types);
-        let core = Core::new(self.session.clone(), types).with_data(self.data());
+        let core = Core::new(self.session.clone(), types).with_data(self.store());
         core.start(&graph).expect_err("a refusal").to_string()
     }
 
@@ -376,7 +373,7 @@ impl<S: Sample> Rig<S> {
 
         let core = Core::new(self.session.clone(), types)
             .with_seed(self.seed)
-            .with_data(self.data());
+            .with_data(self.store());
         let (mut control, mut audio) = core.start(&graph).expect("a graph that is right");
         let mut device = Device {
             is_awake: self.way == Way::Awake,

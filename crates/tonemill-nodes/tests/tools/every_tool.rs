@@ -459,10 +459,9 @@ fn check_tail<S: Sample>() -> (String, u64) {
 }
 
 fn check_partials<S: Sample>() -> (String, u64) {
-    let tone = |index: usize, step: usize| Tone {
-        hertz: 523.7 * number(index + 1) * (1.0 + 0.01 * number(step / 2 % 7)),
-        seconds: 0.5 / number(index + 1),
-        gain: 1.0 - 0.1 * number(step / 3 % 5),
+    let tone = |index: usize, step: usize| {
+        let hertz = 523.7 * number(index + 1) * (1.0 + 0.01 * number(step / 2 % 7));
+        Tone::new(hertz, 0.5 / number(index + 1)).with_gain(1.0 - 0.1 * number(step / 3 % 5))
     };
     let mut partials = Partials::<S>::new(50, rate(44_100), step());
     partials.strike((0..45).map(|index| Partial {
@@ -731,11 +730,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
     let mut envelope = Envelope::default();
     let mut noise = Noise::new(Chance::new(1), NoiseColour::Pink, rate(48_000));
     let mut partials = Partials::new(20, rate(48_000), step);
-    let tone = |hertz| Tone {
-        hertz,
-        seconds: 1.0,
-        gain: 1.0,
-    };
+    let tone = |hertz| Tone::new(hertz, 1.0);
     let mut voices = Voices::new(4, rate(48_000), step);
     let mut tail = Tail::new(rate(48_000));
 

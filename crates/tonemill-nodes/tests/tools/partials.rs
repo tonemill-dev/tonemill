@@ -10,11 +10,7 @@ use crate::support::{STEP, number, rate, step};
 
 fn partial(hertz: f64, seconds: f64, level: f64, phase: f64) -> Partial {
     Partial {
-        tone: Tone {
-            hertz,
-            seconds,
-            gain: 1.0,
-        },
+        tone: Tone::new(hertz, seconds),
         level,
         phase,
     }
@@ -86,10 +82,8 @@ fn tones_move_in_lines_and_nothing_jumps() {
     let tones = |step: usize| {
         let ratio = 1.0 + 0.3 * math::sin(TAU * number(step) / 40.0);
         let shorter = if step < 60 { 1.0 } else { 10.0 };
-        many(ratio).map(move |partial| Tone {
-            seconds: partial.tone.seconds / shorter,
-            gain: ratio,
-            ..partial.tone
+        many(ratio).map(move |Partial { tone, .. }| {
+            Tone::new(tone.hertz, tone.seconds / shorter).with_gain(ratio)
         })
     };
     let mut tool = Partials::<f64>::new(40, rate(48_000), step());
@@ -135,11 +129,7 @@ fn another_way_begins_where_the_last_one_stands() {
     let mut tool = Partials::<f64>::new(1, rate(48_000), step());
     // The tone of the strike, and those to which it goes, in hertz and seconds.
     let stands = [(1_000.0, 0.01), (3_000.0, 0.002), (500.0, 0.02)];
-    let tone = |(hertz, seconds)| Tone {
-        hertz,
-        seconds,
-        gain: 1.0,
-    };
+    let tone = |(hertz, seconds)| Tone::new(hertz, seconds);
     tool.strike([partial(1_000.0, 0.01, 1.0, 0.0)]);
     let mut sound = [0.0; 100];
     // Eleven samples on the first way, and then all of the second.
@@ -219,11 +209,7 @@ fn strikes_and_changes_can_come_at_any_sample() {
 
 #[test]
 fn nothing_folds_back() {
-    let tone = |hertz| Tone {
-        hertz,
-        seconds: f64::INFINITY,
-        gain: 1.0,
-    };
+    let tone = |hertz| Tone::new(hertz, f64::INFINITY);
     let mut tool = Partials::<f64>::new(1, rate(48_000), step());
     tool.strike([Partial {
         tone: tone(1_000.0),
@@ -300,11 +286,7 @@ fn partials_end_and_no_value_is_too_strange() {
         tool.strike([partial(500.0, 1_000.0, 1.0, 0.25)]);
         tool.add_to(&mut sound);
         assert!(!tool.end_step());
-        tool.go_to([Tone {
-            hertz: 500.0,
-            seconds,
-            gain: 1.0,
-        }]);
+        tool.go_to([Tone::new(500.0, seconds)]);
         assert_eq!(steps_until_silence(&mut tool), Some(1), "{seconds}");
     }
 }
@@ -314,11 +296,7 @@ fn a_partial_that_is_turned_down_rings_on_and_the_level_says_how_loud_all_are() 
     let mut tool = Partials::<f64>::new(2, rate(48_000), step());
     let tones = |gain| {
         [(1_000.0, 0.3), (1_700.0, 0.4)].map(|(hertz, level)| Partial {
-            tone: Tone {
-                hertz,
-                seconds: 1.0,
-                gain,
-            },
+            tone: Tone::new(hertz, 1.0).with_gain(gain),
             level,
             phase: 0.0,
         })

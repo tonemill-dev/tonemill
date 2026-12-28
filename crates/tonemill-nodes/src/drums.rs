@@ -1074,12 +1074,10 @@ impl Moment {
         touch: &Touch,
         middle: f64,
     ) -> impl Iterator<Item = (f64, Tone)> + use<> {
-        let tone = |natural: f64| Tone {
-            hertz: self.ratio * touch.ratio * mode.hertz,
-            seconds: seconds(natural * touch.decay, touch.damped),
-            gain: self.gain
-                * tilted(mode.hertz / middle, touch.tone)
-                * audible(self.ratio * touch.ratio * mode.hertz),
+        let hertz = self.ratio * touch.ratio * mode.hertz;
+        let gain = self.gain * tilted(mode.hertz / middle, touch.tone) * audible(hertz);
+        let tone = |natural: f64| {
+            Tone::new(hertz, seconds(natural * touch.decay, touch.damped)).with_gain(gain)
         };
         let opposite = seconds(mode.seconds, 1.0 / (TIMES * mode.rise));
         let count = if mode.rise > 0.0 { 2 } else { 1 };
@@ -1089,8 +1087,13 @@ impl Moment {
     }
 }
 
-/// The level of a sound, that of its noise, and where it is.
-type Loudness = (Decibels, Decibels, Plain);
+/// The parameters from which a [`Mix`] follows.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct MixValues {
+    level: Decibels,
+    noise: Decibels,
+    pan: Plain,
+}
 
 /// How loud a sound and its noise are, and where its two halves are.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -1102,15 +1105,15 @@ struct Mix {
 }
 
 impl Mix {
-    fn new((level, noise, Plain(pan)): Loudness, width: f64) -> Self {
-        let level = math::db_to_gain(level.0);
+    fn new(values: MixValues, width: f64) -> Self {
+        let level = math::db_to_gain(values.level.0);
         let halves = [-width, width].map(|aside| {
-            let pan = Plain(math::clamp(pan + aside, -1.0, 1.0));
+            let pan = Plain(math::clamp(values.pan.0 + aside, -1.0, 1.0));
             Law::default().gains(pan, true).map(|gain| gain * level)
         });
         Self {
             level,
-            noise: math::db_to_gain(noise.0),
+            noise: math::db_to_gain(values.noise.0),
             halves,
         }
     }
@@ -1144,7 +1147,7 @@ struct Ring<S> {
     is_stale: bool,
     touch: Touch,
     /// The values from which the mix follows, and that at both ends of the control step.
-    values: Loudness,
+    values: MixValues,
     mix: [Mix; 2],
     /// Samples since the strike, and the age in seconds from which on it moves no more by itself.
     age: usize,
@@ -1165,7 +1168,7 @@ impl<S: Sample> Ring<S> {
             note: None,
             is_stale: false,
             touch: Touch::default(),
-            values: Loudness::default(),
+            values: MixValues::default(),
             mix: [Mix::default(); 2],
             age: 0,
             settled: 0.0,
@@ -1237,8 +1240,16 @@ impl<S: Sample> Ring<S> {
         let level = controls.parameter(place.level);
         let noise = controls.parameter(place.noise);
         let pan = controls.parameter(place.pan);
-        self.values = (level.now, noise.now, pan.now);
-        let before = (level.before, noise.before, pan.before);
+        self.values = MixValues {
+            level: level.now,
+            noise: noise.now,
+            pan: pan.now,
+        };
+        let before = MixValues {
+            level: level.before,
+            noise: noise.before,
+            pan: pan.before,
+        };
         self.mix = [before, self.values].map(|values| Mix::new(values, recipe.width));
     }
 
@@ -1303,11 +1314,11 @@ impl<S: Sample> Ring<S> {
     fn begin_step(&mut self, note: &Note, kit: &Kit, controls: &Controls<'_, S>, end: u64) {
         let place = &kit.places[self.place];
         self.mix[0] = self.mix[1];
-        let values = (
-            controls.parameter(place.level).now,
-            controls.parameter(place.noise).now,
-            controls.parameter(place.pan).now,
-        );
+        let values = MixValues {
+            level: controls.parameter(place.level).now,
+            noise: controls.parameter(place.noise).now,
+            pan: controls.parameter(place.pan).now,
+        };
         if values != self.values {
             self.values = values;
             self.mix[1] = Mix::new(values, place.recipe.width);
