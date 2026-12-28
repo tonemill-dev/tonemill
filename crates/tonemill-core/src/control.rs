@@ -226,8 +226,8 @@ impl<S: Sample> Core<S> {
     }
 
     /// The same with room for so many messages that wait, instead of 1,024. A note is among them until
-    /// its node hears it, which is later behind [latency](ControlSide::latency_of), and a curve until it
-    /// is over. An edit is until its fades are over and nobody hears any more, by latency, what was
+    /// its node hears it, which is later behind [latency](ControlSide::latency_of), or goes, and a curve
+    /// until it is over. An edit is until its fades are over and nobody hears any more, by latency, what was
     /// before it.
     #[must_use]
     pub fn with_queue_size(mut self, messages: usize) -> Self {
@@ -494,7 +494,7 @@ impl<S: Sample> ControlSide<S> {
     /// # Errors
     ///
     /// If there is no such node, if it has no input for notes, or if the queue is full. A note keeps its
-    /// place there until the node hears it.
+    /// place there until the node hears it or goes.
     pub fn send_note(
         &mut self,
         node: NodeId,

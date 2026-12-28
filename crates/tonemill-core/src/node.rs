@@ -295,8 +295,10 @@ impl Session {
     /// a graph that needs more than this.
     ///
     /// What a graph needs is counted closely, but not to the byte. After an edit, the memory of the
-    /// graph before it is there as well for as long as somebody can look back to it. That is not
-    /// counted.
+    /// graph before it is there as well for as long as somebody can look back to it, which is about as
+    /// long as the latency. That is not counted, for none of the edits that are still on their way. So
+    /// many edits that change long delays in a short time can take several times as much as this
+    /// allows, and more time in each control step than one of them.
     #[must_use]
     pub fn with_delay_memory(self, bytes: usize) -> Self {
         Self {

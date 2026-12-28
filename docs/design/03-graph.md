@@ -126,7 +126,9 @@ When an edit changes a delay, the old and the new one fade over like everything 
 
 Notes reach a node in the order of their times, each exactly once, also when an edit changes a delay. Those that a shorter delay would leave behind come together when the fade begins, as do messages. Values and curves of a node whose latency changes fade from one time to the other.
 
-What has to wait is kept once, at the output that gave it, and each reader looks back as far as it needs. An edit that lengthens a delay puts more memory in front of what is there and moves nothing, so the work in one control step does not grow with the latency. The control side counts the memory for an edit before it accepts it, and refuses the edit if that is more than the session allows: 256 MiB, unless the application chooses another number. Memory that an edit replaces is there until the edit is over, and is not counted. When an edit is sent, the answer says which latency the core has from then on.
+What has to wait is kept once, at the output that gave it, and each reader looks back as far as it needs. An edit that changes a delay brings other memory, which goes in front of what is there, and moves nothing. So the work for it in one control step does not grow with the latency. Many such edits within the time of one latency cost more than the same edits further apart: all of them are on their way together, and a reader can have to look back through the memory of each.
+
+Before the control side accepts an edit, it counts the memory that the graph needs for its delays. It refuses the edit if that is more than the session allows, which is 256 MiB unless the application chooses another number. The memory of the graph before the edit stays for as long as somebody can look back to it, and is not counted. That holds for each edit that is still on its way, so many of them together can take several times what the session allows. When an edit is sent, the answer says which latency the core has from then on.
 
 ### What a node does
 
@@ -169,8 +171,8 @@ The core wakes it for the step in which an input begins to sound, or a note or a
 ### Limits
 
 - An output gives up to 64 note events in one control step, unless the application chooses another number at the start. More are dropped and reported. If the end of a note does not fit, it becomes the end of all notes, so that none hangs.
-- Behind latency, 16 times as many events as in one control step can be on their way from an output. More are dropped and reported. Notes that the application sent keep their place in the queue until their node hears them.
-- Up to 256 changes of the transport can be on their way behind latency. With more, nodes hear some too early, which is reported.
+- Behind latency, 16 times as many events as in one control step can be on their way from an output. More are dropped and reported. Notes that the application sent keep their place in the queue until their node hears them or goes.
+- Up to 256 changes of the transport can be on their way behind latency. With more, nodes miss the oldest ones and hear too early what holds after them, which is reported.
 - The queue has a size chosen at the start. If it is full, sending is refused, and the application sends again later. Nothing is lost silently.
 
 ### Conditions
@@ -221,7 +223,7 @@ So a node runs in stretches only as short as the loops that it is part of.
 1. The control side prepares a schedule with old and new parts together, one without the old parts for afterwards, and one between them if the order of computing has to change on the way.
 2. At the beginning of the step before the one in which the edit lies, the audio side takes over the first. It exchanges only what changed. Fades begin at the sample of the edit.
 3. Nodes that stay go on. New nodes have run for one control step, unheard, so it is known which of their outputs are silent. Sound from these counts from the exact sample on. All other edges that are new fade in when the sound of the edit's moment arrives, and those that go fade out.
-4. Old and new together can form a loop that neither has alone, as when two effects change places. Then the old edges of the loop, and those that lead out of it, fade out before the new ones fade in. So sound never goes around one of the effects. This leaves a gap of about 13 ms, and longer by the latency of the effects that came first, as what was on its way through them is lost. Its three fades cannot become two: the way into the first effect, the edge between them and the way out of the second have to close one after the other, or sound goes through one effect alone. An effect that is replaced by one with another id while it changes places is not recognised as such a loop.
+4. Old and new together can form a loop that neither has alone, as when two effects change places. Then the old edges of the loop, and those that lead out of it, fade out before the new ones fade in. So sound never goes around one of the effects. This leaves a gap of about 13 ms. It is longer by the latency of the effects that came first, because the last sound from before the edit still comes through them. Its three fades cannot become two: the way into the first effect, the edge between them and the way out of the second have to close one after the other, or sound goes through one effect alone. An effect that is replaced by one with another id while it changes places is not recognised as such a loop.
 5. After the last fade the audio side takes over the last schedule, and sends everything old back to be freed. If another edit applied before that, its schedules have taken along what still fades, and the unused ones go back.
 
 **Finding the layouts** (protects one result).
@@ -243,13 +245,13 @@ So a node runs in stretches only as short as the loops that it is part of.
 | A node that no layout reaches keeps the one it had, and the graph holds it | It takes the smallest; the core remembers it; nodes only ever grow | An echo or a room would lose its tail when its input is unplugged. What only the core remembers would be gone after loading. If nodes only grew, two graphs that look the same would pan the same mono sound differently |
 | Nodes get notes and transport changes with their sample | The core cuts the step for every node | Same speed and same sound. CV keeps whole steps, and an author can choose |
 | Old and new run side by side | Fade out, exchange, fade in | No dip in the sound |
-| Effects that change places fade out and in | Holding the last value; a continuation that is computed; copies that play on | A held value clicks at up to -26 dB, and sound goes around an effect, up to 28 dB too loud. The gap of about 13 ms, plus the latency of the effects, is certain. Copies would leave no trace, and need nodes that can copy their state |
+| Effects that change places fade out and in | Holding the last value; a continuation that is computed; copies that play on | A held value clicks at up to -26 dB, and sound goes around an effect, up to 28 dB too loud. The gap of about 13 ms, plus the latency of the effects that came first, is certain. Copies would leave no trace, and need nodes that can copy their state |
 | What was silent before the moment is heard at once | Everything fades in; a fade for what sounds before its first note | First attacks stay whole. The other rule took the attack from a drum machine that is exchanged on a beat |
 | The transport stands still for a node that goes | It goes on during the fade | Old and new drum machine would both play the beat |
 | Clearing replaces nodes | Every node can reset itself | One duty less for authors, and one that is easily done wrong |
 | Groups exist only in the data | Groups as nodes that run a graph | No cost, and paths into a group line up like all others |
 | All sinks are lined up | A latency for each sink | Two devices, or a mix and its parts, stay together |
-| Long delays keep their sound where it is when an edit changes them | One ring for each delay, copied into a longer one | Copying a second of sound for 100 paths took longer than a control step lasts |
+| What waits for a later reader stays where it is when an edit changes a delay | Moving it into the memory that the edit brings | For a second on 100 paths, moving took longer than a control step lasts |
 | Latency is fixed for a node | Latency that moves with a parameter | Every change would be an edit of the whole graph |
 | Loop delays for audio and CV only | Also for notes | Notes could multiply without end |
 
