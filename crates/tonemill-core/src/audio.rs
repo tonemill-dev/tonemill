@@ -540,11 +540,19 @@ impl<S: Sample> Running<S> {
             let condition = |phase| Condition::NotANumber { node, phase };
             note_fault(&mut self.fault, !is_right, step, queue, condition);
         }
-        let LiveValues { all, were_held, .. } = &memory.values;
-        let is_held = *were_held && self.musical.iter().any(|&place| all[place].value.is_held());
-        if is_held || self.held.is_some() {
-            let condition = |phase| Condition::Held { node, phase };
-            note_fault(&mut self.held, is_held, step, queue, condition);
+        if memory.values.were_held {
+            for timed in &mut self.timed {
+                let is_held = memory.values.all[timed.slot].value.is_held();
+                if is_held || timed.held.is_some() {
+                    let parameter = timed.number;
+                    let condition = |phase| Condition::Held {
+                        node,
+                        parameter,
+                        phase,
+                    };
+                    note_fault(&mut timed.held, is_held, step, queue, condition);
+                }
+            }
         }
         let count = self.dropped;
         if count > 0 && queue.report(Condition::NotesDropped { node, count }) {

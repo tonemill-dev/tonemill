@@ -100,7 +100,7 @@ fn an_application_finds_in_the_log_what_went_wrong_and_where() {
 }
 
 #[test]
-fn an_application_finds_in_the_log_which_node_the_tempo_holds() {
+fn an_application_finds_in_the_log_what_the_tempo_holds() {
     let lines = lines_of(|| {
         let mut graph = Graph::default();
         let swing = NodeSpec::new("swing").with_value(simple::TIME, QuarterNotes(16.0).into());
@@ -110,7 +110,10 @@ fn an_application_finds_in_the_log_which_node_the_tempo_holds() {
         let _ = control.take_conditions();
     });
     let warning = |line: &&String| {
-        line.starts_with("WARN") && line.contains("tempo") && line.contains("0000000000005")
+        line.starts_with("WARN")
+            && line.contains("tempo")
+            && line.contains("0000000000005")
+            && line.contains("\"time\"")
     };
     assert_eq!(lines.iter().filter(warning).count(), 1, "{lines:#?}");
 }

@@ -127,6 +127,7 @@ macro_rules! quantity_values {
                     Value::Number { number, unit: $name::UNIT } => Ok(number.into()),
                     Value::Number { unit, .. } => Err(ValueErrorKind::Unit {
                         expected: $name::UNIT,
+                        or: None,
                         given: unit,
                     }),
                     _ => Err(ValueErrorKind::Kind),
@@ -152,12 +153,12 @@ quantity_values! {
 }
 
 macro_rules! values_in_two_units {
-    ($($name:ident: $own:ident;)*) => {$(
+    ($($name:ident: $own:ident, $length:ident;)*) => {$(
         impl From<$name> for Value {
             fn from(value: $name) -> Self {
                 match value {
                     $name::$own(number) => $own(number).into(),
-                    $name::QuarterNotes(number) => QuarterNotes(number).into(),
+                    $name::$length(length) => QuarterNotes::from(length).into(),
                 }
             }
         }
@@ -167,10 +168,11 @@ macro_rules! values_in_two_units {
                 match *value {
                     Value::Number { number, unit: $own::UNIT } => Ok(Self::$own(number)),
                     Value::Number { number, unit: Unit::QuarterNotes } => {
-                        Ok(Self::QuarterNotes(number))
+                        Ok(QuarterNotes(number).into())
                     }
-                    Value::Number { unit, .. } => Err(ValueErrorKind::OtherUnit {
-                        expected: [$own::UNIT, Unit::QuarterNotes],
+                    Value::Number { unit, .. } => Err(ValueErrorKind::Unit {
+                        expected: $own::UNIT,
+                        or: Some(Unit::QuarterNotes),
                         given: unit,
                     }),
                     _ => Err(ValueErrorKind::Kind),
@@ -190,8 +192,8 @@ macro_rules! values_in_two_units {
 }
 
 values_in_two_units! {
-    Time: Seconds;
-    Rate: Hertz;
+    Time: Seconds, QuarterNotes;
+    Rate: Hertz, Cycle;
 }
 
 macro_rules! whole_values {
@@ -775,7 +777,7 @@ impl Description {
         };
         let quarter_notes = Number::from_zero(key.name, quarter_notes)?;
         if quarter_notes.low <= 0.0 {
-            return Err(quarter_notes.no_range(key.name));
+            return Err(DescriptionError::new(key.name, DescriptionErrorKind::Cycle));
         }
         let kind = Kind::Rate {
             hertz,
@@ -983,7 +985,9 @@ impl Kind {
     /// The numbers that can be sent for it, one for each unit: one for a number, two for a time and a
     /// rate, and none for all others. The node reads the unit of the first one.
     ///
-    /// A program that draws a control for a number can draw one for each of them.
+    /// A program that draws a control for a number can draw one for each of them. That for a rate in
+    /// quarter notes goes the other way: it is the length of a cycle, so a higher number is slower, and
+    /// CV that moves the rate up by an octave halves it.
     pub fn numbers(&self) -> impl Iterator<Item = &Number> {
         let (own, other) = match self {
             Self::Number(number) => (Some(number), None),
@@ -1007,13 +1011,12 @@ impl Kind {
             return Ok(number);
         }
         let mut units = self.numbers().map(|number| number.unit);
-        Err(match (units.next(), units.next()) {
-            (Some(expected), None) => ValueErrorKind::Unit { expected, given },
-            (Some(own), Some(other)) => ValueErrorKind::OtherUnit {
-                expected: [own, other],
-                given,
-            },
-            (None, _) => ValueErrorKind::Kind,
+        let expected = units.next().ok_or(ValueErrorKind::Kind)?;
+        let or = units.next();
+        Err(ValueErrorKind::Unit {
+            expected,
+            or,
+            given,
         })
     }
 
@@ -1369,6 +1372,9 @@ pub enum DescriptionErrorKind {
         /// Its highest value.
         high: f64,
     },
+    /// The cycle of a rate could last no time at all. The range of its length has to begin above
+    /// zero.
+    Cycle,
     /// A default is not a possible value.
     Default {
         /// The place that has it, which is 0 for what does not repeat.
@@ -1406,6 +1412,9 @@ impl fmt::Display for DescriptionError {
         match &self.kind {
             DescriptionErrorKind::Range { low, high } => {
                 write!(f, "{low} to {high} is not a range")
+            }
+            DescriptionErrorKind::Cycle => {
+                f.write_str("the range of quarter notes for a cycle must begin above zero")
             }
             DescriptionErrorKind::Default { place, error } => {
                 write!(f, "the default of place {place} is not possible: {error}")
@@ -1511,13 +1520,8 @@ pub enum ValueErrorKind {
     Unit {
         /// The unit that belongs there.
         expected: Unit,
-        /// The unit of the number.
-        given: Unit,
-    },
-    /// The number of a time or a rate counts something else.
-    OtherUnit {
-        /// The units of which one belongs there.
-        expected: [Unit; 2],
+        /// The other one that fits, for a time and a rate.
+        or: Option<Unit>,
         /// The unit of the number.
         given: Unit,
     },
@@ -1556,11 +1560,15 @@ impl fmt::Display for ValueErrorKind {
             Self::Place { count } => write!(f, "the number of places is {count}"),
             Self::Missing => f.write_str("there is no value"),
             Self::Kind => f.write_str("the value is of another kind"),
-            Self::Unit { expected, given } => write!(f, "expected {expected} and not {given}"),
-            Self::OtherUnit {
-                expected: [own, other],
+            Self::Unit {
+                expected,
+                or,
                 given,
-            } => write!(f, "expected {own} or {other} and not {given}"),
+            } => {
+                write!(f, "expected {expected}")?;
+                or.map_or(Ok(()), |other| write!(f, " or {other}"))?;
+                write!(f, " and not {given}")
+            }
             Self::Range { number, low, high } => {
                 write!(f, "{number} is not between {low} and {high}")
             }

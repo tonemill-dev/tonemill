@@ -195,7 +195,7 @@ fn an_octave_is_twice_the_time_and_twice_the_speed_in_both_units() {
         let mut time = Playing::time(first, transport());
         assert_eq!((time.at(1, up), time.at(2, down)), (1.0, 0.25));
     }
-    for first in [Rate::Hertz(0.5), Rate::QuarterNotes(4.0)] {
+    for first in [Rate::Hertz(0.5), Rate::Cycle(QuarterNotes(4.0))] {
         let mut rate = Playing::rate(first, transport());
         assert_eq!((rate.at(1, up), rate.at(2, down)), (1.0, 0.25));
     }
@@ -216,7 +216,7 @@ fn cv_can_replace_the_base_in_either_unit() {
     // Without CV the base is there again.
     assert_eq!(time.at(3, None), 1.0);
 
-    for first in [Rate::Hertz(1.0), Rate::QuarterNotes(2.0)] {
+    for first in [Rate::Hertz(1.0), Rate::Cycle(QuarterNotes(2.0))] {
         let mut rate = Playing::rate(first, transport());
         assert_eq!((rate.at(1, notes(0.5)), rate.cycle()), (4.0, Some(0.5)));
         let hertz = Some(Cv::Replaces(3.0, Unit::Hertz));
@@ -739,17 +739,30 @@ fn cv_reaches_a_time_and_a_rate_in_each_unit_that_fits() {
 }
 
 #[test]
-fn cv_in_another_unit_is_refused() {
+fn cv_in_another_unit_is_refused_and_told_what_fits() {
     let refused = [
-        (Carried::Hertz, replaces(TIME)),
-        (Carried::Seconds, replaces(RATE)),
-        (Carried::Octaves, replaces(TIME)),
-        (Carried::Semitones, moves(RATE)),
-        (Carried::QuarterNotes, moves(TIME)),
+        (
+            Carried::Hertz,
+            replaces(TIME),
+            "seconds or CV in quarter notes",
+        ),
+        (
+            Carried::Seconds,
+            replaces(RATE),
+            "hertz or CV in quarter notes",
+        ),
+        (
+            Carried::Octaves,
+            replaces(TIME),
+            "seconds or CV in quarter notes",
+        ),
+        (Carried::Semitones, moves(RATE), "octaves"),
+        (Carried::QuarterNotes, moves(TIME), "octaves"),
     ];
-    for (carried, target) in refused {
+    for (carried, target, fits) in refused {
         let graph = steered(carried, 0.0, target);
-        assert!(core().start(&graph).is_err(), "{graph:?}");
+        let error = chain(&core().start(&graph).expect_err("it does not fit"));
+        assert!(error.ends_with(&format!(" to CV in {fits}")), "{error}");
     }
 }
 
@@ -795,6 +808,39 @@ fn an_application_learns_when_the_tempo_holds_a_value() {
         play(&mut audio, 49_000);
     }
     assert_eq!(held(&mut control), [Phase::Begins]);
+}
+
+#[test]
+fn each_parameter_is_held_on_its_own_and_has_a_name() {
+    // At 120 beats a minute, both are in their ranges.
+    let spec = NodeSpec::new("swing")
+        .with_value(TIME, QuarterNotes(6.0).into())
+        .with_value(RATE, QuarterNotes(0.5).into());
+    let (mut control, mut audio) = started(&swing(spec));
+    // Which begins and ends at each tempo. The rate is held from 240 on, and the time below 90.
+    let mut at_tempo = |tempo| {
+        let next = transport().with_tempo(audio.time(), bpm(tempo));
+        control.send_transport(next).expect("room");
+        play(&mut audio, 49_000);
+        let conditions = control.take_conditions().into_iter();
+        let held = conditions.filter_map(|condition| match condition {
+            Condition::Held {
+                parameter, phase, ..
+            } => {
+                let (name, place) = control.name_of(parameter).expect("the core has it");
+                Some((name.to_owned(), place, phase))
+            }
+            _ => None,
+        });
+        held.collect::<Vec<_>>()
+    };
+    let (time, rate) = ("time".to_owned(), "rate".to_owned());
+    assert_eq!(at_tempo(60), [(time.clone(), 0, Phase::Begins)]);
+    assert_eq!(
+        at_tempo(300),
+        [(rate.clone(), 0, Phase::Begins), (time, 0, Phase::Ends)]
+    );
+    assert_eq!(at_tempo(120), [(rate, 0, Phase::Ends)]);
 }
 
 #[test]

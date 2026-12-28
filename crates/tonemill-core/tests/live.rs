@@ -390,7 +390,11 @@ fn curves_that_do_not_fit_are_refused() {
     let (expected, given) = (Unit::Hertz, Unit::Seconds);
     assert_eq!(
         refused(given, 50.0, 50.0),
-        with_name(ValueErrorKind::Unit { expected, given })
+        with_name(ValueErrorKind::Unit {
+            expected,
+            or: None,
+            given
+        })
     );
 
     let kind = |name, place| {

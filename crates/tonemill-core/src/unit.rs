@@ -274,12 +274,21 @@ pub enum Time {
 ///
 /// It is the type of a parameter that takes both. The node reads [`Hertz`], and can ask for the
 /// [length of a cycle](crate::node::Stretch::cycle) in quarter notes if that is what was sent.
+///
+/// ```
+/// use tonemill_core::unit::{Hertz, QuarterNotes, Rate};
+///
+/// // Three times a second, and once in a bar of four quarter notes.
+/// let on_the_clock = Rate::Hertz(3.0);
+/// let in_the_music = Rate::Cycle(QuarterNotes(4.0));
+/// # assert_eq!((on_the_clock, in_the_music), (Hertz(3.0).into(), QuarterNotes(4.0).into()));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Rate {
     /// In hertz.
     Hertz(f64),
-    /// By the length of one cycle in quarter notes. A smaller number is faster.
-    QuarterNotes(f64),
+    /// By the length of one cycle in the music. A smaller number is faster.
+    Cycle(QuarterNotes),
 }
 
 impl From<Seconds> for Time {
@@ -302,6 +311,6 @@ impl From<Hertz> for Rate {
 
 impl From<QuarterNotes> for Rate {
     fn from(cycle: QuarterNotes) -> Self {
-        Self::QuarterNotes(cycle.0)
+        Self::Cycle(cycle)
     }
 }

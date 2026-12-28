@@ -630,7 +630,7 @@ impl NodeType for Swing {
             "",
             Hertz(0.0)..=Hertz(8.0),
             QuarterNotes(0.25)..=QuarterNotes(16.0),
-            Rate::QuarterNotes(4.0),
+            Rate::Cycle(QuarterNotes(4.0)),
         )?;
         Ok(NodeDescription::new()
             .with_audio_output(OUT, Channels::Stereo)

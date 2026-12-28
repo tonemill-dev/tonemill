@@ -247,10 +247,14 @@ fn a_time_and_a_rate_have_a_range_in_each_unit() {
     assert_eq!(values.get(TIME), Ok(default));
     assert_eq!(values.get(TIME.at(1)), Ok(Time::Seconds(2.0)));
     let given = Unit::Hertz;
-    let expected = [Unit::Seconds, Unit::QuarterNotes];
+    let (expected, or) = (Unit::Seconds, Some(Unit::QuarterNotes));
     let wrong = Values::new().with(Key::new("time"), Hertz(1.0));
     let refused = own.complete(&wrong).expect_err("a time is no frequency");
-    let kind = ValueErrorKind::OtherUnit { expected, given };
+    let kind = ValueErrorKind::Unit {
+        expected,
+        or,
+        given,
+    };
     assert_eq!(refused.errors()[0].kind, kind);
     assert_eq!(wrong.get(TIME).expect_err("the same").kind, kind);
     let wrong = Values::new().with(Key::new("time"), true);
@@ -274,7 +278,7 @@ fn a_time_and_a_rate_that_make_no_sense_are_refused() {
     is_range(rate(-1.0, 1.0), -1.0, 20.0);
     // Something can stand still, but no cycle takes no time.
     assert!(rate(0.0, 1.0).is_ok());
-    is_range(rate(0.0, 0.0), 0.0, 8.0);
+    assert_eq!(wrong(rate(0.0, 0.0)), DescriptionErrorKind::Cycle);
     for default in [Time::Seconds(2.5), Time::QuarterNotes(8.5)] {
         let kind = wrong(time(0.0, 0.0, default));
         assert!(matches!(kind, DescriptionErrorKind::Default { .. }));
@@ -362,7 +366,11 @@ fn values_of_another_kind_or_unit_are_refused() {
     let (expected, given) = (Unit::Hertz, Unit::Decibels);
     assert_eq!(
         check("cutoff", Decibels(100.0)),
-        Err(ValueErrorKind::Unit { expected, given })
+        Err(ValueErrorKind::Unit {
+            expected,
+            or: None,
+            given
+        })
     );
     assert_eq!(check("cutoff", 100_u32), Err(ValueErrorKind::Kind));
     assert_eq!(check("mute", 1_u32), Err(ValueErrorKind::Kind));
@@ -499,7 +507,11 @@ fn a_value_of_another_type_does_not_look_like_a_missing_one() {
     let (expected, given) = (Unit::Hertz, Unit::Decibels);
     assert_eq!(
         values.get(CUTOFF).expect_err("decibels").kind,
-        ValueErrorKind::Unit { expected, given }
+        ValueErrorKind::Unit {
+            expected,
+            or: None,
+            given
+        }
     );
     values.insert_by_name("cutoff", 0, Value::Whole(3));
     assert_eq!(

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use crate::condition::{Condition, Phase};
+use crate::condition::{Condition, ParameterNumber, Phase};
 use crate::curve::s_shape;
 use crate::edit::{Change, Checked, CheckedEdge, Edit, EditNumber};
 use crate::graph::{CvAction, EdgeId, NodeId};
@@ -13,7 +13,7 @@ use crate::node::{Channels, Node, NodeDescription, Session, Signal};
 use crate::parameter::Kind;
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, Output, Outputs, Plan, Playing, Pool,
-    Role, Room, Running, Schedule, Slot, Slots, Wiring, clusters, describe_gain, order,
+    Role, Room, Running, Schedule, Slot, Slots, Timed, Wiring, clusters, describe_gain, order,
 };
 use crate::unit::Unit;
 use crate::{AudioBuffer, Flicks, NoteAction, NoteEvent, NoteOrigin, Sample, Transport};
@@ -331,6 +331,14 @@ impl Names {
     /// The number of a name. `None` if no node ever had it.
     pub(crate) fn find(&self, name: &str, place: u32) -> Option<u32> {
         self.numbers.get(name)?.get(&place).copied()
+    }
+
+    /// The name and the place that have this number. `None` if another core gave it.
+    pub(crate) fn name_of(&self, number: ParameterNumber) -> Option<(&str, u32)> {
+        self.numbers.iter().find_map(|(name, places)| {
+            let (&place, _) = places.iter().find(|(_, own)| **own == number.0)?;
+            Some((name.as_str(), place))
+        })
     }
 }
 
@@ -1499,9 +1507,14 @@ fn segments<T: Default>(sizes: &[u32]) -> Vec<Vec<T>> {
 
 fn running<S: Sample>(part: &Part, role: Role<S>, session: &Session) -> Running<S> {
     let parameters = part.description.parameters().all_places();
-    let musical = parameters.zip(part.parameters.iter());
-    let musical = musical.filter(|((parameter, _), _)| {
+    let places = part.names.iter().zip(part.parameters.iter());
+    let timed = parameters.zip(places).filter(|((parameter, _), _)| {
         matches!(parameter.kind(), Kind::Time { .. } | Kind::Rate { .. })
+    });
+    let timed = timed.map(|(_, (name, slot))| Timed {
+        slot,
+        number: ParameterNumber(name.name),
+        held: None,
     });
     Running {
         id: part.id,
@@ -1511,7 +1524,7 @@ fn running<S: Sample>(part: &Part, role: Role<S>, session: &Session) -> Running<
         parameters: part.parameters,
         names: Arc::clone(&part.names),
         is_new: true,
-        musical: musical.map(|(_, slot)| slot).collect(),
+        timed: timed.collect(),
         ..Running::default()
     }
 }
@@ -1622,18 +1635,24 @@ impl Returned {
             self.conditions
                 .push(Condition::NotesDropped { node, count });
         }
-        let mut add = |fault: Option<Fault>, condition: fn(NodeId, Phase) -> Condition| {
+        let mut add = |fault: Option<Fault>, condition: &dyn Fn(Phase) -> Condition| {
             let Some(fault) = fault else { return };
             let begins = (!fault.is_told).then_some(Phase::Begins);
             let phases = begins.into_iter().chain([Phase::Ends]);
-            self.conditions
-                .extend(phases.map(|phase| condition(node, phase)));
+            self.conditions.extend(phases.map(condition));
         };
-        add(running.fault, |node, phase| Condition::NotANumber {
+        add(running.fault, &|phase| Condition::NotANumber {
             node,
             phase,
         });
-        add(running.held, |node, phase| Condition::Held { node, phase });
+        for timed in running.timed {
+            let parameter = timed.number;
+            add(timed.held, &|phase| Condition::Held {
+                node,
+                parameter,
+                phase,
+            });
+        }
         if let Role::Source(Gathered { missing, .. }) = running.role {
             if missing > 0 {
                 self.conditions.push(Condition::SourceTooShort {

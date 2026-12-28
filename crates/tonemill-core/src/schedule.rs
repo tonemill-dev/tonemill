@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
+use crate::condition::ParameterNumber;
 use crate::fade::{Arrival, Coming, Fade, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::LiveValue;
@@ -499,9 +500,17 @@ pub(crate) struct Running<S> {
     pub(crate) dropped: u64,
     /// Set while there are values that are not numbers, and for a second after the last one.
     pub(crate) fault: Option<Fault>,
-    /// The places of its times and rates.
-    pub(crate) musical: Box<[Slot]>,
-    /// Set while the tempo brings one of them beyond its range, and for a second after that.
+    /// Its times and rates.
+    pub(crate) timed: Box<[Timed]>,
+}
+
+/// A time or a rate of a node.
+pub(crate) struct Timed {
+    /// Its place among all values.
+    pub(crate) slot: Slot,
+    /// As which the application hears of it.
+    pub(crate) number: ParameterNumber,
+    /// Set while the tempo brings it beyond its range, and for a second after that.
     pub(crate) held: Option<Fault>,
 }
 
@@ -519,8 +528,7 @@ impl<S> Default for Running<S> {
             sent: 0..0,
             dropped: 0,
             fault: None,
-            musical: Box::default(),
-            held: None,
+            timed: Box::default(),
         }
     }
 }

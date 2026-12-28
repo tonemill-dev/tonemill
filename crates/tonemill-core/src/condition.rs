@@ -6,6 +6,7 @@ use tracing::{debug, info, warn};
 
 use crate::Flicks;
 use crate::edit::EditNumber;
+use crate::fade::Names;
 use crate::graph::{EdgeId, NodeId};
 
 /// Something that an application may want to know.
@@ -72,13 +73,16 @@ pub enum Condition {
         /// Whether it begins or is over. It is over after a second without such a value.
         phase: Phase,
     },
-    /// A time or a rate of a node was sent in quarter notes, and the tempo has brought it beyond the
-    /// range that it has in seconds or hertz. It is held at the end of that range.
+    /// A time or a rate was sent in quarter notes, and the tempo has brought it beyond the range that
+    /// it has in seconds or hertz. It is held at the end of that range.
     #[non_exhaustive]
     Held {
         /// The node.
         node: NodeId,
-        /// Whether it begins or is over. It is over after a second in which nothing was held.
+        /// The parameter. The control side knows its
+        /// [name and place](crate::control::ControlSide::name_of).
+        parameter: ParameterNumber,
+        /// Whether it begins or is over. It is over after a second in which it was not held.
         phase: Phase,
     },
     /// The application brought too few samples for a source, which was silent for the rest.
@@ -90,6 +94,13 @@ pub enum Condition {
         samples: u64,
     },
 }
+
+/// Which parameter it is, of all that nodes have had since the core began. Those of two nodes have
+/// the same number if they have the same name and the same place.
+///
+/// It stands for a name because the audio side cannot hand one over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ParameterNumber(pub(crate) u32);
 
 /// Which end of a condition that lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,8 +153,8 @@ impl fmt::Display for Recipient {
 pub(crate) struct Conditions(Vec<Condition>);
 
 impl Conditions {
-    /// Adds a condition to what is there of its kind.
-    pub(crate) fn add(&mut self, condition: Condition) {
+    /// Adds a condition to what is there of its kind. The names are for the log.
+    pub(crate) fn add(&mut self, condition: Condition, names: &Names) {
         use Condition::{
             EditApplied, EditOver, Held, Late, NotANumber, NotFound, NotesDropped, SourceTooShort,
         };
@@ -157,8 +168,13 @@ impl Conditions {
             } => Some(NotANumber { node, phase }),
             Held {
                 node,
+                parameter,
                 phase: Phase::Begins,
-            } => Some(Held { node, phase }),
+            } => Some(Held {
+                node,
+                parameter,
+                phase,
+            }),
             _ => None,
         };
         if let Some(end) = end {
@@ -219,7 +235,7 @@ impl Conditions {
         if counted {
             debug!(?condition, "again");
         } else {
-            log(condition);
+            log(condition, names);
             self.0.push(condition);
         }
     }
@@ -229,7 +245,7 @@ impl Conditions {
     }
 }
 
-fn log(condition: Condition) {
+fn log(condition: Condition, names: &Names) {
     match condition {
         Condition::Late { to, by, .. } => {
             warn!(%to, late_flicks = by.get(), "something came too late");
@@ -251,8 +267,13 @@ fn log(condition: Condition) {
         Condition::NotANumber { node, phase } => {
             warn!(%node, ?phase, "an output gives values that are not numbers");
         }
-        Condition::Held { node, phase } => {
-            warn!(%node, ?phase, "the tempo brings a time or a rate beyond its range");
+        Condition::Held {
+            node,
+            parameter,
+            phase,
+        } => {
+            let (name, place) = names.name_of(parameter).unzip();
+            warn!(%node, name, place, ?phase, "the tempo brings a time or a rate beyond its range");
         }
         Condition::SourceTooShort { source, samples } => {
             warn!(node = %source, samples, "a source got too few samples");
