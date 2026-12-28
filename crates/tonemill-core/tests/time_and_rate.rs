@@ -699,6 +699,32 @@ fn an_application_learns_when_the_tempo_holds_a_value() {
 }
 
 #[test]
+fn a_held_value_goes_on_when_a_moving_tempo_lets_it() {
+    let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(10.0).into());
+    let (mut control, mut audio) = started(&swing(spec));
+    // From 6 seconds to 2, of which 4 are allowed.
+    let line = TempoLine {
+        from: bpm(100),
+        to: bpm(300),
+        over: Flicks::from_seconds(1),
+    };
+    let faster = transport().with_tempo(audio.time(), line);
+    control.send_transport(faster).expect("room");
+    assert_eq!(play(&mut audio, 100 * STEP)[0], 4.0);
+    assert_eq!(play(&mut audio, 48_000)[0], 2.0);
+}
+
+#[test]
+fn a_value_at_the_end_of_its_range_is_not_held() {
+    for quarter_notes in [0.1, 8.0] {
+        let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(quarter_notes).into());
+        let (mut control, mut audio) = started(&swing(spec));
+        assert_eq!(play(&mut audio, STEP)[0], 0.5 * quarter_notes);
+        assert_eq!(held(&mut control), [], "{quarter_notes}");
+    }
+}
+
+#[test]
 fn an_application_learns_that_a_value_under_cv_is_held() {
     let mut graph = steered(Carried::Octaves, 0.0, moves(TIME));
     let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(16.0).into());
