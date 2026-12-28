@@ -5,8 +5,10 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 use tonemill_core::control::ControlSide;
 use tonemill_core::node::Channels;
 use tonemill_core::parameter::{Key, ParameterType};
-use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds};
-use tonemill_core::{Bars, Flicks, Layout, Meter, Sample, SampleRate, Tempo, Transport, math};
+use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Time};
+use tonemill_core::{
+    Bars, Flicks, Layout, Meter, Sample, SampleRate, Tempo, TempoLine, Transport, math,
+};
 use tonemill_nodes::basic::{Pan, pan};
 use tonemill_nodes::delay::{self, Change, Delay};
 
@@ -16,9 +18,7 @@ use crate::support::{db, noise, number, sine, spectrum};
 
 /// Only echoes.
 fn wet<S: Sample>(hz: u32, layout: Layout) -> Rig<S> {
-    Rig::new::<Delay>(hz, layout)
-        .set(delay::LONGEST, Seconds(1.0))
-        .with(delay::SYNC, false)
+    Rig::new::<Delay>(hz, layout).set(delay::LONGEST, Seconds(1.0))
 }
 
 fn mono() -> Rig<f64> {
@@ -311,7 +311,7 @@ fn a_tap_that_nobody_hears_goes_to_its_time_at_once() {
     let sound = noise::<f64>(200 * 32);
     let heard = run_with(&rig, sound.clone(), |step, at, control| {
         if step == 100 {
-            let sent = control.send_value(NODE, delay::TIME.at(1), at, Seconds(0.02));
+            let sent = control.send_value(NODE, delay::TIME.at(1), at, Seconds(0.02).into());
             sent.expect("it fits");
             let sent = control.send_value(NODE, delay::ON.at(1), at, true);
             sent.expect("it fits");
@@ -325,19 +325,21 @@ fn a_tap_that_nobody_hears_goes_to_its_time_at_once() {
     }
 }
 
-/// It is a change of the time like any other one, and both times stay as they were.
+/// It is a change of the time like any other one.
 #[test]
-fn sync_goes_from_one_time_to_the_other() {
+fn a_time_goes_from_one_unit_to_the_other() {
     let rig = mono()
         .with(delay::TIME, Seconds(0.01))
-        .with(delay::SYNCED_TIME, QuarterNotes(0.05))
         .with(delay::FADE_TIME, Seconds(0.02))
         .with(delay::FEEDBACK, Ratio(0.0));
     let places = places(&rig, 300 * 32, |step, at, control| {
-        if [100, 200].contains(&step) {
-            let sent = control.send_value(NODE, delay::SYNC, at, step == 100);
-            sent.expect("it fits");
-        }
+        let time: Time = match step {
+            100 => QuarterNotes(0.05).into(),
+            200 => Seconds(0.01).into(),
+            _ => return,
+        };
+        let sent = control.send_value(NODE, delay::TIME, at, time);
+        sent.expect("it fits");
     });
     // 0.025 seconds at 120 quarter notes per minute.
     for (step, samples) in [(99, 480.0), (100 + 15, 840.0), (199, 1_200.0), (299, 480.0)] {
@@ -362,8 +364,7 @@ fn music(tempo: f64) -> Transport {
 #[test]
 fn a_time_in_quarter_notes_follows_the_tempo() {
     let rig = mono()
-        .with(delay::SYNC, true)
-        .with(delay::SYNCED_TIME, QuarterNotes(0.75))
+        .with(delay::TIME, QuarterNotes(0.75))
         .with(delay::FEEDBACK, Ratio(0.0));
     let samples = 200 * 1_024;
     // A dotted eighth lasts 0.375 seconds at 120, 0.0375 at 1,200, and 4.5 at 10, which is more than
@@ -380,8 +381,9 @@ fn a_time_in_quarter_notes_follows_the_tempo() {
                 sent.expect("it fits");
             }
         });
-        // After the fade.
-        for place in &places[150 * 1_024..] {
+        // As soon as the fade is over, and the line is full. To slide there would take longer.
+        let from = [32 * 1_000 + 2_400 + 32, 48_000][usize::from(wanted > 32_000.0)];
+        for place in &places[from..] {
             assert!((place - wanted).abs() < 1e-9, "at {tempo}: {place}");
         }
     }
@@ -403,25 +405,37 @@ fn repeats_keep_their_highs_while_a_time_drifts() {
         });
         10.0 * math::log10(parts.sum::<f64>())
     };
-    // By a tempo that goes evenly within 10 seconds, or by a hand or CV that swings.
-    for tempo in [Some(121.0), Some(90.0), None] {
+    // By a tempo that goes evenly within 10 seconds, or by a hand or CV that swings. The application
+    // can send such a tempo as one line, or one after the other.
+    for (tempo, is_line) in [
+        (Some(121.0), false),
+        (Some(90.0), false),
+        (Some(90.0), true),
+        (None, false),
+    ] {
         let rig = mono()
             .with(delay::FEEDBACK, Ratio(1.0))
-            .with(delay::SYNC, tempo.is_some())
-            .with(delay::TIME, Seconds(0.375))
-            .with(delay::SYNCED_TIME, QuarterNotes(0.75));
+            .with(delay::TIME, QuarterNotes(0.75));
         let heard = run_with(&rig, sound.clone(), |step, at, control| {
             // A hand or a host sends less often than a tempo is read.
             if tempo.is_none() && step % 16 != 0 {
                 return;
             }
             let seconds = number(step) / 1_500.0;
-            let sent = if let Some(tempo) = tempo {
+            let sent = if let Some(to) = tempo.filter(|_| is_line) {
+                if step > 0 {
+                    return;
+                }
+                let [from, to] = [120.0, to].map(|bpm| music(bpm).tempo(at));
+                let over = Flicks::from_seconds(10);
+                let line = TempoLine { from, to, over };
+                control.send_transport(music(120.0).with_tempo(at, line).started(at))
+            } else if let Some(tempo) = tempo {
                 let bpm = 120.0 + (tempo - 120.0) * math::min(seconds / 10.0, 1.0);
                 control.send_transport(music(bpm).started(at))
             } else {
                 let time = 0.375 * (1.0 + 0.01 * math::sin(TAU * 0.5 * seconds));
-                control.send_value(NODE, delay::TIME, at, Seconds(time))
+                control.send_value(NODE, delay::TIME, at, Seconds(time).into())
             };
             sent.expect("it fits");
         });
@@ -446,7 +460,7 @@ fn only_a_leap_fades() {
         let places = places(&rig, 12_800, |step, at, control| {
             if step == 200 {
                 let time = Seconds((960.0 + samples) / 48_000.0);
-                let sent = control.send_value(NODE, delay::TIME, at, time);
+                let sent = control.send_value(NODE, delay::TIME, at, time.into());
                 sent.expect("it fits");
             }
         });
@@ -477,7 +491,7 @@ fn a_fade_goes_from_one_time_to_another_and_the_next_one_waits() {
                 120 => 500,
                 _ => return,
             };
-            let sent = control.send_value(NODE, delay::TIME, at, time(samples));
+            let sent = control.send_value(NODE, delay::TIME, at, time(samples).into());
             sent.expect("it fits");
         });
         let is_from =
@@ -525,7 +539,7 @@ fn bend(hz: u32, bend_time: f64, from: f64, to: f64) -> Vec<f64> {
     let sounds: [Vec<f64>; 2] = [tone(math::sin), tone(math::cos)];
     let heard = rig.run_with(&[&sounds], |number, time, control| {
         if number * step == start {
-            let sent = control.send_value(NODE, delay::TIME, time, Seconds(to));
+            let sent = control.send_value(NODE, delay::TIME, time, Seconds(to).into());
             sent.expect("it fits");
         }
     });
@@ -586,7 +600,8 @@ fn after_a_bend_echoes_are_the_same_to_the_bit_again() {
             let sound = noise::<f64>(500 * 32);
             let heard = run_with(&rig, sound.clone(), |step, at, control| {
                 if step == 100 {
-                    let sent = control.send_value(NODE, delay::TIME, at, Seconds(to / 48_000.0));
+                    let sent =
+                        control.send_value(NODE, delay::TIME, at, Seconds(to / 48_000.0).into());
                     sent.expect("it fits");
                 }
             });
@@ -634,7 +649,7 @@ fn a_bend_to_the_ends_of_the_line_arrives_there() {
         .with(delay::TIME, Seconds(0.01));
     let places = places(&rig, 3_200, |step, time, control| {
         if step == 100 {
-            let sent = control.send_value(NODE, delay::TIME, time, Seconds(0.001));
+            let sent = control.send_value(NODE, delay::TIME, time, Seconds(0.001).into());
             sent.expect("it fits");
         }
     });
@@ -662,7 +677,7 @@ fn a_bend_leaves_no_false_tones() {
         let heard = run_with(&rig, sound.collect(), |number_of_step, at, control| {
             if let Some(passed) = number_of_step.checked_sub(start) {
                 let time = 2.0 + (1.0 - speed) * number(passed * step) / rate;
-                let sent = control.send_value(NODE, delay::TIME, at, Seconds(time));
+                let sent = control.send_value(NODE, delay::TIME, at, Seconds(time).into());
                 sent.expect("it fits");
             }
         });
@@ -924,7 +939,7 @@ fn a_bend_in_a_short_loop_that_saturates_does_not_tick() {
         let heard = run_with(&rig, sound.collect(), |step, at, control| {
             if step == 750 {
                 let time = Seconds(samples / 48_000.0);
-                let sent = control.send_value(NODE, delay::TIME, at, time);
+                let sent = control.send_value(NODE, delay::TIME, at, time.into());
                 sent.expect("it fits");
             }
         });
@@ -952,7 +967,7 @@ fn a_time_too_short_to_bend_can_move_by_a_part_of_a_sample() {
         let heard = run_with(&rig, sound.collect(), |step, at, control| {
             if step == half {
                 let time = Seconds(to / f64::from(hz));
-                let sent = control.send_value(NODE, delay::TIME, at, time);
+                let sent = control.send_value(NODE, delay::TIME, at, time.into());
                 sent.expect("it fits");
             }
         });
@@ -1207,7 +1222,11 @@ fn no_leap_of_a_parameter_ticks() {
     check_leaps(delay::FEEDBACK_HIGH_CUT, Hertz(200.0), Hertz(40_000.0));
     check_leaps(delay::FEEDBACK_HIGH_CUT, Hertz(15_000.0), Hertz(300.0));
     check_leaps(delay::MIX, Ratio(0.0), Ratio(1.0));
-    check_leaps(delay::TIME.at(1), Seconds(0.33), Seconds(0.003));
+    check_leaps(
+        delay::TIME.at(1),
+        Seconds(0.33).into(),
+        Seconds(0.003).into(),
+    );
 }
 
 #[test]
@@ -1220,7 +1239,7 @@ fn no_change_between_bends_and_fades_ticks() {
             let sent = if is_first {
                 control.send_value(NODE, delay::FEEDBACK_DRIVE, at, Decibels(6.0))
             } else {
-                control.send_value(NODE, delay::TIME.at(1), at, Seconds(0.13))
+                control.send_value(NODE, delay::TIME.at(1), at, Seconds(0.13).into())
             };
             sent.expect("it fits");
         },
@@ -1233,22 +1252,17 @@ fn no_change_between_bends_and_fades_ticks() {
         };
         let sent = control.send_value(NODE, delay::TIME_CHANGE, at, change);
         sent.expect("it fits");
-        let sent = control.send_value(NODE, delay::TIME.at(1), at, Seconds(time));
+        let sent = control.send_value(NODE, delay::TIME.at(1), at, Seconds(time).into());
         sent.expect("it fits");
     });
 }
 
 #[test]
-fn taps_begin_at_quarters_of_a_second_or_at_eighth_notes() {
-    for sync in [false, true] {
-        let rig = mono()
-            .set(delay::TAPS, 3)
-            .with(delay::SYNC, sync)
-            .with(delay::FEEDBACK, Ratio(0.0));
-        // Both are the same at 120 quarter notes per minute, the tempo at the start.
-        let heard = echoes(&run(&rig, click(48_000)));
-        assert_eq!(heard, [(12_000, 1.0), (24_000, 1.0), (36_000, 1.0)]);
-    }
+fn taps_begin_at_eighth_notes() {
+    let rig = mono().set(delay::TAPS, 3).with(delay::FEEDBACK, Ratio(0.0));
+    // At 120 quarter notes per minute, the tempo at the start.
+    let heard = echoes(&run(&rig, click(48_000)));
+    assert_eq!(heard, [(12_000, 1.0), (24_000, 1.0), (36_000, 1.0)]);
 }
 
 #[test]
@@ -1273,7 +1287,7 @@ fn the_longest_time_and_the_defaults_fit_each_other() {
 /// Leaps from one end to the other, several at once and at any moment, in loops as short as can be.
 #[test]
 fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
-    for (hz, layout, sync) in [
+    for (hz, layout, in_notes) in [
         (8_000, Layout::surround_5_1(), true),
         (48_000, Layout::stereo(), false),
         (192_000, Layout::mono(), false),
@@ -1286,7 +1300,6 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
         let heard = [Way::Whole, Way::CutAndSkipped].map(|way| {
             let rig = wet::<f32>(hz, layout.clone())
                 .set(delay::TAPS, 3)
-                .with(delay::SYNC, sync)
                 // At 8 kHz it is shorter than the shortest repeat of a loop that saturates.
                 .set(delay::LONGEST, Seconds(0.01))
                 .way(way);
@@ -1303,12 +1316,12 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
                 let between = |from: f64, to: f64| from * math::powf(to / from, part);
                 let sent = match what % 12 {
                     0 => control.send_value(NODE, delay::ON.at(tap), at, part < 0.7),
-                    1 | 2 if sync => {
-                        let time = QuarterNotes(between(1.0 / 64.0, 0.1));
-                        control.send_value(NODE, delay::SYNCED_TIME.at(tap), at, time)
-                    }
                     1 | 2 => {
-                        let time = Seconds(between(0.001, 0.01));
+                        let time = if in_notes {
+                            QuarterNotes(between(1.0 / 64.0, 0.1)).into()
+                        } else {
+                            Seconds(between(0.001, 0.01)).into()
+                        };
                         control.send_value(NODE, delay::TIME.at(tap), at, time)
                     }
                     3 => control.send_value(NODE, delay::PAN.at(tap), at, Plain(2.0 * part - 1.0)),

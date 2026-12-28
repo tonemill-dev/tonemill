@@ -55,6 +55,24 @@ fn an_s_shape_leaves_and_arrives_level() {
 }
 
 #[test]
+fn an_exponential_way_between_the_smallest_and_large_numbers_stays_between_them() {
+    // The ratio of these is itself no number.
+    let (tiny, large) = (5e-324, 8.0);
+    for (from, to) in [(tiny, large), (large, tiny), (1e308, tiny)] {
+        let way = way(Unit::Hertz, Shape::Exponential, from, to);
+        for time in [1, 500, 990, 999] {
+            let value = way(time);
+            let share = f64::from(u32::try_from(time).expect("small")) / 1000.0;
+            let octaves = math::log2(from) + (math::log2(to) - math::log2(from)) * share;
+            assert!(
+                (math::log2(value) - octaves).abs() < 1.0,
+                "{from} to {to}: {value}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_exponential_way_goes_up_by_the_same_interval_in_the_same_time() {
     let up = way(Unit::Hertz, Shape::Exponential, 100.0, 1600.0);
     assert_close(up(250), 200.0);

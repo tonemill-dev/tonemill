@@ -21,7 +21,8 @@ use tonemill_core::parameter::{Descriptions, Key, Kind, ParameterType, Value, Va
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::Unit;
 use tonemill_core::{
-    Audio, AudioMut, Flicks, Layout, NoteAction, NoteEvent, Sample, SampleRate, math,
+    Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteEvent, Sample, SampleRate, TempoLine,
+    Transport, math,
 };
 
 /// The node that is tested.
@@ -58,6 +59,8 @@ pub(crate) struct Rig<S> {
     spec: NodeSpec,
     way: Way,
     is_moved: bool,
+    /// The tempo from the first sound on. Without it, it is 120 all the time.
+    tempo: Option<TempoLine>,
     insert: fn(&mut Registry<S>, Way, Arc<AtomicU64>),
     describe: fn(&Values, &Session) -> Result<NodeDescription, NodeError>,
 }
@@ -108,6 +111,7 @@ impl<S: Sample> Rig<S> {
             spec: NodeSpec::new(T::default().name()),
             way: Way::Whole,
             is_moved: false,
+            tempo: None,
             insert: insert::<S, T>,
             describe: describe::<T>,
         }
@@ -118,8 +122,8 @@ impl<S: Sample> Rig<S> {
         Self { spec, ..self }
     }
 
-    pub(crate) fn with<T: ParameterType>(self, key: Key<T>, value: T) -> Self {
-        let spec = self.spec.with_value(key, value);
+    pub(crate) fn with<T: ParameterType>(self, key: Key<T>, value: impl Into<T>) -> Self {
+        let spec = self.spec.with_value(key, value.into());
         Self { spec, ..self }
     }
 
@@ -131,6 +135,14 @@ impl<S: Sample> Rig<S> {
     pub(crate) fn moved(self) -> Self {
         Self {
             is_moved: true,
+            ..self
+        }
+    }
+
+    /// Lets the tempo move from the first sound on.
+    pub(crate) fn tempo(self, line: TempoLine) -> Self {
+        Self {
+            tempo: Some(line),
             ..self
         }
     }
@@ -208,7 +220,7 @@ impl<S: Sample> Rig<S> {
             edges.push(Edge::new(from, (sink, sink::IN)));
         }
 
-        let moved = moved(description.parameters());
+        let moved = moved(description.parameters(), &self.spec.values);
         if self.way == Way::CutAndSkipped {
             edges.push(Edge::new((CHANCE, CUTS_OUT), (NODE, CUTS)));
         }
@@ -281,6 +293,12 @@ impl<S: Sample> Rig<S> {
             device.place = number.checked_sub(lead).map(|number| number * step);
             if let Some(number) = number.checked_sub(lead + 1) {
                 let time = audio.time();
+                if let Some(line) = self.tempo.filter(|_| number == 0) {
+                    let meter = Meter::new(4, 4).expect("a valid meter");
+                    let transport = Transport::new(self.session.rate(), line.from, meter);
+                    let transport = transport.with_tempo(time, line);
+                    control.send_transport(transport).expect("room");
+                }
                 send(number, time, &mut control);
                 if self.is_moved {
                     choose(&description, number, time, &mut control);
@@ -374,14 +392,18 @@ struct Moved {
     high: f64,
 }
 
-fn moved(parameters: &Descriptions) -> Vec<Moved> {
+fn moved(parameters: &Descriptions, values: &Values) -> Vec<Moved> {
     let places = parameters
         .iter()
         .flat_map(|one| (0..one.count().unwrap_or(1)).map(move |place| (one, place)));
     let numbers = places.filter_map(|(one, place)| {
-        let Kind::Number(number) = one.kind() else {
-            return None;
-        };
+        // A time in the unit in which it begins.
+        let own = values.by_name(one.name(), place);
+        let default = own.or_else(|| one.default_value(place))?;
+        let number = one
+            .kind()
+            .numbers()
+            .find(|number| matches!(default, Value::Number { unit, .. } if *unit == number.unit))?;
         Some(Moved {
             // The few names live as long as the test.
             output: String::leak(format!("{} {place}", one.name())),

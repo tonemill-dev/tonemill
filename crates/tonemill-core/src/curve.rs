@@ -295,8 +295,15 @@ fn have_ratio(from: f64, to: f64) -> bool {
 
 /// Goes so far from one number to another that equal ways are equal ratios.
 fn by_ratio([from, to]: [f64; 2], done: f64) -> f64 {
-    let octaves = math::log2(to.abs()) - math::log2(from.abs());
-    from * math::exp2(done * octaves)
+    let octaves = done * (math::log2(to.abs()) - math::log2(from.abs()));
+    let ratio = math::exp2(octaves);
+    if ratio.is_normal() {
+        from * ratio
+    } else {
+        // From the smallest numbers to large ones, or back, it is too large or small for a number.
+        let half = math::exp2(octaves / 2.0);
+        from * half * half
+    }
 }
 
 /// A share of 1 of one number and the rest of another, by equal steps in the unit in which this

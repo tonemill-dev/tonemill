@@ -96,7 +96,7 @@ use crate::parameter::{
 };
 use crate::profile::Profile;
 use crate::schedule::{AudioOut, CvOut, Inputs, Playing, Silence};
-use crate::unit::{AnyQuantity, Quantity, Unit};
+use crate::unit::{AnyQuantity, Quantity, QuarterNotes, Rate, Unit};
 use crate::{
     Audio, AudioBuffer, AudioMut, ControlStep, Flicks, Layout, Line, NoteBuffer, NoteEvent,
     NoteOrigin, Sample, SampleRate, Transport, TransportChange, Transports,
@@ -972,10 +972,29 @@ impl<'a, S: Sample> Stretch<'a, S> {
         self.heard.notes
     }
 
-    /// The value of a parameter in this control step.
+    /// The value of a parameter in this control step. A [`Time`](crate::unit::Time) is read in
+    /// seconds and a [`Rate`] in hertz, whatever was sent.
     #[must_use]
-    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T> {
+    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T::Read> {
         Reading::of(self.number_at(place.index))
+    }
+
+    /// The length of one cycle at the end of this control step, if the rate comes from a length in
+    /// quarter notes and not from hertz.
+    ///
+    /// It says the same as the rate, at the tempo of that moment: CV that moves the one moves the
+    /// other, and where the rate is kept within its range in hertz, a cycle lasts as long as that
+    /// takes. So the length can be shorter or longer than what can be sent.
+    ///
+    /// With it, what repeats can follow the bars. While the length stands still, the phase is the
+    /// [position](crate::Transport::position) divided by the length, which is right after every jump.
+    /// While the length moves, that would run through many cycles far into a piece: from 4 to 5
+    /// quarter notes at the 1000th, the quotient falls from 250 to 200. So as long as the length is not
+    /// the one of the last control step, the phase goes on from where it is, by the rate in hertz. When
+    /// it stands still again, the phase goes back to the bars, by less than a cycle.
+    #[must_use]
+    pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
+        self.heard.parameters[place.index].value.cycle()
     }
 
     /// The value of a parameter that is a number, but whose unit is found out while the program

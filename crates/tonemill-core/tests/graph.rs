@@ -375,7 +375,11 @@ fn an_edge_is_refused_for_a_gain_that_does_not_fit() {
     let (expected, given) = (Unit::Ratio, Unit::Decibels);
     assert_eq!(
         why(input(), Decibels(-6.0).into()),
-        Some(ValueErrorKind::Unit { expected, given })
+        Some(ValueErrorKind::Unit {
+            expected,
+            or: None,
+            given
+        })
     );
     // Samples of 32 bits cannot hold it.
     let is_out_of_range = |why| matches!(why, Some(ValueErrorKind::Range { .. }));
@@ -395,7 +399,11 @@ fn an_edge_is_refused_for_a_gain_that_does_not_fit() {
     let (expected, given) = (Unit::Semitones, Unit::Ratio);
     assert_eq!(
         why(pitch(), default),
-        Some(ValueErrorKind::Unit { expected, given })
+        Some(ValueErrorKind::Unit {
+            expected,
+            or: None,
+            given
+        })
     );
 }
 

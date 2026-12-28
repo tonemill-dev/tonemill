@@ -166,7 +166,7 @@ pub enum Target {
         /// say in which order the inputs of a mix are added up. 0 if the input does not repeat.
         number: u32,
     },
-    /// To a parameter that is a number.
+    /// To a parameter that is a number, a time or a rate.
     Parameter {
         /// The parameter.
         end: End,

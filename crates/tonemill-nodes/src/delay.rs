@@ -10,7 +10,7 @@
 //! # use tonemill_nodes::delay;
 //! let ping_pong = NodeSpec::new(delay::NAME)
 //!     .with_value(delay::PING_PONG, true)
-//!     .with_value(delay::SYNCED_TIME.at(0), QuarterNotes(0.75))
+//!     .with_value(delay::TIME.at(0), QuarterNotes(0.75).into())
 //!     .with_value(delay::FEEDBACK, Ratio(0.5));
 //! ```
 
@@ -22,7 +22,7 @@ use tonemill_core::node::{
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds};
+use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 use crate::common::{
@@ -47,20 +47,14 @@ pub const TAPS: Key<u32> = Key::new("taps");
 /// `f32`.
 pub const LONGEST: Key<Seconds> = Key::new("longest time");
 
-/// The parameter that lets times follow the tempo. While it is on, as at first, each tap comes after
-/// its [`SYNCED_TIME`], and otherwise after its [`TIME`]. Switching it changes the time as if
-/// somebody had moved it.
-pub const SYNC: Key<bool> = Key::new("sync");
 /// Whether a tap is heard. It begins switched on. The loop goes on in the same rhythm without it.
 pub const ON: Key<bool> = Key::new("on");
-/// The time of a tap without [`SYNC`], from 1 ms to the longest. The taps begin 0.25 seconds apart.
-pub const TIME: Key<Seconds> = Key::new("time");
-/// The time of a tap with [`SYNC`], from a 64th of a quarter note to 64 of them. The taps begin half
-/// a quarter note apart. A dotted eighth is 0.75, and an eighth of a triplet is a third.
+/// The time of a tap: from 1 ms to the [`LONGEST`], or from a 64th of a quarter note to 64 of them.
+/// The taps begin half a quarter note apart. A dotted eighth is 0.75, and an eighth of a triplet is a
+/// third.
 ///
-/// The time follows from the tempo of the moment. It is never shorter than 1 ms, nor longer than the
-/// [`LONGEST`].
-pub const SYNCED_TIME: Key<QuarterNotes> = Key::new("synced time");
+/// In quarter notes it follows the tempo. It is never shorter than 1 ms, nor longer than the longest.
+pub const TIME: Key<Time> = Key::new("time");
 /// The level of a tap, from silence to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
 /// The place of a tap, from -1 at the left to 1 at the right. It begins in the centre, where the
@@ -260,16 +254,12 @@ impl NodeType for Delay {
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let taps = settings.taps;
-        let longest = settings.longest.0;
-        let first = |tap: u32| Seconds(math::min(0.25 * f64::from(tap), longest));
-        let time = Seconds(SHORTEST)..=settings.longest;
-        let time = Description::number(TIME, "Time", time, first(1))?
+        let first = |tap: u32| Time::QuarterNotes(0.5 * f64::from(tap));
+        let seconds = Seconds(SHORTEST)..=settings.longest;
+        let quarter_notes = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
+        let time = Description::time(TIME, "Time", seconds, quarter_notes, first(1))?
             .logarithmic()?
-            .repeated_with((1..=taps).map(first))?;
-        let first = |tap: u32| QuarterNotes(0.5 * f64::from(tap));
-        let synced = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
-        let synced = Description::number(SYNCED_TIME, "Synced time", synced, first(1))?
-            .logarithmic()?
+            .in_steps_of(Seconds(0.001))?
             .repeated_with((1..=taps).map(first))?;
         let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
         let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
@@ -279,13 +269,16 @@ impl NodeType for Delay {
         let fade = Seconds(0.001)..=Seconds(2.0);
         let bend = Seconds(SHORTEST_BEND)..=Seconds(10.0);
         let parameters = [
-            Description::switch(SYNC, "Sync", true),
             Description::switch(ON, "On", true).repeated(taps),
             time,
-            synced,
-            Description::number(LEVEL, "Level", level, Decibels(0.0))?.repeated(taps),
-            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?.repeated(taps),
-            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?,
+            Description::number(LEVEL, "Level", level, Decibels(0.0))?
+                .in_steps_of(Decibels(0.1))?
+                .repeated(taps),
+            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?
+                .in_steps_of(Plain(0.01))?
+                .repeated(taps),
+            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?
+                .in_steps_of(Ratio(0.01))?,
             Description::switch(PING_PONG, "Ping-pong", false),
             Description::number(
                 FEEDBACK_LOW_CUT,
@@ -293,19 +286,27 @@ impl NodeType for Delay {
                 low_cut,
                 Hertz(NO_LOW_CUT),
             )?
-            .logarithmic()?,
+            .logarithmic()?
+            .in_steps_of(Semitones(1.0))?,
             Description::number(
                 FEEDBACK_HIGH_CUT,
                 "Feedback high cut",
                 high_cut,
                 Hertz(NO_HIGH_CUT),
             )?
-            .logarithmic()?,
-            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?,
+            .logarithmic()?
+            .in_steps_of(Semitones(1.0))?,
+            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?
+                .in_steps_of(Decibels(0.1))?,
             Description::choice(TIME_CHANGE, "Time change", Change::default())?,
-            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?.logarithmic()?,
-            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?.logarithmic()?,
-            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
+            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?
+                .logarithmic()?
+                .in_steps_of(Seconds(0.001))?,
+            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?
+                .logarithmic()?
+                .in_steps_of(Seconds(0.01))?,
+            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?
+                .in_steps_of(Ratio(0.01))?,
         ];
         Ok(NodeDescription::new()
             .with_audio_input(IN, settings.channels)
@@ -329,7 +330,6 @@ impl<S: Sample> MakeNode<S> for Delay {
             Ok(Tap {
                 on: start.place(ON.at(tap))?,
                 time: start.place(TIME.at(tap))?,
-                synced_time: start.place(SYNCED_TIME.at(tap))?,
                 level: start.place(LEVEL.at(tap))?,
                 pan: start.place(PAN.at(tap))?,
                 loudness: Gliding::default(),
@@ -346,10 +346,8 @@ impl<S: Sample> MakeNode<S> for Delay {
             fade_time: start.place(FADE_TIME)?,
             bend_time: start.place(BEND_TIME)?,
             mix: start.place(MIX)?,
-            sync: start.place(SYNC)?,
             ping_pong: start.place(PING_PONG)?,
             crossing: Gliding::default(),
-            longest: settings.longest.0,
             sides: pair(&settings.channels.layout(session)),
             taps: (0..settings.taps).map(tap).collect::<Result<_, _>>()?,
             repeats: Repeats {
@@ -391,12 +389,9 @@ pub struct Running<S> {
     fade_time: Place<Seconds>,
     bend_time: Place<Seconds>,
     mix: Place<Ratio>,
-    sync: Place<bool>,
     ping_pong: Place<bool>,
     /// How much of left and right changes places in the loop.
     crossing: Gliding,
-    /// In seconds.
-    longest: f64,
     /// The places of left and right, if the layout has them.
     sides: Option<[usize; 2]>,
     taps: Box<[Tap]>,
@@ -545,17 +540,7 @@ impl<S: Sample> Running<S> {
         let steps_per_second = steps_per_second(session);
         let most = (!self.is_silent).then_some(1.0 / (LEAP * steps_per_second));
 
-        let tempo = stretch.transport().tempo(stretch.time());
-        let quarter_note = 60_000.0 / f64::from(tempo.milli_bpm());
-        let is_synced = stretch.parameter(self.sync).now;
-        let delay = |tap: &Tap| {
-            let seconds = if is_synced {
-                stretch.parameter(tap.synced_time).now.0 * quarter_note
-            } else {
-                stretch.parameter(tap.time).now.0
-            };
-            math::clamp(seconds, SHORTEST, self.longest) * rate
-        };
+        let delay = |tap: &Tap| stretch.parameter(tap.time).now.0 * rate;
         let change = stretch.parameter(self.change).now;
         let fade_time = stretch.parameter(self.fade_time).now.0;
         let follow_time = match change {
@@ -806,8 +791,7 @@ impl Reader {
 #[derive(Debug)]
 struct Tap {
     on: Place<bool>,
-    time: Place<Seconds>,
-    synced_time: Place<QuarterNotes>,
+    time: Place<Time>,
     level: Place<Decibels>,
     pan: Place<Plain>,
     /// The gain on its way, which is 0 while it is switched off.

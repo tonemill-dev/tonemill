@@ -14,7 +14,7 @@ use crate::graph::{
     Target,
 };
 use crate::node::{NodeDescription, Session, Signal};
-use crate::parameter::{CheckedValue, Kind, ValueError, Values, ValuesError};
+use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{self, GAIN};
 use crate::unit::Unit;
@@ -406,8 +406,10 @@ pub enum Refusal {
         from: Signal,
         /// What its target takes.
         to: Signal,
+        /// What it takes instead of that: a time and a rate can be replaced in two units.
+        or: Option<Signal>,
     },
-    /// An edge leads to a parameter that is not a number, which nothing can move.
+    /// An edge leads to a parameter that is no number, time or rate, which nothing can move.
     NotANumber(EdgeId),
     /// The gain of an edge has another unit, or is more than a sample can hold.
     #[non_exhaustive]
@@ -445,7 +447,10 @@ impl fmt::Display for Refusal {
             Self::SecondEdge { id, other } => {
                 write!(f, "edge {id}: edge {other} leads to the same place")
             }
-            Self::Signals { id, from, to } => write!(f, "edge {id}: it leads from {from} to {to}"),
+            Self::Signals { id, from, to, or } => {
+                write!(f, "edge {id}: it leads from {from} to {to}")?;
+                or.map_or(Ok(()), |other| write!(f, " or {other}"))
+            }
             Self::NotANumber(id) => write!(f, "edge {id}: its parameter is not a number"),
             Self::Gain { id, .. } => write!(f, "the gain of edge {id} does not fit"),
             Self::LoopWithoutDelay(nodes) => {
@@ -725,7 +730,10 @@ impl<'a> Ends<'a> {
                         LinkPlace::Cv { input, number }
                     }
                     (Signal::Notes, Signal::Notes) => LinkPlace::Notes { input, number },
-                    _ => return Err(Refusal::Signals { id, from, to }),
+                    _ => {
+                        let or = None;
+                        return Err(Refusal::Signals { id, from, to, or });
+                    }
                 };
                 if number > 0 && !end.repeats {
                     return Err(Refusal::NoPlace { id, place: number });
@@ -735,19 +743,19 @@ impl<'a> Ends<'a> {
             Target::Parameter { place, action, .. } => {
                 let parameters = description.parameters();
                 let kind = parameters.get(name).expect("it was found before").kind();
-                let &Kind::Number(kind) = kind else {
-                    return Err(Refusal::NotANumber(id));
-                };
-                let (unit, gain_unit) = match action {
-                    CvAction::Replaces => (kind.unit, Unit::Ratio),
-                    CvAction::Moves if from == Signal::Cv(Unit::Plain) => {
-                        (Unit::Plain, kind.moved_by)
+                let own = kind.numbers().next().ok_or(Refusal::NotANumber(id))?;
+                let (to, or, gain_unit) = match action {
+                    CvAction::Replaces => {
+                        let other = kind.numbers().nth(1).map(|other| Signal::Cv(other.unit));
+                        (Signal::Cv(own.unit), other, Unit::Ratio)
                     }
-                    CvAction::Moves => (kind.moved_by, Unit::Ratio),
+                    CvAction::Moves if from == Signal::Cv(Unit::Plain) => {
+                        (from, None, own.moved_by)
+                    }
+                    CvAction::Moves => (Signal::Cv(own.moved_by), None, Unit::Ratio),
                 };
-                let to = Signal::Cv(unit);
-                if from != to {
-                    return Err(Refusal::Signals { id, from, to });
+                if from != to && or != Some(from) {
+                    return Err(Refusal::Signals { id, from, to, or });
                 }
                 let parameter = parameters.position_by_name(name, place);
                 let parameter = parameter.ok_or(Refusal::NoPlace { id, place })?;

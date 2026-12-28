@@ -10,7 +10,9 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Reading, Values};
 use tonemill_core::registry::Registry;
-use tonemill_core::unit::{AnyQuantity, Hertz, Plain, Ratio, Unit};
+use tonemill_core::unit::{
+    AnyQuantity, Hertz, Plain, QuarterNotes, Rate, Ratio, Seconds, Time, Unit,
+};
 use tonemill_core::{
     Flicks, Note, NoteAction, NoteEvent, NoteId, Pitch, Sample, SampleRate, Transport,
 };
@@ -28,6 +30,7 @@ pub(crate) fn registry<S: Sample>() -> Registry<S> {
     types.insert(CvMix).expect("a new name");
     types.insert(Follower).expect("a new name");
     types.insert(ToAudio).expect("a new name");
+    types.insert(Swing).expect("a new name");
     types
 }
 
@@ -36,6 +39,8 @@ pub(crate) const INS: Key<AudioInputs> = Key::new("ins");
 pub(crate) const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
 pub(crate) const OUT: Key<AudioOutput> = Key::new("out");
 pub(crate) const SIDE: Key<AudioOutput> = Key::new("side");
+/// How many cycles fit into a quarter note, or 0 without a length of a cycle.
+pub(crate) const PACE: Key<AudioOutput> = Key::new("pace");
 /// These carry what a setting says.
 pub(crate) const CV: Key<CvInput<f64>> = Key::new("cv");
 pub(crate) const CVS: Key<CvInputs<f64>> = Key::new("cvs");
@@ -57,6 +62,8 @@ pub(crate) const WIDE: Key<bool> = Key::new("wide");
 pub(crate) const PITCH: Key<Hertz> = Key::new("pitch");
 pub(crate) const DEPTH: Key<Ratio> = Key::new("depth");
 pub(crate) const HEIGHT: Key<Ratio> = Key::new("height");
+pub(crate) const TIME: Key<Time> = Key::new("time");
+pub(crate) const RATE: Key<Rate> = Key::new("rate");
 
 /// What a CV signal carries, as a setting.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,16 +71,29 @@ pub(crate) enum Carried {
     Plain,
     Semitones,
     Hertz,
+    Octaves,
+    Seconds,
+    QuarterNotes,
 }
 
 impl Choice for Carried {
-    const ALL: &'static [Self] = &[Self::Plain, Self::Semitones, Self::Hertz];
+    const ALL: &'static [Self] = &[
+        Self::Plain,
+        Self::Semitones,
+        Self::Hertz,
+        Self::Octaves,
+        Self::Seconds,
+        Self::QuarterNotes,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Plain => "plain",
             Self::Semitones => "semitones",
             Self::Hertz => "hertz",
+            Self::Octaves => "octaves",
+            Self::Seconds => "seconds",
+            Self::QuarterNotes => "quarter notes",
         }
     }
 }
@@ -84,6 +104,9 @@ impl Carried {
             Self::Plain => Unit::Plain,
             Self::Semitones => Unit::Semitones,
             Self::Hertz => Unit::Hertz,
+            Self::Octaves => Unit::Octaves,
+            Self::Seconds => Unit::Seconds,
+            Self::QuarterNotes => Unit::QuarterNotes,
         }
     }
 }
@@ -575,4 +598,117 @@ impl<S: Sample> Node<S> for ToAudioNode {
         }
         Activity::Sounding
     }
+}
+
+/// A slow oscillator: CV that rises from 0 to 1 in each cycle. A cycle in quarter notes follows the
+/// bars. One in hertz goes on from where the last one is, and so does one whose length moves.
+///
+/// Beside it, its time and its rate as sound.
+pub(crate) struct Swing;
+
+impl NodeType for Swing {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "swing"
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        let time = Description::time(
+            TIME,
+            "",
+            Seconds(0.05)..=Seconds(4.0),
+            QuarterNotes(0.0)..=QuarterNotes(16.0),
+            Time::QuarterNotes(1.0),
+        )?;
+        let rate = Description::rate(
+            RATE,
+            "",
+            Hertz(0.0)..=Hertz(8.0),
+            QuarterNotes(0.25)..=QuarterNotes(16.0),
+            Rate::Cycle(QuarterNotes(4.0)),
+        )?;
+        Ok(NodeDescription::new()
+            .with_audio_output(OUT, Channels::Stereo)
+            .with_audio_output(PACE, Channels::Mono)
+            .with_cv_output(PLAIN_CV_OUT)
+            .with_parameters(Descriptions::parameters([time, rate])?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Swing {
+    type Node = SwingNode<S>;
+
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<SwingNode<S>, NodeError> {
+        Ok(SwingNode {
+            sound: start.place(OUT)?,
+            pace: start.place(PACE)?,
+            output: start.place(PLAIN_CV_OUT)?,
+            time: start.place(TIME)?,
+            rate: start.place(RATE)?,
+            phase: S::ZERO,
+            cycle: None,
+        })
+    }
+}
+
+pub(crate) struct SwingNode<S> {
+    sound: Place<AudioOutput>,
+    pace: Place<AudioOutput>,
+    output: Place<CvOutput<Plain>>,
+    time: Place<Time>,
+    rate: Place<Rate>,
+    /// At the end of the last control step.
+    phase: S,
+    cycle: Option<QuarterNotes>,
+}
+
+impl<S: Sample> Node<S> for SwingNode<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let (time, rate) = (stretch.parameter(self.time), stretch.parameter(self.rate));
+        let ways = [line(stretch, time), line(stretch, rate)];
+        let last = stretch.sample() + stretch.frames() as u64 - 1;
+        let cycle = stretch.cycle(self.rate);
+        let before = std::mem::replace(&mut self.cycle, cycle);
+        self.phase = S::from_f64(match cycle {
+            Some(cycle) if before.is_none_or(|before| before == cycle) => {
+                phase(*stretch.transports().at_end(), last, cycle)
+            }
+            _ => next_phase(self.phase.into(), rate.now, stretch.session()),
+        });
+        stretch.set_cv(self.output, Plain(self.phase.into()));
+        let mut pace_out = stretch.output(self.pace);
+        let pace = S::from_f64(pace(cycle));
+        pace_out
+            .channels_mut()
+            .for_each(|channel| channel.fill(pace));
+        let mut sound = stretch.output(self.sound);
+        for (channel, way) in sound.channels_mut().zip(ways) {
+            channel.copy_from_slice(&way[..channel.len()]);
+        }
+        Activity::Sounding
+    }
+}
+
+/// See [`PACE`].
+pub(crate) fn pace(cycle: Option<QuarterNotes>) -> f64 {
+    cycle.map_or(0.0, |cycle| 1.0 / cycle.0)
+}
+
+/// How far a cycle is that follows the bars.
+pub(crate) fn phase(transport: Transport, sample: u64, cycle: QuarterNotes) -> f64 {
+    let time = Flicks::from_sample(sample, transport.rate());
+    let cycles = transport.position(time).as_quarter_notes_f64() / cycle.0;
+    cycles - cycles.floor()
+}
+
+/// How far one is that goes on for a control step.
+pub(crate) fn next_phase(phase: f64, rate: Hertz, session: &Session) -> f64 {
+    let frames = u32::try_from(session.step().samples()).expect("a short step");
+    let cycles = phase + rate.0 * f64::from(frames) / f64::from(session.rate().hz());
+    cycles - cycles.floor()
 }

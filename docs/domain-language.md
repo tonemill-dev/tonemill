@@ -50,8 +50,11 @@ The values at which a node gives its input back unchanged.
 ## Node
 One unit of the graph, such as an instrument, an effect, a mix or a sink. It has inputs and outputs.
 
+## Note value
+A length in the music as a fraction of a whole note, such as an eighth, also dotted or as a triplet.
+
 ## Parameter
-A number, choice or switch of a node that can change at any time.
+A number, time, rate, choice or switch of a node that can change at any time. A time and a rate are sent on the clock or in the music: in seconds or hertz, or in quarter notes.
 **Not:** a setting.
 
 ## Quality profile

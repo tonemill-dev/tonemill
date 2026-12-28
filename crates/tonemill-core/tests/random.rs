@@ -21,7 +21,7 @@ use tonemill_core::edit::{Change, Edit, EditNumber};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{Channels, NodeDescription, Session, Signal};
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Description, Kind, Number, Value};
+use tonemill_core::parameter::{Choice, Description, Kind, Number, Value};
 use tonemill_core::unit::Unit;
 use tonemill_core::{
     Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
@@ -157,7 +157,7 @@ fn config() -> ProptestConfig {
 fn recipe() -> impl Strategy<Value = Recipe> {
     let layouts = [Layout::mono(), Layout::stereo(), Layout::surround_5_1()];
     let channels = select(vec![Channels::Mono, Channels::Stereo, Channels::Project]);
-    let carries = select(vec![Carried::Plain, Carried::Semitones, Carried::Hertz]);
+    let carries = select(Carried::ALL.to_vec());
     // More of what makes sound and passes it on.
     let kind = 0..KINDS.len();
     let node = (id(), kind, channels, carries, -1.0..1.0);
@@ -221,7 +221,7 @@ fn step() -> impl Strategy<Value = Step> {
         swap => Just(StepKind::Swap),
     ];
     let channels = select(vec![Channels::Mono, Channels::Stereo, Channels::Project]);
-    let carries = select(vec![Carried::Plain, Carried::Semitones, Carried::Hertz]);
+    let carries = select(Carried::ALL.to_vec());
     let node = (0..EDITED.len(), channels, carries, -1.0..1.0);
     let gain = prop_oneof![2 => Just(1.0), 1 => -2.0..2.0];
     (kinds, any::<[Index; 2]>(), id(), node, gain).prop_map(|(kind, places, id, node, gain)| Step {
@@ -289,7 +289,7 @@ fn change() -> impl Strategy<Value = Turn> {
 }
 
 /// The types of the nodes. Those that connect others are there more often.
-const KINDS: [&str; 16] = [
+const KINDS: [&str; 18] = [
     source::NAME,
     "mix",
     "level",
@@ -306,10 +306,12 @@ const KINDS: [&str; 16] = [
     "follower",
     "follower",
     "to audio",
+    "swing",
+    "swing",
 ];
 
 /// The types that edits add: as above, and also other ways out.
-const EDITED: [&str; 12] = [
+const EDITED: [&str; 13] = [
     source::NAME,
     sink::NAME,
     "mix",
@@ -322,6 +324,7 @@ const EDITED: [&str; 12] = [
     "cv mix",
     "follower",
     "to audio",
+    "swing",
 ];
 
 /// A graph, a session and all that is sent.
@@ -787,13 +790,27 @@ fn at_the_start(rate: SampleRate) -> Transport {
 /// A number from -1 to 1 as a value in the range of a parameter.
 fn within(kind: &Kind, value: f64) -> Value {
     match kind {
-        Kind::Number(number) => Value::Number {
-            number: in_range(number, value),
-            unit: number.unit,
-        },
         Kind::Switch => Value::Switch(value > 0.0),
-        other => panic!("no simple node has {other:?}"),
+        kind => {
+            let number = one_number(kind, value).expect("no simple node has others");
+            Value::Number {
+                number: in_range(number, value),
+                unit: number.unit,
+            }
+        }
     }
+}
+
+/// One of the units in which a value can be sent, which follows from the value.
+fn one_number(kind: &Kind, value: f64) -> Option<&Number> {
+    let numbers: Vec<_> = kind.numbers().collect();
+    let is_last = (value * 8.0).rem_euclid(2.0) < 1.0;
+    let one = if is_last {
+        numbers.last()
+    } else {
+        numbers.first()
+    };
+    one.copied()
 }
 
 fn in_range(number: &Number, value: f64) -> f64 {
@@ -828,14 +845,15 @@ fn targets((id, node): &(NodeId, NodeDescription)) -> Vec<(Target, Vec<Signal>)>
         }
     }
     for parameter in node.parameters() {
-        if let Kind::Number(number) = parameter.kind() {
+        let numbers = || parameter.kind().numbers();
+        if let Some(number) = numbers().next() {
             let end = End::new(*id, parameter.name());
             let moves = [Signal::Cv(number.moved_by), Signal::Cv(Unit::Plain)];
-            let replaces = [Signal::Cv(number.unit)];
+            let replaces = numbers().map(|number| Signal::Cv(number.unit));
             // The nodes before it decide which of them is possible.
             let mut ways = [
                 (CvAction::Moves, moves.to_vec()),
-                (CvAction::Replaces, replaces.to_vec()),
+                (CvAction::Replaces, replaces.collect()),
             ];
             // The first one that is possible takes the place.
             if id.get() % 2 == 0 {
@@ -1168,9 +1186,7 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
             }
             Happening::Curve(points) => {
                 let (to, kind) = (!values.is_empty()).then(|| event.place.get(&values))?;
-                let Kind::Number(number) = kind else {
-                    return None;
-                };
+                let number = one_number(kind, points[0].1)?;
                 let mut at = time;
                 let points = points.iter().map(|(distance, value, linear)| {
                     at = at + Flicks::new(*distance);
@@ -1267,13 +1283,10 @@ fn unit_of_gain(edge: &Edge, nodes: &[(NodeId, NodeDescription)]) -> Unit {
     let output = outputs
         .find(|output| output.name == edge.from.name)
         .expect("it is there");
-    match find(end)
-        .parameters()
-        .get(&end.name)
-        .expect("it is there")
-        .kind()
-    {
-        Kind::Number(number) if output.signal == Signal::Cv(Unit::Plain) => number.moved_by,
+    let parameter = find(end).parameters().get(&end.name);
+    let mut numbers = parameter.expect("it is there").kind().numbers();
+    match numbers.next() {
+        Some(number) if output.signal == Signal::Cv(Unit::Plain) => number.moved_by,
         _ => Unit::Ratio,
     }
 }

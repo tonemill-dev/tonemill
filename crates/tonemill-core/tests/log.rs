@@ -10,6 +10,7 @@ use tonemill_core::control::Core;
 use tonemill_core::graph::{Graph, NodeId, NodeSpec};
 use tonemill_core::node::Session;
 use tonemill_core::nodes::source;
+use tonemill_core::unit::QuarterNotes;
 use tonemill_core::{Audio, Layout, SampleRate};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -96,4 +97,23 @@ fn an_application_finds_in_the_log_what_went_wrong_and_where() {
     assert_eq!(count("INFO", "nodes=1"), 1, "{lines:#?}");
     // It lasts, but only its beginning is a warning.
     assert_eq!(count("WARN", "0000000000001"), 1, "{lines:#?}");
+}
+
+#[test]
+fn an_application_finds_in_the_log_what_the_tempo_holds() {
+    let lines = lines_of(|| {
+        let mut graph = Graph::default();
+        let swing = NodeSpec::new("swing").with_value(simple::TIME, QuarterNotes(16.0).into());
+        graph.nodes.insert(NodeId::new(5), swing);
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        audio.compute(320, &mut Silent);
+        let _ = control.take_conditions();
+    });
+    let warning = |line: &&String| {
+        line.starts_with("WARN")
+            && line.contains("tempo")
+            && line.contains("0000000000005")
+            && line.contains("\"time\"")
+    };
+    assert_eq!(lines.iter().filter(warning).count(), 1, "{lines:#?}");
 }

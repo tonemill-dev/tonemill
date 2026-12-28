@@ -8,7 +8,7 @@ use std::sync::{Arc, PoisonError};
 use tracing::{debug, info, trace};
 
 use crate::audio::AudioSide;
-use crate::condition::{Condition, Conditions, Recipient};
+use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
 use crate::curve::Curve;
 use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
@@ -673,6 +673,13 @@ impl<S: Sample> ControlSide<S> {
         self.conditions.take()
     }
 
+    /// The name and the place of the parameter that a [condition](Condition::Held) is about. `None` if
+    /// the condition comes from another core.
+    #[must_use]
+    pub fn name_of(&self, parameter: ParameterNumber) -> Option<(&str, u32)> {
+        self.accounts.names.name_of(parameter)
+    }
+
     /// The data that settings can name. It has to live as long as the audio side.
     pub fn data_mut(&mut self) -> &mut DataStore {
         &mut self.workshop.data
@@ -706,7 +713,7 @@ impl<S: Sample> ControlSide<S> {
                     self.first_not_over = edit.next();
                     self.free(*transition);
                     if edit > EditNumber::FIRST {
-                        self.conditions.add(Condition::EditOver { edit });
+                        self.report(Condition::EditOver { edit });
                     }
                 }
                 Back::Unused(transition) => {
@@ -715,15 +722,18 @@ impl<S: Sample> ControlSide<S> {
                 }
                 Back::Withdrawn(applied) => {
                     if let Some(from) = self.withdrawing_from.take() {
-                        self.conditions
-                            .add(Condition::EditsWithdrawn { from, applied });
+                        self.report(Condition::EditsWithdrawn { from, applied });
                     }
                 }
             }
         }
         while let Some(condition) = self.queue.next_condition() {
-            self.conditions.add(condition);
+            self.report(condition);
         }
+    }
+
+    fn report(&mut self, condition: Condition) {
+        self.conditions.add(condition, &self.accounts.names);
     }
 
     fn note_applied(&mut self, edit: EditNumber, sample: u64) {
@@ -732,13 +742,13 @@ impl<S: Sample> ControlSide<S> {
         let at = Flicks::from_sample(sample, rate);
         let time = self.states.front().and_then(|state| state.time);
         if let Some(time) = time.filter(|time| time.sample(rate) < sample) {
-            self.conditions.add(Condition::Late {
+            self.report(Condition::Late {
                 to: Recipient::Edit(edit),
                 count: 1,
                 by: at - time,
             });
         }
-        self.conditions.add(Condition::EditApplied { edit, at });
+        self.report(Condition::EditApplied { edit, at });
     }
 
     fn free(&mut self, transition: Transition<S>) {
@@ -749,7 +759,7 @@ impl<S: Sample> ControlSide<S> {
         }
         self.queue.free(returned.curves + usize::from(is_sent));
         for condition in returned.conditions {
-            self.conditions.add(condition);
+            self.report(condition);
         }
     }
 

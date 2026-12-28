@@ -13,7 +13,7 @@ use tonemill_core::node::{
 use tonemill_core::nodes::sink;
 use tonemill_core::parameter::{Description, Descriptions, Key, Value, Values};
 use tonemill_core::registry::Registry;
-use tonemill_core::unit::{Decibels, Ratio, Unit};
+use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Rate, Ratio, Seconds, Time, Unit};
 use tonemill_core::{Audio, Flicks, Layout, NoteAction, Sample, SampleRate};
 
 const INS: Key<AudioInputs> = Key::new("ins");
@@ -24,6 +24,9 @@ const CV_OUT: Key<CvOutput<Decibels>> = Key::new("cv out");
 const LINES: Key<AudioOutput> = Key::new("lines");
 const BARE: Key<AudioOutput> = Key::new("bare");
 const LEVEL: Key<Decibels> = Key::new("level");
+const DELAY: Key<Time> = Key::new("delay");
+const SPEED: Key<Rate> = Key::new("speed");
+const ATTACK: Key<Seconds> = Key::new("attack");
 /// Its unit is found out while the program runs.
 const TUNING: Key<f64> = Key::new("tuning");
 const SWITCH: Key<bool> = Key::new("switch");
@@ -57,6 +60,21 @@ impl NodeType for Follower {
             .with_parameters(Descriptions::parameters([
                 Description::number(LEVEL, "", SILENCE..=Decibels(0.0), SILENCE)?,
                 tuning,
+                Description::time(
+                    DELAY,
+                    "",
+                    Seconds(0.0)..=Seconds(1.0),
+                    QuarterNotes(0.0)..=QuarterNotes(1.0),
+                    Seconds(1.0).into(),
+                )?,
+                Description::rate(
+                    SPEED,
+                    "",
+                    Hertz(0.0)..=Hertz(1.0),
+                    QuarterNotes(1.0)..=QuarterNotes(2.0),
+                    Hertz(1.0).into(),
+                )?,
+                Description::number(ATTACK, "", Seconds(0.0)..=Seconds(1.0), Seconds(0.0))?,
                 Description::switch(SWITCH, "", false),
             ])?))
     }
@@ -92,6 +110,13 @@ impl<S: Sample> MakeNode<S> for Follower {
         assert!(finds(start, Key::<f64>::new("level")));
         assert!(!finds(start, Key::<f64>::new("switch")));
         assert!(!finds(start, Key::<Ratio>::new("level")));
+        // A time takes seconds, and is not one.
+        assert!(finds(start, DELAY) && finds(start, SPEED) && finds(start, ATTACK));
+        assert!(!finds(start, Key::<Seconds>::new("delay")));
+        assert!(!finds(start, Key::<Hertz>::new("speed")));
+        assert!(!finds(start, Key::<Rate>::new("delay")));
+        assert!(!finds(start, Key::<Time>::new("attack")));
+        assert!(!finds(start, Key::<f64>::new("delay")));
         Ok(Running {
             cv: start.place(CV)?,
             cv_out: start.place(CV_OUT)?,

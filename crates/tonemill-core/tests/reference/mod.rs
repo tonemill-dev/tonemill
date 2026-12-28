@@ -14,7 +14,7 @@ use tonemill_core::node::{Channels, NodeDescription, Session, Signal};
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Reading, Value};
 use tonemill_core::registry::Registry;
-use tonemill_core::unit::Unit;
+use tonemill_core::unit::{Hertz, QuarterNotes, Unit};
 use tonemill_core::{
     AudioBuffer, Conversion, Flicks, NoteAction, NoteEvent, NoteOrigin, Sample, Transport, math,
 };
@@ -136,6 +136,10 @@ struct Moving {
     /// Which withdrawals end its curve.
     ends: BTreeSet<usize>,
     reading: Reading<f64>,
+    /// Of a rate that comes from a length in quarter notes.
+    cycle: Option<QuarterNotes>,
+    /// The same one step before.
+    last_cycle: Option<QuarterNotes>,
 }
 
 /// One node. Another one with the same id is another player.
@@ -152,6 +156,8 @@ struct Player<S> {
     links: BTreeMap<(String, u32), Vec<Layer>>,
     /// The first control step in which it plays.
     born: usize,
+    /// What held when it came.
+    transport: Transport,
     /// The control step from which on nobody can hear it, after an edit took it away.
     leaves: Option<usize>,
     /// What it gave in the step before.
@@ -276,8 +282,9 @@ impl<S: Sample> Reference<'_, S> {
             for ((.., order), sent) in due {
                 self.apply(&mut world, order, sent, step);
             }
+            let transport = self.present(&world);
             for (_, gain) in &mut world.gains {
-                let _ = gain.live.step(self.end(step), None);
+                let _ = gain.live.step(self.end(step), &transport, None);
                 gain.reading = gain.live.reading();
             }
             for player in 0..world.players.len() {
@@ -315,6 +322,7 @@ impl<S: Sample> Reference<'_, S> {
         let begin = self.begin(step);
         let start = (step * self.step()) as u64;
         let node = |world: &World<S>, id: &NodeId| world.nodes.get(id).copied();
+        let transport = self.present(world);
         let withdrawn = world.withdrawn.iter();
         let ends = withdrawn.filter(|(by, what)| order < *by && what.has(&sent.what));
         let ends = ends.map(|(by, _)| *by).collect();
@@ -351,7 +359,9 @@ impl<S: Sample> Reference<'_, S> {
                     };
                     let parameters = player.description.parameters();
                     let curve = parameters.check_curve(name, 0, curve.clone());
-                    let _ = moving.live.follow(curve.expect("it fits"), begin);
+                    let _ = moving
+                        .live
+                        .follow(curve.expect("it fits"), begin, &transport);
                     moving.ends = ends;
                     true
                 })
@@ -372,7 +382,7 @@ impl<S: Sample> Reference<'_, S> {
                 gain.is_some_and(|(unit, moving)| {
                     let curve = describe_gain(*unit).check_curve("gain", 0, curve.clone());
                     let Ok(curve) = curve else { return false };
-                    let _ = moving.live.follow(curve, begin);
+                    let _ = moving.live.follow(curve, begin, &transport);
                     moving.ends = ends;
                     true
                 })
@@ -419,6 +429,7 @@ impl<S: Sample> Reference<'_, S> {
             }
         }
 
+        let transport = self.present(world);
         let old = std::mem::take(&mut world.nodes);
         let mut fresh = BTreeSet::new();
         for (&id, spec) in &graph.nodes {
@@ -438,7 +449,8 @@ impl<S: Sample> Reference<'_, S> {
             });
             let player = stays.unwrap_or_else(|| {
                 fresh.insert(id);
-                let mut player = new_player(id, spec, description, step);
+                let since = (step, transport, self.begin(step));
+                let mut player = new_player(id, spec, description, since);
                 if let Some(before) = before.filter(|_| !replaced.contains(&id)) {
                     self.hand_over(&mut world.players[before], &mut player, step);
                 }
@@ -459,7 +471,8 @@ impl<S: Sample> Reference<'_, S> {
                 let unit = unit_of(&edge.gain);
                 let gain = describe_gain(unit);
                 let first = gain.check("gain", 0, &edge.gain).expect("it fits");
-                let live = LiveValue::new(gain.get("gain").expect("it is there"), first);
+                let gain = gain.get("gain").expect("it is there");
+                let live = LiveValue::new(gain, first, Flicks::new(0), &self.present(world));
                 world.gains.push((unit, Moving::new(live)));
                 world.gains.len() - 1
             });
@@ -530,7 +543,7 @@ impl<S: Sample> Reference<'_, S> {
         for (name, moving) in &mut player.parameters {
             if let Some(old) = before.parameters.get_mut(name) {
                 moving.live = old.live.clone();
-                moving.live.start(self.begin(step), None);
+                moving.live.start(self.begin(step), &player.transport, None);
                 moving.first = moving.live.clone();
                 moving.reading = moving.live.reading();
                 moving.ends.clone_from(&old.ends);
@@ -831,7 +844,7 @@ impl<S: Sample> Reference<'_, S> {
             // The parameter is a number of more digits than a signal, and so is the gain.
             let amount = values[end].into() * gain[end];
             Some(match action {
-                CvAction::Replaces => Cv::Replaces(amount),
+                CvAction::Replaces => Cv::Replaces(amount, unit_behind(world, &layer.way)),
                 CvAction::Moves => Cv::Moves(amount),
             })
         };
@@ -840,34 +853,50 @@ impl<S: Sample> Reference<'_, S> {
         if let (true, Some((whole, _))) = (own.born == step, whole) {
             // What it hears whole has always been there.
             let mut live = moving.first.clone();
-            live.start(self.begin(step), cv(whole, 0));
+            live.start(self.begin(step), &own.transport, cv(whole, 0));
             before = live.reading().before;
         }
+        let transport = self.present(world);
         let at_end = |cv| {
             let mut live = moving.live.clone();
-            let _ = live.step(self.end(step), cv);
-            live.reading().now
+            let _ = live.step(self.end(step), &transport, cv);
+            (live.reading().now, live.cycle())
         };
-        let mut now = at_end(None);
+        let (mut now, mut cycle) = at_end(None);
         let parameter = own.description.parameters().get(name).expect("it is there");
-        let is_frequency =
-            matches!(parameter.kind(), Kind::Number(number) if number.unit == Unit::Hertz);
-        for (layer, begin) in layers {
-            let next = at_end(cv(layer, 1));
-            let share = begin.and_then(|begin| self.share(begin, step, self.step()));
-            let Some(share) = share.map(Into::<f64>::into) else {
-                now = next;
-                continue;
-            };
-            now = if is_frequency && now > 0.0 && next > 0.0 {
-                // It goes in equal intervals.
-                now * math::exp2(share * (math::log2(next) - math::log2(now)))
+        // These go in equal intervals, where that is possible.
+        let is_frequency = match parameter.kind() {
+            Kind::Number(number) => number.unit == Unit::Hertz,
+            kind => matches!(kind, Kind::Time { .. } | Kind::Rate { .. }),
+        };
+        let go = |now: f64, next: f64, share: f64| {
+            if is_frequency && now > 0.0 && next > 0.0 {
+                let octaves = share * (math::log2(next) - math::log2(now));
+                let ratio = math::exp2(octaves);
+                if ratio.is_normal() {
+                    now * ratio
+                } else {
+                    // Two halves are never too much for a number.
+                    now * math::exp2(octaves / 2.0) * math::exp2(octaves / 2.0)
+                }
             } else {
                 now + (next - now) * share
+            }
+        };
+        for (layer, begin) in layers {
+            let (next, next_cycle) = at_end(cv(layer, 1));
+            let share = begin.and_then(|begin| self.share(begin, step, self.step()));
+            let Some(share) = share.map(Into::<f64>::into) else {
+                (now, cycle) = (next, next_cycle);
+                continue;
             };
+            now = go(now, next, share);
+            let cycles = cycle.zip(next_cycle);
+            cycle = cycles.map(|(from, to)| QuarterNotes(go(from.0, to.0, share)));
         }
-        let _ = moving.live.step(self.end(step), None);
+        let _ = moving.live.step(self.end(step), &transport, None);
         moving.reading = Reading { before, now };
+        moving.last_cycle = std::mem::replace(&mut moving.cycle, cycle);
         moving
     }
 
@@ -989,6 +1018,24 @@ impl<S: Sample> Reference<'_, S> {
                     .cv
                     .extend([("cv out", [before, now]), ("turned", turned)]);
             }
+            "swing" => {
+                let ways = [parameter("time"), parameter("rate")];
+                let sound = self.fill(2, |channel, at| self.on_line(ways[channel], at));
+                given.audio.insert("out", sound);
+                let last = (first + self.step() - 1) as u64;
+                let before = last_cv(own);
+                let rate = &own.parameters["rate"];
+                let pace = S::from_f64(simple::pace(rate.cycle));
+                given.audio.insert("pace", self.fill(1, |_, _| pace));
+                let now = match rate.cycle {
+                    // One that moves would run through many cycles.
+                    Some(cycle) if rate.last_cycle.is_none_or(|last| last == cycle) => {
+                        simple::phase(self.present(world), last, cycle)
+                    }
+                    _ => simple::next_phase(before.into(), Hertz(ways[1].now), self.session),
+                };
+                given.cv.insert("cv out", [before, S::from_f64(now)]);
+            }
             "cv mix" => {
                 let mut sum = self.cv(world, player, "cv", 0, step)[1];
                 for number in numbers("cvs") {
@@ -1064,6 +1111,12 @@ impl<S: Sample> Reference<'_, S> {
 
     // Time.
 
+    /// The transport after all that has been applied.
+    fn present(&self, world: &World<S>) -> Transport {
+        let last = world.transports.last();
+        last.map_or(self.transport, |(_, transport)| *transport)
+    }
+
     fn step(&self) -> usize {
         self.session.step().samples()
     }
@@ -1109,6 +1162,8 @@ impl Moving {
         Self {
             first: live.clone(),
             reading: live.reading(),
+            cycle: None,
+            last_cycle: None,
             live,
             ends: BTreeSet::new(),
         }
@@ -1127,7 +1182,7 @@ fn new_player<S: Sample>(
     id: NodeId,
     spec: &NodeSpec,
     description: NodeDescription,
-    born: usize,
+    (born, transport, begin): (usize, Transport, Flicks),
 ) -> Player<S> {
     let own = description.parameters();
     let values = own.complete(&spec.values).expect("the graph makes sense");
@@ -1135,7 +1190,7 @@ fn new_player<S: Sample>(
         let name = parameter.name();
         let first = values.by_name(name, 0).expect("it is complete");
         let first = own.check(name, 0, first).expect("it fits");
-        let live = LiveValue::new(parameter, first);
+        let live = LiveValue::new(parameter, first, begin, &transport);
         (name.to_owned(), Moving::new(live))
     });
     Player {
@@ -1146,6 +1201,7 @@ fn new_player<S: Sample>(
         events: Vec::new(),
         links: BTreeMap::new(),
         born,
+        transport,
         leaves: None,
         last: None,
         given: None,
@@ -1330,6 +1386,18 @@ fn behind<S: Sample>(world: &World<S>, way: &Way) -> Option<(Ends<S>, Ends<f64>,
     };
     let gain = world.gains[gain].1.reading;
     Some((values, [gain.before, gain.now], action))
+}
+
+/// What a CV signal carries.
+fn unit_behind<S>(world: &World<S>, way: &Way) -> Unit {
+    let Way::From { player, output, .. } = way else {
+        panic!("nothing leads there");
+    };
+    let mut outputs = world.players[*player].description.outputs();
+    match outputs.find(|own| own.name == output).map(|own| own.signal) {
+        Some(Signal::Cv(unit)) => unit,
+        other => panic!("{output} carries {other:?}"),
+    }
 }
 
 fn last_cv<S: Sample>(player: &Player<S>) -> S {

@@ -12,8 +12,8 @@ use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Next, Selected};
 use crate::schedule::{
-    AudioEdge, AudioWay, CvEdge, CvWay, Fault, Gathered, HandSize, Hands, LiveValues, Memory,
-    NoteEdge, NotePlace, Outputs, Role, Running, Schedule, Slot, Steered,
+    AudioEdge, AudioWay, CvEdge, CvOut, CvWay, Fault, Gathered, HandSize, Hands, LiveValues,
+    Memory, NoteEdge, NotePlace, Outputs, Role, Running, Schedule, Slot, Steered,
 };
 use crate::unit::Movement;
 use crate::{
@@ -256,7 +256,8 @@ impl<S: Sample> AudioSide<S> {
             start,
             end: Flicks::from_sample(self.next_step - 1, rate),
         };
-        memory.values.step(step.end, &mut self.queue);
+        let transport = step.transports.at_end();
+        memory.values.step(step.end, transport, &mut self.queue);
         for turn in &plan.turns {
             let node = &mut nodes[turn.node];
             if !node.plays(&memory.fades) {
@@ -276,7 +277,14 @@ impl<S: Sample> AudioSide<S> {
 
     /// Takes over what an edit brings, at the beginning of a control step.
     fn apply_edit(&mut self, mut edit: Box<Transition<S>>, start: u64, begin: Flicks) {
-        edit.apply(&mut self.schedule, &mut self.hands, start, begin);
+        let transport = self.transports.present();
+        edit.apply(
+            &mut self.schedule,
+            &mut self.hands,
+            start,
+            begin,
+            &transport,
+        );
         self.schedule.memory.fades.begin(edit);
     }
 
@@ -322,10 +330,14 @@ impl<S: Sample> AudioSide<S> {
                     self.queue.give_back(Some(curve.into_curve()));
                     return false;
                 };
-                let over = values.moves(place).follow(curve, begin);
+                let transport = self.transports.present();
+                let over = values.moves(place).follow(curve, begin, &transport);
                 self.queue.give_back(over);
             }
-            Content::Transport(transport) => self.transports.change(transport),
+            Content::Transport(transport) => {
+                self.transports.change(transport);
+                values.wake_in_music();
+            }
         }
         true
     }
@@ -368,7 +380,7 @@ impl<S: Sample> Schedule<S> {
             memory,
             ..
         } = self;
-        let LiveValues { all, moving } = &mut memory.values;
+        let LiveValues { all, moving, .. } = &mut memory.values;
         let end = |place: Slot| all[place].value.end_at(time);
         match what {
             Selected::Everything => moving.iter().copied().for_each(end),
@@ -395,17 +407,27 @@ impl LiveValues {
     }
 
     /// Computes all values that move, for the control step that ends at this time.
-    fn step<S: Sample>(&mut self, end: Flicks, queue: &mut AudioEnd<S>) {
-        let Self { all, moving } = self;
+    fn step<S: Sample>(&mut self, end: Flicks, transport: &Transport, queue: &mut AudioEnd<S>) {
+        let Self {
+            all,
+            moving,
+            in_music,
+            were_held,
+        } = self;
         moving.retain(|&place| {
             let playing = &mut all[place];
             playing.is_moving = if playing.is_steered {
                 // Its node computes it. It is here for a withdrawal of everything.
                 playing.value.has_curve()
             } else {
-                queue.give_back(playing.value.step(end, None));
+                queue.give_back(playing.value.step(end, transport, None));
+                *were_held |= playing.value.is_held();
                 !playing.value.is_settled()
             };
+            if !playing.is_moving && playing.value.has_quarter_notes() && !playing.is_in_music {
+                playing.is_in_music = true;
+                in_music.push(place);
+            }
             playing.is_moving
         });
     }
@@ -513,10 +535,26 @@ impl<S: Sample> Running<S> {
                 self.compute(place, step, memory, hands, is_new)
             }
         };
+        let node = self.id;
         if !is_right || self.fault.is_some() {
-            self.note_fault(is_right, step, queue);
+            let condition = |phase| Condition::NotANumber { node, phase };
+            note_fault(&mut self.fault, !is_right, step, queue, condition);
         }
-        let (node, count) = (self.id, self.dropped);
+        if memory.values.were_held {
+            for timed in &mut self.timed {
+                let is_held = memory.values.all[timed.slot].value.is_held();
+                if is_held || timed.held.is_some() {
+                    let parameter = timed.number;
+                    let condition = |phase| Condition::Held {
+                        node,
+                        parameter,
+                        phase,
+                    };
+                    note_fault(&mut timed.held, is_held, step, queue, condition);
+                }
+            }
+        }
+        let count = self.dropped;
         if count > 0 && queue.report(Condition::NotesDropped { node, count }) {
             self.dropped = 0;
         }
@@ -584,27 +622,30 @@ impl<S: Sample> Running<S> {
         self.dropped += dropped.sum::<u64>();
         is_right
     }
+}
 
-    /// Tells the application when values that are not numbers begin, and when they are over. If there
-    /// is no room, it does so later, also when the values are right again by then.
-    fn note_fault(&mut self, is_right: bool, step: &Step<'_>, queue: &mut AudioEnd<S>) {
-        let node = self.id;
-        let fault = self.fault.get_or_insert(Fault {
-            last: step.start,
-            is_told: false,
-        });
-        if !is_right {
-            fault.last = step.start;
-        }
-        if !fault.is_told {
-            let phase = Phase::Begins;
-            fault.is_told = queue.report(Condition::NotANumber { node, phase });
-        } else if step.start - fault.last >= u64::from(step.session.rate().hz()) {
-            let phase = Phase::Ends;
-            if queue.report(Condition::NotANumber { node, phase }) {
-                self.fault = None;
-            }
-        }
+/// Tells the application when something that lasts begins, and when it is over. If there is no room,
+/// it does so later, also when it is over by then.
+fn note_fault<S: Sample>(
+    noted: &mut Option<Fault>,
+    is_there: bool,
+    step: &Step<'_>,
+    queue: &mut AudioEnd<S>,
+    condition: impl Fn(Phase) -> Condition,
+) {
+    let fault = noted.get_or_insert(Fault {
+        last: step.start,
+        is_told: false,
+    });
+    if is_there {
+        fault.last = step.start;
+    }
+    if !fault.is_told {
+        fault.is_told = queue.report(condition(Phase::Begins));
+    } else if step.start - fault.last >= u64::from(step.session.rate().hz())
+        && queue.report(condition(Phase::Ends))
+    {
+        *noted = None;
     }
 }
 
@@ -635,17 +676,18 @@ impl<S: Sample> Memory<S> {
         } = self;
         let arrivals = edges.iter_mut().rev().map(|edge| &mut edge.arrival);
         fades.arrive(arrivals, step.start);
-        let act = |way: &CvWay, signal: S, gain: f64| {
-            let amount = scaled(signal.into(), gain);
+        let act = |way: &CvWay, end: fn(Line<S>) -> S, gain: f64| {
+            let &CvOut { line, unit } = outputs.cv(way.from);
+            let amount = scaled(end(line).into(), gain);
             match way.action {
-                CvAction::Replaces => Cv::Replaces(amount),
+                CvAction::Replaces => Cv::Replaces(amount, unit),
                 CvAction::Moves => Cv::Moves(amount),
             }
         };
         let read = |edge: &Steered, values: &LiveValues| {
             let way = edge.way.as_ref()?;
             let gain = values.all[way.gain].value.reading().now;
-            Some(act(way, outputs.cv(way.from).line.end(), gain))
+            Some(act(way, Line::end, gain))
         };
         let parameter = edges[0].parameter;
         // The value leaves its place, as the gains are among the same values.
@@ -658,10 +700,11 @@ impl<S: Sample> Memory<S> {
             // The CV that a node hears from its first step on was always there.
             value.join(whole.way.as_ref().map(|way| {
                 let gain = values.all[way.gain].value.reading().before;
-                act(way, outputs.cv(way.from).line.start(), gain)
+                act(way, Line::start, gain)
             }));
         }
         let is_fading = heard.any(|edge| edge.arrival.stage != Stage::Whole);
+        let transport = step.transports.at_end();
         let over = if is_fading {
             let ways = edges
                 .iter()
@@ -670,10 +713,12 @@ impl<S: Sample> Memory<S> {
                     let share = fades.share(edge.arrival.stage, step.samples());
                     (read(edge, values), share.map(|share| share.now.into()))
                 });
-            value.step_through(step.end, ways)
+            value.step_through(step.end, transport, ways)
         } else {
-            value.step(step.end, whole.and_then(|whole| read(whole, values)))
+            let cv = whole.and_then(|whole| read(whole, values));
+            value.step(step.end, transport, cv)
         };
+        values.were_held |= value.is_held();
         values.all[parameter].value = value;
         queue.give_back(over);
     }
