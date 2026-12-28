@@ -37,6 +37,8 @@ jobs:
         with:
           tool: wasmtime
       - run: cargo fmt --all -- --check
+      # Clippy reads one file for each crate. A link would be a plain text file on some systems.
+      - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --locked --target wasm32-wasip1
@@ -44,7 +46,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo build --workspace --locked --target wasm32-unknown-unknown
-      # Packs both crates and builds them from what was packed, as a user of crates.io would.
+      # Packs all crates and builds them from what was packed, as a user of crates.io would.
       - run: cargo package --workspace --locked
 
   arm:

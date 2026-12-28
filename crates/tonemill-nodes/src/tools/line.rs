@@ -1,0 +1,312 @@
+//! Lines that delay.
+
+use std::f64::consts::PI;
+
+use tonemill_core::{Line, Sample, math};
+
+use super::memory::{Memory, QUIETEST, settle};
+use super::{number, whole};
+
+/// Samples from which an [`Interpolator`] computes one between them.
+const POINTS: usize = 32;
+/// The same on one side.
+const HALF: f64 = 16.0;
+/// How much wider it reaches at most, to take highs away.
+const WIDEST: f64 = 4.0;
+/// Samples from which it then computes one.
+const MOST_POINTS: usize = 129;
+
+/// The past of one channel, for echoes and everything else that is late.
+///
+/// Every stretch, of at most a set number of samples, goes through three calls. Sound that is only delayed is written and then read:
+///
+/// ```
+/// # use tonemill_nodes::tools::DelayLine;
+/// let mut line = DelayLine::new(48_000, 32);
+/// let mut sound = [0.5_f32; 32];
+/// line.write(&sound);
+/// line.read(1_000, &mut sound);
+/// line.advance(32);
+/// ```
+///
+/// In a loop, the sound that is written depends on what was read. So it is read first, and the
+/// delay has to be at least as long as the stretch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DelayLine<S> {
+    /// A ring, whose length is a power of two.
+    samples: Box<[S]>,
+    /// The place in the ring at which the stretch begins.
+    now: usize,
+    longest: usize,
+    stretch: usize,
+    /// Samples since the last end of a control step.
+    unsettled: usize,
+    /// The latest samples before the last end of a control step that are all 0.
+    silent: usize,
+}
+
+impl<S: Sample> DelayLine<S> {
+    /// A line full of silence, for delays of up to `longest` samples and stretches of up to
+    /// `stretch` samples.
+    #[must_use]
+    pub fn new(longest: usize, stretch: usize) -> Self {
+        let samples = (longest + stretch + MOST_POINTS / 2).next_power_of_two();
+        Self {
+            samples: vec![S::ZERO; samples].into(),
+            now: 0,
+            longest,
+            stretch,
+            unsettled: 0,
+            silent: samples,
+        }
+    }
+
+    /// Writes the sound of this stretch.
+    ///
+    /// # Panics
+    ///
+    /// If the stretch is longer than this line was made for.
+    pub fn write(&mut self, sound: &[S]) {
+        assert!(sound.len() <= self.stretch, "the stretch is too long");
+        let (first, second) = self.samples.split_at_mut(self.now);
+        let (at_end, at_start) = sound.split_at(sound.len().min(second.len()));
+        second[..at_end.len()].copy_from_slice(at_end);
+        first[..at_start.len()].copy_from_slice(at_start);
+    }
+
+    /// Moves on to the next stretch, after one of so many samples.
+    pub fn advance(&mut self, samples: usize) {
+        self.now = self.index(samples);
+        self.unsettled += samples;
+    }
+
+    /// Reads what was written `delay` samples before each sample of the stretch, bit for bit. A
+    /// delay above the longest one is held there.
+    pub fn read(&self, delay: usize, sound: &mut [S]) {
+        self.copy(0, delay.min(self.longest), sound);
+    }
+
+    /// Reads between the samples, while the delay in samples moves along a line. `first` is the
+    /// place of the stretch in the control step of that line.
+    ///
+    /// The delay is held between 16 samples, for which the interpolator needs to look ahead, and the
+    /// longest one. In a loop it has to be 16 samples longer than the stretch.
+    ///
+    /// A delay that gets shorter raises the pitch. What would then come out above Nyquist is
+    /// filtered out, up to 3.7 times the pitch at which it was written. For this the interpolator
+    /// looks further ahead, by up to 64 samples. A delay that stands still at a whole number of
+    /// samples gives the same bits as [`read`](Self::read).
+    pub fn read_between(
+        &self,
+        interpolator: &Interpolator<S>,
+        delay: Line<f64>,
+        first: usize,
+        sound: &mut [S],
+    ) {
+        let mut next = [0.0];
+        delay.write(0, &mut next);
+        let speed = 1.0 - (next[0] - delay.start());
+        let width = Interpolator::<S>::width(speed);
+        let nearest = HALF * width;
+        let farthest = math::max(number(self.longest), nearest);
+
+        let mut delays = [0.0; 32];
+        for (part, sound) in sound.chunks_mut(delays.len()).enumerate() {
+            let start = part * delays.len();
+            let delays = &mut delays[..sound.len()];
+            delay.write(first + start, delays);
+            for ((sample, delay), place) in sound.iter_mut().zip(delays).zip(start..) {
+                let delay = math::clamp(*delay, nearest, farthest);
+                *sample = if width > 1.0 {
+                    self.with_less_highs(interpolator, delay, width, place)
+                } else {
+                    self.between(interpolator, delay, place)
+                };
+            }
+        }
+    }
+
+    /// The sound `delay` samples before the one at `place` in the stretch.
+    #[inline]
+    fn between(&self, interpolator: &Interpolator<S>, delay: f64, place: usize) -> S {
+        const LANES: usize = 8;
+        let samples = delay.floor();
+        let (row, next, share) = interpolator.rows(delay - samples);
+        let mut past = [S::ZERO; POINTS];
+        self.copy(place, whole(samples) + POINTS / 2, &mut past);
+
+        let mut sums = [S::ZERO; LANES];
+        let weights = row.chunks_exact(LANES).zip(next.chunks_exact(LANES));
+        for (past, (row, next)) in past.chunks_exact(LANES).zip(weights) {
+            for (lane, sum) in sums.iter_mut().enumerate() {
+                *sum += past[lane] * (row[lane] + (next[lane] - row[lane]) * share);
+            }
+        }
+        sums.into_iter().fold(S::ZERO, |all, sum| all + sum)
+    }
+
+    /// The same with more points, `width` times as far apart in the shape of the filter.
+    fn with_less_highs(
+        &self,
+        interpolator: &Interpolator<S>,
+        delay: f64,
+        width: f64,
+        place: usize,
+    ) -> S {
+        let oldest = whole((delay + HALF * width).floor());
+        let latest = whole((delay - HALF * width).ceil());
+        let mut past = [S::ZERO; MOST_POINTS];
+        let past = &mut past[..=oldest - latest];
+        self.copy(place, oldest, past);
+
+        let ages = (latest..=oldest).rev();
+        let sum = past.iter().zip(ages).fold(S::ZERO, |sum, (past, age)| {
+            sum + *past * interpolator.weight((number(age) - delay) / width)
+        });
+        sum / S::from_f64(width)
+    }
+
+    /// Copies what follows a sample that is `delay` samples older than the one at `place` in the
+    /// stretch.
+    #[inline]
+    fn copy(&self, place: usize, delay: usize, sound: &mut [S]) {
+        let start = self.index(place.wrapping_sub(delay));
+        let at_end = sound.len().min(self.samples.len() - start);
+        let (first, second) = sound.split_at_mut(at_end);
+        first.copy_from_slice(&self.samples[start..start + at_end]);
+        second.copy_from_slice(&self.samples[..second.len()]);
+    }
+
+    /// The index of a place in the stretch, or before it if the place has wrapped around.
+    fn index(&self, place: usize) -> usize {
+        // The length is a power of two.
+        self.now.wrapping_add(place) & (self.samples.len() - 1)
+    }
+}
+
+impl<S: Sample> Memory for DelayLine<S> {
+    /// Takes longer the longer the line is.
+    fn reset(&mut self) {
+        self.samples.fill(S::ZERO);
+        self.now = 0;
+        self.unsettled = 0;
+        self.silent = self.samples.len();
+    }
+
+    /// Comes after [`advance`](Self::advance), and looks only at the samples of this step. The line
+    /// is silent once nothing that can still be read is anything but 0.
+    fn end_step(&mut self) -> bool {
+        let ring = self.samples.len();
+        let latest = self.unsettled.min(ring);
+        self.unsettled = 0;
+        let start = self.index(0_usize.wrapping_sub(latest));
+        let at_end = latest.min(ring - start);
+        let is_silent = settle(&mut self.samples[start..start + at_end], QUIETEST)
+            & settle(&mut self.samples[..latest - at_end], QUIETEST);
+        self.silent = if is_silent {
+            ring.min(self.silent + latest)
+        } else {
+            0
+        };
+        self.silent >= self.longest + MOST_POINTS / 2
+    }
+}
+
+/// Computes sound between samples, for a [`DelayLine`] whose delay moves.
+///
+/// It is a table, and many lines can share one. Up to 0.8 of Nyquist its error is below -85 dB, and
+/// below -98 dB up to half of Nyquist. Sound above that range loses level between the samples,
+/// and gains false tones close to Nyquist while the delay moves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interpolator<S> {
+    /// The weights of all points, from the oldest to the latest, for delays that lie further and
+    /// further from one whole number of samples to the next.
+    rows: Box<[[S; POINTS]]>,
+}
+
+impl<S: Sample> Interpolator<S> {
+    /// Delays between two samples for which there is a row. Between them, weights lie on straight
+    /// lines, with an error of -115 dB.
+    const ROWS: usize = 512;
+
+    /// Computes the table.
+    #[must_use]
+    pub fn new() -> Self {
+        let row = |row: usize| {
+            let share = number(row) / number(Self::ROWS);
+            std::array::from_fn(|point| S::from_f64(shape(HALF - number(point) - share)))
+        };
+        Self {
+            rows: (0..=Self::ROWS).map(row).collect(),
+        }
+    }
+
+    /// The two rows next to a part of a sample, and how far it is from the first to the second.
+    #[inline]
+    fn rows(&self, part: f64) -> (&[S; POINTS], &[S; POINTS], S) {
+        let place = part * number(Self::ROWS);
+        let row = whole(place);
+        let share = S::from_f64(place - number(row));
+        (&self.rows[row], &self.rows[row + 1], share)
+    }
+
+    /// The weight of a sample at this distance.
+    fn weight(&self, distance: f64) -> S {
+        let place = (HALF - distance.abs()) * number(Self::ROWS);
+        let (row, point) = (whole(place) % Self::ROWS, whole(place) / Self::ROWS);
+        let share = S::from_f64(place - place.floor());
+        let (weight, next) = (self.rows[row][point], self.rows[row + 1][point]);
+        weight + (next - weight) * share
+    }
+
+    /// How much wider the filter has to be for a line that is read at `speed` times the speed at
+    /// which it is written.
+    ///
+    /// Its slope takes 0.17 of Nyquist on both sides of its middle. What folds back from this
+    /// slope may only reach down to 0.9 of Nyquist, and so the middle has to lie at 0.93. Up to
+    /// a speed of 1.1, nothing that the line holds can fold further down than that. So close below,
+    /// the filter begins to move, and jumps nowhere.
+    fn width(speed: f64) -> f64 {
+        const MIDDLE: f64 = 0.93;
+        const START: f64 = 1.05;
+        const ALL: f64 = 1.1;
+        let speed = speed.abs();
+        let slope = (ALL / MIDDLE - 1.0) / (ALL - START);
+        let width = math::min(1.0 + (speed - START) * slope, speed / MIDDLE);
+        math::clamp(width, 1.0, WIDEST)
+    }
+}
+
+impl<S: Sample> Default for Interpolator<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The weight of a sample at this distance: a sinc under a Kaiser window.
+fn shape(distance: f64) -> f64 {
+    /// Trades the width of the slope at Nyquist for the error below it.
+    const BETA: f64 = 9.0;
+
+    let inside = 1.0 - (distance / HALF) * (distance / HALF);
+    if distance == 0.0 {
+        1.0
+    } else if distance.fract() == 0.0 || inside <= 0.0 {
+        // Exactly, so that whole delays leave every bit as it was.
+        0.0
+    } else {
+        let sinc = math::sin(PI * distance) / (PI * distance);
+        sinc * bessel(BETA * inside.sqrt()) / bessel(BETA)
+    }
+}
+
+/// The modified Bessel function of order 0, as its power series.
+fn bessel(x: f64) -> f64 {
+    let quarter = x * x / 4.0;
+    let (mut sum, mut term) = (1.0, 1.0);
+    for n in 1..40 {
+        term *= quarter / (f64::from(n) * f64::from(n));
+        sum += term;
+    }
+    sum
+}

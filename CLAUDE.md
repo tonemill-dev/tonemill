@@ -30,6 +30,7 @@ CI runs the same, and the tests on ARM as well. The tests in WASM need `wasmtime
 
 ```sh
 cargo fmt --all -- --check
+cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo test --workspace --locked --target wasm32-wasip1

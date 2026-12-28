@@ -21,6 +21,11 @@ tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 allocation-counter = "0.8.1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
+# Most tests compute and measure sound. This makes them about 15 times faster, and all checks for
+# overflow and debug assertions stay on.
+[profile.test]
+opt-level = 2
+
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
 missing_docs = "warn"

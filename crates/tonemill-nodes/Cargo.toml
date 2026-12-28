@@ -1,0 +1,21 @@
+[package]
+name = "tonemill-nodes"
+description = "Effects and instruments for Tonemill, an audio engine, and the tools they are made of"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Until it holds nodes.
+publish = false
+
+[dependencies]
+tonemill-core.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+
+[lints]
+workspace = true
