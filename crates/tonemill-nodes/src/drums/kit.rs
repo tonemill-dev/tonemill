@@ -6,9 +6,8 @@
 //! stands beside a table, the pitches are from there. All other numbers are chosen, and so are the
 //! level and the place of each sound: a kit of our own, about as loud from drum to drum.
 
-use tonemill_core::parameter::Choice;
-
 use super::recipe::{Body, Drop, Plate, Recipe, Single, Skin, Trill};
+use crate::choices::names;
 use crate::tools::{Blow, Strokes};
 
 /// The kit of General MIDI, with the MIDI pitch and the sound of each place. It stays as it is when
@@ -74,13 +73,9 @@ macro_rules! sounds {
             $(#[doc = $text] $sound,)*
         }
 
-        impl Choice for Sound {
-            const ALL: &'static [Self] = &[$(Self::$sound,)*];
-
-            fn name(self) -> &'static str {
-                match self {
-                    $(Self::$sound => $name,)*
-                }
+        names! {
+            Sound {
+                $($sound: $name,)*
             }
         }
     };

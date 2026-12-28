@@ -6,7 +6,7 @@ use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, math};
 
@@ -14,6 +14,7 @@ mod materials;
 mod modes;
 
 use self::modes::{Mode, Modes};
+use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
 use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
@@ -118,31 +119,17 @@ pub enum Material {
     Own,
 }
 
-impl Choice for Material {
-    const ALL: &'static [Self] = &[
-        Self::Vibraphone,
-        Self::Marimba,
-        Self::Glockenspiel,
-        Self::TubularBell,
-        Self::ChurchBell,
-        Self::SmallBell,
-        Self::PluckedString,
-        Self::Piano,
-        Self::Own,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Vibraphone => "vibraphone",
-            Self::Marimba => "marimba",
-            Self::Glockenspiel => "glockenspiel",
-            Self::TubularBell => "tubular bell",
-            Self::ChurchBell => "church bell",
-            Self::SmallBell => "small bell",
-            Self::PluckedString => "plucked string",
-            Self::Piano => "piano",
-            Self::Own => "own",
-        }
+names! {
+    Material {
+        Vibraphone: "vibraphone",
+        Marimba: "marimba",
+        Glockenspiel: "glockenspiel",
+        TubularBell: "tubular bell",
+        ChurchBell: "church bell",
+        SmallBell: "small bell",
+        PluckedString: "plucked string",
+        Piano: "piano",
+        Own: "own",
     }
 }
 
