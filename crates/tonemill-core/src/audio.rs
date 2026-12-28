@@ -5,20 +5,21 @@ use std::ops::Range;
 
 use crate::condition::{Condition, Phase};
 use crate::curve::blend;
-use crate::fade::{Fades, Name, Stage, Transition, fade_in, fade_into};
+use crate::fade::{Entrance, Fades, Name, Stage, Transition, fade_in, fade_into};
 use crate::graph::{CvAction, NodeId};
 use crate::live::{Cv, LiveValue};
 use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Next, Selected};
 use crate::schedule::{
-    AudioEdge, AudioWay, CvEdge, CvOut, CvWay, Fault, Gathered, HandSize, Hands, LiveValues,
-    Memory, NoteEdge, NotePlace, Outputs, Role, Running, Schedule, Slot, Steered,
+    AudioEdge, AudioWay, CvEdge, CvOut, CvWay, Fault, Gathered, HandSize, Hands, Inputs,
+    LiveValues, Memory, NoteEdge, NotePlace, Outputs, Role, Running, Schedule, Slot, Steered,
+    Wiring,
 };
 use crate::unit::Movement;
 use crate::{
-    Audio, AudioBuffer, AudioMut, Flicks, Line, NoteBuffer, NoteEvent, Sample, Transport,
-    TransportBuffer, Transports,
+    Audio, AudioBuffer, AudioMut, Flicks, Line, NoteAction, NoteBuffer, NoteEvent, NoteOrigin,
+    Sample, Transport, TransportBuffer, Transports,
 };
 
 /// How the audio side reaches sound outside the graph.
@@ -124,7 +125,7 @@ impl<S: Sample> AudioSide<S> {
             session,
         };
         first.arrive(&mut audio.schedule, &mut audio.hands);
-        audio.apply_edit(first, 0, Flicks::new(0));
+        audio.apply_edit(first, 0);
         audio
     }
 
@@ -191,6 +192,10 @@ impl Step<'_> {
     const fn samples(&self) -> usize {
         self.session.step().samples()
     }
+
+    const fn contains(&self, sample: u64) -> bool {
+        self.start <= sample && sample - self.start < self.samples() as u64
+    }
 }
 
 impl<S: Sample> AudioSide<S> {
@@ -208,9 +213,9 @@ impl<S: Sample> AudioSide<S> {
                 Next::Edit(edit) => {
                     self.queue.send_back(Back::Applied {
                         edit: edit.number,
-                        sample: start,
+                        sample: edit.sample.max(start),
                     });
-                    self.apply_edit(edit, start, begin);
+                    self.apply_edit(edit, start);
                     continue;
                 }
                 Next::Message(message) => message,
@@ -275,16 +280,12 @@ impl<S: Sample> AudioSide<S> {
         }
     }
 
-    /// Takes over what an edit brings, at the beginning of a control step.
-    fn apply_edit(&mut self, mut edit: Box<Transition<S>>, start: u64, begin: Flicks) {
+    /// Takes over what an edit brings, at the beginning of the control step in which it applies.
+    fn apply_edit(&mut self, mut edit: Box<Transition<S>>, start: u64) {
         let transport = self.transports.present();
-        edit.apply(
-            &mut self.schedule,
-            &mut self.hands,
-            start,
-            begin,
-            &transport,
-        );
+        let last = start + self.session.step().samples() as u64 - 1;
+        let times = [start, last].map(|sample| Flicks::from_sample(sample, self.session.rate()));
+        edit.apply(&mut self.schedule, start, times, &transport);
         self.schedule.memory.fades.begin(edit);
     }
 
@@ -531,7 +532,10 @@ impl<S: Sample> Running<S> {
                 is_right
             }
             Role::Node(_) => {
-                memory.collect_notes(&self.wiring.inputs.notes, sent, step.start, hands);
+                memory.collect_notes(&self.wiring, sent, step, hands);
+                if is_new {
+                    memory.note_first(place, &self.wiring.inputs, step, hands);
+                }
                 self.compute(place, step, memory, hands, is_new)
             }
         };
@@ -572,7 +576,12 @@ impl<S: Sample> Running<S> {
         let Role::Node(node) = &mut self.role else {
             return true;
         };
-        let Outputs { audio, cv, notes } = &mut memory.outputs[place];
+        let Outputs {
+            audio,
+            cv,
+            notes,
+            first_note,
+        } = &mut memory.outputs[place];
         // The buffers leave their places while the node writes to them and reads others.
         for output in &mut *audio {
             std::mem::swap(&mut memory.buffers[output.buffer], &mut output.taken);
@@ -605,6 +614,15 @@ impl<S: Sample> Running<S> {
         for output in audio {
             output.silent = !output.asked;
             is_right &= output.silent || mend(&mut output.taken);
+            if is_new {
+                let alone = first_note.saturating_sub(step.start);
+                let alone = usize::try_from(alone)
+                    .unwrap_or(usize::MAX)
+                    .min(step.samples());
+                let sounds = |channel: &[S]| channel.iter().any(|sample| *sample != S::ZERO);
+                output.sounds_alone =
+                    !output.silent && output.taken.read(0..alone).channels().any(sounds);
+            }
             let buffer = &mut memory.buffers[output.buffer];
             std::mem::swap(buffer, &mut output.taken);
         }
@@ -786,7 +804,11 @@ impl<S: Sample> Memory<S> {
             if !edge.arrival.is_heard() {
                 continue;
             }
-            let (stage, at_once) = (edge.arrival.stage, edge.arrival.is_at_once());
+            let stage = edge.arrival.stage;
+            let at_once = edge.arrival.enters() == Some(Entrance::AtOnce)
+                && edge.way.as_ref().is_some_and(|way| {
+                    !self.outputs[way.from.node].audio[way.from.place].sounds_alone
+                });
             let next = edge.way.as_ref().and_then(|way| {
                 self.hear(way, own, way.may_share && !is_fading, step, gains, is_right)
             });
@@ -804,9 +826,7 @@ impl<S: Sample> Memory<S> {
                     Some(before)
                 }
                 (None, Some(next)) => {
-                    if !at_once {
-                        fade_in(&mut self.buffers[next], share);
-                    }
+                    fade_in(&mut self.buffers[next], share, at_once);
                     Some(next)
                 }
                 (None, None) => None,
@@ -862,15 +882,19 @@ impl<S: Sample> Memory<S> {
     }
 
     /// Everything of notes that reaches a node, in the order of time and with where it came from.
+    ///
+    /// Each edge gives notes until the sample at which another one takes its place. There, all notes
+    /// end that it has given. A node that an edit takes away hears nothing from then on, and what
+    /// sounds in it ends with its fade.
     fn collect_notes(
         &self,
-        edges: &[NoteEdge],
+        wiring: &Wiring<S>,
         sent: Range<usize>,
-        start: u64,
+        step: &Step<'_>,
         hands: &mut Hands<S>,
     ) {
         let Hands { notes, order, .. } = hands;
-        let sent = &hands.sent[sent];
+        let (sent, edges) = (&hands.sent[sent], &wiring.inputs.notes);
         notes.clear();
         if sent.is_empty() && edges.is_empty() {
             // As at most nodes.
@@ -880,28 +904,69 @@ impl<S: Sample> Memory<S> {
         order.extend(sent.iter().enumerate().map(|(event, note)| NotePlace {
             sample: note.event.sample,
             edge: None,
-            event,
+            event: Some(event),
         }));
-        let begun = edges.iter().enumerate();
-        let begun = begun.filter(|(_, edge)| self.fades.has_begun(edge.coming, start));
-        for (edge, NoteEdge { from, .. }) in begun {
-            let events = self.outputs.notes(*from).events().iter().enumerate();
-            order.extend(events.map(|(event, note)| NotePlace {
-                sample: note.sample,
-                edge: Some(edge),
+        let leaves = wiring.leaves.and_then(|edit| self.fades.moment(edit));
+        let leaves = leaves.unwrap_or(u64::MAX);
+        let mut next: Option<(NoteOrigin, u64)> = None;
+        for (place, edge) in edges.iter().enumerate().rev() {
+            let end = next.filter(|(origin, _)| *origin == edge.origin);
+            let end = end.map_or(u64::MAX, |(_, end)| end);
+            let begin = edge.coming.map_or(0, |coming| self.fades.first(coming));
+            next = Some((edge.origin, begin.min(end)));
+            if begin >= end {
+                continue;
+            }
+            let place = |sample, event| NotePlace {
+                sample,
+                edge: Some(place),
                 event,
-            }));
+            };
+            if let Some((from, _)) = edge.way {
+                let heard = begin..end.min(leaves);
+                let events = self.outputs.notes(from).events().iter().enumerate();
+                let events = events.filter(|(_, note)| heard.contains(&note.sample));
+                order.extend(events.map(|(event, note)| place(note.sample, Some(event))));
+            }
+            if edge.has_given && end < leaves && step.contains(end) {
+                order.push(place(end, None));
+            }
         }
         // An event is large, so only its place is moved about.
         order.sort_unstable();
-        notes.extend(order.iter().map(|place| match place.edge {
-            None => sent[place.event].event,
-            Some(edge) => {
-                let edge = &edges[edge];
-                let gain = self.values.all[edge.gain].value.reading().now;
-                self.outputs.notes(edge.from).events()[place.event].through(edge.origin, gain)
-            }
+        notes.extend(order.iter().filter_map(|place| {
+            let Some(edge) = place.edge else {
+                return Some(sent[place.event?].event);
+            };
+            let NoteEdge { way, origin, .. } = &edges[edge];
+            let Some(event) = place.event else {
+                let end = NoteEvent::new(place.sample, NoteAction::AllEnd);
+                return Some(end.through(*origin, 1.0));
+            };
+            let (from, gain) = (*way)?;
+            let gain = self.values.all[gain].value.reading().now;
+            Some(self.outputs.notes(from).events()[event].through(*origin, gain))
         }));
+    }
+
+    /// Finds the first note that a new node hears. An effect has none of its own, but new nodes
+    /// before it can have.
+    fn note_first(&mut self, place: Slot, inputs: &Inputs<S>, step: &Step<'_>, hands: &Hands<S>) {
+        let mut starts = hands.notes.iter().filter(|event| {
+            matches!(
+                event.action,
+                NoteAction::Start { .. } | NoteAction::Chord { .. }
+            )
+        });
+        let own = starts.next().map(|event| event.sample);
+        let edges = inputs.audio.iter().flat_map(|input| &input.edges);
+        let edges = edges.filter(|edge| edge.arrival.is_heard());
+        let ways = edges.filter_map(|edge| edge.way.as_ref());
+        let before = ways.map(|way| self.outputs[way.from.node].first_note);
+        // What was there before had its first step earlier.
+        let before = before.filter(|&first| first >= step.start);
+        let first = own.into_iter().chain(before).min();
+        self.outputs[place].first_note = first.unwrap_or(u64::MAX);
     }
 }
 

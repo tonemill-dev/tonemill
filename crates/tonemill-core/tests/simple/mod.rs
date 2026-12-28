@@ -471,6 +471,7 @@ impl<S: Sample> Node<S> for ToneNode {
 }
 
 /// The notes that sound, in the order in which they began.
+#[derive(Clone)]
 pub(crate) struct Voices(Vec<(Note, u64, f64)>);
 
 impl Voices {

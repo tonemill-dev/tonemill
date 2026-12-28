@@ -12,7 +12,9 @@ use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
 use crate::curve::Curve;
 use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
-use crate::fade::{Accounts, Fade, Ingredients, Part, Parts, Returned, Touched, Transition};
+use crate::fade::{
+    Accounts, Crossing, Fade, Ingredients, Part, Parts, Returned, Touched, Transition,
+};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
@@ -61,10 +63,10 @@ use crate::{Flicks, Meter, NoteAction, Sample, SampleRate, Tempo, Transport};
 /// control.send_gain(way, Flicks::from_sample(64, rate), Ratio(0.5))?;
 /// let mut test = Test(Vec::new());
 /// audio.compute(100, &mut test);
-/// // Every sink fades in for a little more than 5 ms.
-/// audio.compute(300, &mut test);
+/// // Every sink fades in for a little more than 10 ms.
+/// audio.compute(500, &mut test);
 /// assert_eq!(test.0[0], 0.0);
-/// assert_eq!(test.0[300..], [0.5; 100]);
+/// assert_eq!(test.0[512..], [0.5; 88]);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
@@ -257,7 +259,15 @@ impl<S: Sample> Core<S> {
             withdrawing_from: None,
         };
         let graph = Arc::new(graph);
-        let first = control.transition(graph, &checked, &Touched::default(), made, (None, 0));
+        let is_fresh = vec![true; checked.nodes.len()];
+        let crossing = Crossing::new(&checked, is_fresh, control.session());
+        let how = (&Touched::default(), &crossing);
+        let start = Moment {
+            time: None,
+            asked: 0,
+            sample: 0,
+        };
+        let first = control.transition(graph, &checked, how, made, start);
         let edits = limits.messages;
         Ok((
             control,
@@ -338,14 +348,21 @@ pub struct ControlSide<S> {
 /// What the audio side has after an edit.
 struct State {
     edit: EditNumber,
-    /// The time for which it was sent. `None` for now.
-    time: Option<Flicks>,
-    /// The first sample for which it holds.
-    sample: u64,
+    moment: Moment,
     graph: Arc<Graph>,
     parts: Parts,
-    /// How many inputs for notes the edit ends.
-    endings: usize,
+}
+
+/// When an edit applies.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    /// The time for which it was sent. `None` for now.
+    time: Option<Flicks>,
+    /// The sample of that time.
+    asked: u64,
+    /// The first sample for which it holds, unless it comes too late. It is a later one than that of
+    /// the time if this edit, or the one before it, has to wait for the next control step.
+    sample: u64,
 }
 
 impl<S> fmt::Debug for ControlSide<S> {
@@ -584,18 +601,24 @@ impl<S: Sample> ControlSide<S> {
         })
     }
 
-    /// Changes the graph at a time, or rather at the beginning of the control step in which it lies.
+    /// Changes the graph at a time, to the sample.
     ///
-    /// What goes and what comes fade over within about 5 ms. What is wholly new, such as an
-    /// instrument with its effects, is heard from its beginning. What stays does not notice.
+    /// What goes and what comes fade over within 10 ms. What is wholly new, such as an instrument
+    /// with its effects, is heard from its beginning, unless it sounds before its first note. Then it
+    /// fades in as well. What stays does not notice.
     ///
-    /// Two kinds of edits are heard about 5 ms later. Where a node begins in the middle of a sound,
-    /// that sound fades in for the node first, so that no echo repeats a click. And where effects
-    /// change places, the old edges fade out before the new ones fade in, which leaves a gap of a few
-    /// milliseconds.
+    /// Two kinds of edits are heard about 11 ms later. Where a node begins in the middle of a sound,
+    /// or hears a new source, that sound fades in for the node first, so that no echo repeats a
+    /// click. And where effects change places, the old edges fade out before the new ones fade in,
+    /// which leaves a gap of a few milliseconds.
+    ///
+    /// Notes that were given before that time go the old way, and those from then on the new one.
+    /// Where an edge for notes goes, the notes end that came through it. If nodes for notes change
+    /// places, the edit applies at the beginning of the next control step. CV reaches what it leads
+    /// to at the end of the control step.
     ///
     /// No edit waits for the fades of another, and until they are over the audio side also computes
-    /// all that was replaced. An instrument that is replaced 40 times within 5 ms runs 41 times. So
+    /// all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41 times. So
     /// changes that belong together go into one edit.
     ///
     /// The [answer](SentEdit) holds the graph that comes of it, for an application that shows or saves
@@ -649,12 +672,14 @@ impl<S: Sample> ControlSide<S> {
             graph,
             checked,
             touched,
+            crossing,
             renewed,
             made,
             ..
         } = edit;
         let sent = Arc::clone(&graph);
-        let transition = self.transition(graph, &checked, &touched, made, place);
+        let how = (&touched, &crossing);
+        let transition = self.transition(graph, &checked, how, made, place);
         let taken = self.queue.send_edit(transition);
         taken.expect("there was room, and only this side takes it");
         let number = self.last().edit;
@@ -768,8 +793,9 @@ impl<S: Sample> ControlSide<S> {
         self.states.retain(|state| state.edit >= edit);
         let rate = self.session().rate();
         let at = Flicks::from_sample(sample, rate);
-        let time = self.states.front().and_then(|state| state.time);
-        if let Some(time) = time.filter(|time| time.sample(rate) < sample) {
+        let moment = self.states.front().map(|state| state.moment);
+        let late = moment.filter(|moment| moment.sample < sample);
+        if let Some(time) = late.and_then(|moment| moment.time) {
             self.report(Condition::Late {
                 to: Recipient::Edit(edit),
                 count: 1,
@@ -802,7 +828,7 @@ impl<S: Sample> ControlSide<S> {
         &self,
         edit: &mut PreparedEdit<S>,
         when: When,
-    ) -> Result<(Option<Flicks>, u64), EditErrorReason> {
+    ) -> Result<Moment, EditErrorReason> {
         if !Arc::ptr_eq(&edit.core, &self.workshop.core) {
             return Err(EditErrorReason::OtherCore);
         }
@@ -814,19 +840,23 @@ impl<S: Sample> ControlSide<S> {
         }
         let session = self.session();
         let (last, time) = (self.last(), when.time());
-        let sample = time.map_or(self.queue.next_sample(), |time| time.sample(session.rate()));
-        let sample = sample - sample % session.step().samples() as u64;
+        let asked = time.map_or(self.queue.next_sample(), |time| time.sample(session.rate()));
         // One that is late applies as soon as it arrives, which is after all that are late as well.
-        if sample.max(self.queue.next_sample()) < last.sample {
-            let last = Flicks::from_sample(last.sample, session.rate());
+        if asked.max(self.queue.next_sample()) < last.moment.asked {
+            let last = Flicks::from_sample(last.moment.asked, session.rate());
             return Err(EditErrorReason::BeforeLastEdit(last));
         }
+        let sample = asked.max(last.moment.sample);
         if !Arc::ptr_eq(&edit.base, &last.graph) {
             debug!("another edit was sent since this one was prepared");
             edit.fit(&self.workshop, &last.graph)
                 .map_err(EditErrorReason::Refused)?;
         }
-        Ok((time, sample))
+        Ok(Moment {
+            time,
+            asked,
+            sample,
+        })
     }
 
     /// What leads the audio side from the last graph to this one.
@@ -834,30 +864,33 @@ impl<S: Sample> ControlSide<S> {
         &mut self,
         graph: Arc<Graph>,
         checked: &Checked,
-        touched: &Touched,
+        how: (&Touched, &Crossing),
         made: BTreeMap<NodeId, Made<S>>,
-        (time, sample): (Option<Flicks>, u64),
+        mut moment: Moment,
     ) -> Box<Transition<S>> {
         let number = self.next_edit;
         self.next_edit = number.next();
         let fade = Fade {
             edit: number,
             // One that is late begins when it arrives.
-            sample: sample.max(self.queue.next_sample()),
+            sample: moment.sample.max(self.queue.next_sample()),
         };
         let session = &self.workshop.session;
         let nothing = Parts::default();
         let from = self.states.back().map_or(&nothing, |last| &last.parts);
         let first_not_over = self.first_not_over;
-        let settled = from.settled(|fade| fade.edit < first_not_over);
-        let edited = settled.edited(checked, touched, fade, session, &mut self.accounts);
+        let settled = from.settled(|edit| edit < first_not_over);
+        let edited = settled.edited(checked, how, fade, session, &mut self.accounts);
+        if edited.fade != fade {
+            debug!(edit = %number, "waits for the next control step, as old notes go the other way");
+            moment.sample = edited.fade.sample;
+        }
 
-        let endings = edited.endings.len();
-        let waiting: usize = self.states.iter().map(|state| state.endings).sum();
-        // An output gives one event more than its limit when it ends all notes.
-        let from_edge = self.limits.note_events + 1;
+        // An output gives one event more than its limit when it ends all notes, and the edge one when
+        // another takes its place.
+        let from_edge = self.limits.note_events + 2;
         let size = self.hands.max(HandSize {
-            sent: self.limits.messages + waiting + endings,
+            sent: self.limits.messages,
             heard: edited.parts.most_note_edges() * from_edge,
         });
         let hands = (size != self.hands).then_some(size);
@@ -867,8 +900,7 @@ impl<S: Sample> ControlSide<S> {
         let ingredients = Ingredients {
             session,
             checked,
-            fade,
-            sample,
+            sample: moment.sample,
             note_events: self.limits.note_events,
             made: nodes.collect(),
             hands,
@@ -883,11 +915,9 @@ impl<S: Sample> ControlSide<S> {
         );
         self.states.push_back(State {
             edit: number,
-            time,
-            sample,
+            moment,
             graph,
             parts,
-            endings,
         });
         Box::new(transition)
     }
@@ -898,7 +928,7 @@ impl<S: Sample> ControlSide<S> {
             time.sample(self.session().rate())
         });
         let mut states = self.states.iter().rev();
-        let state = states.find(|state| state.sample <= sample);
+        let state = states.find(|state| state.moment.sample <= sample);
         let state = state.or_else(|| self.states.front());
         &state.expect("what has applied last stays").parts
     }
@@ -957,6 +987,7 @@ impl<S: Sample> Preparer<S> {
             graph: Arc::clone(&self.graph),
             checked: Checked::default(),
             touched: Touched::default(),
+            crossing: Crossing::default(),
             renewed: Vec::new(),
             made: BTreeMap::new(),
         };
@@ -994,6 +1025,7 @@ pub struct PreparedEdit<S> {
     graph: Arc<Graph>,
     checked: Checked,
     touched: Touched,
+    crossing: Crossing,
     renewed: Vec<NodeId>,
     made: BTreeMap<NodeId, Made<S>>,
 }
@@ -1036,6 +1068,8 @@ impl<S: Sample> PreparedEdit<S> {
         touched.renew(renewed.iter().copied());
         let is_needed = |id| touched.node(id);
         workshop.make(&graph, &checked, makes, is_needed, &mut self.made)?;
+        let is_fresh = touched.fresh(base, &checked);
+        self.crossing = Crossing::new(&checked, is_fresh, &workshop.session);
         (self.checked, self.touched, self.renewed) = (checked, touched, renewed);
         self.graph = Arc::new(graph);
         self.base = Arc::clone(base);

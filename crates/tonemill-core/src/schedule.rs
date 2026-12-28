@@ -6,7 +6,8 @@ use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
 use crate::condition::ParameterNumber;
-use crate::fade::{Arrival, Coming, Fade, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
+use crate::edit::EditNumber;
+use crate::fade::{Arrival, Coming, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::LiveValue;
 use crate::node::{Node, Session, Signal};
@@ -14,7 +15,6 @@ use crate::parameter::{self, Description, Descriptions};
 use crate::unit::Unit;
 use crate::{
     AudioBuffer, Conversion, Flicks, Layout, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample,
-    Transport,
 };
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
@@ -578,8 +578,8 @@ pub(crate) struct Wiring<S> {
     /// The parameters on which CV acts. Those edges that lead to the same one are next to each
     /// other, the oldest first.
     pub(crate) steered: Vec<Steered>,
-    /// The fade after which the node is of no use, if it is no longer in the graph.
-    pub(crate) leaves: Option<Fade>,
+    /// The edit that took the node out of the graph. After its fades it is of no use.
+    pub(crate) leaves: Option<EditNumber>,
 }
 
 impl<S> Default for Wiring<S> {
@@ -603,7 +603,8 @@ pub(crate) struct Inputs<S> {
     /// For each input its edges, in the order of their numbers. Of several with the same number, the
     /// last one says what is heard.
     pub(crate) cv: Vec<Vec<CvEdge<S>>>,
-    /// The edges of all inputs, in the order of these and of their numbers.
+    /// The edges of all inputs, in the order of these and of their numbers. While one edge takes the
+    /// place of another, both are there with the same origin, the oldest first.
     pub(crate) notes: Vec<NoteEdge>,
 }
 
@@ -651,11 +652,13 @@ pub(crate) struct CvEdge<S> {
 
 #[derive(Debug)]
 pub(crate) struct NoteEdge {
-    pub(crate) from: Output,
-    /// The gain, among all values.
-    pub(crate) gain: Slot,
+    /// The output, and the gain, among all values. `None` if there are no notes from here on.
+    pub(crate) way: Option<(Output, Slot)>,
+    /// Whether it has given notes, which end where another edge, or none, takes its place. This can
+    /// be so without a way, as a loop can have cut it off while its notes still sound.
+    pub(crate) has_given: bool,
     pub(crate) origin: NoteOrigin,
-    /// `None` if it has begun.
+    /// `None` if it has been there for long enough.
     pub(crate) coming: Option<Coming>,
 }
 
@@ -691,6 +694,9 @@ pub(crate) struct Outputs<S> {
     pub(crate) audio: Vec<AudioOut<S>>,
     pub(crate) cv: Vec<CvOut<S>>,
     pub(crate) notes: Vec<NoteBuffer>,
+    /// The sample of the first note in the first control step of the node, or of a new one that it
+    /// hears. `u64::MAX` if there was none.
+    pub(crate) first_note: u64,
 }
 
 impl<S> Default for Outputs<S> {
@@ -699,6 +705,7 @@ impl<S> Default for Outputs<S> {
             audio: Vec::new(),
             cv: Vec::new(),
             notes: Vec::new(),
+            first_note: u64::MAX,
         }
     }
 }
@@ -739,6 +746,9 @@ pub(crate) struct AudioOut<S> {
     /// Whether the node asked for it in this control step, so that it may sound.
     pub(crate) asked: bool,
     pub(crate) silent: bool,
+    /// Whether the node began to sound without a note. An edit can lie in the middle of the control
+    /// step in which it does, so whoever hears it from there on fades it in.
+    pub(crate) sounds_alone: bool,
 }
 
 impl<S: Sample> AudioOut<S> {
@@ -748,6 +758,7 @@ impl<S: Sample> AudioOut<S> {
             taken: AudioBuffer::new(layout.channels().len(), 1),
             asked: false,
             silent: true,
+            sounds_alone: false,
         }
     }
 }
@@ -815,10 +826,11 @@ impl LiveValues {
         }
     }
 
-    /// Lets one value go on where another one is, which stands still from here on.
-    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, time: Flicks, transport: &Transport) {
+    /// Lets one value go on where another one is, which stands still from the end of the control step
+    /// on.
+    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, end: Flicks) {
         let mut old = std::mem::replace(&mut self.all[from].value, LiveValue::vacant());
-        self.all[to].value.take_over(&mut old, time, transport);
+        self.all[to].value.take_over(&mut old, end);
         self.all[from].value = old;
         self.wake(from);
     }
@@ -866,8 +878,7 @@ impl Default for Playing {
 
 /// Memory for the work on one node after the other.
 pub(crate) struct Hands<S> {
-    /// The notes that the application sent for this step, and the ends of notes behind edges that
-    /// are gone.
+    /// The notes that the application sent for this step.
     pub(crate) sent: Vec<SentNote>,
     /// The notes that one node hears.
     pub(crate) notes: Vec<NoteEvent>,
@@ -882,7 +893,8 @@ pub(crate) struct NotePlace {
     pub(crate) sample: u64,
     /// The edge, or `None` for what the application sent.
     pub(crate) edge: Option<usize>,
-    pub(crate) event: usize,
+    /// `None` for the end of all notes, where another edge takes the place of this one.
+    pub(crate) event: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -1086,7 +1098,7 @@ impl<S: Sample> Wiring<S> {
     /// What the audio side needs of the links of a node.
     pub(crate) fn new(part: &Part, pool: &mut Pool<'_, S>) -> Self {
         let mut wiring = Self {
-            leaves: part.leaves.map(|leaves| leaves.fade),
+            leaves: part.leaves.map(|leaves| leaves.edit),
             ..Self::default()
         };
         for layout in part.audio_inputs() {
@@ -1144,12 +1156,12 @@ impl<S: Sample> Wiring<S> {
             }),
             LinkPlace::Notes { input, number } => {
                 let input = u16::try_from(input).unwrap_or(u16::MAX);
-                self.inputs.notes.extend(way.map(|way| NoteEdge {
-                    from: way.from,
-                    gain: way.gain,
+                self.inputs.notes.push(NoteEdge {
+                    way: way.map(|way| (way.from, way.gain)),
+                    has_given: layer.is_edge,
                     origin: NoteOrigin::Input { input, number },
                     coming,
-                }));
+                });
             }
             LinkPlace::Parameter(parameter) => self.steered.push(Steered {
                 parameter: part.parameters.at(parameter),

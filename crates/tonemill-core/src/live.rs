@@ -70,6 +70,8 @@ pub struct LiveValue {
     still: bool,
     /// `None` for what is neither a time nor a rate.
     musical: Option<Musical>,
+    /// Whether it goes on from where another one was, and so has nothing to join.
+    goes_on: bool,
 }
 
 /// What a time and a rate have besides a number of seconds or hertz.
@@ -178,6 +180,7 @@ impl LiveValue {
             reading: Reading { before: now, now },
             still: false,
             musical,
+            goes_on: false,
         }
     }
 
@@ -196,23 +199,32 @@ impl LiveValue {
             },
             still: true,
             musical: None,
+            goes_on: false,
         }
     }
 
-    /// Goes on as another one would from this time on. That one gives its curve away, and stands
-    /// still where it is.
-    pub(crate) fn take_over(&mut self, other: &mut Self, time: Flicks, transport: &Transport) {
+    /// Goes on as another one would, from the last step that this one has computed. That one gives
+    /// its curve away. It still computes the step that ends at this time as if it had not, and stands
+    /// still after that. So an edit in the middle of the step changes nothing before its moment.
+    pub(crate) fn take_over(&mut self, other: &mut Self, end: Flicks) {
         let begin = other.begin;
-        self.curve = other.stop(time);
+        self.curve = other.stop(end);
         self.begin = begin;
         if let (Some(musical), Some(other)) = (&mut self.musical, &other.musical) {
             musical.has_base = other.has_base;
         }
-        self.start(time, transport, None);
+        // Another range can be narrower.
+        let now = self.within(other.reading.now);
+        self.reading = Reading { before: now, now };
+        self.still = false;
+        self.goes_on = true;
     }
 
     /// Lets this CV be there from the beginning, before the first step is computed.
     pub(crate) fn join(&mut self, cv: Option<Cv>) {
+        if self.goes_on {
+            return;
+        }
         self.reading.now = match &self.musical {
             Some(musical) => {
                 let [base, quarter_note] = musical.joined;

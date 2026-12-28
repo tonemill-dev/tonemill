@@ -29,11 +29,11 @@ use tonemill_core::{
 };
 
 /// The length of one test in samples.
-const SAMPLES: usize = 1024;
+const SAMPLES: usize = 2048;
 /// In flicks.
 const FIVE_MS: u64 = Flicks::PER_SECOND / 200;
 /// How long a source has sound.
-const SOURCE: u64 = 700;
+const SOURCE: u64 = 1400;
 
 /// Numbers from which a graph and everything that happens to it follow.
 #[derive(Debug, Clone)]
@@ -82,7 +82,7 @@ enum Taken {
 
 #[derive(Debug, Clone)]
 struct Event {
-    /// In thousandths of the whole time.
+    /// In tenths of a sample.
     time: u64,
     /// By how many samples it is sent too late, if it is.
     late: Option<u64>,
@@ -276,8 +276,11 @@ fn event() -> impl Strategy<Value = Event> {
         2 => change().prop_map(Happening::Transport),
         edits => vec(step(), 1..5).prop_map(Happening::Edit),
     ];
-    // Now and then at the same time as others.
-    let time = prop_oneof![0..1000u64, select(vec![0, 250, 500])];
+    // Now and then at the same time as others, or in the same control step.
+    let whole = SAMPLES as u64 * 10;
+    let meetings = || select(vec![0, whole / 4 + 70, whole / 2]);
+    let close = (meetings(), 0..40u64).prop_map(|(time, samples)| time + samples * 10);
+    let time = prop_oneof![3 => 0..whole, 1 => meetings(), 2 => close];
     let late = proptest::option::weighted(0.1, 0..300u64);
     (time, late, any::<Index>(), kind).prop_map(|(time, late, place, kind)| Event {
         time,
@@ -338,7 +341,7 @@ const KINDS: [&str; 18] = [
 ];
 
 /// The types that edits add: as above, and also other ways out.
-const EDITED: [&str; 13] = [
+const EDITED: [&str; 14] = [
     source::NAME,
     sink::NAME,
     "mix",
@@ -347,6 +350,7 @@ const EDITED: [&str; 13] = [
     "split",
     "tone",
     "harmony",
+    "beats",
     "wave",
     "cv mix",
     "follower",
@@ -544,7 +548,7 @@ struct Player<'a, S> {
 }
 
 struct Known {
-    /// The first sample for which it holds.
+    /// The first sample for which it holds, unless its edit has to wait for the next control step.
     first: u64,
     /// The control step in which its edit applies.
     arrives: usize,
@@ -585,15 +589,29 @@ impl<S: Sample> Player<'_, S> {
         time.sample(self.case.session.rate())
     }
 
-    /// The graph that something reaches at a time, as far as anybody can know when it is sent.
-    fn graph_at(&self, time: Flicks) -> &Graph {
+    /// The graph that something reaches at a time, as far as anybody can know when it is sent. After
+    /// it those before, for as long as its edit may still have to wait for the next control step.
+    fn graphs_at(&self, time: Flicks) -> impl Iterator<Item = &Graph> {
         let (sample, next) = (self.sample(time), self.next_step());
-        let mut graphs = self.graphs.iter().rev();
+        let step = self.case.session.step().samples() as u64;
         // What comes late cannot come before an edit that has applied.
-        let found = graphs.find(|known| known.first <= sample || known.arrives < next);
-        &found
+        let has_come = move |known: &Known| known.first <= sample || known.arrives < next;
+        let graphs = self.graphs.iter().rev();
+        let mut waits = true;
+        let graphs = graphs.skip_while(move |known| !has_come(known));
+        let graphs = graphs.take_while(move |known| {
+            let is_possible = waits;
+            waits = known.arrives >= next && known.first / step == sample / step;
+            is_possible
+        });
+        graphs.map(|known| &known.graph)
+    }
+
+    fn graph_at(&self, time: Flicks) -> &Graph {
+        let mut graphs = self.graphs_at(time);
+        graphs
+            .next()
             .expect("the first graph is there from the start")
-            .graph
     }
 
     /// Sends something, and notes whether it was accepted.
@@ -601,7 +619,7 @@ impl<S: Sample> Player<'_, S> {
         let accepted = match what {
             What::Edit(edit) => {
                 let last = self.graphs.last().expect("there is a first one");
-                let mut graph = last.graph.clone();
+                let (mut graph, last_edit) = (last.graph.clone(), last.first);
                 let (types, session) = (self.control.types(), self.control.session());
                 let expected = edit.apply(&mut graph, types, session);
                 let ready = self.control.preparer().expect("all has come back");
@@ -618,10 +636,8 @@ impl<S: Sample> Player<'_, S> {
                 assert_eq!((again, &loaded), (Ok(()), &graph));
                 let sent = self.control.send_edit(prepared, time).expect("in order");
                 assert_eq!(*sent.graph, graph);
-                let sample = self.sample(time);
-                let first = sample - sample % self.case.session.step().samples() as u64;
                 self.graphs.push(Known {
-                    first,
+                    first: self.sample(time).max(last_edit),
                     arrives: self.arrives(time),
                     number: Some(sent.number),
                     graph,
@@ -640,16 +656,15 @@ impl<S: Sample> Player<'_, S> {
         };
         if let Err(error) = accepted {
             // Only because what it is for is not there.
-            let graph = self.graph_at(time);
-            let is_right = match error {
-                SendError::NoNode(id) => !graph.nodes.contains_key(&id),
-                SendError::NoEdge(id) => !graph.edges.contains_key(&id),
+            let is_right = |graph: &Graph| match &error {
+                SendError::NoNode(id) => !graph.nodes.contains_key(id),
+                SendError::NoEdge(id) => !graph.edges.contains_key(id),
                 SendError::Value { .. } | SendError::NoNotes(_) => {
-                    !can_take(graph, what, &self.case.session)
+                    can_take(graph, what, &self.case.session) == Some(false)
                 }
                 _ => false,
             };
-            assert!(is_right, "{error}: {what:?}");
+            assert!(self.graphs_at(time).any(is_right), "{error}: {what:?}");
             return;
         }
         self.sent.push(Sent {
@@ -723,12 +738,9 @@ impl<S: Sample> Player<'_, S> {
         assert!(conditions.iter().any(is_answer), "{conditions:?}");
         self.device.conditions.extend(conditions);
         self.graphs.retain(|known| known.first < sample);
-        let step = self.case.session.step().samples() as u64;
         let rate = self.case.session.rate();
-        let is_taken = |sent: &Sent| {
-            let first = sent.time.sample(rate) / step * step;
-            matches!(sent.what, What::Edit(_)) && first >= sample
-        };
+        let is_taken =
+            |sent: &Sent| matches!(sent.what, What::Edit(_)) && sent.time.sample(rate) >= sample;
         let (taken, rest) = std::mem::take(&mut self.sent)
             .into_iter()
             .partition(is_taken);
@@ -1103,22 +1115,21 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
         }],
         StepKind::Swap => {
             let outputs = all_outputs(&nodes);
-            // The first output of a node that gives sound, or the first that gives CV.
-            let gives = |end: &End, is_audio: bool| {
+            // The first output of a node that gives sound, notes, or CV in any unit.
+            let gives = |end: &End, kind: Signal| {
                 let first = outputs.iter().find(|(output, signal)| {
                     let is_it = match signal {
-                        Signal::Audio => is_audio,
-                        Signal::Cv(_) => !is_audio,
-                        Signal::Notes => false,
+                        Signal::Cv(_) => matches!(kind, Signal::Cv(_)),
+                        signal => *signal == kind,
                     };
                     output.of == end.of && is_it
                 });
                 first.map(|(output, _)| output.clone())
             };
             let kind_of = |edge: &Edge| {
-                let is_it =
-                    |is_audio: &bool| gives(&edge.from, *is_audio).as_ref() == Some(&edge.from);
-                [true, false].into_iter().find(is_it)
+                let is_it = |kind: &Signal| gives(&edge.from, *kind).as_ref() == Some(&edge.from);
+                let kinds = [Signal::Audio, Signal::Notes, Signal::Cv(Unit::Plain)];
+                kinds.into_iter().find(is_it)
             };
             // Each edge between two nodes that both have some to give, and one that leads there.
             let pairs = edges.iter().filter_map(|(id, edge)| {
@@ -1196,10 +1207,10 @@ fn attempted(graph: &Graph, edit: &Edit) -> Graph {
 fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
     let rate = session.rate();
     let types = registry::<f32>();
-    let whole = Flicks::from_sample((SAMPLES) as u64, rate).get();
+    let sample = Flicks::from_sample(1, rate).get();
     let mut events: Vec<_> = events
         .iter()
-        .map(|event| (Flicks::new(whole * event.time / 1000), event))
+        .map(|event| (Flicks::new(sample * event.time / 10), event))
         .collect();
     events.sort_by_key(|(time, _)| *time);
 
@@ -1346,19 +1357,22 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
     planned
 }
 
-/// Whether what something is sent to has an input or a value for it. All values are in range, as
-/// parameters with the same name have the same.
-fn can_take(graph: &Graph, what: &What, session: &Session) -> bool {
+/// Whether what something is sent to has an input or a value for it. `None` if it is not there. All
+/// values are in range, as parameters with the same name have the same.
+fn can_take(graph: &Graph, what: &What, session: &Session) -> Option<bool> {
     let nodes = describe(graph, session);
     let find = |id: &NodeId| {
         let node = nodes.iter().find(|(other, _)| other == id);
-        &node.expect("it is there").1
+        node.map(|(_, node)| node)
     };
-    let has_unit = |id, unit| unit == unit_of_gain(&graph.edges[id], &nodes);
+    let has_unit = |id, unit| Some(unit == unit_of_gain(graph.edges.get(id)?, &nodes));
     match what {
-        What::Note(id, _) => find(id).inputs().any(|input| input.signal == Signal::Notes),
+        What::Note(id, _) => {
+            let mut inputs = find(id)?.inputs();
+            Some(inputs.any(|input| input.signal == Signal::Notes))
+        }
         What::Value(id, name, _) | What::Curve(id, name, _) => {
-            find(id).parameters().get(name).is_some()
+            Some(find(id)?.parameters().get(name).is_some())
         }
         What::Gain(id, Value::Number { unit, .. }) => has_unit(id, *unit),
         What::GainCurve(id, curve) => has_unit(id, curve.unit()),
