@@ -899,7 +899,7 @@ impl<S: Sample> Reference<'_, S> {
             }
         }
         for &id in world.graph.nodes.keys() {
-            changes.extend(changes_at(world, id, fresh));
+            changes.extend(changes_at(world, id, fresh, before));
         }
         if world.edits.is_empty() && moment.sample == 0 {
             // At the start every sink fades in.
@@ -2269,7 +2269,12 @@ fn layout_at<'a, S>(player: &'a Player<S>, name: &str) -> &'a Layout {
 }
 
 /// What leads elsewhere at a node, compared with the edges of the graph.
-fn changes_at<S: Sample>(world: &World<S>, id: NodeId, fresh: &BTreeSet<NodeId>) -> Vec<Changed> {
+fn changes_at<S: Sample>(
+    world: &World<S>,
+    id: NodeId,
+    fresh: &BTreeSet<NodeId>,
+    before: &Before,
+) -> Vec<Changed> {
     let mut ways = BTreeMap::new();
     for (edge_id, edge) in &world.graph.edges {
         if edge.to.end().of != Owner::Node(id) {
@@ -2307,7 +2312,12 @@ fn changes_at<S: Sample>(world: &World<S>, id: NodeId, fresh: &BTreeSet<NodeId>)
             None => (Way::Nothing, None),
         };
         let present = own.links.get(&place).and_then(|layers| layers.last());
-        if *present.map_or(&Way::Nothing, |layer| &layer.way) == way {
+        // If the node hears the music less late than before, what was taken away ends earlier as well.
+        let ends_earlier = way == Way::Nothing
+            && !is_fresh
+            && own.lag < before.lags[player]
+            && present.is_some_and(|layer| layer.begin > before.moment.sample + own.lag);
+        if *present.map_or(&Way::Nothing, |layer| &layer.way) == way && !ends_earlier {
             continue;
         }
         let inputs = own

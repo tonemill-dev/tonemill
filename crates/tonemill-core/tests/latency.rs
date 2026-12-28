@@ -915,6 +915,43 @@ fn fill(control: &mut ControlSide<f32>, node: u64, time: usize) -> usize {
     sent.count()
 }
 
+/// If the latency falls while an edge that was removed is still heard, that ends as soon as the sound of
+/// the later edit is there.
+#[test]
+fn a_removed_edge_ends_with_the_lag_of_its_reader() {
+    const LATER: usize = 1100;
+    let graph = graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(By::MoreThanAFade)),
+        plain(MIX, "mix"),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, into_mix(LATE, 0)),
+        edge(12, into_mix(SOURCE, 1)),
+        edge(13, way(MIX, SINK)),
+    ]);
+    let mut latency = 0;
+    let heard = play_with(
+        &graph,
+        |_| 1.0,
+        4000,
+        |control| {
+            let id = EdgeId::new(12);
+            send(control, 1000, vec![Change::RemoveEdge { id }]);
+            latency = send(control, LATER, changes_to(By::One));
+        },
+    );
+    let [one, other] = [0, 1].map(simple::weight::<f32>);
+    let ends = LATER + latency;
+    assert_eq!(heard[ends - 1], one + other);
+    let rest = &heard[ends + FADE..];
+    assert!(
+        rest.iter().all(|sample| (sample - one).abs() < 1e-6),
+        "{:?}",
+        &rest[..8]
+    );
+}
+
 /// Where effects change places, their edges wait until the old ones have faded out. Notes that are given
 /// meanwhile wait as well, also where the edge that brings them has only got another delay.
 #[test]

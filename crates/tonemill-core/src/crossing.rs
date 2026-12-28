@@ -270,18 +270,18 @@ impl Edited {
         let gone = gone.filter(|(id, slot)| self.parts.nodes.get(id) != Some(slot));
         let gone: Vec<_> = gone.map(|(_, slot)| *slot).collect();
         let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh);
-        let mut rewired = self.changes(&gone, checked, &edges_to, enters);
-        if self.fade.edit == EditNumber::FIRST {
-            self.start_softly(&mut rewired);
-        }
-
-        let mut present = Present::new(&self.parts, before, &rewired, self.fade.sample, session);
-        while present.has_loop_of_notes(&rewired) {
+        let (mut rewired, present) = loop {
+            let mut rewired = self.changes(before, &gone, checked, &edges_to, enters);
+            if self.fade.edit == EditNumber::FIRST {
+                self.start_softly(&mut rewired);
+            }
+            let present = Present::new(&self.parts, before, &rewired, self.fade.sample, session);
+            if !present.has_loop_of_notes(&rewired) {
+                break (rewired, present);
+            }
             // There, only the new edges are left.
-            let next = present.step.end;
-            self.fade.sample = next;
-            present = Present::new(&self.parts, before, &rewired, next, session);
-        }
+            self.fade.sample = present.step.end;
+        };
         present.break_loops(&mut rewired);
 
         let begins = rewired.iter().map(|new| match new.gap {
@@ -360,6 +360,7 @@ impl Edited {
     /// All places to which something else leads from now on.
     fn changes(
         &self,
+        before: &Parts,
         gone: &[Slot],
         checked: &Checked,
         edges_to: &[Vec<&CheckedEdge>],
@@ -375,7 +376,12 @@ impl Edited {
                     Some((way, entrance)) => (Some(way), entrance),
                     None => (None, Entrance::Fades),
                 };
-                if part.present(place) != way.as_ref() {
+                // If the lag falls, what was taken away before that ends earlier as well.
+                let last = part.link(place).and_then(|link| link.layers.last());
+                let ends_earlier = way.is_none()
+                    && part.lag < before.lag(reader)
+                    && last.is_some_and(|last| last.begin() > self.fade.sample + part.lag);
+                if part.present(place) != way.as_ref() || ends_earlier {
                     changes.push(Rewired {
                         reader,
                         place,
