@@ -4,7 +4,7 @@ mod simple;
 
 use simple::{
     BY, By, CV_OUT, Carried, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV,
-    PLAIN_CV_OUT, SIDECHAIN, registry,
+    PLAIN_CV_OUT, QUIET, SECONDS, SIDECHAIN, registry,
 };
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
@@ -591,7 +591,7 @@ fn first_heard(heard: &[f32]) -> Option<usize> {
 /// none of those that sound goes on for ever, although its end is among those that found no room.
 #[test]
 fn notes_that_find_no_room_behind_latency_are_reported_and_end() {
-    const ROOM: usize = 32;
+    const ROOM: usize = 64;
     const START: usize = 30 * STEP;
     const END: usize = 36 * STEP;
     let core = core().with_queue_size(ROOM).with_note_events(1);
@@ -619,31 +619,44 @@ fn notes_that_find_no_room_behind_latency_are_reported_and_end() {
     assert_eq!(first_heard(&heard[end..]), None);
 }
 
-/// They can be more than an application can send in one control step.
+/// They can be more than an application can send in one control step, or a node can give in one.
 #[test]
 fn notes_that_come_together_as_latency_goes_take_no_memory() {
-    const ROOM: usize = 32;
-    const EDIT: usize = 34 * STEP;
-    let core = core().with_queue_size(ROOM).with_note_events(16);
-    let graph = late_voice(By::MoreThanAFade);
-    let (heard, dropped) = play_voice(core, &graph, |control, time| {
-        if (EDIT - 4 * STEP..EDIT).contains(&time) {
-            for id in 0..ROOM / 2 {
-                let start = NoteAction::Start {
-                    id: NoteId((time + id) as u64),
-                    pitch: Pitch::new(60.0).expect("in range"),
-                    velocity: Amount::ONE,
-                };
-                let sent = control.send_note(NodeId::new(TONE), at(time), start);
-                sent.expect("room");
+    const EACH: usize = 16;
+    const EDIT: usize = 38 * STEP;
+    let sent = late_voice(By::MoreThanAFade);
+    let mut given = sent.clone();
+    let harmony = NodeId::new(5);
+    given.nodes.insert(harmony, NodeSpec::new("harmony"));
+    let tone = NodeId::new(TONE);
+    let edges = [
+        Edge::new((harmony, NOTES_OUT), (tone, NOTES)),
+        Edge::new((harmony, SECONDS), (tone, QUIET.at(0))),
+        Edge::new((harmony, SECONDS), (tone, QUIET.at(1))),
+    ];
+    given.edges.extend((20..).map(EdgeId::new).zip(edges));
+    // The harmony makes two of each note at one output.
+    for (graph, to, count) in [(sent, tone, EACH), (given, harmony, EACH / 2)] {
+        let core = core().with_queue_size(2 * EACH).with_note_events(EACH);
+        let (heard, dropped) = play_voice(core, &graph, |control, time| {
+            if (EDIT - 15 * STEP..EDIT).contains(&time) {
+                for id in 0..count {
+                    let start = NoteAction::Start {
+                        id: NoteId((time + id) as u64),
+                        pitch: Pitch::new(60.0).expect("in range"),
+                        velocity: Amount::ONE,
+                    };
+                    let sent = control.send_note(to, at(time), start);
+                    sent.expect("room");
+                }
+            } else if time == EDIT {
+                send(control, EDIT, changes_to(By::One));
             }
-        } else if time == EDIT {
-            send(control, EDIT, changes_to(By::One));
-        }
-    });
-    assert_eq!(dropped, 0);
-    // An edit that is sent for now applies one control step later, once its nodes have run.
-    assert_eq!(first_heard(&heard), Some(EDIT + 2 * STEP + 1));
+        });
+        assert_eq!(dropped, 0);
+        // An edit that is sent for now applies one control step later, once its nodes have run.
+        assert_eq!(first_heard(&heard), Some(EDIT + 2 * STEP + 1));
+    }
 }
 
 /// Many of these behind each other are more than 100 ms of latency.
@@ -790,6 +803,23 @@ fn a_graph_that_needs_too_much_memory_for_delays_is_refused() {
     let kept = larger - bytes;
     assert!((sound..sound + 3 * step).contains(&kept), "{kept}");
     assert_eq!(kept % step, 0);
+
+    // Each channel of the sound that waits takes the same.
+    let [one, two] = [Layout::mono(), Layout::stereo()].map(|layout| {
+        let mut graph = graph.clone();
+        for (id, name) in [(8, source::NAME), (SINK, sink::NAME)] {
+            let end = NodeSpec::new(name).with_setting(LAYOUT, layout.clone());
+            graph.nodes.insert(NodeId::new(id), end);
+        }
+        graph.edges.insert(EdgeId::new(12), against(8));
+        let refused = graph.check(&types, &session(100)).err();
+        let refused = refused.expect("too much");
+        let [Refusal::DelayMemory { bytes, .. }] = *refused.reasons() else {
+            panic!("{refused}");
+        };
+        bytes
+    });
+    assert_eq!((one, two), (bytes, bytes + kept));
 
     // While it plays, such an edit changes nothing.
     let start = sound_and_copy(By::One);

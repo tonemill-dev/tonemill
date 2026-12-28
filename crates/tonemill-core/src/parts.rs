@@ -1,5 +1,8 @@
 //! What the audio side has after an edit, as the control side keeps account of it.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::repeat_n;
 use std::ops::Range;

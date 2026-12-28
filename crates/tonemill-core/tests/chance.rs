@@ -487,6 +487,26 @@ fn a_note_keeps_its_chance_behind_latency() {
     }
 }
 
+/// A node without latency that hears the music later gives its notes later as well.
+#[test]
+fn a_note_keeps_its_chance_through_a_node_behind_latency() {
+    let before = NodeId::new(4);
+    let mut graph = graph();
+    graph.edges.insert(
+        EdgeId::new(200),
+        Edge::new((before, NOTES_OUT), (RELAY, NOTES)),
+    );
+    let [without, late] = ["relay", "late relay"].map(|name| {
+        graph.nodes.insert(before, NodeSpec::new(name));
+        let [_, notes, _] = play::<f32>(&graph, None, 32, None).0;
+        notes
+    });
+    for (without, late) in without.iter().zip(&late).take(3) {
+        assert_eq!(without[START..SAMPLES - LATER], late[START + LATER..]);
+        assert!(without[START..].iter().any(|share| *share != 0.0));
+    }
+}
+
 #[test]
 fn a_node_that_takes_the_place_of_another_goes_on_with_its_chance() {
     let [before, ..] = play::<f32>(&graph(), None, 32, None).0;
