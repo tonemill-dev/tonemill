@@ -394,6 +394,52 @@ fn a_band_reacts_to_a_sidechain_in_any_layout() {
     assert_eq!(heard(Layout::stereo(), Layout::mono()), same);
 }
 
+/// Loud bass for the subwoofer must not take bass from the front.
+#[test]
+fn low_effects_steer_no_band_but_follow_it() {
+    let bass = |level: f64| {
+        let place = bin(60.0 / 48_000.0, SAMPLES);
+        let tone = (0..5 * SAMPLES).map(|index| level * sine(place, SAMPLES, index));
+        tone.collect::<Vec<_>>()
+    };
+    let low_effects = 3;
+    for is_external in [false, true] {
+        // What the band does to each channel while the sound that steers it has these levels.
+        let gains = |in_low_effects: f64, in_others: f64| {
+            let mut loud = vec![bass(in_others); 6];
+            loud[low_effects] = bass(in_low_effects);
+            let own = if is_external {
+                vec![bass(0.01); 6]
+            } else {
+                loud.clone()
+            };
+            let rig = Rig::<f64>::new::<Equalizer>(48_000, Layout::surround_5_1())
+                .set(equalizer::BANDS, 1)
+                .with(equalizer::FREQUENCY, Hertz(60.0))
+                .with(equalizer::THRESHOLD, Decibels(-18.0))
+                .with(equalizer::RATIO, Plain(4.0))
+                .with(equalizer::EXTERNAL, is_external);
+            let heard = rig.run(&[&own, &loud]).sound;
+            let channels = heard.iter().zip(&own);
+            let level = |sound: &Vec<f64>| {
+                db(spectrum(&sound[4 * SAMPLES..])[bin(60.0 / 48_000.0, SAMPLES)])
+            };
+            let gains = channels.map(|(heard, own)| level(heard) - level(own));
+            gains.collect::<Vec<_>>()
+        };
+        for gain in gains(1.0, 0.01) {
+            assert!(gain.abs() < 1e-9, "external: {is_external}: {gain} dB");
+        }
+        // At -6 dB, a tone is 12 dB over the threshold. Of those, 4 to 1 leaves 3.
+        for gain in gains(0.01, 0.5) {
+            assert!(
+                (gain + 9.0).abs() < 0.1,
+                "external: {is_external}: {gain} dB"
+            );
+        }
+    }
+}
+
 #[test]
 fn false_tones_stay_below_100_db() {
     for hz in [44_100, 192_000] {

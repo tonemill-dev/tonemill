@@ -3,7 +3,7 @@
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
-use tonemill_core::{Layout, math};
+use tonemill_core::{Channel, Direction, Layout, math};
 use tonemill_nodes::compressor::{self, Compressor, Detector};
 
 use crate::measure::far_tones;
@@ -287,11 +287,67 @@ fn it_listens_to_a_sidechain_in_any_layout() {
     }
 }
 
+/// A mix has its bass for the subwoofer in there. What is heard from the front must not get quieter with
+/// each stroke of it.
+#[test]
+fn low_effects_steer_no_level_but_follow_that_of_the_others() {
+    // With a name that says nothing, at a place where no other layout has it, and twice.
+    let layout = Layout::new([
+        Channel::low_effects("deep"),
+        Channel::front(Direction::new(30.0, 0.0)),
+        Channel::front(Direction::new(-30.0, 0.0)),
+        Channel::low_effects("deeper"),
+    ]);
+    let layout = layout.expect("a layout that can be");
+    for detector in [Detector::MeanLevel, Detector::Peaks] {
+        for is_external in [false, true] {
+            // What comes out while the sound that steers has these levels.
+            let heard = |low_effects: f64, front: f64| {
+                let levels = [low_effects, front, -60.0, low_effects];
+                let loud = levels.map(|level| tone(50.0, level, 24_000));
+                let quiet = levels.map(|_| tone(1_000.0, -40.0, 24_000));
+                let rig = Rig::new::<Compressor>(HZ, layout.clone())
+                    .set(compressor::DETECTOR, detector)
+                    .with(compressor::EXTERNAL, is_external);
+                let own = if is_external { &quiet } else { &loud };
+                (own.clone(), rig.latency(), rig.run(&[own, &loud]))
+            };
+            let what = format!("{detector:?}, external: {is_external}");
+            let (sound, latency, untouched) = heard(0.0, -60.0);
+            assert!(
+                untouched.cv[0].iter().all(|reduction| *reduction == 0.0),
+                "{what}"
+            );
+            for (heard, sound) in untouched.sound.iter().zip(&sound) {
+                // What lies below -300 dB becomes silence.
+                let mut same = heard[latency..].iter().zip(sound);
+                let is_same = same.all(|(heard, sound)| (heard - sound).abs() < 1e-15);
+                assert!(is_same, "{what}");
+            }
+            let (sound, latency, reduced) = heard(-60.0, 0.0);
+            for (heard, sound) in reduced.sound.iter().zip(&sound) {
+                let samples = heard[12_000..].iter().zip(&sound[12_000 - latency..]);
+                let [heard, sound] =
+                    samples.fold([0.0; 2], |[most_heard, most], (heard, sound)| {
+                        [
+                            math::max(heard.abs(), most_heard),
+                            math::max(sound.abs(), most),
+                        ]
+                    });
+                let gain = db(heard / sound);
+                assert!((gain + 9.0).abs() < 0.1, "{what}: {gain} dB");
+            }
+        }
+    }
+}
+
 #[test]
 fn all_channels_get_the_same_gain() {
     for detector in [Detector::MeanLevel, Detector::Peaks] {
-        for loud in 0..6 {
+        // Low effects are louder than all others, and count for nothing.
+        for loud in [0, 1, 2, 4, 5] {
             let mut all = vec![tone(700.0, -40.0, 24_000); 6];
+            all[3] = tone(1_000.0, 6.0, 24_000);
             all[loud] = tone(1_000.0, 0.0, 24_000);
             let rig = Rig::new::<Compressor>(HZ, Layout::surround_5_1())
                 .set(compressor::DETECTOR, detector);

@@ -8,7 +8,7 @@ use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
 use tonemill_core::{AudioBuffer, Sample, math};
 
-use crate::common::{Delayed, activity, count, cut, heard, listen, samples};
+use crate::common::{Delayed, Steering, activity, count, cut, samples};
 pub use crate::common::{IN, OUT};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
@@ -69,11 +69,11 @@ pub const SLOW_STAGE_RELEASE: Key<Seconds> = Key::new("slow stage release");
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Detector {
-    /// The mean power of the loudest channel, over about 5 ms. This is close to how loud something
+    /// The mean power of the loudest channel but those for low effects, over about 5 ms. This is close to how loud something
     /// seems.
     #[default]
     MeanLevel,
-    /// The peaks of the loudest channel. Finding them takes some time, by which the sound is late.
+    /// The peaks of the loudest channel but those for low effects. Finding them takes some time, by which the sound is late.
     Peaks,
 }
 
@@ -91,7 +91,8 @@ impl Choice for Detector {
 /// Reduces loud sound, to even out levels, to make room for another sound, or to hold a mix
 /// together.
 ///
-/// Every channel gets the same gain, so that the image does not move. Sound below the knee passes
+/// Every channel gets the same gain, so that the image does not move. One for low effects, as in 5.1,
+/// gets it too, but its own level counts for nothing, here as in a sidechain. Sound below the knee passes
 /// bit for bit, only later by the latency, as long as there is no make-up gain. Its defaults are
 /// gentle and not neutral.
 ///
@@ -191,11 +192,12 @@ impl<S: Sample> MakeNode<S> for Compressor {
         let session = start.session();
         let (channels, step) = (count(start, IN)?, session.step().samples());
         let latency = settings.latency(session);
-        let listened = heard(start, SIDECHAIN)?;
+        let steering = Steering::new(start, SIDECHAIN)?;
+        let listened = steering.channels();
         let ear = Ear::new(settings.detector, listened, session);
         Ok(Running {
             input: start.place(IN)?,
-            sidechain: start.place(SIDECHAIN)?,
+            steering,
             output: start.place(OUT)?,
             reduction: start.place(REDUCTION)?,
             parameters: Parameters {
@@ -318,7 +320,7 @@ struct Begun {
 #[derive(Debug)]
 struct Running<S> {
     input: Place<AudioInput>,
-    sidechain: Place<AudioInput>,
+    steering: Steering,
     output: Place<AudioOutput>,
     reduction: Place<CvOutput<Decibels>>,
     parameters: Parameters,
@@ -412,14 +414,10 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let source = if stretch.parameter(self.parameters.external).now {
-            self.sidechain
-        } else {
-            self.input
-        };
+        let is_external = stretch.parameter(self.parameters.external).now;
         let (first, frames) = (stretch.offset(), stretch.frames());
         let mut heard = self.heard.write(0..frames);
-        listen(&mut heard, stretch.input(source));
+        self.steering.listen(stretch, is_external, &mut heard);
         self.filter
             .process(self.low_cut.line(), first, heard.channels_mut());
         let levels = &mut self.levels[..frames * self.ear.levels()];

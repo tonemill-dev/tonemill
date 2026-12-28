@@ -17,12 +17,10 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
-use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
+use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 pub use crate::common::{IN, OUT};
-use crate::common::{
-    activity, count, heard, hold, listen, samples, steps_per_second, toward_hertz,
-};
+use crate::common::{Steering, activity, count, hold, samples, steps_per_second, toward_hertz};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
 
@@ -51,8 +49,8 @@ pub const GAIN: Key<Decibels> = Key::new("gain");
 /// bell that takes away a single tone. At 10, one of -6 dB still takes 2.6 dB from the next semitone.
 pub const Q: Key<Plain> = Key::new("q");
 /// The level in decibels from which on a bell or a shelf reacts, from -80 to 0. It begins at -24.
-/// It is that of the sound which the band raises or lowers, in the loudest channel, where a sine at
-/// full scale has 0.
+/// It is that of the sound which the band raises or lowers, in the loudest channel but those for low
+/// effects, where a sine at full scale has 0.
 pub const THRESHOLD: Key<Decibels> = Key::new("threshold");
 /// How a band reacts above its threshold, from 0.5 to 20. Above 1 it lowers its gain, so that
 /// one decibel comes out for so many more that come in. Below 1 it raises it. It begins at 1, where
@@ -231,7 +229,8 @@ impl<S: Sample> MakeNode<S> for Equalizer {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let channels = count(start, IN)?;
-        let listened = heard(start, SIDECHAIN)?;
+        let steering = Steering::new(start, SIDECHAIN)?;
+        let listened = steering.channels();
         let step = session.step().samples();
         let fade = samples(FADE, session.rate()).div_ceil(step);
         let band = |band| -> Result<Band, NodeError> {
@@ -256,7 +255,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
         };
         Ok(Running {
             input: start.place(IN)?,
-            sidechain: start.place(SIDECHAIN)?,
+            steering,
             output: start.place(OUT)?,
             bands: (0..settings.bands).map(band).collect::<Result<_, _>>()?,
             is_sound_silent: true,
@@ -272,7 +271,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
 #[derive(Debug)]
 struct Running<S> {
     input: Place<AudioInput>,
-    sidechain: Place<AudioInput>,
+    steering: Steering,
     output: Place<AudioOutput>,
     bands: Box<[Band]>,
     /// Whether nothing of the sound is left: silence came in for a whole control step, and no filter
@@ -297,14 +296,11 @@ impl<S: Sample> Node<S> for Running<S> {
         let (first, frames) = (stretch.offset(), stretch.frames());
         let step = stretch.session().step();
         for band in self.bands.iter_mut().filter(|band| band.ear.kind.is_some()) {
-            let source = if stretch.parameter(band.parameters.external).now {
-                self.sidechain
-            } else {
-                self.input
-            };
-            let (sound, heard) = (stretch.input(source), self.heard.write(0..frames));
+            let is_external = stretch.parameter(band.parameters.external).now;
+            let mut heard = self.heard.write(0..frames);
+            self.steering.listen(stretch, is_external, &mut heard);
             band.ear
-                .listen(sound, first, step, heard, &mut self.levels[..frames]);
+                .listen(heard, first, step, &mut self.levels[..frames]);
         }
         if !self.is_sound_silent || !stretch.is_silent(self.input) {
             let input = stretch.input(self.input);
@@ -721,17 +717,15 @@ impl Ear {
         }
     }
 
-    /// Hears a stretch, which begins at sample `first` of a control step of `step` samples. The rest
-    /// is memory for it.
+    /// Hears a stretch, which begins at sample `first` of a control step of `step` samples. It changes
+    /// what it has `heard`, and `levels` is memory for it.
     fn listen<S: Sample>(
         &mut self,
-        sound: Audio<'_, S>,
+        mut heard: AudioMut<'_, S>,
         first: usize,
         step: ControlStep,
-        mut heard: AudioMut<'_, S>,
         levels: &mut [S],
     ) {
-        listen(&mut heard, sound);
         for stage in &mut self.stages {
             stage.process(first, heard.channels_mut());
         }

@@ -2,10 +2,14 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use tonemill_core::node::{Activity, AudioInput, AudioKey, AudioOutput, NodeError, Session, Start};
+use tonemill_core::node::{
+    Activity, AudioInput, AudioKey, AudioOutput, NodeError, Place, Session, Start, Stretch,
+};
 use tonemill_core::parameter::Key;
 use tonemill_core::unit::{Hertz, Seconds};
-use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, SampleRate, math};
+use tonemill_core::{
+    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
+};
 
 use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
 
@@ -19,21 +23,73 @@ pub(crate) fn count<T: AudioKey>(start: &Start<'_>, key: Key<T>) -> Result<usize
     Ok(start.layout(key)?.channels().len())
 }
 
-/// How many channels a node listens to that can hear either its own sound or that of a sidechain,
-/// which has a layout of its own.
-pub(crate) fn heard(start: &Start<'_>, sidechain: Key<AudioInput>) -> Result<usize, NodeError> {
-    Ok(count(start, IN)?.max(count(start, sidechain)?))
+/// What a node goes by whose gain follows a level: its own sound, or that of a sidechain, which has a
+/// layout of its own.
+#[derive(Debug)]
+pub(crate) struct Steering {
+    own: Heard,
+    sidechain: Heard,
 }
 
-/// Copies what such a node listens to. Channels that are left over hear silence, so the loudest one
-/// stays the same.
-pub(crate) fn listen<S: Sample>(heard: &mut AudioMut<'_, S>, sound: Audio<'_, S>) {
-    for (place, heard) in heard.channels_mut().enumerate() {
-        match sound.channel(place) {
-            Some(sound) => heard.copy_from_slice(sound),
-            None => heard.fill(S::ZERO),
+/// One of these sounds.
+#[derive(Debug)]
+struct Heard {
+    input: Place<AudioInput>,
+    /// The places of the channels whose level counts.
+    channels: Box<[usize]>,
+}
+
+impl Steering {
+    pub(crate) fn new(start: &Start<'_>, sidechain: Key<AudioInput>) -> Result<Self, NodeError> {
+        let heard = |key| -> Result<Heard, NodeError> {
+            Ok(Heard {
+                input: start.place(key)?,
+                channels: that_steer(start.layout(key)?.channels()),
+            })
+        };
+        Ok(Self {
+            own: heard(IN)?,
+            sidechain: heard(sidechain)?,
+        })
+    }
+
+    /// How many channels count at most.
+    pub(crate) fn channels(&self) -> usize {
+        self.own.channels.len().max(self.sidechain.channels.len())
+    }
+
+    /// Copies the channels that count. What is left over hears silence, so the loudest one stays the
+    /// same.
+    pub(crate) fn listen<S: Sample>(
+        &self,
+        stretch: &Stretch<'_, S>,
+        is_external: bool,
+        heard: &mut AudioMut<'_, S>,
+    ) {
+        let source = if is_external {
+            &self.sidechain
+        } else {
+            &self.own
+        };
+        let sound = stretch.input(source.input);
+        let mut places = source.channels.iter();
+        for heard in heard.channels_mut() {
+            match places.next().and_then(|place| sound.channel(*place)) {
+                Some(sound) => heard.copy_from_slice(sound),
+                None => heard.fill(S::ZERO),
+            }
         }
     }
+}
+
+/// The places of the channels whose level counts: all but those for low effects. Bass that is mixed
+/// for the subwoofer, where players make it 10 dB louder, would otherwise turn down everything else
+/// with each stroke. Where there are no others, they count.
+fn that_steer(channels: &[Channel]) -> Box<[usize]> {
+    let has_others = channels.iter().any(|one| !one.is_for_low_effects());
+    let places = channels.iter().enumerate();
+    let places = places.filter(|(_, one)| !(has_others && one.is_for_low_effects()));
+    places.map(|(place, _)| place).collect()
 }
 
 /// The samples that come closest to a time.
@@ -385,5 +441,21 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
             *self = Self::new(key, compute);
         }
         self.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tonemill_core::{Channel, Direction};
+
+    use super::that_steer;
+
+    /// No layout is made of low effects alone, as each has a pair in front. So this asks beside them.
+    #[test]
+    fn low_effects_steer_only_where_there_is_nothing_else() {
+        let front = Channel::front(Direction::new(30.0, 0.0));
+        let [deep, deeper] = ["deep", "deeper"].map(Channel::low_effects);
+        assert_eq!(*that_steer(&[deep.clone(), front, deeper.clone()]), [1]);
+        assert_eq!(*that_steer(&[deep, deeper]), [0, 1]);
     }
 }
