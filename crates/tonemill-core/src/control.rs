@@ -461,15 +461,19 @@ impl<S: Sample> ControlSide<S> {
     ///
     /// A page with a playhead asks for the time on the clock that its device plays: [`time`](Self::time)
     /// without what waits there to be played. One with a meter asks for that of the sound whose
-    /// level it shows. For any time before `time` and within the last minute, the answer stays the
-    /// same.
+    /// level it shows. All sinks give the same music, but a node inside the graph is ahead of them,
+    /// so a meter there takes the [latency of that node](Self::latency_of) from the time instead. For
+    /// any time before `time` and within the last minute, the answer stays the same.
     ///
     /// Later times have later answers, or the same, also while an edit changes the
     /// [latency](Self::latency). For the 10 ms of that fade the music is heard at two places, and this
     /// is the later one. If the latency rises, a part as long as the difference is heard twice, and this
     /// stands still until the music comes to something that was not heard before. If it falls, a part
-    /// is left out, over which this jumps as the fade begins. In all other cases it is exact. An
-    /// edit counts from its first sample on, and not when it is sent.
+    /// is left out, over which this jumps as the fade begins. While
+    /// [fades of an edit](SentEdit::ends) that changes the latency can be heard, this is right to
+    /// about the difference of the two latencies, as not every way through the graph changes at the
+    /// same moment. At all other times it is exact. An edit counts from its first sample on, and not
+    /// when it is sent.
     ///
     /// ```
     /// # use tonemill_core::control::Core;
