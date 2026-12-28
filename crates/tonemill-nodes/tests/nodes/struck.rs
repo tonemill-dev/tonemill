@@ -245,6 +245,24 @@ fn a_note_is_the_same_at_every_rate() {
     }
 }
 
+/// In recordings, a loud strike on a bar of steel is up to four times as bright as a soft one. What
+/// strikes it is heard just as well.
+#[test]
+fn a_glockenspiel_shows_how_it_is_struck() {
+    for pitch in [84.0, 96.0] {
+        let bright = |hardness: f64, velocity: f64| {
+            let rig = rig(Material::Glockenspiel).with(struck::HARDNESS, Ratio(hardness));
+            brightness(&play(rig, 0.1, &[(0, start(1, pitch, velocity))]))
+        };
+        let faster = bright(0.5, 0.95) / bright(0.5, 0.35);
+        let harder = bright(0.9, 0.65) / bright(0.5, 0.65);
+        let softer = bright(0.5, 0.65) / bright(0.1, 0.65);
+        assert!((1.4..4.0).contains(&faster), "{pitch}: {faster}");
+        assert!(harder > 1.2, "{pitch}: {harder}");
+        assert!(softer > 1.5, "{pitch}: {softer}");
+    }
+}
+
 #[test]
 fn harder_and_faster_strikes_are_brighter() {
     for material in materials() {

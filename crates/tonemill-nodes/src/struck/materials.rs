@@ -97,7 +97,7 @@ pub(super) struct Ring {
 pub(super) struct Bar {
     /// From the lowest to the highest.
     pub(super) tunings: &'static [Tuning<5>],
-    /// How much louder the tube below makes the first partial.
+    /// How much louder the tube below makes the first partial, or how much weaker it is without one.
     pub(super) resonator: f64,
     pub(super) ring: Ring,
 }
@@ -348,7 +348,8 @@ static GLOCKENSPIEL: Recipe = Recipe {
                 ratios: [1.0, 2.62, 4.91, 7.8, 11.2],
             },
         ],
-        resonator: 1.0,
+        // Chosen, with the mallet and the place: short bars give off little of their lowest partial.
+        resonator: 0.4,
         // Measured: from 11 s at G5 to 2 s at C8, and a seventh of that for the second partial.
         ring: Ring {
             first: Curve {
@@ -362,19 +363,21 @@ static GLOCKENSPIEL: Recipe = Recipe {
             radiated: NOTHING,
         },
     }),
-    // Chosen for a bright strike. Those of the recordings are brighter still, with the middle of their
-    // spectrum at 4 to 7 kHz.
+    // Chosen so that hard and fast strikes are clearly brighter. In the first 0.1 s of recordings, the
+    // middle of the spectrum is at 1.4 to 4.5 kHz if soft and at 6 to 8 kHz if loud. Here it is at 2.5
+    // to 3.6 and at 4 to 7.6 kHz.
     mallet: Mallet {
         contact: Curve {
-            doubles: 0.3,
-            ..Curve::at_middle_c(12_000.0)
+            doubles: 0.4,
+            ..Curve::at_middle_c(6_000.0)
         },
-        falls: 2.0,
+        falls: 2.5,
     },
-    // Chosen, as is the noise.
+    // Chosen: near the middle, the second partial is weak and the third one strong, as in recordings of
+    // loud strikes. The noise is chosen as well.
     places: Places {
         edge: 0.0,
-        usual: 0.31,
+        usual: 0.45,
         middle: 0.5,
     },
     knock: Knock {
