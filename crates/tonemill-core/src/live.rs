@@ -11,7 +11,8 @@ use crate::{Flicks, Transport, math};
 /// What CV does to a parameter in one control step. What is not a number does nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cv {
-    /// It is the value, in this unit, which is that of the parameter. Only a time and a rate have two.
+    /// It is the value, in this unit. One in a unit that the parameter does not have does nothing. A
+    /// time and a rate have two.
     Replaces(f64, Unit),
     /// It moves the value by this amount, in the unit by which the parameter is moved. The gain of
     /// the edge is already in it.
@@ -34,6 +35,10 @@ pub enum Cv {
 /// use tonemill_core::unit::Hertz;
 /// use tonemill_core::{Flicks, Meter, SampleRate, Tempo, Transport};
 ///
+/// # let rate = SampleRate::new(48_000).expect("a valid rate");
+/// # let tempo = Tempo::from_bpm(120).expect("not 0");
+/// # let transport = Transport::new(rate, tempo, Meter::new(4, 4)?);
+///
 /// const CUTOFF: Key<Hertz> = Key::new("cutoff");
 ///
 /// let range = Hertz(20.0)..=Hertz(20_000.0);
@@ -43,10 +48,7 @@ pub enum Cv {
 /// // The control side checks a value, and the audio side plays it.
 /// let first = parameters.check(CUTOFF.name(), 0, &Hertz(500.0).into())?;
 /// # let cutoff = parameters.get("cutoff").expect("it is there");
-/// let mut live = LiveValue::new(cutoff, first);
-/// # let rate = SampleRate::new(48_000).expect("a valid rate");
-/// # let tempo = Tempo::from_bpm(120).expect("not 0");
-/// # let transport = Transport::new(rate, tempo, Meter::new(4, 4)?);
+/// let mut live = LiveValue::new(cutoff, first, Flicks::new(0), &transport);
 /// let over = live.step(Flicks::new(470_400), &transport, Some(Cv::Moves(12.0)));
 /// assert!(over.is_none());
 /// assert_eq!(CUTOFF.read(live.reading()).now, Hertz(1000.0));
@@ -59,8 +61,9 @@ pub struct LiveValue {
     curve: Option<Curve>,
     low: f64,
     high: f64,
-    /// How CV moves it. `None` for what is not a number, which takes no CV.
-    movement: Option<Movement>,
+    /// The unit in which it is read, and how CV moves it. `None` for what is not a number, which takes
+    /// no CV.
+    number: Option<(Unit, Movement)>,
     reading: Reading<f64>,
     /// Nothing moves, and nothing will before the base or the tempo changes or CV arrives.
     still: bool,
@@ -126,18 +129,28 @@ impl Musical {
 }
 
 impl LiveValue {
-    /// The parameter that is described, with its first value.
-    ///
-    /// Before its node joins the graph, it has to [start](Self::start). Until then, nobody knows how
-    /// long a quarter note lasts.
+    /// The parameter that is described, with its first value, as if it had stood there until this time.
     #[must_use]
-    pub fn new(description: &Description, first: CheckedValue) -> Self {
+    pub fn new(
+        description: &Description,
+        first: CheckedValue,
+        time: Flicks,
+        transport: &Transport,
+    ) -> Self {
+        let mut value = Self::waiting(description, first);
+        value.start(time, transport, None);
+        value
+    }
+
+    /// The same for a node that has not joined the graph yet. When it does, the value has to
+    /// [start](Self::start): until then nobody knows how long a quarter note lasts.
+    pub(crate) fn waiting(description: &Description, first: CheckedValue) -> Self {
         let kind = description.kind();
         let (low, high) = kind.range();
-        let movement = kind
+        let number = kind
             .numbers()
             .next()
-            .and_then(|number| number.unit.movement(number.moved_by));
+            .and_then(|number| Some((number.unit, number.unit.movement(number.moved_by)?)));
         let musical = match kind {
             Kind::Time { quarter_notes, .. } | Kind::Rate { quarter_notes, .. } => Some(Musical {
                 is_rate: matches!(kind, Kind::Rate { .. }),
@@ -160,7 +173,7 @@ impl LiveValue {
             curve: None,
             low,
             high,
-            movement,
+            number,
             reading: Reading { before: now, now },
             still: false,
             musical,
@@ -175,7 +188,7 @@ impl LiveValue {
             curve: None,
             low: zero,
             high: zero,
-            movement: None,
+            number: None,
             reading: Reading {
                 before: zero,
                 now: zero,
@@ -334,7 +347,7 @@ impl LiveValue {
         ways: impl Iterator<Item = (Option<Cv>, Option<f64>)>,
     ) -> Option<Curve> {
         // What takes no CV has only its base.
-        let movement = self.movement.unwrap_or(Movement::Sum);
+        let movement = self.number.map_or(Movement::Sum, |(_, movement)| movement);
         let base = self.moment_at(end, transport, None);
         let moment = ways.fold(base, |moment, (cv, share)| {
             let next = self.moment_at(end, transport, cv);
@@ -389,7 +402,8 @@ impl LiveValue {
     }
 
     /// Whether the base stands in quarter notes, and the tempo has brought it beyond the range that it
-    /// has in seconds or hertz. What CV does alone does not count.
+    /// has in seconds or hertz. What CV does alone does not count, and neither does what is only
+    /// rounded beyond it.
     #[must_use]
     pub fn is_held(&self) -> bool {
         self.musical.as_ref().is_some_and(|musical| musical.is_held)
@@ -448,47 +462,73 @@ impl LiveValue {
         quarter_note: f64,
         cv: Option<Cv>,
     ) -> Moment {
-        let is_cycle = |unit| musical.is_rate && unit == Unit::QuarterNotes;
-        match cv {
-            Some(Cv::Replaces(number, unit)) if !number.is_nan() => {
+        let (value, cycle) = match cv {
+            Some(Cv::Replaces(number, Unit::QuarterNotes)) if !number.is_nan() => {
                 // Below no time at all there is nothing, and not another direction.
                 let length = musical.within(number);
-                let value = if unit == Unit::QuarterNotes {
-                    musical.in_own_unit(length, quarter_note)
-                } else {
-                    number
-                };
-                Moment {
-                    value: self.within(value),
-                    cycle: is_cycle(unit).then_some(length),
-                    is_held: false,
-                }
+                let value = musical.in_own_unit(length, quarter_note);
+                let cycle = musical.is_rate.then_some(length);
+                return self.in_range(value, cycle, quarter_note);
+            }
+            Some(Cv::Replaces(number, unit)) if self.takes(number, unit) => {
+                return self.within(number).into();
             }
             Some(Cv::Moves(amount)) => {
-                let value = Movement::Octaves.apply(base.value, amount);
-                let shorter = |cycle| musical.within(Movement::Octaves.apply(cycle, -amount));
-                self.held(base, value, base.cycle.map(shorter))
+                // Twice as fast is half as long.
+                let shorter = |cycle| Movement::Octaves.apply(cycle, -amount);
+                (
+                    Movement::Octaves.apply(base.value, amount),
+                    base.cycle.map(shorter),
+                )
             }
-            _ => self.held(base, base.value, base.cycle),
+            _ => (base.value, base.cycle),
+        };
+        Moment {
+            // A base in seconds or hertz is always in the range.
+            is_held: self.is_beyond(base.value) && self.is_beyond(value),
+            ..self.in_range(value, cycle, quarter_note)
         }
     }
 
-    /// Keeps a value within the range, to which CV may have moved it from this base.
-    fn held(&self, base: Moment, value: f64, cycle: Option<f64>) -> Moment {
-        let is_beyond = |value: f64| value < self.low || value > self.high;
+    /// Keeps a value within the range, and lets a cycle last as long as the value says.
+    fn in_range(&self, value: f64, cycle: Option<f64>, quarter_note: f64) -> Moment {
+        let within = self.within(value);
+        let cycle = cycle.map(|cycle| {
+            let length = if self.is_beyond(value) {
+                1.0 / (within * quarter_note)
+            } else {
+                cycle
+            };
+            // At 0 Hz it never ends, which is not a number.
+            math::min(length, f64::MAX)
+        });
         Moment {
-            value: self.within(value),
+            value: within,
             cycle,
-            // A base in seconds or hertz is always in the range.
-            is_held: is_beyond(base.value) && is_beyond(value),
+            is_held: false,
         }
+    }
+
+    /// Whether a time or a rate is outside the range by more than it can be rounded.
+    ///
+    /// The end of the range, the length of a quarter note, the number of them, and what comes of these
+    /// are each up to half a step of the last digit away from what they stand for. A value that lies
+    /// on a limit can miss it by a few steps.
+    fn is_beyond(&self, value: f64) -> bool {
+        const ROUNDING: f64 = 4.0 * f64::EPSILON;
+        value < self.low * (1.0 - ROUNDING) || value > self.high * (1.0 + ROUNDING)
+    }
+
+    /// Whether CV with this number and this unit can take the place of the base.
+    fn takes(&self, number: f64, unit: Unit) -> bool {
+        !number.is_nan() && self.number.is_some_and(|(own, _)| own == unit)
     }
 
     /// What CV makes of a base.
     fn under(&self, base: f64, cv: Option<Cv>) -> f64 {
-        let value = match (cv, self.movement) {
-            (Some(Cv::Replaces(value, _)), Some(_)) if !value.is_nan() => value,
-            (Some(Cv::Moves(amount)), Some(movement)) => movement.apply(base, amount),
+        let value = match (cv, self.number) {
+            (Some(Cv::Replaces(value, unit)), _) if self.takes(value, unit) => value,
+            (Some(Cv::Moves(amount)), Some((_, movement))) => movement.apply(base, amount),
             _ => base,
         };
         self.within(value)

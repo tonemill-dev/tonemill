@@ -39,6 +39,8 @@ pub(crate) const INS: Key<AudioInputs> = Key::new("ins");
 pub(crate) const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
 pub(crate) const OUT: Key<AudioOutput> = Key::new("out");
 pub(crate) const SIDE: Key<AudioOutput> = Key::new("side");
+/// How many cycles fit into a quarter note, or 0 without a length of a cycle.
+pub(crate) const PACE: Key<AudioOutput> = Key::new("pace");
 /// These carry what a setting says.
 pub(crate) const CV: Key<CvInput<f64>> = Key::new("cv");
 pub(crate) const CVS: Key<CvInputs<f64>> = Key::new("cvs");
@@ -599,7 +601,7 @@ impl<S: Sample> Node<S> for ToAudioNode {
 }
 
 /// A slow oscillator: CV that rises from 0 to 1 in each cycle. A cycle in quarter notes follows the
-/// bars, and one in hertz goes on from where the last one is.
+/// bars. One in hertz goes on from where the last one is, and so does one whose length moves.
 ///
 /// Beside it, its time and its rate as sound.
 pub(crate) struct Swing;
@@ -632,6 +634,7 @@ impl NodeType for Swing {
         )?;
         Ok(NodeDescription::new()
             .with_audio_output(OUT, Channels::Stereo)
+            .with_audio_output(PACE, Channels::Mono)
             .with_cv_output(PLAIN_CV_OUT)
             .with_parameters(Descriptions::parameters([time, rate])?))
     }
@@ -643,21 +646,25 @@ impl<S: Sample> MakeNode<S> for Swing {
     fn make(&self, (): &(), start: &Start<'_>) -> Result<SwingNode<S>, NodeError> {
         Ok(SwingNode {
             sound: start.place(OUT)?,
+            pace: start.place(PACE)?,
             output: start.place(PLAIN_CV_OUT)?,
             time: start.place(TIME)?,
             rate: start.place(RATE)?,
             phase: S::ZERO,
+            cycle: None,
         })
     }
 }
 
 pub(crate) struct SwingNode<S> {
     sound: Place<AudioOutput>,
+    pace: Place<AudioOutput>,
     output: Place<CvOutput<Plain>>,
     time: Place<Time>,
     rate: Place<Rate>,
     /// At the end of the last control step.
     phase: S,
+    cycle: Option<QuarterNotes>,
 }
 
 impl<S: Sample> Node<S> for SwingNode<S> {
@@ -665,17 +672,31 @@ impl<S: Sample> Node<S> for SwingNode<S> {
         let (time, rate) = (stretch.parameter(self.time), stretch.parameter(self.rate));
         let ways = [line(stretch, time), line(stretch, rate)];
         let last = stretch.sample() + stretch.frames() as u64 - 1;
-        self.phase = S::from_f64(match stretch.cycle(self.rate) {
-            Some(cycle) => phase(*stretch.transports().at_end(), last, cycle),
-            None => next_phase(self.phase.into(), rate.now, stretch.session()),
+        let cycle = stretch.cycle(self.rate);
+        let before = std::mem::replace(&mut self.cycle, cycle);
+        self.phase = S::from_f64(match cycle {
+            Some(cycle) if before.is_none_or(|before| before == cycle) => {
+                phase(*stretch.transports().at_end(), last, cycle)
+            }
+            _ => next_phase(self.phase.into(), rate.now, stretch.session()),
         });
         stretch.set_cv(self.output, Plain(self.phase.into()));
+        let mut pace_out = stretch.output(self.pace);
+        let pace = S::from_f64(pace(cycle));
+        pace_out
+            .channels_mut()
+            .for_each(|channel| channel.fill(pace));
         let mut sound = stretch.output(self.sound);
         for (channel, way) in sound.channels_mut().zip(ways) {
             channel.copy_from_slice(&way[..channel.len()]);
         }
         Activity::Sounding
     }
+}
+
+/// See [`PACE`].
+pub(crate) fn pace(cycle: Option<QuarterNotes>) -> f64 {
+    cycle.map_or(0.0, |cycle| 1.0 / cycle.0)
 }
 
 /// How far a cycle is that follows the bars.

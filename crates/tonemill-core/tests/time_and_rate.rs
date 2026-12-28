@@ -6,7 +6,9 @@ mod simple;
 
 use errors::chain;
 use proptest::prelude::*;
-use simple::{CARRIES, CV_OUT, Carried, DEPTH, HEIGHT, OUT, PLAIN_CV_OUT, RATE, TIME, registry};
+use simple::{
+    CARRIES, CV_OUT, Carried, DEPTH, HEIGHT, OUT, PACE, PLAIN_CV_OUT, RATE, TIME, registry,
+};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Phase};
 use tonemill_core::control::{ControlSide, Core, SendError, When};
@@ -70,8 +72,7 @@ impl Playing {
         let first = parameters
             .check(description.name(), 0, default)
             .expect("a possible default");
-        let mut live = LiveValue::new(description, first);
-        live.start(Flicks::new(0), &transport, None);
+        let live = LiveValue::new(description, first, Flicks::new(0), &transport);
         Self {
             parameters,
             live,
@@ -224,8 +225,11 @@ fn cv_can_replace_the_base_in_either_unit() {
         assert_eq!((rate.at(3, notes(0.0)), rate.cycle()), (8.0, Some(0.25)));
         assert_eq!((rate.at(4, notes(-1.0)), rate.cycle()), (8.0, Some(0.25)));
         assert_eq!((rate.at(5, notes(99.0)), rate.cycle()), (0.125, Some(16.0)));
-        // What is not a number leaves the base alone.
+        // What is not a number leaves the base alone, and so does what counts something else.
         assert_eq!(rate.at(6, notes(f64::NAN)), 1.0);
+        for unit in [Unit::Semitones, Unit::Seconds, Unit::Plain] {
+            assert_eq!(rate.at(7, Some(Cv::Replaces(4.0, unit))), 1.0);
+        }
     }
 }
 
@@ -347,16 +351,48 @@ fn only_the_tempo_counts_as_holding() {
 }
 
 #[test]
-fn a_cycle_that_follows_the_bars_does_so_beyond_the_range_in_hertz() {
-    let mut rate = Playing::rate(QuarterNotes(0.25), transport());
-    rate.transport = transport().with_tempo(Flicks::new(0), bpm(240));
-    assert_eq!((rate.at(1, None), rate.cycle()), (8.0, Some(0.25)));
+fn a_cycle_lasts_as_long_as_the_rate_says() {
+    let at_tempo = |tempo| transport().with_tempo(Flicks::new(0), bpm(tempo));
+    // Half a quarter note at 60 beats a minute is 2 Hz, and two octaves more are 8 Hz, also where no
+    // cycle that is sent can be so short.
+    let mut rate = Playing::rate(QuarterNotes(0.5), at_tempo(60));
+    assert_eq!(rate.at(1, Some(Cv::Moves(2.0))), 8.0);
+    assert_eq!(rate.cycle(), Some(0.125));
+    // The range in hertz is the end for both.
+    assert_eq!(rate.at(2, Some(Cv::Moves(4.0))), 8.0);
+    assert_eq!(rate.cycle(), Some(0.125));
+    let mut rate = Playing::rate(QuarterNotes(0.25), at_tempo(240));
+    assert_eq!((rate.at(1, None), rate.cycle()), (8.0, Some(0.5)));
     assert!(rate.live.is_held());
-    // CV keeps it in the range that it has itself.
-    rate.at(2, Some(Cv::Moves(1.0)));
-    assert_eq!(rate.cycle(), Some(0.25));
-    rate.at(3, Some(Cv::Moves(-20.0)));
-    assert_eq!(rate.cycle(), Some(16.0));
+    // However far CV goes, a cycle is a number.
+    assert_eq!(rate.at(2, Some(Cv::Moves(-5000.0))), 0.0);
+    assert_eq!(rate.cycle(), Some(f64::MAX));
+}
+
+#[test]
+fn a_value_on_the_limit_is_not_held_however_it_is_rounded() {
+    // Each is a tenth of a second, or 8 Hz, but not as a number of 64 bits.
+    for tempo in 60..400 {
+        let transport = transport().with_tempo(Flicks::new(0), bpm(tempo));
+        for limit in [0.1, 4.0] {
+            let notes = limit * f64::from(tempo) / 60.0;
+            if notes <= 16.0 {
+                let mut time = Playing::time(QuarterNotes(notes), transport);
+                assert_close(time.at(1, None), limit);
+                assert!(!time.live.is_held(), "{notes} at {tempo}");
+            }
+        }
+        let notes = f64::from(tempo) / 480.0;
+        if notes >= 0.25 {
+            let mut rate = Playing::rate(QuarterNotes(notes), transport);
+            assert_close(rate.at(1, None), 8.0);
+            assert!(!rate.live.is_held(), "{notes} at {tempo}");
+        }
+    }
+    // A millionth more is too much.
+    let mut time = Playing::time(QuarterNotes(8.000_008), transport());
+    time.at(1, None);
+    assert!(time.live.is_held());
 }
 
 proptest! {
@@ -430,6 +466,13 @@ fn play(audio: &mut AudioSide<f64>, frames: usize) -> [f64; 2] {
     let used = allocation_counter::measure(|| audio.compute(frames, &mut last));
     assert_eq!((used.count_total, used.count_current), (0, 0));
     last.0
+}
+
+fn send_edit(control: &mut ControlSide<f64>, changes: impl Into<Vec<Change>>) {
+    let preparer = control.preparer().expect("nothing is withdrawn");
+    let edit = preparer.prepare(Edit::new(changes));
+    let edit = edit.expect("it fits the graph");
+    control.send_edit(edit, When::Now).expect("room");
 }
 
 #[test]
@@ -539,6 +582,15 @@ fn a_change_of_tempo_reaches_what_rests() {
 }
 
 #[test]
+fn a_tempo_in_the_middle_of_a_step_counts_at_its_end() {
+    let (mut control, mut audio) = started(&swing(NodeSpec::new("swing")));
+    let middle = audio.time() + Flicks::from_sample(STEP as u64 / 2, rate());
+    let slower = transport().with_tempo(middle, bpm(60));
+    control.send_transport(slower).expect("room");
+    assert_eq!(play(&mut audio, STEP), [1.0, 0.25]);
+}
+
+#[test]
 fn a_tempo_on_its_way_moves_the_value_until_it_arrives() {
     let (mut control, mut audio) = started(&swing(NodeSpec::new("swing")));
     play(&mut audio, 10 * STEP);
@@ -559,10 +611,10 @@ fn a_tempo_on_its_way_moves_the_value_until_it_arrives() {
     assert_eq!(play(&mut audio, STEP), [0.25, 1.0]);
 }
 
-#[test]
-fn an_oscillator_follows_the_bars_through_every_jump() {
-    let mut graph = swing(NodeSpec::new("swing").with_value(RATE, QuarterNotes(3.0).into()));
-    // Its phase moves the time of another one, by octaves.
+/// An oscillator with this cycle, of which its phase is heard.
+fn phase_of(cycle: QuarterNotes) -> Graph {
+    let mut graph = swing(NodeSpec::new("swing").with_value(RATE, cycle.into()));
+    // It moves the time of another one, by octaves.
     let listener = NodeId::new(20);
     let target = Target::parameter(listener, TIME, CvAction::Moves);
     let edge = Edge::new((SWING, PLAIN_CV_OUT), target).with_gain(Octaves(1.0));
@@ -572,17 +624,33 @@ fn an_oscillator_follows_the_bars_through_every_jump() {
     graph
         .edges
         .insert(WAY, Edge::new((listener, OUT), (SINK, sink::IN)));
+    graph
+}
+
+/// The phase at the end of a control step more.
+fn next_phase(audio: &mut AudioSide<f64>) -> f64 {
+    let [time, _] = play(audio, STEP);
+    tonemill_core::math::log2(time)
+}
+
+/// How far a cycle is that follows the bars, at the last sample that was computed.
+fn in_the_bars(audio: &AudioSide<f64>, transport: Transport, cycle: f64) -> f64 {
+    let last = audio.time().sample(rate()) - 1;
+    let position = transport.position(Flicks::from_sample(last, rate()));
+    (position.as_quarter_notes_f64() / cycle).fract()
+}
+
+#[test]
+fn an_oscillator_follows_the_bars_through_every_jump() {
+    let graph = phase_of(QuarterNotes(3.0));
     let (mut control, mut audio) = started(&graph);
 
     let mut transport = transport().started(audio.time());
     let mut check = |transport: Transport, audio: &mut AudioSide<f64>| {
         control.send_transport(transport).expect("room");
         for _ in 0..500 {
-            let [time, _] = play(audio, STEP);
-            let last = audio.time().sample(rate()) - 1;
-            let position = transport.position(Flicks::from_sample(last, rate()));
-            let phase = tonemill_core::math::log2(time);
-            let expected = (position.as_quarter_notes_f64() / 3.0).fract();
+            let phase = next_phase(audio);
+            let expected = in_the_bars(audio, transport, 3.0);
             assert!((phase - expected).abs() < 1e-9, "{phase} {expected}");
         }
     };
@@ -596,6 +664,37 @@ fn an_oscillator_follows_the_bars_through_every_jump() {
     };
     transport = transport.with_tempo(audio.time(), line);
     check(transport, &mut audio);
+}
+
+#[test]
+fn an_oscillator_goes_on_while_its_cycle_becomes_longer() {
+    let (mut control, mut audio) = started(&phase_of(QuarterNotes(4.0)));
+    // Far into the piece, one quarter note more is 50 cycles less.
+    let transport = transport().moved_to(audio.time(), Position::from_quarter_notes(1000));
+    let transport = transport.started(audio.time());
+    control.send_transport(transport).expect("room");
+    let mut before = next_phase(&mut audio);
+
+    let begin = audio.time();
+    let points = [Point::new(
+        begin + seconds(1),
+        QuarterNotes(5.0),
+        Shape::Linear,
+    )];
+    let curve = Curve::new(begin, points).expect("a possible curve");
+    control.send_curve(SWING, RATE, &curve).expect("in range");
+    for _ in 0..48_000 / STEP {
+        let phase = next_phase(&mut audio);
+        let way = (phase - before).rem_euclid(1.0);
+        // It goes on, at half a hertz or a little less.
+        assert!((0.000_2..0.000_4).contains(&way), "{before} {phase}");
+        before = phase;
+    }
+    // Then it is where the bars say again.
+    next_phase(&mut audio);
+    let phase = next_phase(&mut audio);
+    let expected = in_the_bars(&audio, transport, 5.0);
+    assert!((phase - expected).abs() < 1e-9, "{phase} {expected}");
 }
 
 fn moves<T: ParameterType>(key: Key<T>) -> Target {
@@ -739,15 +838,87 @@ fn what_was_held_is_over_when_its_node_goes() {
     let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(16.0).into());
     let (mut control, mut audio) = started(&swing(spec));
     assert_eq!(held(&mut control), [Phase::Begins]);
-    let preparer = control.preparer().expect("nothing is withdrawn");
-    let edit = preparer.prepare(Edit::new([
-        Change::RemoveEdge { id: WAY },
-        Change::RemoveNode { id: SWING },
-    ]));
-    let edit = edit.expect("they are there");
-    control.send_edit(edit, When::Now).expect("room");
+    send_edit(
+        &mut control,
+        [
+            Change::RemoveEdge { id: WAY },
+            Change::RemoveNode { id: SWING },
+        ],
+    );
     play(&mut audio, 2 * FADE);
     assert_eq!(held(&mut control), [Phase::Ends]);
+}
+
+#[test]
+fn a_value_is_held_also_while_cv_fades_in() {
+    let mut graph = steered(Carried::Octaves, 0.0, moves(TIME));
+    let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(8.0).into());
+    graph.nodes.insert(SWING, spec);
+    let id = EdgeId::new(11);
+    let edge = graph.edges.remove(&id).expect("the CV");
+    let (mut control, mut audio) = started(&graph);
+    send_edit(
+        &mut control,
+        [Change::AddEdge {
+            id,
+            edge,
+            group: None,
+        }],
+    );
+    play(&mut audio, 2 * STEP);
+    let slower = transport().with_tempo(audio.time(), bpm(100));
+    control.send_transport(slower).expect("room");
+    assert_eq!(play(&mut audio, STEP)[0], 4.0);
+    assert_eq!(held(&mut control), [Phase::Begins]);
+}
+
+#[test]
+fn a_cycle_keeps_its_length_while_cv_fades_in() {
+    // An octave more is two cycles in the time of one.
+    let mut graph = steered(Carried::Octaves, 1.0, moves(RATE));
+    let way = Edge::new((SWING, PACE), (SINK, sink::IN));
+    graph.edges.insert(WAY, way);
+    let id = EdgeId::new(11);
+    let edge = graph.edges.remove(&id).expect("the CV");
+    let (mut control, mut audio) = started(&graph);
+    let mut before = play(&mut audio, STEP)[0];
+    let end = 2.0 * before;
+    assert!(before > 0.0);
+    send_edit(
+        &mut control,
+        [Change::AddEdge {
+            id,
+            edge,
+            group: None,
+        }],
+    );
+    let mut on_the_way = 0;
+    for _ in 0..2 * FADE / STEP {
+        let pace = play(&mut audio, STEP)[0];
+        assert!(
+            (before..=end * (1.0 + 1e-12)).contains(&pace),
+            "{before} {pace}"
+        );
+        on_the_way += usize::from(pace > before && pace < end);
+        before = pace;
+    }
+    assert!(on_the_way > 3, "{on_the_way}");
+    assert_close(before, end);
+}
+
+#[test]
+fn a_node_can_be_made_again_any_number_of_times() {
+    let (mut control, mut audio) = started(&swing(NodeSpec::new("swing")));
+    // Both of its values rest until the tempo changes. That takes no memory on the audio side,
+    // which `play` sees to, however often their places have been used.
+    for _ in 0..200 {
+        send_edit(&mut control, [Change::ClearNode { id: SWING }]);
+        assert_eq!(play(&mut audio, 2 * FADE), [0.5, 0.5]);
+        assert_eq!(held(&mut control), []);
+    }
+    let slower = transport().with_tempo(audio.time(), bpm(60));
+    control.send_transport(slower).expect("room");
+    assert_eq!(play(&mut audio, STEP), [1.0, 0.25]);
 }
 
 #[test]
@@ -756,10 +927,7 @@ fn a_value_goes_on_in_quarter_notes_when_its_node_is_made_again() {
     let sent = control.send_value(SWING, TIME, When::Now, QuarterNotes(3.0).into());
     sent.expect("in range");
     assert_eq!(play(&mut audio, STEP)[0], 1.5);
-    let preparer = control.preparer().expect("nothing is withdrawn");
-    let edit = preparer.prepare(Edit::new([Change::ClearNode { id: SWING }]));
-    let edit = edit.expect("it is there");
-    control.send_edit(edit, When::Now).expect("room");
+    send_edit(&mut control, [Change::ClearNode { id: SWING }]);
     assert_eq!(play(&mut audio, 2 * FADE)[0], 1.5);
     let faster = transport().with_tempo(audio.time(), bpm(240));
     control.send_transport(faster).expect("room");

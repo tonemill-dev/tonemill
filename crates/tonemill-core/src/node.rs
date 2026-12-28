@@ -982,10 +982,16 @@ impl<'a, S: Sample> Stretch<'a, S> {
     /// The length of one cycle at the end of this control step, if the rate comes from a length in
     /// quarter notes and not from hertz.
     ///
-    /// With it, what repeats can follow the bars: its phase is the
+    /// It says the same as the rate, at the tempo of that moment: CV that moves the one moves the
+    /// other, and where the rate is kept within its range in hertz, a cycle lasts as long as that
+    /// takes. So the length can be shorter or longer than what can be sent.
+    ///
+    /// With it, what repeats can follow the bars. While the length stands still, the phase is the
     /// [position](crate::Transport::position) divided by the length, which is right after every jump.
-    /// CV that moves the rate moves the length as well. It stays within its range in quarter notes,
-    /// also where the tempo brings the rate beyond that in hertz.
+    /// While the length moves, that would run through many cycles far into a piece: from 4 to 5
+    /// quarter notes at the 1000th, the quotient falls from 250 to 200. So as long as the length is not
+    /// the one of the last control step, the phase goes on from where it is, by the rate in hertz. When
+    /// it stands still again, the phase goes back to the bars, by less than a cycle.
     #[must_use]
     pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
         self.heard.parameters[place.index].value.cycle()

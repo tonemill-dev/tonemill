@@ -138,6 +138,8 @@ struct Moving {
     reading: Reading<f64>,
     /// Of a rate that comes from a length in quarter notes.
     cycle: Option<QuarterNotes>,
+    /// The same one step before.
+    last_cycle: Option<QuarterNotes>,
 }
 
 /// One node. Another one with the same id is another player.
@@ -469,7 +471,8 @@ impl<S: Sample> Reference<'_, S> {
                 let unit = unit_of(&edge.gain);
                 let gain = describe_gain(unit);
                 let first = gain.check("gain", 0, &edge.gain).expect("it fits");
-                let live = LiveValue::new(gain.get("gain").expect("it is there"), first);
+                let gain = gain.get("gain").expect("it is there");
+                let live = LiveValue::new(gain, first, Flicks::new(0), &self.present(world));
                 world.gains.push((unit, Moving::new(live)));
                 world.gains.len() - 1
             });
@@ -893,7 +896,7 @@ impl<S: Sample> Reference<'_, S> {
         }
         let _ = moving.live.step(self.end(step), &transport, None);
         moving.reading = Reading { before, now };
-        moving.cycle = cycle;
+        moving.last_cycle = std::mem::replace(&mut moving.cycle, cycle);
         moving
     }
 
@@ -1021,9 +1024,15 @@ impl<S: Sample> Reference<'_, S> {
                 given.audio.insert("out", sound);
                 let last = (first + self.step() - 1) as u64;
                 let before = last_cv(own);
-                let now = match own.parameters["rate"].cycle {
-                    Some(cycle) => simple::phase(self.present(world), last, cycle),
-                    None => simple::next_phase(before.into(), Hertz(ways[1].now), self.session),
+                let rate = &own.parameters["rate"];
+                let pace = S::from_f64(simple::pace(rate.cycle));
+                given.audio.insert("pace", self.fill(1, |_, _| pace));
+                let now = match rate.cycle {
+                    // One that moves would run through many cycles.
+                    Some(cycle) if rate.last_cycle.is_none_or(|last| last == cycle) => {
+                        simple::phase(self.present(world), last, cycle)
+                    }
+                    _ => simple::next_phase(before.into(), Hertz(ways[1].now), self.session),
                 };
                 given.cv.insert("cv out", [before, S::from_f64(now)]);
             }
@@ -1154,6 +1163,7 @@ impl Moving {
             first: live.clone(),
             reading: live.reading(),
             cycle: None,
+            last_cycle: None,
             live,
             ends: BTreeSet::new(),
         }
@@ -1180,8 +1190,7 @@ fn new_player<S: Sample>(
         let name = parameter.name();
         let first = values.by_name(name, 0).expect("it is complete");
         let first = own.check(name, 0, first).expect("it fits");
-        let mut live = LiveValue::new(parameter, first);
-        live.start(begin, &transport, None);
+        let live = LiveValue::new(parameter, first, begin, &transport);
         (name.to_owned(), Moving::new(live))
     });
     Player {

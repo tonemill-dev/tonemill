@@ -44,7 +44,7 @@ impl Playing {
             .check(description.name(), 0, default)
             .expect("a possible default");
         Self {
-            live: LiveValue::new(description, first),
+            live: LiveValue::new(description, first, at(0), &transport()),
             parameters,
         }
     }
@@ -241,6 +241,7 @@ fn cv_that_is_not_a_number_does_nothing() {
     for (count, cv) in [
         (1, Cv::Moves(f64::NAN)),
         (2, Cv::Replaces(f64::NAN, Unit::Hertz)),
+        (2, Cv::Replaces(4.0, Unit::Semitones)),
     ] {
         assert_eq!(live.step(count, Some(cv)), (1000.0, 1000.0));
     }

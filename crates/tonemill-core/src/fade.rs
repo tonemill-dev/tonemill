@@ -1394,7 +1394,7 @@ impl<S: Sample> Transition<S> {
             let edge = &ingredients.checked.edges[place];
             let description = describe_gain(edge.gain_unit);
             let description = description.get(GAIN).expect("it is the only one");
-            let gain = LiveValue::new(description, edge.gain);
+            let gain = LiveValue::waiting(description, edge.gain);
             first.gains.push((slot, Playing::new(gain, false)));
         }
         let settled = to.settled(|_| true);
@@ -1564,7 +1564,7 @@ impl<S: Sample> Exchange<S> {
             let value = value.and_then(|value| parameters.check(name, place, value).ok());
             let value = value.expect("the first values are complete, and were checked");
             let is_steered = part.present(LinkPlace::Parameter(index)).is_some();
-            let value = Playing::new(LiveValue::new(description, value), is_steered);
+            let value = Playing::new(LiveValue::waiting(description, value), is_steered);
             self.values.push((slot, value));
         }
         let outputs = Outputs::new(part, ingredients.note_events, session);
