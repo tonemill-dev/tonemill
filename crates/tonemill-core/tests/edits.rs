@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use errors::chain;
 use simple::{
     CARRIES, CV, CV_OUT, Carried, DEPTH, HEIGHT, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT,
-    PITCH, PLAIN_CV, QUIET, SECONDS, SIDECHAIN, registry,
+    PITCH, PLAIN_CV, QUIET, SECONDS, SIDECHAIN, TIME, registry,
 };
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
@@ -34,7 +34,7 @@ use tonemill_core::node::{
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::registry::Registry;
-use tonemill_core::unit::{Hertz, Plain, Ratio, Semitones};
+use tonemill_core::unit::{Hertz, Plain, Ratio, Semitones, Time};
 use tonemill_core::{
     Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, Sample, SampleRate,
     Tempo, Transport, math,
@@ -1283,6 +1283,28 @@ fn a_drum_machine_that_is_exchanged_around_a_beat_gives_that_beat_once() {
     let silent = play_kicks(kicks(), BEAT, vec![remove(3)]);
     let loudest = silent.iter().map(|sample| f64::from(sample.abs()));
     assert!(loudest.fold(0.0, math::max) < 0.001);
+}
+
+#[test]
+fn a_drum_machine_that_goes_hears_the_transport_start_only_before_the_edit() {
+    let graph = graph([
+        node(3, "kicks"),
+        add(2, mono(sink::NAME)),
+        edge(10, way(3, 2)),
+    ]);
+    // All in one control step.
+    for (begin, is_heard) in [(1605, true), (1609, true), (1610, false), (1615, false)] {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        let tempo = Tempo::from_bpm(120).expect("not 0");
+        let transport = Transport::new(rate(), tempo, Meter::new(4, 4).expect("a valid meter"));
+        let started = control.send_transport(transport.started(at(begin)));
+        started.expect("room");
+        send(&mut control, at(1610), [remove(3)]);
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 2400);
+        let was_heard = device.of(SINK).iter().any(|x| x.abs() > 0.01);
+        assert_eq!(was_heard, is_heard, "with a start at {begin}");
+    }
 }
 
 #[test]
@@ -3638,6 +3660,35 @@ fn a_curve_goes_on_in_both_nodes_until_the_old_one_has_faded_out() {
                 "{sample} and not {expected} at {at} of {time}"
             );
         }
+    }
+}
+
+#[test]
+fn a_value_that_changes_only_its_unit_does_so_in_both_nodes() {
+    let swing = NodeId::new(4);
+    let graph = graph([
+        add(
+            4,
+            NodeSpec::new("swing").with_value(TIME, Time::QuarterNotes(1.0)),
+        ),
+        node(2, sink::NAME),
+        edge(10, way(4, 2)),
+    ]);
+    let play = |changes: Vec<Change>| {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        send(&mut control, at(1610), changes);
+        // Twice as long at the tempo of the start, although it is the same number.
+        let sent = control.send_value(swing, TIME, at(1700), Time::Seconds(1.0));
+        sent.expect("room");
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 2500);
+        device
+    };
+    let (once, both) = (play(vec![]), play(vec![clear(4)]));
+    let (before, after) = (once.of(SINK)[1600], once.of(SINK)[2400]);
+    assert!((after - before).abs() > 0.1, "from {before} to {after}");
+    for (at, (both, once)) in both.of(SINK).iter().zip(once.of(SINK)).enumerate() {
+        assert!((both - once).abs() < 1e-5, "{both} and not {once} at {at}");
     }
 }
 
