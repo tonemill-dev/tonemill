@@ -508,7 +508,12 @@ impl LiveValues {
 
     /// Keeps where all bases stand at the end of a control step, for those that hear the music later.
     fn keep(&mut self, number: u64, end: Flicks, transport: &Transport) {
-        let Self { all, kept, .. } = self;
+        let Self {
+            all,
+            kept,
+            in_music,
+            ..
+        } = self;
         kept.retain(|&place| {
             let playing = &mut all[place];
             if !playing.past.is_empty() {
@@ -518,6 +523,11 @@ impl LiveValues {
             }
             playing.is_kept =
                 !playing.past.is_empty() && (playing.is_moving || !playing.past.is_still());
+            // CV in quarter notes needs the tempo also where the base is in seconds or hertz.
+            if !playing.is_kept && playing.value.is_timed() && !playing.is_in_music {
+                playing.is_in_music = true;
+                in_music.push(place);
+            }
             playing.is_kept
         });
     }

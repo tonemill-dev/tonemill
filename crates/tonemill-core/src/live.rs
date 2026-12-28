@@ -565,6 +565,11 @@ impl LiveValue {
         self.musical.as_ref().is_some_and(|musical| musical.is_held)
     }
 
+    /// Whether it is a time or a rate.
+    pub(crate) const fn is_timed(&self) -> bool {
+        self.musical.is_some()
+    }
+
     /// Whether its base stands in quarter notes and so follows the tempo.
     pub(crate) fn has_quarter_notes(&self) -> bool {
         let musical = self.musical.as_ref();

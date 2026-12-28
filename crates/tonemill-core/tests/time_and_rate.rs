@@ -764,6 +764,26 @@ fn cv_in_another_unit_is_refused_and_told_what_fits() {
     }
 }
 
+/// Also where the value under the CV is in hertz, which has nothing to do with the tempo.
+#[test]
+fn cv_in_quarter_notes_follows_the_tempo_behind_latency() {
+    let mut graph = steered(Carried::QuarterNotes, 0.5, replaces(RATE));
+    let spec = NodeSpec::new("swing").with_value(RATE, Hertz(3.0).into());
+    graph.nodes.insert(SWING, spec);
+    let late = NodeId::new(20);
+    graph.nodes.insert(late, NodeSpec::new("late"));
+    let target = Target::parameter(WAVE, DEPTH, CvAction::Moves);
+    let edge = Edge::new((late, PLAIN_CV_OUT), target);
+    graph.edges.insert(EdgeId::new(12), edge);
+    let (mut control, mut audio) = started(&graph);
+    assert!(control.latency_of(SWING).is_some_and(|latency| latency > 0));
+    // By now it has stood still for long.
+    assert_eq!(play(&mut audio, 100 * STEP)[1], 4.0);
+    let slower = transport().with_tempo(audio.time(), bpm(60));
+    control.send_transport(slower).expect("room");
+    assert_eq!(play(&mut audio, 100 * STEP)[1], 2.0);
+}
+
 /// When times or rates of the oscillator were held, and no longer.
 fn held(control: &mut ControlSide<f64>) -> Vec<Phase> {
     let conditions = control.take_conditions().into_iter();
