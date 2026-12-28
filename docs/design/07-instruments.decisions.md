@@ -20,3 +20,7 @@
 | 16 | A flood of strikes, hundreds within 10 ms, takes longer than it sounds | struck, drums | Each voice that gives way is computed to its end. Nobody plays it, and a limit would click |
 | 17 | Presets are in `tonemill-nodes`, behind a feature that is on by default. Names are permanent, values are not | owner | They are easy to find and cost nothing where they are switched off. A graph holds a copy, so values can get better |
 | 18 | All strikes on a cymbal share its partials and its wash | drums | A cymbal takes hundreds of partials. With a set for each strike, a busy beat nearly filled a control step, and one buffer with a finished sound would make all strikes the same. A real cymbal is one plate too |
+| 19 | Breath multiplies the slope of the voice | synthesizer | Noise that is added beside the tone is heard as a second sound. On the slope, higher harmonics get more noise for their level, as in a flute |
+| 20 | Breath is bent, and its range ends at -10 dB | synthesizer | The edges of a saw would otherwise leap far above the note. A range can grow later, but not shrink |
+| 21 | The width of breath follows the pitch, with a second low pass at the pitch | synthesizer | A low, dark tone hides no hiss far above it, and the breath then sounds like a bad recording |
+| 22 | Notes with frequency modulation or a ring begin in a movement without a constant part | synthesizer | A high-pass turns a sudden constant part into a thump, and one fixed start would make repeated notes the same |
