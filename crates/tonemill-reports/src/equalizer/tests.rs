@@ -1,5 +1,6 @@
 //! Whether the measurements of the equalizer are right, each checked in a second way.
 
+use tonemill_core::math;
 use tonemill_nodes::equalizer::{self, Kind};
 use tonemill_nodes::tools::{self, FilterKind};
 
@@ -208,4 +209,75 @@ fn a_band_without_gain_gives_the_loop_back() {
     let settings = Settings::read(comparison.controls, gain).expect("a gain of 0");
     let [before, after] = (comparison.make)(&settings);
     assert_eq!(before, after);
+}
+
+/// Nothing that comes after the end of the axis would be seen, and little before it stays empty.
+#[test]
+fn a_step_is_shown_until_it_rests() {
+    // Each with where it goes, by the gain of its model at 0 Hz.
+    let bands = [
+        (Band::new(Kind::Bell, 12_000.0, 12.0, 1.0), 1.0),
+        (Band::new(Kind::Bell, 20.0, 18.0, 10.0), 1.0),
+        (Band::new(Kind::LowShelf, 100.0, 12.0, 1.0), 3.981_07),
+        (Band::new(Kind::HighShelf, 5_000.0, -18.0, 0.707), 1.0),
+        (Band::new(Kind::LowCut12, 300.0, 0.0, 3.0), 0.0),
+        (Band::new(Kind::LowCut24, 20.0, 0.0, 10.0), 0.0),
+        (Band::new(Kind::HighCut24, 20_000.0, 0.0, 0.707), 1.0),
+        (Band::new(Kind::HighCut12, 1_000.0, 0.0, 10.0), 1.0),
+        (Band::new(Kind::Bell, 1_000.0, 0.0, 1.0), 1.0),
+    ];
+    for (band, rest) in bands {
+        for rate in [44_100, 192_000] {
+            let [model, heard] = band.step(rate);
+            let highest = model
+                .points
+                .iter()
+                .fold(1.2, |high, (_, level)| math::max(high, *level));
+            let lowest = model
+                .points
+                .iter()
+                .fold(0.0, |low, (_, level)| math::min(low, *level));
+            let height = highest - lowest;
+            let (end, _) = model.points[model.points.len() - 1];
+            assert_eq!(end, heard.points[heard.points.len() - 1].0);
+            let off = |ms: f64| (band.model().step_response(0.001 * ms) - rest).abs() / height;
+            let most = |from: f64, to: f64| {
+                let places =
+                    (0..=5_000).map(|place| from + (to - from) * f64::from(place) / 5_000.0);
+                places.map(off).fold(0.0, math::max)
+            };
+            let [later, earlier] = [most(end, 4.0 * end), most(0.6 * end, end)];
+            assert!(
+                later < 0.01,
+                "{band:?} at {rate} Hz still moves by {later} after {end} ms"
+            );
+            let shortest = end <= 1.25 * math::max(1_000.0 / band.hertz, 0.2);
+            assert!(
+                earlier > 0.003 || shortest,
+                "{band:?} at {rate} Hz rests before {end} ms"
+            );
+            assert!(heard.points.len() < 3_000, "{} points", heard.points.len());
+        }
+    }
+}
+
+#[test]
+fn a_step_follows_its_model() {
+    for kind in [
+        Kind::Bell,
+        Kind::LowShelf,
+        Kind::HighShelf,
+        Kind::LowCut24,
+        Kind::HighCut12,
+    ] {
+        let band = Band::new(kind, 500.0, -9.0, 2.0);
+        let [_, heard] = band.step(192_000);
+        for (ms, level) in &heard.points[..heard.points.len() - 1] {
+            let wanted = band.model().step_response(0.001 * ms);
+            assert!(
+                (level - wanted).abs() < 0.01,
+                "{kind:?} at {ms} ms: {level}, not {wanted}"
+            );
+        }
+    }
 }

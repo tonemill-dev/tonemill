@@ -1,0 +1,70 @@
+name: Pages
+
+# Publishes the reports. A dependency that merges by itself starts no workflow on main, so its update
+# appears with the next change, or when somebody starts this by hand.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pages.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/tonemill-core/**
+      - crates/tonemill-nodes/**
+      - crates/tonemill-reports/**
+      - docs/reports/**
+  workflow_dispatch:
+
+# One at a time. A deployment that has begun is finished, and of those that wait only the last one runs.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "3"
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build
+    # Started by hand, it could take another branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: docs/reports/package-lock.json
+      # This also tests the pages, so nothing is published that fails.
+      - run: npm --prefix docs/reports run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/reports/dist
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Pinned by commit: this job can change what is published.
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment

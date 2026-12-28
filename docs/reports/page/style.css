@@ -660,6 +660,20 @@ button:disabled {
   touch-action: pan-y;
 }
 
+/* Over time, dragging moves the graph. On all others it selects a part. */
+.over-time .u-over {
+  cursor: default;
+}
+
+.over-time.has-more .u-over {
+  cursor: grab;
+}
+
+.over-time [data-moves] .u-over,
+.over-time [data-moves] {
+  cursor: grabbing;
+}
+
 /* As high as the drawing will be, so that nothing moves when it appears. */
 .surface {
   width: 100%;
@@ -815,6 +829,30 @@ button:disabled {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.7rem;
+}
+
+.chart + .chart {
+  margin-top: 1.4rem;
+}
+
+.hint {
+  align-self: center;
+  color: var(--quiet-ink);
+  font-size: 0.72rem;
+}
+
+.with-finger {
+  display: none;
+}
+
+@media (hover: none) {
+  .with-mouse {
+    display: none;
+  }
+
+  .with-finger {
+    display: inline;
+  }
 }
 
 .note {

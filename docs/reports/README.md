@@ -13,9 +13,11 @@ npm --prefix docs/reports run preview
 
 The built pages are in `dist`, for any web server and any folder on it. They do not work when opened as files, because browsers do not let such pages start a worker. `npm --prefix docs/reports run dev` shows changes to the pages at once.
 
+On `main`, [a workflow](../../.github/workflows/pages.yml) publishes them with GitHub Pages when they or the engine change. It can also be started by hand.
+
 ## What every report has
 
-In this order, so that a reader who stops early has seen what matters most. A test checks the first three sections.
+In this order, so that a reader who stops early has seen what matters most. A test checks the first three sections, and that the key figures have a table of the class `key-figures`, one or two graphs and one list of words, the only one of the page.
 
 1. **What it is.** Two sentences under the title.
 2. **Key figures**, `<section id="key">`. A table of the class `key-figures` with the figures that matter for this node, each with the conditions under which it holds in its row: rate, format, level, times, and what sound it was. Where the worst case is much worse than the usual one, it stands beside it. For an effect these are how far it is from what it promises, its latency, noise and distortion, its cost, and what it changes when it is neutral. Then the one or two graphs that say most, the weaknesses, each with a link to its measurement, and the words that a musician may not know. For a filter, a Bode plot is one of the graphs.
@@ -31,7 +33,7 @@ In this order, so that a reader who stops early has seen what matters most. A te
 | `<report>/index.html` | The text of a report, with an empty `<figure>` that has only a caption for each graph (`data-graph="…"`), each pair of sounds (`data-comparison="…"`) and the drawing (`data-path`) |
 | `<report>/path.json` | The signal path as parts and edges. `Path` in `page/data.ts` says what they mean |
 | `<report>/measured.json` | Its graphs and sounds with their controls, and the lines of those that take too long to compute in the page. Written by the program |
-| `<report>/cost.json` | What was timed, and on which kind of machine. Written by the program |
+| `<report>/cost.json` | What was timed, and on which kind of machine. Written by the program, and empty when the report has no graph of the cost |
 | `page` | What all reports share: style, fonts, controls, graphs, the plane of poles and zeros, the drawing of the path, the player and `terms.json` with the words. Nothing in it knows a report |
 | `public/licenses` | The licenses of what is built into the pages |
 | [`crates/tonemill-reports`](../../crates/tonemill-reports) | The program that measures. The page runs it in a worker, through the few calls of WASI in `page/wasi.ts`. `program.mjs` builds it for that |
@@ -56,7 +58,7 @@ Then read the text again. The test compares numbers, and does not notice when a 
 
 ## Graphs
 
-A report names its graphs in Rust, and the page draws what it finds. `report.rs` has these kinds:
+A report names its graphs in Rust, and the page draws what it finds. The first one in the list has to be computed in the page: a test compares its digits there with those of the program on a computer. `report.rs` has these kinds:
 
 | Kind | For |
 |---|---|
@@ -66,7 +68,11 @@ A report names its graphs in Rust, and the page draws what it finds. `report.rs`
 | `Graph::cost` | What `--cost` has timed. Its name is `cost` |
 
 - An axis of frequencies is `Axis::frequency()` and begins at 20 Hz. Where something else is right, a comment says why. The page adds a button that shows only what lies from 1 kHz up.
+- `.with_step()` after `Graph::bode` draws what becomes of a step below it, moved by the same controls. `measure::step` makes the line of the node and finds where the axis ends: where the rest of the tail would no longer be seen, also when it swings. `measure::times` gives the places for a model beside it. A filter has this graph.
 - `.with_plane()` after `Graph::bode` draws poles and zeros beside it. Their points come from `poles::Section`, and one control has to be the sample rate, `RATE` or `rate_from(…)`.
+- An axis of time is linear and has the unit `ms` or `s`. The page then lets a reader drag the graph along it, with the mouse or a finger, and its buttons zoom in towards the start of what is shown. On all other graphs, dragging with the mouse selects a part to zoom into. A line of text below each graph says which it is.
+- An axis across grows until it shows everything, unless it is `.fixed()`. One in decibels grows up to three times its size.
+- In a graph of single tones, along a linear axis in Hz, the cursor reads the highest tone close to it.
 - Lines that differ in kind have `Ink::Kind`, of which there are six. Steps of one value have `Ink::Rank`, values on both sides of zero `Ink::Side`, and a model `Ink::Model`.
 - Plot the frequency that was played, not the one that was asked for, where a measurement rounds it.
 
@@ -77,6 +83,7 @@ A report names its graphs in Rust, and the page draws what it finds. `report.rs`
 | To find | Use |
 |---|---|
 | Gain and phase, or delay | `response`, `delays` |
+| What becomes of a step | `step`. For something else that dies away, `end_of_tail` says how long to show it |
 | Poles and zeros | `Section::of` with the answer of one filter of up to two poles. It finds them from what the node gives back, so nothing has to be public. Put filters in a row through it one by one |
 | What is added to one or more steady tones | `play_tones`, then `added` or `levels`. Give the time after which nothing moves any more, which is long for a narrow filter in the bass |
 | Noise of the arithmetic | `roundings`, `thirds` |
@@ -115,10 +122,14 @@ No number in a text may depend on how an instrument sounds, because the instrume
 
 ## Another report
 
-Everything about a report is in two places of its own, so several can be written at the same time. The only file that all of them change is `main.rs`.
+Everything about a report is in two places of its own, so several can be written at the same time. These files are shared, and may conflict in a line or two:
+
+- `main.rs` gets two lines from every report.
+- `page/terms.json` gets the words that several reports need.
+- `measure.rs` gets what a second report needs.
 
 1. Write the module `crates/tonemill-reports/src/<report>.rs` with `pub(crate) const REPORT`, and what belongs to it in a folder of the same name, its tests as `tests.rs` among it. `<report>` is the name of the node, with `_` between words, for the module and for the folder in `docs/reports`.
 2. In `main.rs`, add `mod <report>;` and the name in the list `reports!`, in the order of the alphabet. This also gives the page its tests.
 3. Write `docs/reports/<report>/path.json`, and `index.html` in the order above, beginning with the head and the last script of the equalizer's. The first page lists it by its `<h1>` and its description. Say with each graph why it is there. Show weaknesses as plainly as the rest.
-4. Run `--write` and `--cost`, and read the page in a browser, wide and narrow, light and dark.
+4. Run `--write`, and `--cost` if there is a graph of the cost, and read the page in a browser, wide and narrow, light and dark.
 5. Check each kind of measurement against a second method, as the tests do. All tests of a report should take no longer than about 20 seconds with `--release`.

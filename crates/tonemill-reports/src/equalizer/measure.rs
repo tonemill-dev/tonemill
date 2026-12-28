@@ -12,7 +12,7 @@ use crate::measure::{
     roundings, share, thirds, ticks,
 };
 use crate::poles::Section;
-use crate::report::{Curve, Ink, Settings};
+use crate::report::{Curve, Ink, Place, Settings};
 use crate::rig::{Choice, Decibels, Hertz, Layout, Plain, Rig, Sample, Seconds};
 use crate::signal::{
     Complex, db, db_of_power, highest, logarithmic, ms, number, outline, samples, scaled, sine,
@@ -96,6 +96,20 @@ impl Band {
 
     pub(crate) fn response(self, rate: u32, hertz: &[f64]) -> Vec<Complex> {
         measure::response(&self.alone(rate, Layout::mono()), SHORT, hertz)
+    }
+
+    /// What becomes of a step, beside the model.
+    pub(crate) fn step(self, rate: u32) -> [Curve; 2] {
+        // One cycle, and at 20 kHz some samples of the lowest rate.
+        let at_least = math::max(1_000.0 / self.hertz, 0.2);
+        let heard = measure::step(&self.alone(rate, Layout::mono()), at_least);
+        let (end, _) = heard[heard.len() - 1];
+        let model = self.model();
+        let model = measure::times(end).map(|time| (time, model.step_response(0.001 * time)));
+        [
+            Curve::new(MODEL, Ink::Model, model).at(Place::Step),
+            Curve::new("Equalizer", Ink::Kind(0), heard).at(Place::Step),
+        ]
     }
 
     /// The bands with a single filter each that follow each other in this one. A steep cut has two of
@@ -183,7 +197,7 @@ fn model_at(places: &[f64], model: &Analog) -> Curve {
     Curve::new(MODEL, Ink::Model, points)
 }
 
-/// Gain and phase of a band beside its model, with its poles and zeros.
+/// Gain and phase of a band beside its model, with its poles and zeros and what becomes of a step.
 pub(crate) fn bode(settings: &Settings<'_>) -> Vec<Curve> {
     let rate = rate(settings);
     let band = Band::of(settings);
@@ -204,6 +218,7 @@ pub(crate) fn bode(settings: &Settings<'_>) -> Vec<Curve> {
         },
     ];
     let mut curves = measure::bode(&lines);
+    curves.extend(band.step(rate));
     curves.extend(Section::curves(&band.sections(rate)));
     curves
 }
@@ -300,7 +315,9 @@ pub(crate) struct Miss {
     pub(crate) beyond: f64,
 }
 
-const SEARCHED_QS: [f64; 11] = [0.1, 0.2, 0.3, 0.5, 0.707, 1.0, 1.4, 2.0, 3.0, 5.0, 10.0];
+const SEARCHED_QS: [f64; 12] = [
+    0.1, 0.2, 0.3, 0.5, 0.707, 1.0, 1.4, 2.0, 3.0, 4.0, 5.5, 10.0,
+];
 /// The widths for which the equalizer promises its curves.
 const PROMISED_QS: [f64; 6] = [0.3, 0.5, 0.707, 1.0, 1.4, 2.0];
 
@@ -317,7 +334,50 @@ fn search(rate: u32) -> Vec<Miss> {
     let low = [20.0, 40.0, 80.0, 160.0, 320.0, 640.0];
     let mut misses = compare(rate, &low, &GAINS, &PROMISED_QS);
     misses.extend(compare(rate, &bands, &GAINS, &SEARCHED_QS));
+    misses.extend(narrow(rate));
     misses
+}
+
+/// The same for narrow bands close to 20 kHz, in steps of 50 Hz. Their largest differences lie in
+/// places that are narrow as well. Shelves are never that narrow.
+fn narrow(rate: u32) -> Vec<Miss> {
+    let places = up_to_20_khz();
+    let bands = (0..=30).map(|step| 19_000.0 + 50.0 * f64::from(step));
+    let bands = bands.flat_map(|hertz| {
+        let qs = SEARCHED_QS.into_iter().filter(|q| *q > 2.0);
+        qs.flat_map(move |q| {
+            let bells = GAINS.map(|gain| Band::new(Kind::Bell, hertz, gain, q));
+            let cuts = [
+                Kind::LowCut12,
+                Kind::LowCut24,
+                Kind::HighCut12,
+                Kind::HighCut24,
+            ];
+            let cuts = cuts.map(|kind| Band::new(kind, hertz, 0.0, q));
+            bells.into_iter().chain(cuts)
+        })
+    });
+    bands
+        .map(|band| miss(band, rate, &places, places.len()))
+        .collect()
+}
+
+/// Places that lie closer together near 20 kHz, where most of the largest differences are.
+fn up_to_20_khz() -> Vec<f64> {
+    let mut places = logarithmic(250.0, 16_000.0, 100);
+    places.extend(logarithmic(16_100.0, 20_000.0, 120));
+    places
+}
+
+/// The largest difference of the steepest high cut at 52 kHz. It is where the search in the tests of
+/// the engine finds the largest ones of all rates.
+pub(crate) fn between_the_rates() -> f64 {
+    let places = up_to_20_khz();
+    let bands = logarithmic(8_500.0, 11_000.0, 14);
+    let bands = bands.into_iter().flat_map(|hertz| {
+        [1.0, 1.1, 1.2, 1.3, 1.4, 2.0].map(|q| Band::new(Kind::HighCut24, hertz, 0.0, q))
+    });
+    highest(bands.map(|band| miss(band, 52_000, &places, places.len()).difference))
 }
 
 const GAINS: [f64; 6] = [-18.0, -12.0, -6.0, 6.0, 12.0, 18.0];
@@ -329,8 +389,7 @@ pub(crate) fn far_raised() -> Vec<Miss> {
     let mut bands = logarithmic(1_000.0, 18_000.0, 20);
     bands.extend((0..=16).map(|step| 19_000.0 + 125.0 * f64::from(step)));
     bands.extend([25_000.0, 32_000.0, 40_000.0]);
-    let mut places = logarithmic(250.0, 16_000.0, 100);
-    places.extend(logarithmic(16_100.0, 20_000.0, 120));
+    let places = up_to_20_khz();
     let mut misses = Vec::new();
     for kind in [Kind::Bell, Kind::LowShelf, Kind::HighShelf] {
         for &hertz in &bands {
@@ -580,26 +639,6 @@ pub(crate) fn impulse(settings: &Settings<'_>) -> Vec<Curve> {
         )
     });
     curves.collect()
-}
-
-pub(crate) fn step(settings: &Settings<'_>) -> Vec<Curve> {
-    let band = Band::of(settings);
-    // Some cycles of the band, whatever its frequency is.
-    let length = math::min(6_000.0 / band.hertz, 100.0);
-    let analog = band.model();
-    let places = (0..=600).map(|place| length * number(place) / 600.0);
-    let model = places.map(|ms| (ms, analog.step_response(0.001 * ms)));
-    let model = Curve::new(MODEL, Ink::Model, model);
-    let measured = at_each_rate(|rate| {
-        let sound = vec![1.0; samples(length, rate).max(2)];
-        let heard = band.alone(rate, Layout::mono()).play(&[sound]).remove(0);
-        // The first sample is already up, so the step itself lies half a sample before it.
-        let points = heard.into_iter().enumerate();
-        points
-            .map(|(place, value)| (ms(place, rate) + 0.5 * ms(1, rate), value))
-            .collect()
-    });
-    std::iter::once(model).chain(measured).collect()
 }
 
 /// By how much a band reacts to a level, by the formula in its documentation.

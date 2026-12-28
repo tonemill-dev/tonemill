@@ -64,10 +64,11 @@ impl Band {
 
     /// The filter that comes close to this at a sample rate.
     ///
-    /// From 44.1 kHz on, and with up to 18 dB, it stays within 0.4 dB of the analog curve up to
+    /// From 44.1 kHz on, and with up to 18 dB, it stays within 0.5 dB of the analog curve up to
     /// 20 kHz for a `q` from 0.3 to 2, wherever the band lies. For cuts this holds where they let
-    /// more than -24 dB through. At a `q` of 10, near 20 kHz at 44.1 kHz, bells miss by 1.2 dB, high
-    /// cuts by 0.5 dB and low cuts by 3 dB. Shelves above a `q` of 2 miss by up to 5 dB.
+    /// more than -24 dB through. Up to a `q` of 10, near 20 kHz at 44.1 kHz, bells miss by up to
+    /// 1.6 dB, high cuts by 0.6 dB and low cuts by 3.2 dB. Shelves above a `q` of 2 miss by up to
+    /// 5 dB.
     ///
     /// Up to Nyquist, no level goes further beyond the highest and the lowest of the analog filter
     /// than 0.5 dB for a `q` up to 2. For cuts and bells it is 1 dB up to a `q` of 4, and 3.5 dB up
@@ -778,7 +779,7 @@ mod tests {
 
     /// Two filters make a cut by 24 dB for each octave, as in the equalizer, and their errors add up.
     #[test]
-    fn a_pair_of_cuts_stays_within_0_6_db_of_its_analog_model_up_to_20_khz() {
+    fn a_pair_of_cuts_stays_within_0_65_db_of_its_analog_model_up_to_20_khz() {
         /// So many steps from the lowest to the highest value, each by the same ratio.
         fn from_to(low: f64, high: f64, steps: usize) -> impl Iterator<Item = f64> {
             let ratio = math::log2(high / low);
@@ -786,7 +787,7 @@ mod tests {
         }
 
         let mut worst = (0.0, String::new());
-        for hz in [44_100, 48_000, 50_000, 54_000, 96_000, 192_000] {
+        for hz in [44_100, 48_000, 50_000, 52_000, 54_000, 96_000, 192_000] {
             let rate = SampleRate::new(hz).expect("a valid rate");
             for kind in [FilterKind::LowCut, FilterKind::HighCut] {
                 for (hertz, q) in from_to(1_000.0, 40_000.0, 120)
@@ -816,8 +817,8 @@ mod tests {
             }
         }
         let (error, place) = worst;
-        assert!(error < 0.6, "{place}: {error} dB");
+        assert!(error < 0.65, "{place}: {error} dB");
         // So the grid still finds the places where the errors are.
-        assert!(error > 0.5, "{place}: {error} dB");
+        assert!(error > 0.6, "{place}: {error} dB");
     }
 }

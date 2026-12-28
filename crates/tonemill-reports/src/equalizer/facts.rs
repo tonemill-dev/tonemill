@@ -5,9 +5,9 @@ use tonemill_nodes::equalizer::{self, Kind};
 
 use super::SWINGS;
 use super::measure::{
-    Band, COUNTS, FAMILIES, LEAPS, Miss, PACES, REACTING, REST, Reaction, added, easing, empty,
-    far_raised, gain_over_time, is_promised, leaping, plain_bell, repeated, searched,
-    static_levels, swinging, wanted_reaction,
+    Band, COUNTS, FAMILIES, LEAPS, Miss, PACES, REACTING, REST, Reaction, added, between_the_rates,
+    easing, empty, far_raised, gain_over_time, is_promised, leaping, plain_bell, repeated,
+    searched, static_levels, swinging, wanted_reaction,
 };
 use crate::measure::{
     RATES, SHORT, burst, compared, delays, gains, hard_noise, pad, play_tones, power, roundings,
@@ -147,6 +147,7 @@ fn curves() -> Vec<Fact> {
         at_most(worst(misses, |miss| miss.difference).difference)
     };
     facts.extend([
+        ("between", at_most(between_the_rates())),
         ("raised-24", raised(24.0)),
         ("raised-36", raised(36.0)),
         ("searched", thousands(all().count())),
@@ -203,6 +204,15 @@ fn phase() -> Vec<Fact> {
         let degrees = 360.0 * band.response(rate, &[band.hertz])[0].cycles();
         format!("{}°", signed(degrees, 0))
     };
+    // Where a cut begins, at the rate that has the least room above it.
+    let of_cut = |kind| {
+        let cut = Band::new(kind, 10_000.0, 0.0, 0.707);
+        let [found] = cut.response(RATES[0], &[cut.hertz])[..] else {
+            unreachable!("one frequency gives one wave")
+        };
+        let off = (found / cut.model().response(cut.hertz)).cycles();
+        format!("{}°", signed(360.0 * off.abs(), 0))
+    };
     let low = Band::new(Kind::Bell, 100.0, 12.0, 1.0);
     let late = RATES.map(|rate| delays(&low.alone(rate, Layout::mono()), SHORT, &[100.0])[0].1);
     let analog = 1_000.0 * low.model().group_delay(100.0);
@@ -211,6 +221,8 @@ fn phase() -> Vec<Fact> {
         ("phase-44", at(44_100)),
         ("phase-96", at(96_000)),
         ("phase-192", at(192_000)),
+        ("phase-high-cut-12", of_cut(Kind::HighCut12)),
+        ("phase-high-cut-24", of_cut(Kind::HighCut24)),
         ("delay", format!("{analog:.1} ms")),
         ("delay-difference", {
             let most = 1_000.0 * highest(differences);
@@ -364,6 +376,15 @@ fn other_tones() -> Vec<Fact> {
     for (names, pace) in NAMES.iter().zip(PACES) {
         facts.extend(names.iter().copied().zip(reacting(pace).map(level)));
     }
+    let shelf = Band::new(Kind::LowShelf, 150.0, 0.0, 0.707);
+    let fastest = Reaction::new(4.0, PACES[0][0], PACES[0][1]);
+    let rig: Rig<f64> = fastest.put(shelf.alone(RATE, Layout::mono()));
+    let bass = play_tones(
+        &rig,
+        &[(50.0, -6.0), (100.0, -12.0)],
+        fastest.settled(shelf),
+    );
+    facts.push(("bass-still", level(bass.still())));
     // The further a tone lies above the threshold, the more is added, until the range holds the gain.
     let hardest = |[attack, release]: [f64; 2]| {
         let band = Band::new(Kind::Bell, 20.0, 0.0, 10.0);

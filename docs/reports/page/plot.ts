@@ -3,7 +3,7 @@
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { Axis, Curve, Ink } from "./data.ts";
-import { type Range, firstView, mark, rulings, share, valueAt } from "./scale.ts";
+import { type Range, firstView, isPart, isTime, mark, rulings, share, valueAt, within, zoomed } from "./scale.ts";
 
 const LABEL_FONT = '"B612", "Verdana", sans-serif';
 
@@ -45,6 +45,8 @@ export class Plot {
   /// Where the cursor is along the axis, from 0 to 1.
   #cursor = 0.5;
   #hidden = new Set<string>();
+  /// Where a pointer went down on a graph over time, and what was seen then.
+  #grab: { id: number; at: number; across: Range; hasMoved: boolean } | undefined;
 
   constructor(place: HTMLElement, graph: { x: Axis; y: Axis }, shape: number, hasNumbers: boolean) {
     this.#place = place;
@@ -53,8 +55,16 @@ export class Plot {
     this.#hasNumbers = hasNumbers;
     new ResizeObserver(() => this.#resize()).observe(place);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.#build());
-    place.addEventListener("pointerdown", (event) => this.#touch(event));
-    place.addEventListener("pointermove", (event) => this.#touch(event));
+    if (this.isTime) {
+      place.addEventListener("pointerdown", (event) => this.#take(event));
+      place.addEventListener("pointermove", (event) => this.#drag(event));
+      place.addEventListener("pointerup", (event) => this.#release(event));
+      // The browser scrolls the page instead.
+      place.addEventListener("pointercancel", () => this.#letGo());
+    } else {
+      place.addEventListener("pointerdown", (event) => this.#touch(event));
+      place.addEventListener("pointermove", (event) => this.#touch(event));
+    }
   }
 
   get curves(): Curve[] {
@@ -63,6 +73,11 @@ export class Plot {
 
   get view(): { x: Range; y: Range } {
     return this.#view;
+  }
+
+  /// Dragging moves a graph over time. On all others it selects what to zoom into.
+  get isTime(): boolean {
+    return isTime(this.#graph.x);
   }
 
   get #whole() {
@@ -76,10 +91,15 @@ export class Plot {
 
   /// Lines that go together are drawn with the model on top, whose dashes let the others through.
   show(curves: Curve[], all: Curve[]) {
-    const wasZoomed = this.#curves.length > 0 && this.isZoomed;
+    const before = this.#curves.length > 0 ? this.#whole : this.#view;
+    const { x, y } = this.#view;
     this.#all = all;
     this.#curves = [...curves].sort((a, b) => Number(a.ink[0] === "model") - Number(b.ink[0] === "model"));
-    if (!wasZoomed) this.#view = this.#whole;
+    // What a reader has zoomed into stays. Over time the lines can end sooner or later than before.
+    const whole = this.#whole;
+    const isAcross = `${x}` !== `${before.x}` && (!this.isTime || isPart(x, whole.x));
+    const isDown = `${y}` !== `${before.y}` && !this.isTime;
+    this.#view = { x: isAcross ? x : whole.x, y: isDown ? y : whole.y };
     this.#build();
   }
 
@@ -99,7 +119,9 @@ export class Plot {
     this.#plot?.setSeries(index < 0 ? null : index + 1, { focus: true });
   }
 
+  /// Beyond an end of what is seen, a graph over time moves along.
   moveCursor(to: number) {
+    if (this.isTime && (to < 0 || to > 1)) this.pan(to < 0 ? to : to - 1);
     this.#cursor = Math.max(0, Math.min(1, to));
     this.#placeCursor();
   }
@@ -119,23 +141,66 @@ export class Plot {
   }
 
   /// The place closest to the cursor at which a line has a value. Between two places, a thin peak
-  /// would read as something it is not.
+  /// would read as something it is not. Single tones are thinner than a hand can point, so among them
+  /// it is the highest one close by.
   get at(): number {
     const index = this.#plot?.cursor.idx;
-    const place = index == null ? undefined : this.#plot?.data[0][index];
+    const place = index == null ? undefined : this.#plot?.data[0][this.#hasTones ? this.#peak(index) : index];
     return place ?? valueAt(this.#cursor, this.#view.x, this.#graph.x.isLogarithmic);
   }
 
-  /// Makes the view smaller around the cursor, or larger again.
+  /// Such an axis shows single tones side by side.
+  get #hasTones(): boolean {
+    return this.#graph.x.unit === "Hz" && !this.#graph.x.isLogarithmic;
+  }
+
+  #peak(index: number): number {
+    const [places = [], ...lines] = this.#plot?.data ?? [];
+    const [low, high] = this.#view.x;
+    // A little more than the cursor moves with one key, so no tone is passed over.
+    const near = 0.006 * (high - low);
+    const middle = places[index] ?? 0;
+    let best = { index, level: -Infinity };
+    for (let at = 0; at < places.length; at += 1) {
+      if (Math.abs((places[at] ?? 0) - middle) > near) continue;
+      for (const [line, curve] of this.#curves.entries()) {
+        const level = lines[line]?.[at];
+        if (level != null && !this.#hidden.has(curve.name) && level > best.level) best = { index: at, level };
+      }
+    }
+    return best.index;
+  }
+
+  /// Makes the view smaller, or larger again: around the cursor, or over time from the left end on.
   zoom(factor: number) {
     const { x } = this.#graph;
     const whole = this.#whole;
+    if (this.isTime) {
+      this.#look({ x: zoomed(this.#view.x, whole.x, factor), y: whole.y });
+      return;
+    }
     const part = (at: number) => valueAt(at, this.#view.x, x.isLogarithmic);
     const low = this.#cursor - this.#cursor * factor;
     const high = low + factor;
     const across: Range = [Math.max(whole.x[0], part(low)), Math.min(whole.x[1], part(high))];
     const isWhole = across[0] <= whole.x[0] * (1 + 1e-9) && across[1] >= whole.x[1] * (1 - 1e-9);
     this.#look(isWhole ? whole : { x: across, y: this.#view.y });
+  }
+
+  /// Moves the view by a part of its width.
+  pan(part: number) {
+    const [low, high] = this.#view.x;
+    this.#moveTo(low + part * (high - low), [low, high]);
+  }
+
+  #moveTo(low: number, [from, to]: Range) {
+    this.#look({ x: within([low, low + to - from], this.#whole.x), y: this.#view.y });
+  }
+
+  /// Whether there is more to see before and after the view.
+  get hasMore(): { before: boolean; after: boolean } {
+    const { x } = this.#whole;
+    return { before: this.#view.x[0] > x[0], after: this.#view.x[1] < x[1] };
   }
 
   showAll() {
@@ -153,6 +218,11 @@ export class Plot {
   }
 
   #look(view: { x: Range; y: Range }) {
+    if (this.isTime) {
+      // The cursor stays at its time while that is seen.
+      const at = share(valueAt(this.#cursor, this.#view.x, false), view.x, false);
+      this.#cursor = Math.max(0, Math.min(1, at));
+    }
     this.#view = view;
     this.#plot?.batch(() => {
       this.#plot?.setScale("x", { min: view.x[0], max: view.x[1] });
@@ -173,7 +243,41 @@ export class Plot {
   #touch(event: PointerEvent) {
     if (event.pointerType === "mouse" || !this.#plot) return;
     const { left, width } = this.#plot.over.getBoundingClientRect();
-    this.moveCursor((event.clientX - left) / width);
+    this.moveCursor(Math.max(0, Math.min(1, (event.clientX - left) / width)));
+  }
+
+  #take({ button, pointerId, clientX }: PointerEvent) {
+    if (button === 0 && !this.#grab) {
+      this.#grab = { id: pointerId, at: clientX, across: this.#view.x, hasMoved: false };
+    }
+  }
+
+  #drag({ pointerId, clientX, buttons }: PointerEvent) {
+    if (this.#grab?.id !== pointerId || !this.#plot) return;
+    // It was let go outside, before it had moved.
+    if (buttons === 0) return this.#letGo();
+    const { at, across, hasMoved } = this.#grab;
+    if (!hasMoved) {
+      // A hand is never quite still when it only points.
+      if (Math.abs(clientX - at) < 4) return;
+      this.#grab.hasMoved = true;
+      this.#place.setPointerCapture(pointerId);
+      this.#place.dataset.moves = "";
+    }
+    const part = (at - clientX) / this.#plot.over.clientWidth;
+    this.#moveTo(valueAt(part, across, false), across);
+  }
+
+  /// A finger that did not move points at a place for the cursor.
+  #release(event: PointerEvent) {
+    if (this.#grab?.id !== event.pointerId) return;
+    if (!this.#grab.hasMoved) this.#touch(event);
+    this.#letGo();
+  }
+
+  #letGo() {
+    this.#grab = undefined;
+    delete this.#place.dataset.moves;
   }
 
   #size() {
@@ -278,10 +382,10 @@ export class Plot {
       focus: { alpha: 0.2 },
       cursor: {
         y: false,
-        drag: { x: true, y: true, uni: 24, setScale: false },
+        drag: { x: !this.isTime, y: !this.isTime, uni: 24, setScale: false },
         points: { size: 7 },
         // Every line has places of its own, so the point is put on the nearest one of each.
-        dataIdx: (plot, series, index) => nearest(plot.data[series], index),
+        dataIdx: (plot, series, index) => nearest(plot.data[series], this.#hasTones ? this.#peak(index) : index),
         bind: {
           dblclick: () => () => {
             this.showAll();

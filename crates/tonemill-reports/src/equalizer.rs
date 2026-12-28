@@ -127,6 +127,7 @@ const GRAPHS: &[Graph] = &[
         ],
         measure::bode,
     )
+    .with_step()
     .with_plane(),
     Graph::stored(
         "worst-by-frequency",
@@ -193,13 +194,6 @@ const GRAPHS: &[Graph] = &[
         Axis::new("Level of a sample", "", -0.2, 0.4).fixed(),
         &[KIND, frequency(1_000.0), gain(12.0), RATE],
         measure::impulse,
-    ),
-    Graph::live(
-        "step",
-        Axis::new("Time", "ms", 0.0, 100.0),
-        Axis::new("Level", "", 0.0, 2.5),
-        HIGH_BAND,
-        measure::step,
     ),
     Graph::live(
         "static",

@@ -8,6 +8,8 @@ import { drawn } from "./svg.ts";
 
 /// Half of what is seen in each direction, when all of the circle is.
 const WHOLE = 1.3;
+/// What is smaller is only rounded: in the places of the points, whose circle has a radius of 1.
+const ROUNDED = 1e-6;
 /// The size of the drawing in its own units. They are pixels where it is as wide as its column.
 const SIZE = 260;
 
@@ -74,7 +76,8 @@ export class Plane {
     const counts = new Map<string, number>();
     for (const [right, up] of points) {
       const inward = 1 - Math.hypot(1 + right, up);
-      const hertz = (Math.abs(Math.atan2(up, 1 + right)) * this.#rate) / (2 * Math.PI);
+      const turns = Math.abs(Math.atan2(up, 1 + right)) / (2 * Math.PI);
+      const hertz = turns < ROUNDED ? 0 : turns * this.#rate;
       const text = `at ${written(hertz, { unit: "Hz", isLogarithmic: true }, [0, 1])}, ${distance(inward)}`;
       counts.set(text, (counts.get(text) ?? 0) + 1);
     }
@@ -139,6 +142,6 @@ function zero(x: number, y: number) {
 
 /// How far a point lies within the circle, or outside of it.
 function distance(inward: number): string {
-  if (Math.abs(inward) < 1e-7) return "on the circle";
+  if (Math.abs(inward) < ROUNDED) return "on the circle";
   return `${Number(Math.abs(inward).toPrecision(2))} ${inward > 0 ? "within" : "outside of"} the circle`;
 }

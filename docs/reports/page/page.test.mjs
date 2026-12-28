@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { LISTENING_RATE, defaults, request, sounds } from "./data.ts";
-import { firstView, rulings } from "./scale.ts";
+import { firstView, isPart, rulings, within, zoomed } from "./scale.ts";
 import terms from "./terms.json" with { type: "json" };
 import { run } from "./wasi.ts";
 
@@ -16,6 +16,7 @@ const program = new WebAssembly.Module(read("program/bin/tonemill-reports.wasm")
 
 for (const name of globSync("*/measured.json", { cwd: folder })) {
   const { report, digest, graphs, curves } = JSON.parse(read(name));
+  const { curves: costs } = JSON.parse(read(name.replace("measured.json", "cost.json")));
 
   // The program is tested where it was made to run fast. This shows that it gives the same numbers here.
   test(`${report}: the browser computes the digits that are stored`, async () => {
@@ -28,29 +29,38 @@ for (const name of globSync("*/measured.json", { cwd: folder })) {
   });
 
   for (const [graph, spec] of Object.entries(graphs)) {
-    if (spec.source === "timed") continue;
     test(`${report}: ${graph}`, async () => {
-      const lines = curves[graph] ?? JSON.parse(await printed(request(report, graph, defaults(spec.controls))));
+      const lines = curves[graph] ?? costs[graph] ?? JSON.parse(await printed(request(report, graph, defaults(spec.controls))));
       assert.ok(lines.length > 0);
       for (const { name: line, ink, x, y } of lines) {
         assert.equal(x.length, y.length, line);
         if (ink[0] === "kind") assert.ok(ink[1] < 6, `there is no color for ${line}`);
       }
-      const places = { graph: spec.y, ...(spec.below ? { below: spec.below } : {}) };
+      const places = {
+        graph: [spec.x, spec.y],
+        ...(spec.below ? { below: [spec.x, spec.below] } : {}),
+        ...(spec.step ? { step: [spec.step.x, spec.step.y] } : {}),
+      };
       const drawn = lines.filter(({ place }) => place in places);
       const points = lines.length - drawn.length;
       assert.equal(points > 0, spec.hasPlane, "points and no plane, or a plane and no points");
-      for (const [place, height] of Object.entries(places)) {
+      for (const [place, [along, height]] of Object.entries(places)) {
         const own = drawn.filter((line) => line.place === place);
         assert.ok(own.length > 0, `nothing in ${place}`);
-        const view = firstView(spec.x, height, own, drawn);
+        const view = firstView(along, height, own, drawn.filter((line) => places[line.place][0] === along));
         for (const { name: line, x, y } of own) {
           assert.ok(
             y.some((value, index) => value >= view.y[0] && value <= view.y[1] && x[index] >= view.x[0] && x[index] <= view.x[1]),
             `${line} is out of sight`,
           );
+          // A line in dB can fall forever, and a fixed axis says what it leaves out.
+          if (height.unit === "dB" || height.isFixed) continue;
+          assert.ok(
+            y.every((value, index) => value === null || x[index] > view.x[1] || (value >= view.y[0] && value <= view.y[1])),
+            `${line} leaves the graph`,
+          );
         }
-        for (const [axis, range] of [[spec.x, view.x], [height, view.y]]) {
+        for (const [axis, range] of [[along, view.x], [height, view.y]]) {
           const { strong } = rulings(range, axis.isLogarithmic, 8);
           assert.ok(strong.length >= 2 && strong.length <= 24, `${strong.length} numbers beside ${axis.label}`);
         }
@@ -114,6 +124,26 @@ for (const name of globSync("*/index.html", { cwd: folder, exclude: ["dist", "no
     }
   });
 }
+
+test("a view over time zooms in at its start, and never leaves what there is", () => {
+  const whole = [-10, 80];
+  assert.deepEqual(zoomed(whole, whole, 0.5), [-10, 35]);
+  assert.deepEqual(zoomed([20, 40], whole, 0.5), [20, 30]);
+  // Back again: to the right first, and at the end also to the left.
+  assert.deepEqual(zoomed([20, 30], whole, 2), [20, 40]);
+  assert.deepEqual(zoomed([50, 70], whole, 2), [40, 80]);
+  assert.deepEqual(zoomed([20, 70], whole, 2), whole);
+  assert.deepEqual(zoomed([0.18749999999999997, 0.25], [0, 0.25], 4), [0, 0.25]);
+  assert.deepEqual(within([-30, -10], whole), [-10, 10]);
+  assert.deepEqual(within([75, 95], whole), [60, 80]);
+  let view = whole;
+  for (let times = 0; times < 50; times += 1) view = zoomed(view, whole, 0.5);
+  assert.ok(view[0] === -10 && view[1] > -10 && isPart(view, whole));
+  // What is seen of a long tail is beyond the end of a short one, and too little of a much longer one.
+  assert.ok(isPart([0, 5], [0, 20]));
+  assert.ok(!isPart([0, 5], [0, 4]));
+  assert.ok(!isPart([0, 0.1], [0, 2_000]));
+});
 
 test("what the program says about a mistake reaches the page", async () => {
   await assert.rejects(run(program, ["equalizer", "bode", "frequency=high"]), /frequency/);

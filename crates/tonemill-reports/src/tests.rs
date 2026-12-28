@@ -293,3 +293,46 @@ fn a_reverb_can_be_measured() {
     let [_, changed] = compared(&dry(RATE, Layout::stereo()).play(&sound), &sound);
     assert_eq!(changed, 0);
 }
+
+/// The phase of a steep cut goes on for two half turns and more, and begins or ends near 0° where the
+/// cut lets the sound through.
+#[test]
+fn the_phase_lies_near_nothing_where_a_filter_does_nothing() {
+    let phases = |model: Analog| -> Vec<(f64, f64)> {
+        let places = places(192_000, 1_000.0);
+        let line = Filtered {
+            name: "Cut".to_owned(),
+            ink: Ink::Model,
+            waves: places.iter().map(|hertz| model.response(*hertz)).collect(),
+            places,
+        };
+        measure::bode(&[line]).remove(1).points
+    };
+    let low_cut = phases(Analog::steep(Analog::low_cut, 1_000.0, 0.707));
+    let high_cut = phases(Analog::steep(Analog::high_cut, 1_000.0, 0.707));
+    let last = low_cut.len() - 1;
+    assert!(low_cut[0].1 > 350.0 && low_cut[last].1.abs() < 5.0);
+    assert!(high_cut[0].1.abs() < 5.0 && high_cut[last].1 < -350.0);
+}
+
+/// A swing that gets smaller by a tenth part of e in each millisecond passes its end every half
+/// millisecond, and is seen until 1.2 / 200 of it are left.
+#[test]
+fn a_tail_that_swings_ends_with_its_last_swing_that_is_seen() {
+    let swing = |size: f64, rest: f64| -> Vec<_> {
+        let times = (0..200_000).map(|place| 0.01 * f64::from(place));
+        let levels = times.map(|ms| (ms, rest + size * math::exp(-0.1 * ms) * math::cos(TAU * ms)));
+        levels.collect()
+    };
+    // At 10 * ln(0.2 / 0.006) = 35.1 ms.
+    assert_eq!(measure::end_of_tail(&swing(0.2, 0.0), 0.0), 40.0);
+    assert_eq!(measure::end_of_tail(&swing(0.2, 1.0), 0.0), 40.0);
+    // A shift of the end does not matter, but the height does: 10 * ln(200 * 0.2 / 4.2) = 22.5 ms.
+    assert_eq!(measure::end_of_tail(&swing(0.2, 4.0), 0.0), 25.0);
+    // Nothing moves, or it never rests.
+    assert_eq!(measure::end_of_tail(&swing(0.0, 1.0), 3.7), 4.0);
+    assert_eq!(
+        measure::end_of_tail(&[(0.0, 1.0), (3_000.0, 1.0), (4_000.0, 0.0)], 0.0),
+        2_000.0
+    );
+}

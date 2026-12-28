@@ -5,6 +5,7 @@ use std::fmt::{self, Write};
 
 use tonemill_core::math;
 
+use crate::measure::{HEIGHT_OF_STEP, LONGEST_TAIL};
 use crate::rig::{Rig, Sound};
 use crate::signal::loudness;
 
@@ -33,6 +34,8 @@ pub(crate) struct Graph {
     pub(crate) y: Axis,
     /// The axis of a second part below the first one, with the same `x`, controls and cursor.
     pub(crate) below: Option<Axis>,
+    /// Whether what becomes of a step is drawn below them, over time.
+    pub(crate) has_step: bool,
     /// Whether poles and zeros are drawn beside it.
     pub(crate) has_plane: bool,
     pub(crate) controls: &'static [Control],
@@ -54,6 +57,7 @@ impl Graph {
             x,
             y,
             below: None,
+            has_step: false,
             has_plane: false,
             controls,
             source: Source::Live,
@@ -94,6 +98,15 @@ impl Graph {
         Self {
             below: Some(Axis::new("Phase", "°", -90.0, 90.0)),
             ..Self::live(name, Axis::frequency(), gain, controls, measure)
+        }
+    }
+
+    /// Draws what becomes of a step below it. `measure` adds the lines of
+    /// [`step`](crate::measure::step), whose end is that of the axis.
+    pub(crate) const fn with_step(self) -> Self {
+        Self {
+            has_step: true,
+            ..self
         }
     }
 
@@ -142,6 +155,11 @@ pub(crate) struct Axis {
 }
 
 impl Axis {
+    /// Time after a step, at most as long as [`step`](crate::measure::step) listens.
+    const AFTER_STEP: Self = Self::new("Time", "ms", 0.0, LONGEST_TAIL);
+    /// A step that nothing changes goes to 1.
+    const STEP: Self = Self::new("Step response", "", 0.0, HEIGHT_OF_STEP);
+
     pub(crate) const fn new(label: &'static str, unit: &'static str, low: f64, high: f64) -> Self {
         Self {
             label,
@@ -339,6 +357,8 @@ pub(crate) enum Place {
     Graph,
     /// The second graph, below the first one.
     Below,
+    /// The graph of a step, over time.
+    Step,
     /// Points in the plane beside them. They are given by their distances from 1, to the right and
     /// upwards, because those of low frequencies are too close to it for a few digits.
     Poles,
@@ -424,6 +444,7 @@ impl fmt::Display for Place {
         f.write_str(match self {
             Self::Graph => "\"graph\"",
             Self::Below => "\"below\"",
+            Self::Step => "\"step\"",
             Self::Poles => "\"poles\"",
             Self::Zeros => "\"zeros\"",
         })
@@ -564,6 +585,10 @@ impl fmt::Display for Graph {
         )?;
         if let Some(below) = &self.below {
             writeln!(f, "      \"below\": {below},")?;
+        }
+        if self.has_step {
+            let [time, level] = [Axis::AFTER_STEP, Axis::STEP];
+            writeln!(f, "      \"step\": {{\"x\": {time}, \"y\": {level}}},")?;
         }
         write!(
             f,

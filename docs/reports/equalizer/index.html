@@ -46,7 +46,7 @@
                 <th scope="row">
                   Largest difference from the analog curves
                   <small>
-                    found up to 20&nbsp;kHz, for gains up to 18&nbsp;dB and a Q from 0.3 to 2, at sample rates from 44.1 to 192&nbsp;kHz
+                    found up to 20&nbsp;kHz, for gains up to 18&nbsp;dB and a Q from 0.3 to 2, at 44.1, 48, 88.2, 96, 176.4 and 192&nbsp;kHz
                   </small>
                 </th>
               </tr>
@@ -64,7 +64,7 @@
                 <th scope="row">
                   What a band at rest adds to a tone, all together
                   <small>
-                    in <code>f32</code>, against the tone; <data value="rest-f64">−294 dB</data> in <code>f64</code>; 48&nbsp;kHz, tones of −6&nbsp;dBFS from 20&nbsp;Hz to 20&nbsp;kHz
+                    in <code>f32</code>, against the tone; <data value="rest-f64">−294 dB</data> in <code>f64</code>; at 44.1 and 192&nbsp;kHz, tones of −6&nbsp;dBFS from 20&nbsp;Hz to 20&nbsp;kHz
                   </small>
                 </th>
               </tr>
@@ -73,7 +73,7 @@
                 <th scope="row">
                   What a band that reacts adds to a single tone
                   <small>
-                    the same tones, 18&nbsp;dB above the threshold, with a ratio of 4, an attack of 10&nbsp;ms and a release of 150&nbsp;ms; <data value="tone-1-10">−79 dB</data> with the shortest times, 1 and 10&nbsp;ms
+                    the same tones at 48&nbsp;kHz, 18&nbsp;dB above the threshold, with a ratio of 4, an attack of 10&nbsp;ms and a release of 150&nbsp;ms; <data value="tone-1-10">−79 dB</data> with the shortest times, 1 and 10&nbsp;ms
                   </small>
                 </th>
               </tr>
@@ -127,11 +127,14 @@
         </p>
         <figure data-graph="bode">
           <figcaption>
-            What the band does to the level of each frequency, and below it to the phase. The levels follow the model. The phase leaves it near the top of the spectrum, where that of a digital filter has to arrive at 0° or 180°.
+            What the band does to the level of each frequency, and below it to the phase. The levels follow the model. The phase leaves it near the top of the spectrum, where that of a digital filter has to arrive at 0° or 180°. The lowest graph shows what the band makes of a sudden edge, a step from 0 to 1.
           </figcaption>
         </figure>
         <p>
           The circle beside the graph shows the same band by its poles (×) and zeros (○). The frequencies lie on the circle, from 0&nbsp;Hz on the right to Nyquist, half of the sample rate, on the left, and the lower half mirrors the upper one. A pole close to the circle makes a sharp peak there, which rings for long. A zero close to it pulls the frequencies beside it down. For a band in the bass, all of them crowd at 0&nbsp;Hz, and a button looks closer there.
+        </p>
+        <p>
+          A step shows how a band rings. Its graph ends when the rest of the tail would be smaller than about a pixel, after at most two seconds, so a narrow band or one in the bass gets more time. At the lower rates only two or three samples lie within the first swing of this bell, so its line has corners. The digital step is drawn half a sample late, because it rises between two samples.
         </p>
 
         <h3>How far a band is from its model</h3>
@@ -157,16 +160,17 @@
             <data value="raised-36">2.34 dB</data>. <a href="#worst">Curves</a>
           </li>
           <li>
-            A low cut with a Q above 2 leaves its model, by up to <data value="narrow-low-cut">2.85 dB</data> at a Q of 10.
+            A low cut with a Q above 2 leaves its model, by up to <data value="narrow-low-cut">3.13 dB</data> at a Q of 10. A narrow bell near 20&nbsp;kHz does so by up to <data value="narrow-bell">1.56 dB</data>.
             <a href="#worst">Curves</a>
           </li>
           <li>
             The phase does not follow the model near the top of the spectrum. The bell above turns its own frequency by
-            <data value="phase-44">13°</data>, where the model turns it by none. <a href="#phase">Phase</a>
+            <data value="phase-44">13°</data>, where the model turns it by none. A high cut at 10&nbsp;kHz is further off: at its own frequency by <data value="phase-high-cut-12">50°</data> with 12&nbsp;dB for each octave and by <data value="phase-high-cut-24">103°</data> with 24&nbsp;dB, at 44.1&nbsp;kHz. <a href="#phase">Phase</a>
           </li>
           <li>
-            A band in the bass reacts later than its times say. At 50&nbsp;Hz, an attack of 10&nbsp;ms takes
+            A band reacts later than its times say, most of all in the bass. At 50&nbsp;Hz, an attack of 10&nbsp;ms takes
             <data value="attack-50">27 ms</data> and a release of 150&nbsp;ms <data value="release-50">187 ms</data>.
+            At 1&nbsp;kHz, the shortest release of 10&nbsp;ms still takes <data value="fast-release-1000">24 ms</data>.
             <a href="#attack">Attack and release</a>
           </li>
           <li>
@@ -273,10 +277,10 @@
 
         <h3 id="worst">The worst cases</h3>
         <p>
-          One band proves little, so <data value="searched">30,558</data> of them were compared with their models: all kinds,
+          One band proves little, so <data value="searched">32,524</data> of them were compared with their models: all kinds,
           with frequencies from 1 to 40&nbsp;kHz, gains from −18 to 18&nbsp;dB and a Q from 0.3 to 2, at 44.1&nbsp;kHz also from 0.1 to 10. For cuts, the comparison ends
-          where the model lets less than −24&nbsp;dB through. The equalizer promises its curves for a Q from 0.3 to 2, which
-          the table covers.
+          where the model lets less than −24&nbsp;dB through. For a Q from 0.3 to 2, which the table covers, the equalizer promises to
+          stay within 0.5&nbsp;dB of the model with all kinds but the cuts of 24&nbsp;dB for each octave.
         </p>
         <div class="scroll" tabindex="0" role="region" aria-label="Largest difference from the model by sample rate">
           <table>
@@ -339,7 +343,7 @@
         <p>
           The worst of all is a cut of the kind <data value="worst-kind">high cut 24 dB</data> at <data value="worst-band">10.0 kHz</data> with a Q of
           <data value="worst-q">2.0</data>, heard at <data value="worst-rate">48 kHz</data>. It misses by
-          <data value="worst">0.53 dB</data> at <data value="worst-at">19.4 kHz</data>. Such a steep cut is made of two filters whose errors add up, so 0.6&nbsp;dB are promised for it and 0.5&nbsp;dB for all others. One filter alone, as in a cut of 12&nbsp;dB for each octave, stays within
+          <data value="worst">0.53 dB</data> at <data value="worst-at">19.4 kHz</data>. Such a steep cut is made of two filters whose errors add up, so it only aims for about 0.5&nbsp;dB, without a promise. At a rate between these six it can miss by more, up to <data value="between">0.63 dB</data> at 52&nbsp;kHz. One filter alone, as in a cut of 12&nbsp;dB for each octave, stays within
           <data value="gentle-high-cut">0.30 dB</data> for high cuts and <data value="gentle-low-cut">0.42 dB</data> for low
           cuts. The steep low cut reaches <data value="steep-low-cut">0.51 dB</data>. Up to Nyquist, no curve that was compared rises more than
           <data value="beyond">0.46 dB</data> above the highest point of its model.
@@ -351,8 +355,8 @@
         <figure data-graph="worst-by-q">
           <figcaption>
             What happens outside of the promised range, at 44.1&nbsp;kHz. Up to a Q of 10, bells miss by up to
-            <data value="narrow-bell">0.90 dB</data>, high cuts by <data value="narrow-high-cut">0.49 dB</data> and low cuts by
-            <data value="narrow-low-cut">2.85 dB</data>. Shelves stay level from 2 on, because no shelf goes beyond that Q.
+            <data value="narrow-bell">1.56 dB</data>, high cuts by <data value="narrow-high-cut">0.57 dB</data> and low cuts by
+            <data value="narrow-low-cut">3.13 dB</data>. Shelves stay level from 2 on, because no shelf goes beyond that Q.
           </figcaption>
         </figure>
 
@@ -386,7 +390,7 @@
           to Nyquist, where the phase of every digital filter has to arrive at 0° or 180°.
         </p>
         <p>
-          <a href="#graph-bode">The first graph of this page</a> shows it for a bell at 12&nbsp;kHz. The bell turns its own frequency by <data value="phase-44">13°</data> at 44.1&nbsp;kHz, <data value="phase-96">4°</data> at 96&nbsp;kHz and <data value="phase-192">1°</data> at 192&nbsp;kHz, and the model by 0°. A phase cannot be heard by itself, but it matters when the equalized sound is mixed with the original.
+          <a href="#graph-bode">The first graph of this page</a> shows it for a bell at 12&nbsp;kHz. The bell turns its own frequency by <data value="phase-44">13°</data> at 44.1&nbsp;kHz, <data value="phase-96">4°</data> at 96&nbsp;kHz and <data value="phase-192">1°</data> at 192&nbsp;kHz, and the model by 0°. High cuts are further off. One at 10&nbsp;kHz with a Q of 0.707 and 12&nbsp;dB for each octave misses the phase of its model there by <data value="phase-high-cut-12">50°</data> at 44.1&nbsp;kHz, and one with 24&nbsp;dB by <data value="phase-high-cut-24">103°</data>. A phase cannot be heard by itself, but it matters when the equalized sound is mixed with the original.
         </p>
         <p>
           In such a mix, at 44.1&nbsp;kHz, no frequency was found to come out more than
@@ -400,18 +404,12 @@
           </figcaption>
         </figure>
 
-        <h3>Impulse and step</h3>
+        <h3>Impulse</h3>
         <figure data-graph="impulse">
           <figcaption>
-            How long a band rings after a single sample at full scale. The first value lies near 1, above the graph,
+            How long a band rings after a single sample at full scale, for three values of Q. What becomes of a step stands
+            <a href="#graph-bode">below its curves</a>. The first value lies near 1, above the graph,
             because the sample itself passes at once. A higher Q rings longer and more softly.
-          </figcaption>
-        </figure>
-        <figure data-graph="step">
-          <figcaption>
-            What becomes of a sudden edge, beside the exact response of the model. At the lower rates only two or three
-            samples lie within the first swing, so the lines have corners. The digital step is drawn half a sample late,
-            because it rises between two samples.
           </figcaption>
         </figure>
         <p>
@@ -586,6 +584,9 @@
             </tbody>
           </table>
         </div>
+        <p>
+          The table leaves out what does not move at all, at 0&nbsp;Hz. With the shortest times, the bass note with an overtone gets <data value="bass-still">−28 dB</data> of it, against the tones, which is more than all that the table shows for it.
+        </p>
         <p>
           Longer times are the remedy, and the release counts as much as the attack. This belongs to reacting fast, and every compressor does it.
         </p>

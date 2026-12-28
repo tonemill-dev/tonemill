@@ -12,7 +12,7 @@ use tonemill_core::math;
 use crate::report::{Control, Curve, Ink, Place, Settings};
 use crate::rig::{Hand, Layout, Rig, Sample, Sound};
 use crate::signal::{
-    Complex, db_of_power, logarithmic, noise, number, samples, scaled, sine, spectrum,
+    Complex, db_of_power, logarithmic, ms, noise, number, samples, scaled, sine, spectrum,
     transform_at, whole,
 };
 
@@ -120,9 +120,19 @@ pub(crate) struct Filtered {
 }
 
 /// The lines of a Bode plot. The phases of all begin close to that of the first one, so a model
-/// comes first.
+/// comes first. Whole turns are left out, so that the phase lies near 0° where the filter lets more
+/// through: of the lowest and the highest frequency, it is within half a turn at the louder one.
 pub(crate) fn bode(lines: &[Filtered]) -> Vec<Curve> {
-    let begin = 360.0 * lines[0].waves[0].cycles();
+    let waves = &lines[0].waves;
+    // The last one can lie at Nyquist, where the phase of a digital filter says nothing.
+    let last = waves.len() - 2;
+    let angles = unwrapped(waves.iter().map(|wave| wave.cycles()), 0.0);
+    let louder = if waves[last].level() > waves[0].level() {
+        last
+    } else {
+        0
+    };
+    let begin = angles[0] - 360.0 * (angles[louder] / 360.0).round();
     let curves = lines.iter().flat_map(|line| {
         let gain = Curve::new(
             line.name.clone(),
@@ -139,6 +149,77 @@ pub(crate) fn bode(lines: &[Filtered]) -> Vec<Curve> {
         ]
     });
     curves.collect()
+}
+
+/// How long a step is listened to, in milliseconds. After it, a narrow band at 20 Hz is silent.
+pub(crate) const LONGEST_TAIL: f64 = 2_000.0;
+
+/// What is seen at least of the height of a step, which goes from 0 to 1.
+pub(crate) const HEIGHT_OF_STEP: f64 = 1.2;
+
+/// What a node makes of a step from 0 to 1, by milliseconds, for as long as its tail can be seen and
+/// at least for a time that makes sense for the node.
+///
+/// The first sample is already up, so the step itself lies half a sample before it, at 0.
+pub(crate) fn step(rig: &Rig<f64>, at_least: f64) -> Vec<(f64, f64)> {
+    /// All of so many samples are kept, and of a longer tail about as many again.
+    const KEPT: usize = 1_000;
+    let sound = vec![1.0; samples(LONGEST_TAIL, rig.rate())];
+    let heard = rig.play(&[sound]).remove(0).into_iter().enumerate();
+    let late = 0.5 * ms(1, rig.rate());
+    let mut points: Vec<_> = heard
+        .map(|(place, level)| (ms(place, rig.rate()) + late, level))
+        .collect();
+    let end = end_of_tail(&points, at_least);
+    let after = points.partition_point(|(time, _)| *time < end);
+    // The line goes on to the end, which lies between two samples.
+    let last = if let Some((time, level)) = points.get(after) {
+        let (from, before) = points[after - 1];
+        before + (level - before) * (end - from) / (time - from)
+    } else {
+        points[after - 1].1
+    };
+    points.truncate(after);
+    let every = after.div_ceil(KEPT);
+    let mut place = 0..;
+    points.retain(|_| {
+        place
+            .next()
+            .is_some_and(|place| place < KEPT || place % every == 0)
+    });
+    points.push((end, last));
+    points
+}
+
+/// When a line comes to rest, rounded up: the last time at which it is further from where it ends than
+/// a two-hundredth of the height that is seen, which is about a pixel. A tail that swings passes its
+/// end many times before.
+pub(crate) fn end_of_tail(points: &[(f64, f64)], at_least: f64) -> f64 {
+    /// Close enough to each other that little stays empty, and far enough that the axis stands still
+    /// while a control moves a little.
+    const STEPS: [f64; 10] = [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0];
+    let levels = || points.iter().map(|(_, level)| *level);
+    let height = levels().fold(HEIGHT_OF_STEP, math::max) - levels().fold(0.0, math::min);
+    let (_, rest) = points[points.len() - 1];
+    let moving = |(_, level): &&(f64, f64)| (level - rest).abs() > 0.005 * height;
+    let last = points.iter().rev().find(moving);
+    let time = math::max(last.map_or(0.0, |(time, _)| *time), at_least);
+    let decades = [0.01, 0.1, 1.0, 10.0, 100.0, 1_000.0].into_iter();
+    let mut ends = decades.flat_map(|decade| STEPS.map(|step| decade * step));
+    math::min(
+        ends.find(|end| *end >= time).unwrap_or(LONGEST_TAIL),
+        LONGEST_TAIL,
+    )
+}
+
+/// Times from 0 to an end at which to compute a model. They lie closer together at the beginning,
+/// where most happens.
+pub(crate) fn times(end: f64) -> impl Iterator<Item = f64> {
+    const COUNT: u32 = 1_500;
+    (0..=COUNT).map(move |place| {
+        let part = f64::from(place) / f64::from(COUNT);
+        end * part * part
+    })
 }
 
 // Test sounds
@@ -314,6 +395,20 @@ impl Tones {
         let waves = transform_at(&self.heard, &turns).into_iter();
         let levels = waves.map(|[wave, _]| wave.times(2.0 / rate).level());
         hertz.into_iter().zip(levels).collect()
+    }
+
+    /// The level of what does not move, at 0 Hz, against the tones that were played, in decibels.
+    pub(crate) fn still(&self) -> f64 {
+        let second = number(self.heard.len());
+        let still = self.heard.iter().sum::<f64>() / second;
+        let turns: Vec<_> = self
+            .played
+            .iter()
+            .map(|hertz| number(*hertz) / second)
+            .collect();
+        let waves = transform_at(&self.heard, &turns).into_iter();
+        let own = waves.map(|[wave, _]| 0.5 * wave.times(2.0 / second).power());
+        db_of_power(still * still / own.sum::<f64>())
     }
 
     /// The power of all that was not played, against that of all that was, in decibels. It is found

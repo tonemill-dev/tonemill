@@ -38,6 +38,8 @@ export interface Graph {
   y: Axis;
   /// The axis of a second graph below the first one, with the same controls and the same cursor.
   below?: Axis;
+  /// The axes of another graph below them, with the same controls: what becomes of a step.
+  step?: { x: Axis; y: Axis };
   /// Whether poles and zeros are drawn beside them. Then one of the controls is the sample rate.
   hasPlane: boolean;
   controls: Control[];
@@ -56,7 +58,7 @@ export interface Curve {
   ink: Ink;
   /// The part of the figure to which it belongs. Poles and zeros are points, by their distances from
   /// 1 to the right and upwards.
-  place: "graph" | "below" | "poles" | "zeros";
+  place: "graph" | "below" | "step" | "poles" | "zeros";
   x: number[];
   y: (number | null)[];
 }

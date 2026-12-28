@@ -1,12 +1,13 @@
 {
   "report": "equalizer",
-  "digest": "b31c84497829f45d",
+  "digest": "a39ebb4642bf8ff4",
   "graphs": {
     "bode": {
       "source": "live",
       "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
       "y": {"label": "Gain", "unit": "dB", "low": -6, "high": 15, "isLogarithmic": false, "isFixed": false},
       "below": {"label": "Phase", "unit": "°", "low": -90, "high": 90, "isLogarithmic": false, "isFixed": false},
+      "step": {"x": {"label": "Time", "unit": "ms", "low": 0, "high": 2000, "isLogarithmic": false, "isFixed": false}, "y": {"label": "Step response", "unit": "", "low": 0, "high": 1.2, "isLogarithmic": false, "isFixed": false}},
       "hasPlane": true,
       "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
       {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 12000, "isLogarithmic": true},
@@ -98,16 +99,6 @@
       {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 1000, "isLogarithmic": true},
       {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
       {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
-    },
-    "step": {
-      "source": "live",
-      "x": {"label": "Time", "unit": "ms", "low": 0, "high": 100, "isLogarithmic": false, "isFixed": false},
-      "y": {"label": "Level", "unit": "", "low": 0, "high": 2.5, "isLogarithmic": false, "isFixed": false},
-      "hasPlane": false,
-      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
-      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 12000, "isLogarithmic": true},
-      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
-      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true}]
     },
     "static": {
       "source": "live",
@@ -229,10 +220,10 @@
       {"name": "High cuts", "ink": ["kind", 3], "place": "graph", "x": [20,40,80,160,320,640,1000,1122.18,1259.3,1413.17,1585.83,1779.6,1997.04,2241.05,2514.87,2822.15,3166.97,3553.92,3988.16,4475.45,5022.28,5635.93,6324.56,7097.32,7964.5,8937.65,10029.7,11255.2,12630.4,14173.6,15905.4,17848.8,20029.7,22477,25223.3,28305.2,31763.7,35644.8,40000], "y": [0.0711786,0.0467284,0.0308452,0.0322151,0.0462976,0.040865,0.0384726,0.0373794,0.0383603,0.0485504,0.0594909,0.0792464,0.103487,0.12462,0.13826,0.147184,0.147426,0.143457,0.188201,0.260943,0.271378,0.276701,0.271247,0.257738,0.413891,0.47878,0.471816,0.457456,0.441973,0.394015,0.335557,0.259357,0.240896,0.199543,0.147426,0.127536,0.0998924,0.098611,0.106634]}
     ],
     "worst-by-q": [
-      {"name": "Bells", "ink": ["kind", 0], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,5,10], "y": [0.28003,0.271448,0.267073,0.263016,0.289856,0.323552,0.295865,0.286754,0.576698,0.890821,0.576918]},
-      {"name": "Shelves", "ink": ["kind", 1], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,5,10], "y": [0.168676,0.168078,0.129717,0.129979,0.204903,0.380137,0.206112,0.184247,0.380137,0.380137,0.380137]},
-      {"name": "Low cuts", "ink": ["kind", 2], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,5,10], "y": [0.409118,0.338479,0.298121,0.288441,0.347256,0.506525,0.619147,0.482139,0.689484,1.21342,2.84751]},
-      {"name": "High cuts", "ink": ["kind", 3], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,5,10], "y": [0.371105,0.370031,0.426071,0.466661,0.47878,0.470437,0.225785,0.34185,0.462956,0.464728,0.480737]}
+      {"name": "Bells", "ink": ["kind", 0], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.28003,0.271448,0.267073,0.263016,0.289856,0.323552,0.295865,0.286754,0.615346,0.982847,1.55224,1.12815]},
+      {"name": "Shelves", "ink": ["kind", 1], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.168676,0.168078,0.129717,0.129979,0.204903,0.380137,0.206112,0.184247,0.380137,0.380137,0.380137,0.380137]},
+      {"name": "Low cuts", "ink": ["kind", 2], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.409118,0.338479,0.298121,0.288441,0.347256,0.506525,0.619147,0.482139,0.689484,0.873934,1.43419,3.12337]},
+      {"name": "High cuts", "ink": ["kind", 3], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.371105,0.370031,0.426071,0.466661,0.47878,0.470437,0.225785,0.34185,0.462956,0.462641,0.466589,0.565158]}
     ]
   }
 }

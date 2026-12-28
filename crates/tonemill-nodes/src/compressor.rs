@@ -336,11 +336,11 @@ impl<S: Sample> MakeNode<S> for Compressor {
     }
 }
 
-/// What finds the level.
 /// The lowest tone whose mean level stands still, in hertz. With 20 Hz, a tone of 60 Hz would be heard
 /// 5 ms later.
 const LOWEST_TONE: f64 = 30.0;
 
+/// What finds the level.
 #[derive(Debug)]
 enum Ear<S> {
     Mean(MeanLevel),

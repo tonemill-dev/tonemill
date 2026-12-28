@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
 
-use report::{Fact, Report, Settings, cost_as_json, fill, json, playable};
+use report::{Fact, Report, Settings, Source, cost_as_json, fill, json, playable};
 
 /// Lists the reports, and gives each the tests that its page has to pass. A report has the name of
 /// its module and of its folder in `docs/reports`.
@@ -109,6 +109,14 @@ fn run(mut arguments: impl Iterator<Item = String>) -> Result<Vec<u8>, String> {
     match what.as_str() {
         "--write" => {
             write(&folder.join("measured.json"), &report.measured())?;
+            if report
+                .graphs
+                .iter()
+                .all(|graph| graph.source != Source::Timed)
+            {
+                // The page and the tests read this file of every report.
+                write(&folder.join("cost.json"), &cost_as_json("", &[]))?;
+            }
             Ok(renew(&folder, &(report.facts)())?.into_bytes())
         }
         "--cost" => {

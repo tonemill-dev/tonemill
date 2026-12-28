@@ -13,6 +13,37 @@ export function valueAt(part: number, [low, high]: Range, isLogarithmic: boolean
   return isLogarithmic ? low * (high / low) ** part : low + (high - low) * part;
 }
 
+/// Whether an axis is one of time. Its graph is moved by dragging, and zooms in towards its start.
+export function isTime({ unit, isLogarithmic }: Axis): boolean {
+  return (unit === "ms" || unit === "s") && !isLogarithmic;
+}
+
+/// The part of an axis of time that is seen after a zoom. The left end stays where it is, as long as
+/// there is enough to the right of it.
+export function zoomed([low, high]: Range, whole: Range, factor: number): Range {
+  const size = Math.max(factor * (high - low), closest(whole));
+  return within([low, low + size], whole);
+}
+
+/// The same part, moved so that it begins and ends within the whole.
+export function within([low, high]: Range, [first, last]: Range): Range {
+  const size = high - low;
+  // Without what is only rounded, or a graph that is whole again would still count as zoomed.
+  if (size >= (last - first) * (1 - 1e-9)) return [first, last];
+  if (low <= first) return [first, first + size];
+  return high >= last ? [last - size, last] : [low, high];
+}
+
+/// Whether a part of an axis still shows something when the whole has changed.
+export function isPart([low, high]: Range, whole: Range): boolean {
+  return low >= whole[0] && high <= whole[1] && high - low >= closest(whole);
+}
+
+/// The least that is shown: the whole, halved ten times. A closer look would find too few points.
+function closest([first, last]: Range): number {
+  return (last - first) / 1_024;
+}
+
 /// The next of the numbers 1, 2 and 5 and their multiples of ten.
 export function step(size: number): number {
   const decade = 10 ** Math.floor(Math.log10(size));
@@ -73,29 +104,33 @@ export function written(value: number, axis: Pick<Axis, "unit" | "isLogarithmic"
     text = String(Number(value.toPrecision(3)));
   } else {
     const seen = range[1] - range[0];
-    text = digits(value, seen > 60 ? 1 : seen > 6 ? 2 : 3);
+    text = digits(value, seen > 60 ? 1 : seen > 6 ? 2 : seen > 0.3 ? 3 : 4);
   }
   const space = unit === "" || unit === "°" || unit === "%" ? "" : " ";
   return text + space + unit;
 }
 
 /// What is seen at first. Along the lines, the axis ends where they end. Across, it grows with what
-/// a reader sets, up to three times its size, so that a cut that falls forever does not hide
-/// everything else. `all` are the lines that share the axis along them.
+/// a reader sets until it shows everything. One in decibels grows up to three times its size, so that a
+/// cut that falls forever does not hide everything else. `all` are the lines that share the axis along
+/// them.
 export function firstView(x: Axis, y: Axis, curves: Curve[], all = curves): { x: Range; y: Range } {
   const last = Math.max(...all.map((curve) => curve.x.at(-1) ?? x.low));
   const across: Range = [x.low, Math.min(x.high, last)];
-  if (y.isLogarithmic || y.isFixed) return { x: across, y: [y.low, y.high] };
+  if (y.isFixed) return { x: across, y: [y.low, y.high] };
   let [lowest, highest] = [y.low, y.high];
   for (const curve of curves) {
     for (const [index, value] of curve.y.entries()) {
       const at = curve.x[index] as number;
-      if (value === null || at < across[0] || at > across[1]) continue;
+      if (value === null || at < across[0] || at > across[1] || (y.isLogarithmic && value <= 0)) continue;
       lowest = Math.min(lowest, value);
       highest = Math.max(highest, value);
     }
   }
-  const size = y.high - y.low;
+  if (y.isLogarithmic) {
+    return { x: across, y: [lowest < y.low ? lowest / 1.1 : y.low, highest > y.high ? highest * 1.1 : y.high] };
+  }
+  const size = y.unit === "dB" ? y.high - y.low : Infinity;
   const grown = (value: number, end: number) =>
     value === end ? end : end + Math.max(-size, Math.min(size, 1.05 * (value - end)));
   return { x: across, y: [grown(lowest, y.low), grown(highest, y.high)] };
