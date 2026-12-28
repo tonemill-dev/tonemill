@@ -57,15 +57,20 @@ What parameters there are, their units and how far they reach can depend on the 
 | Whole number | Lowest and highest value | At once |
 | Choice | The names of its values | At once |
 | Switch | | At once |
+| Layout, only for settings | | Never |
 | Data, only for settings | What it holds: sound, or a list of numbers and what they mean | Never |
 
 **Data** is what does not fit into a number: a recorded sound, the room of a reverb, a list of partials. The application hands it to the control side once, under an id, and settings name the id. Nodes share it and only read it, in the sample type in which it came. The application gets a handle. When the last copy of it is dropped and no graph, waiting edit or running node uses the data, the control side frees it.
 
-**A time** is sent in seconds or in quarter notes, and the base remembers in which. The node always gets seconds: the core turns quarter notes into them at the tempo of the moment, so they follow every change of tempo. A **rate** is sent in hertz or as the length of one cycle in quarter notes, and the node gets hertz.
+**A time** is sent in seconds or in quarter notes, and the base remembers in which. The node always gets seconds: the core turns quarter notes into them at the tempo of the moment, so they follow every change of tempo. A **rate** is sent in hertz or as the length of one cycle in quarter notes, and the node gets hertz. Beside this it can ask for the length in quarter notes, if that is what was sent.
+
+- The order is: base, seconds or hertz, CV, range. So one octave more always means twice the time, or twice the speed.
+- The tempo is that of the place where the node hears the music, behind its latency, at the end of the control step.
+- The length is that of the present tempo. With a steady tempo it is exact. While the tempo falls from 120 by 3 beats per minute in each second, an echo after four beats comes about 60 ms after the beat, because the present tempo is slower than the one in which the sound was played.
 
 - All points of a curve have the same unit. If the base stands in the other one when a movement begins, it is converted first, at the tempo of that moment. So a movement can lead from half a second to a dotted eighth.
 - CV that replaces the base has one of the two units. CV that moves around it does so by octaves, in both.
-- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there.
+- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there, and a condition says so.
 
 **Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help.
 
@@ -109,7 +114,7 @@ A curve that contradicts itself cannot be made: points that go back in time, or 
 
 ### CV on a parameter
 
-An edge that carries CV can lead to any parameter that is a number. The graph says which of two ways it acts:
+An edge that carries CV can lead to any parameter that is a number, a time or a rate. The graph says which of two ways it acts:
 
 | Way | Units | Effect |
 |---|---|---|
@@ -132,9 +137,9 @@ A node that joins the graph starts at the value that its base and its CV give to
 
 | Node | What it does |
 |---|---|
-| Slow oscillator | The usual waves and random steps, from -1 to 1, with a rate in hertz or in time with the music. Notes can restart it |
+| Slow oscillator | The usual waves and random steps, from -1 to 1, with a rate in hertz or in quarter notes. In quarter notes it can also follow the bars: its phase then comes from the position in the music, and is right after every jump. Notes can restart it |
 | Envelope | Started by notes: delay, attack, hold, decay, sustain, release, from 0 to 1 |
-| Follower | The mean level or the peaks of a sound in decibels, with attack and release |
+| Follower | The mean level or the peaks of a sound in any layout, by its loudest channel, in decibels, with attack and release |
 | Constant, mix | In one unit, which is a setting |
 | Conversion | Hertz and semitones, decibels and ratio, seconds and quarter notes; a plain number into any unit by a scale and an offset |
 | Audio into CV, CV into audio | The sample at the end of a step; the straight line between steps |

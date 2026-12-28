@@ -80,7 +80,7 @@ In `crates/tonemill-core/src`:
 
 **Sample type.** Exactly `f32` and `f64`. Other types cannot be added from outside, so that the core can add to what a sample can do without breaking anybody. Only buffers, nodes and the running core have a sample type. Times, layouts, notes, curves, values and graphs do not, so one graph plays in both. Their numbers are `f64`.
 
-**Layouts.** A layout is a list of places, each with a name. A place is a single channel, such as the centre, or a pair of a left and a right one, such as the rear. The first pair is the front, whose channels are left and right. Every other channel says how much of it goes to the left and to the right when all is reduced to stereo, and one may be marked as the channel for low effects. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files, and an application can describe others.
+**Layouts.** A layout is a list of channels in any order. Each has the name of its place and may be the left or the right one there, so the channels of a pair, such as the rear, share a name. The pair in front is left and right. Every other channel says how much of it goes to the left and to the right when all is reduced to stereo, and one may be marked as the channel for low effects. Two layouts are the same if all this is the same, except for the names. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files, and an application can describe others.
 
 **Between layouts,** sound goes like this:
 

@@ -64,14 +64,14 @@ The head can be read without starting a core. It gives the clock time, the trans
 
 - A tap gives blocks in order, each with the clock time of its first sample. That is the time at which it was computed. Only a bounce takes the latency off.
 - When the application does not collect them in time, blocks are lost, and the next one says how many. In a bounce none can be lost, because the audio side then waits for its turn.
-- A tap on audio gives the layout of the output, one on CV a value for each control step, one on notes its events.
+- A tap on audio gives the layout that the output has when the tap is made, or a larger one that the application names. If an edit makes the output larger than that, the tap ends, and a condition says so. One on CV gives a value for each control step, one on notes its events.
 - Adding or removing a tap does not change the sound, and can be done during playback.
 
 ### Bounces
 
 - **Beginning.** A bounce begins at a clock time. The first sample of the result belongs to that time: the latency is already taken off. So files from different outputs lie exactly over each other.
 - **Changing latency.** In a bounce every tapped output is delayed to the highest latency in the graph. If an edit changes that, all files move together by the same amount, and the core reports it.
-- **End.** The application gives an end, or a length after which the sound may ring out until it stays below a level, and a longest time for that. At an end that was given, the file simply ends, so that parts can be joined or looped. Where the longest time cuts off what still rings, or the application stops early, audio fades out within about 5 ms. CV and notes never fade.
+- **End.** The application gives an end, or a length after which the sound may ring out until it stays below a level, and a longest time for that. At an end that was given, the file simply ends, so that parts can be joined or looped. Where the longest time cuts off what still rings, or the application stops early, audio fades out within about 10 ms. CV and notes never fade.
 - **From the middle.** A bounce that does not begin at the start of the music needs a snapshot of the same profile or has to compute from the start. The application decides.
 - **Sound from outside.** What sources need is given for each block, as during playback.
 - **Progress.** It returns after each block, so the application can show progress, and stop.

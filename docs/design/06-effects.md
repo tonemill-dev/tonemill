@@ -76,7 +76,7 @@ In `crates/tonemill-nodes/src`:
   |---|---|
   | Every layout, each channel alone | Gain, mix, multiply, meter, pure delay, saturation, equalizer, compressor, limiter |
   | Every layout, with channels that hear each other | Reverb |
-  | Mono and stereo | Delay and pan, with the setting *output layout* |
+  | Mono and stereo | Pan, whose output is stereo; delay, with the setting *output layout* |
   | Stereo | Width |
   | What their setting says | Convert, split, combine |
 
@@ -114,13 +114,13 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 | Convert | Brings a larger layout into stereo or mono, by the rule in [Time and signals](02-time-and-signals.md) |
 | Split | One output for each channel, named after it. With the setting *pairs*, one stereo output for each pair, and mono for all other channels |
 | Combine | The way back, with inputs of the same names. What is not connected is silent |
-| Multiply | One sound by another, for modulation that is too fast for CV. It has the latency of the oversampler |
+| Multiply | One sound by another, for modulation that is too fast for CV. The second one is mono, for all channels, or in the layout of the first. It has the latency of the oversampler |
 | Meter | Passes sound on unchanged, and gives peak and mean level as CV in decibels |
 | Pure delay | Its time is meant, so it is not reported as latency |
 
 ### Delay
 
-The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The tap with the longest time also sets the rhythm of the repeats, whether it is heard or not, so switching a tap off changes nothing else. One switch sends the echoes from side to side. The *output layout* is that of the input unless the setting says mono or stereo, so mono sound can have echoes on both sides.
+The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The tap with the longest time also sets the rhythm of the repeats, whether it is heard or not, so switching a tap off changes nothing else. One switch sends the echoes from side to side. The *output layout* is that of the input unless the setting says stereo, so mono sound can have echoes on both sides. Then the delay works in stereo from the start, and keeps its echoes when a stereo sound follows a mono one.
 
 The feedback leads through a low cut, a high cut and a saturation, all of them off at first. They act on the repeats, and the first echo passes them by. A feedback above 1 is allowed up to 1.25. There the loop always saturates, even if the parameter for it stands at zero, so that the echoes grow and then rest at about -6 dB. This sets in without a jump.
 

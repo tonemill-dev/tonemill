@@ -8,7 +8,7 @@ Where the owner decided, the row says so.
 | 2 | A block is a whole number of control steps, and nodes compute step by step | design | The samples are then the same at every block size |
 | 3 | The control step is 32 samples at 44.1 and 48 kHz by default, and grows with the rate, and an application may choose another | design | 1,378 and 1,500 values a second. Powers of two fit common blocks and vectors. In an earlier engine, 64 instead of 128 samples cost 14% more |
 | 4 | Audio, CV and notes never mix on an edge; conversion takes a node, also between units | design, owner | A mistake is refused, not heard |
-| 5 | Between layouts, an edge converts by one fixed rule | design | Mono into stereo is needed everywhere, and a node for each would clutter graphs. The rule comes with sub-design 2 |
+| 5 | An edge brings sound into larger layouts, and only a node into smaller ones | owner | Mono into stereo is needed everywhere, and a node for each would clutter graphs. Channels must not get lost unnoticed |
 | 6 | An input without an edge gives no condition | design | It is common while a graph is being edited |
 | 7 | A value that is not a number is replaced by silence and reported | design | One faulty node would otherwise silence the whole mix until the next start |
 | 8 | Whatever is late applies at the next block, and the actual time is reported | design, owner | Refusing it would make live playing unreliable |
@@ -33,4 +33,4 @@ Where the owner decided, the row says so.
 | 27 | Withdrawing takes back an edit and all those after it, and waits for the answer of the audio side | owner, design | Each edit is prepared for the graph that the one before it leaves. Only the audio side knows what has already applied |
 | 28 | Sound quality and transparent processing come first | owner | Principle above all others |
 | 29 | Time behind latency, sources, data, clearing, withdrawing of more than edits, descriptions for given settings, the depth as the gain of an edge, changes of sounding notes | design, owner to confirm | Reviews of the sub-designs found that they would be expensive to add later |
-| 30 | Edits at control steps, before everything else in the step, and later behind latency, a core that goes on from a snapshot without fading in, forged snapshots as the one thing that can cause a panic | design, owner to confirm | The prototype of the graph and the review of state and files |
+| 30 | Edits later behind latency, a core that goes on from a snapshot without fading in, forged snapshots as the one thing that can cause a panic | design, owner to confirm | The prototype of the graph and the review of state and files |
