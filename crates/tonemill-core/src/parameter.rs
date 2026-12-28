@@ -1,0 +1,1273 @@
+//! What a node type says about its parameters and settings, and the values that they take.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
+use std::marker::PhantomData;
+use std::ops::RangeInclusive;
+
+use crate::curve::{Curve, Point};
+use crate::data::{Content, DataId};
+use crate::unit::{
+    Decibels, Degrees, Hertz, Octaves, Plain, Quantity, QuarterNotes, Ratio, Seconds, Semitones,
+    Unit,
+};
+use crate::{ControlStep, Line, Sample};
+
+/// The value of a parameter or a setting, for programs that do not know the node.
+///
+/// Those that do write it with its type: `Value::from(Hertz(440.0))`.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Value {
+    /// A number and what it counts.
+    Number {
+        /// The number.
+        number: f64,
+        /// What it counts.
+        unit: Unit,
+    },
+    /// A whole number.
+    Whole(i64),
+    /// The name of the chosen value.
+    Choice(String),
+    /// On or off.
+    Switch(bool),
+    /// The id of data. Only a setting can have it.
+    Data(DataId),
+}
+
+/// The values that an author gives to a parameter, usually an enum.
+///
+/// ```
+/// use tonemill_core::parameter::{Choice, Description, Key};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq)]
+/// enum Wave {
+///     Sine,
+///     Saw,
+/// }
+///
+/// impl Choice for Wave {
+///     const ALL: &'static [Self] = &[Self::Sine, Self::Saw];
+///
+///     fn name(self) -> &'static str {
+///         match self {
+///             Self::Sine => "sine",
+///             Self::Saw => "saw",
+///         }
+///     }
+/// }
+///
+/// const WAVE: Key<Wave> = Key::new("wave");
+/// let wave = Description::choice(WAVE, "Wave", Wave::Saw)?;
+/// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
+/// ```
+pub trait Choice: Copy + 'static {
+    /// Every value, in the order in which people see them. There is at least one.
+    const ALL: &'static [Self];
+
+    /// The permanent name of a value, different from all others.
+    #[must_use]
+    fn name(self) -> &'static str;
+}
+
+/// The type of a parameter or a setting: a [`Quantity`], a [`WholeNumber`], a switch as `bool`, a
+/// [`Choice`], or a [`DataId`] for a setting.
+#[diagnostic::on_unimplemented(
+    message = "a parameter or a setting cannot be of type `{Self}`",
+    note = "it is a quantity such as `Hertz`, `i32`, `u32`, `bool`, `DataId`, or an enum that implements `Choice`"
+)]
+pub trait ValueType: sealed::FromValue + Copy + Into<Value> {}
+
+/// The type of a parameter, which is every [`ValueType`] that can change while a node plays.
+pub trait ParameterType: ValueType + sealed::FromBase {}
+
+/// A whole number: `u32` for what is counted, and `i32` for what can be below zero.
+pub trait WholeNumber: ParameterType + Into<i64> + Into<f64> + sealed::Whole {}
+
+mod sealed {
+    use super::{Value, ValueErrorKind};
+
+    #[expect(unnameable_types, reason = "a name would let others implement it")]
+    pub trait FromValue: Sized {
+        fn from_value(value: &Value) -> Result<Self, ValueErrorKind>;
+    }
+
+    #[expect(unnameable_types, reason = "a name would let others implement it")]
+    pub trait FromBase {
+        /// The value that a parameter holds as this number. See [`super::Kind::range`].
+        fn from_base(base: f64) -> Self;
+    }
+
+    #[expect(unnameable_types, reason = "a name would let others implement it")]
+    pub trait Whole {}
+}
+
+macro_rules! quantity_values {
+    ($($name:ident)*) => {$(
+        impl From<$name> for Value {
+            fn from(quantity: $name) -> Self {
+                Self::Number { number: quantity.into(), unit: $name::UNIT }
+            }
+        }
+
+        impl sealed::FromValue for $name {
+            fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+                match *value {
+                    Value::Number { number, unit: $name::UNIT } => Ok(number.into()),
+                    Value::Number { unit, .. } => Err(ValueErrorKind::Unit {
+                        expected: $name::UNIT,
+                        given: unit,
+                    }),
+                    _ => Err(ValueErrorKind::Kind),
+                }
+            }
+        }
+
+        impl sealed::FromBase for $name {
+            fn from_base(base: f64) -> Self {
+                base.into()
+            }
+        }
+
+        impl ValueType for $name {}
+        impl ParameterType for $name {}
+    )*};
+}
+
+quantity_values! {
+    Plain Hertz Decibels Seconds QuarterNotes Semitones Octaves Degrees Ratio
+}
+
+macro_rules! whole_values {
+    ($($number:ident: $($lint:ident)*;)*) => {$(
+        impl From<$number> for Value {
+            fn from(number: $number) -> Self {
+                Self::Whole(number.into())
+            }
+        }
+
+        impl sealed::FromValue for $number {
+            fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+                match *value {
+                    Value::Whole(number) => {
+                        Self::try_from(number).map_err(|_| ValueErrorKind::Whole(number))
+                    }
+                    _ => Err(ValueErrorKind::Kind),
+                }
+            }
+        }
+
+        impl sealed::FromBase for $number {
+            #[expect($(clippy::$lint,)* reason = "it is a whole number, or ends at the limits")]
+            fn from_base(base: f64) -> Self {
+                base as Self
+            }
+        }
+
+        impl sealed::Whole for $number {}
+        impl ValueType for $number {}
+        impl ParameterType for $number {}
+        impl WholeNumber for $number {}
+    )*};
+}
+
+whole_values! {
+    i32: cast_possible_truncation;
+    u32: cast_possible_truncation cast_sign_loss;
+}
+
+impl From<bool> for Value {
+    fn from(on: bool) -> Self {
+        Self::Switch(on)
+    }
+}
+
+impl sealed::FromValue for bool {
+    fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+        match *value {
+            Value::Switch(on) => Ok(on),
+            _ => Err(ValueErrorKind::Kind),
+        }
+    }
+}
+
+impl sealed::FromBase for bool {
+    fn from_base(base: f64) -> Self {
+        base > 0.0
+    }
+}
+
+impl ValueType for bool {}
+impl ParameterType for bool {}
+
+impl From<DataId> for Value {
+    fn from(id: DataId) -> Self {
+        Self::Data(id)
+    }
+}
+
+impl sealed::FromValue for DataId {
+    fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+        match *value {
+            Value::Data(id) => Ok(id),
+            _ => Err(ValueErrorKind::Kind),
+        }
+    }
+}
+
+impl ValueType for DataId {}
+
+impl<C: Choice> From<C> for Value {
+    fn from(choice: C) -> Self {
+        Self::Choice(choice.name().to_owned())
+    }
+}
+
+impl<C: Choice> sealed::FromValue for C {
+    fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+        match value {
+            Value::Choice(name) => C::ALL
+                .iter()
+                .copied()
+                .find(|choice| choice.name() == name)
+                .ok_or_else(|| ValueErrorKind::Choice(name.clone())),
+            _ => Err(ValueErrorKind::Kind),
+        }
+    }
+}
+
+impl<C: Choice> sealed::FromBase for C {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the base is a place in the list"
+    )]
+    fn from_base(base: f64) -> Self {
+        const { assert!(!C::ALL.is_empty(), "a choice needs values") };
+        C::ALL[(base as usize).min(C::ALL.len() - 1)]
+    }
+}
+
+impl<C: Choice> ValueType for C {}
+impl<C: Choice> ParameterType for C {}
+
+/// The name of a parameter or a setting together with its type.
+///
+/// The author of a node declares each one once as a constant. The description, the node and
+/// applications that know the node all use it, so the compiler finds a value of another type:
+///
+/// ```compile_fail,E0308
+/// use tonemill_core::parameter::{Key, Values};
+/// use tonemill_core::unit::{Decibels, Hertz};
+///
+/// const CUTOFF: Key<Hertz> = Key::new("cutoff");
+/// let values = Values::new().with(CUTOFF, Decibels(800.0));
+/// ```
+///
+/// ```
+/// # use tonemill_core::parameter::{Key, Values};
+/// # use tonemill_core::unit::{Decibels, Hertz};
+/// # const CUTOFF: Key<Hertz> = Key::new("cutoff");
+/// let values = Values::new().with(CUTOFF, Hertz(800.0));
+/// ```
+pub struct Key<T> {
+    name: &'static str,
+    place: u32,
+    value: PhantomData<fn() -> T>,
+}
+
+impl<T> Key<T> {
+    /// The key for a permanent name, which never changes its meaning in later versions of the
+    /// node.
+    #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            place: 0,
+            value: PhantomData,
+        }
+    }
+
+    /// The key for one place of a parameter that repeats, counted from 0.
+    #[must_use]
+    pub const fn at(self, place: u32) -> Self {
+        Self { place, ..self }
+    }
+
+    /// The name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+
+    /// The place, which is 0 for a parameter that does not repeat.
+    #[must_use]
+    pub const fn place(self) -> u32 {
+        self.place
+    }
+}
+
+// Derived ones would ask the same of `T`.
+impl<T> Clone for Key<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Key<T> {}
+
+impl<T> fmt::Debug for Key<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Key")
+            .field("name", &self.name)
+            .field("place", &self.place)
+            .finish()
+    }
+}
+
+/// What a node reads of one parameter for one control step.
+///
+/// The parameter moves in a straight line from one value to the other, also through the stretches
+/// into which a step can be cut. [`line`](Reading::line) gives that line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading<T> {
+    /// The value at the end of the step before.
+    pub before: T,
+    /// The value at the end of this step.
+    pub now: T,
+}
+
+impl<T: PartialEq> Reading<T> {
+    /// Whether nothing moves in this step, so that what was computed for the last one still
+    /// holds.
+    #[must_use]
+    pub fn is_still(&self) -> bool {
+        self.before == self.now
+    }
+}
+
+impl<Q: Quantity> Reading<Q> {
+    /// The line through the control step, in the sample type of the node.
+    ///
+    /// Levels become ratios, which are what sound is multiplied by. No line of decibels leads to
+    /// silence.
+    ///
+    /// ```
+    /// use tonemill_core::parameter::Reading;
+    /// use tonemill_core::unit::Decibels;
+    /// use tonemill_core::{ControlStep, Line};
+    ///
+    /// let step = ControlStep::new(32).expect("a power of two");
+    /// let before = Decibels(f64::NEG_INFINITY);
+    /// let fade_in = Reading { before, now: Decibels(0.0) };
+    /// assert_eq!(fade_in.line::<f32>(step), Line::new(0.0, 1.0, step));
+    /// ```
+    #[must_use]
+    pub fn line<S: Sample>(self, step: ControlStep) -> Line<S> {
+        let before = self.before.on_line();
+        let now = if self.is_still() {
+            before
+        } else {
+            self.now.on_line()
+        };
+        Line::new(S::from_f64(before), S::from_f64(now), step)
+    }
+}
+
+impl<T: ParameterType> Key<T> {
+    /// Gives the numbers of the audio side the type of this key, which has to be that of the
+    /// parameter.
+    #[must_use]
+    pub fn read(self, reading: Reading<f64>) -> Reading<T> {
+        Reading {
+            before: T::from_base(reading.before),
+            now: T::from_base(reading.now),
+        }
+    }
+}
+
+/// Settings of a node, or the first values of its parameters, by name and place.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Values(BTreeMap<String, BTreeMap<u32, Value>>);
+
+impl Values {
+    /// No values, which leaves everything at its default.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// The same values and one more, or another one in its place.
+    #[must_use]
+    pub fn with<T: ValueType>(mut self, key: Key<T>, value: T) -> Self {
+        self.insert(key, value);
+        self
+    }
+
+    /// Sets a value, and returns the one that was there.
+    pub fn insert<T: ValueType>(&mut self, key: Key<T>, value: T) -> Option<Value> {
+        self.insert_by_name(key.name, key.place, value.into())
+    }
+
+    /// Sets a value by name, and returns the one that was there.
+    pub fn insert_by_name(&mut self, name: &str, place: u32, value: Value) -> Option<Value> {
+        self.0
+            .entry(name.to_owned())
+            .or_default()
+            .insert(place, value)
+    }
+
+    /// The value for a key.
+    ///
+    /// # Errors
+    ///
+    /// If there is none, or one of another type. Neither happens with settings that were
+    /// [completed](Descriptions::complete), except that data can be missing.
+    pub fn get<T: ValueType>(&self, key: Key<T>) -> Result<T, ValueError> {
+        self.by_name(key.name, key.place)
+            .ok_or(ValueErrorKind::Missing)
+            .and_then(T::from_value)
+            .map_err(|kind| ValueError::new(key.name, key.place, kind))
+    }
+
+    /// The value for a name and a place.
+    #[must_use]
+    pub fn by_name(&self, name: &str, place: u32) -> Option<&Value> {
+        self.0.get(name)?.get(&place)
+    }
+
+    /// All values with their names and places, in the order of these.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, u32, &Value)> {
+        self.0.iter().flat_map(|(name, places)| {
+            places
+                .iter()
+                .map(move |(&place, value)| (name.as_str(), place, value))
+        })
+    }
+}
+
+/// Whether the way of a control for a number should follow the number or its logarithm.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Scale {
+    /// Equal ways are equal differences.
+    #[default]
+    Linear,
+    /// Equal ways are equal ratios, as people hear frequencies.
+    Logarithmic,
+}
+
+/// What a node type declares for a number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Number {
+    /// What it counts.
+    pub unit: Unit,
+    /// The lowest value. For a level it can be silence, which is minus infinity.
+    pub low: f64,
+    /// The highest value.
+    pub high: f64,
+    /// The unit in which CV moves it.
+    pub moved_by: Unit,
+    /// How a control for it should look.
+    pub scale: Scale,
+}
+
+/// The kind of a parameter or a setting, with what belongs to it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// A number with a unit. It moves along curves and by CV, and all others change at once.
+    Number(Number),
+    /// A whole number.
+    #[non_exhaustive]
+    Whole {
+        /// The lowest value.
+        low: i64,
+        /// The highest value.
+        high: i64,
+    },
+    /// One of several values.
+    #[non_exhaustive]
+    Choice {
+        /// The names of all values.
+        names: Vec<String>,
+    },
+    /// On or off.
+    Switch,
+    /// Data that the application hands over. Only a setting can have it.
+    Data(Content),
+}
+
+/// What a node type declares for one parameter or one setting.
+///
+/// What it contains can depend on the settings of a node:
+///
+/// ```
+/// use tonemill_core::parameter::{Description, Descriptions, DescriptionError, Key, Values};
+/// use tonemill_core::unit::{Hertz, Seconds};
+///
+/// const LONGEST: Key<Seconds> = Key::new("longest");
+/// const TIME: Key<Seconds> = Key::new("time");
+/// const DAMPING: Key<Hertz> = Key::new("damping");
+///
+/// fn parameters(settings: &Values) -> Result<Descriptions, DescriptionError> {
+///     let longest = settings.get(LONGEST)?;
+///     Descriptions::parameters([
+///         Description::number(TIME, "Time", Seconds(0.0)..=longest, longest)?,
+///         Description::number(DAMPING, "Damping", Hertz(20.0)..=Hertz(20_000.0), Hertz(6000.0))?
+///             .logarithmic()?,
+///     ])
+/// }
+///
+/// let short = parameters(&Values::new().with(LONGEST, Seconds(0.5)))?;
+/// assert!(short.complete(&Values::new().with(TIME, Seconds(1.0))).is_err());
+/// # Ok::<(), DescriptionError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct Description {
+    name: String,
+    text: String,
+    kind: Kind,
+    count: Option<u32>,
+    /// `None` for data.
+    default: Option<Value>,
+    /// Defaults of the first places that differ from that one.
+    of_places: Vec<Value>,
+}
+
+impl Description {
+    fn new(
+        name: &str,
+        text: impl Into<String>,
+        kind: Kind,
+        default: Value,
+    ) -> Result<Self, DescriptionError> {
+        let description = Self {
+            name: name.to_owned(),
+            text: text.into(),
+            kind,
+            count: None,
+            default: None,
+            of_places: Vec::new(),
+        };
+        description.check_default(0, &default)?;
+        Ok(Self {
+            default: Some(default),
+            ..description
+        })
+    }
+
+    fn check_default(&self, place: u32, default: &Value) -> Result<(), DescriptionError> {
+        self.kind
+            .check(default)
+            .map_err(|error| self.error(DescriptionErrorKind::Default { place, error }))
+    }
+
+    fn error(&self, kind: DescriptionErrorKind) -> DescriptionError {
+        DescriptionError::new(&self.name, kind)
+    }
+
+    /// A number, with a text for people. A control for it is linear, and it is moved by
+    /// [the usual unit](Unit::moved_by).
+    ///
+    /// # Errors
+    ///
+    /// If the range is empty or endless, or the default is not in it. Only a level may begin at
+    /// minus infinity, which is silence.
+    pub fn number<Q: Quantity>(
+        key: Key<Q>,
+        text: impl Into<String>,
+        range: RangeInclusive<Q>,
+        default: Q,
+    ) -> Result<Self, DescriptionError> {
+        let (low, high) = range.into_inner();
+        Self::number_in(
+            Q::UNIT,
+            key.name,
+            text,
+            low.into()..=high.into(),
+            default.into(),
+        )
+    }
+
+    /// A number whose unit is found out while the program runs, as when a setting decides it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`number`](Self::number).
+    pub fn number_in(
+        unit: Unit,
+        name: &str,
+        text: impl Into<String>,
+        range: RangeInclusive<f64>,
+        default: f64,
+    ) -> Result<Self, DescriptionError> {
+        let (low, high) = range.into_inner();
+        if !(unit.takes(low) && high.is_finite() && low <= high) {
+            let kind = DescriptionErrorKind::Range { low, high };
+            return Err(DescriptionError::new(name, kind));
+        }
+        let number = Number {
+            unit,
+            low,
+            high,
+            moved_by: unit.moved_by(),
+            scale: Scale::Linear,
+        };
+        let default = Value::Number {
+            number: default,
+            unit,
+        };
+        Self::new(name, text, Kind::Number(number), default)
+    }
+
+    /// A whole number.
+    ///
+    /// # Errors
+    ///
+    /// If the range is empty or the default is not in it.
+    pub fn whole<N: WholeNumber>(
+        key: Key<N>,
+        text: impl Into<String>,
+        range: RangeInclusive<N>,
+        default: N,
+    ) -> Result<Self, DescriptionError> {
+        let (low, high) = range.into_inner();
+        let kind = Kind::Whole {
+            low: low.into(),
+            high: high.into(),
+        };
+        let (low, high): (f64, f64) = (low.into(), high.into());
+        if low > high {
+            let kind = DescriptionErrorKind::Range { low, high };
+            return Err(DescriptionError::new(key.name, kind));
+        }
+        Self::new(key.name, text, kind, default.into())
+    }
+
+    /// One of the values of an enum.
+    ///
+    /// # Errors
+    ///
+    /// If two values have the same name, or the default is not in the list.
+    pub fn choice<C: Choice>(
+        key: Key<C>,
+        text: impl Into<String>,
+        default: C,
+    ) -> Result<Self, DescriptionError> {
+        let names: Vec<_> = C::ALL.iter().map(|choice| choice.name()).collect();
+        if let Some(twice) = first_twice(names.iter().copied()) {
+            let kind = DescriptionErrorKind::Choice(twice.to_owned());
+            return Err(DescriptionError::new(key.name, kind));
+        }
+        let names = names.into_iter().map(str::to_owned).collect();
+        Self::new(key.name, text, Kind::Choice { names }, default.into())
+    }
+
+    /// Something that is on or off.
+    #[must_use]
+    pub fn switch(key: Key<bool>, text: impl Into<String>, default: bool) -> Self {
+        Self {
+            name: key.name.to_owned(),
+            text: text.into(),
+            kind: Kind::Switch,
+            count: None,
+            default: Some(default.into()),
+            of_places: Vec::new(),
+        }
+    }
+
+    /// A setting that names data. It has no default, so the node has to do without data or refuse
+    /// to be made.
+    #[must_use]
+    pub fn data(key: Key<DataId>, text: impl Into<String>, content: Content) -> Self {
+        Self {
+            name: key.name.to_owned(),
+            text: text.into(),
+            kind: Kind::Data(content),
+            count: None,
+            default: None,
+            of_places: Vec::new(),
+        }
+    }
+
+    /// The same with a logarithmic control.
+    ///
+    /// # Errors
+    ///
+    /// If it is not a number, or if the range does not begin above zero.
+    pub fn logarithmic(mut self) -> Result<Self, DescriptionError> {
+        let number = self.number_mut()?;
+        let low = number.low;
+        if low <= 0.0 {
+            return Err(self.error(DescriptionErrorKind::Logarithm { low }));
+        }
+        number.scale = Scale::Logarithmic;
+        Ok(self)
+    }
+
+    /// The same, but moved by another unit.
+    ///
+    /// # Errors
+    ///
+    /// If it is not a number, or if this unit [cannot move it](Unit::can_be_moved_by).
+    pub fn moved_by(mut self, by: Unit) -> Result<Self, DescriptionError> {
+        let number = self.number_mut()?;
+        let unit = number.unit;
+        if !unit.can_be_moved_by(by) {
+            return Err(self.error(DescriptionErrorKind::Movement { unit, by }));
+        }
+        number.moved_by = by;
+        Ok(self)
+    }
+
+    fn number_mut(&mut self) -> Result<&mut Number, DescriptionError> {
+        match &mut self.kind {
+            Kind::Number(number) => Ok(number),
+            _ => Err(DescriptionError::new(
+                &self.name,
+                DescriptionErrorKind::OnlyForNumbers,
+            )),
+        }
+    }
+
+    /// The same as often as given, such as the level of each band. Each has a [place](Key::at),
+    /// and all have the same default.
+    #[must_use]
+    pub fn repeated(mut self, count: u32) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// The same once for each of these defaults, such as the frequencies at which the bands of an
+    /// equalizer begin.
+    ///
+    /// # Errors
+    ///
+    /// If a default is not a possible value.
+    pub fn repeated_with<T: ValueType>(
+        mut self,
+        defaults: impl IntoIterator<Item = T>,
+    ) -> Result<Self, DescriptionError> {
+        let defaults: Vec<_> = defaults.into_iter().map(Into::into).collect();
+        for (place, default) in (0..).zip(&defaults) {
+            self.check_default(place, default)?;
+        }
+        self.count = Some(u32::try_from(defaults.len()).unwrap_or(u32::MAX));
+        self.of_places = defaults;
+        Ok(self)
+    }
+
+    /// The permanent name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The text for people.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The kind, with its range.
+    #[must_use]
+    pub const fn kind(&self) -> &Kind {
+        &self.kind
+    }
+
+    /// How often it repeats. `None` if it stands alone, which is not the same as once: whoever
+    /// shows it does not number it then.
+    #[must_use]
+    pub const fn count(&self) -> Option<u32> {
+        self.count
+    }
+
+    /// The value of a place until something else is sent. `None` for data, and for a place that
+    /// does not exist.
+    #[must_use]
+    pub fn default_value(&self, place: u32) -> Option<&Value> {
+        if place >= self.places() {
+            return None;
+        }
+        let own = usize::try_from(place)
+            .ok()
+            .and_then(|place| self.of_places.get(place));
+        own.or(self.default.as_ref())
+    }
+
+    fn places(&self) -> u32 {
+        self.count.unwrap_or(1)
+    }
+}
+
+impl Kind {
+    /// The lowest and the highest number as which the audio side holds a value. A whole number is
+    /// held as it is, a choice as its place in the list, and a switch as 0 or 1.
+    pub(crate) fn range(&self) -> (f64, f64) {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "whole numbers have at most 33 bits, and lists are short"
+        )]
+        match self {
+            Self::Number(number) => (number.low, number.high),
+            Self::Whole { low, high } => (*low as f64, *high as f64),
+            Self::Choice { names } => (0.0, names.len().saturating_sub(1) as f64),
+            Self::Switch => (0.0, 1.0),
+            Self::Data(_) => (0.0, 0.0),
+        }
+    }
+
+    /// Checks a value. That data of this id exists, and holds the right thing, is not known here.
+    fn check(&self, value: &Value) -> Result<(), ValueErrorKind> {
+        match (self, value) {
+            (Self::Data(_), Value::Data(_)) => Ok(()),
+            _ => self.base(value).map(drop),
+        }
+    }
+
+    /// The number as which the audio side holds a value. No parameter is data.
+    fn base(&self, value: &Value) -> Result<CheckedValue, ValueErrorKind> {
+        let number = match (self, value) {
+            (Self::Number(kind), &Value::Number { number, unit }) => {
+                kind.check_unit(unit)?;
+                number
+            }
+            #[expect(clippy::cast_precision_loss, reason = "exact within the range")]
+            (Self::Whole { .. }, &Value::Whole(number)) => number as f64,
+            (Self::Choice { names }, Value::Choice(name)) => names
+                .iter()
+                .zip(0_u32..)
+                .find_map(|(known, place)| (known == name).then_some(place.into()))
+                .ok_or_else(|| ValueErrorKind::Choice(name.clone()))?,
+            (Self::Switch, &Value::Switch(on)) => on.into(),
+            _ => return Err(ValueErrorKind::Kind),
+        };
+        self.check_range(number)?;
+        Ok(CheckedValue(number))
+    }
+
+    fn check_curve(&self, curve: &Curve) -> Result<(), ValueErrorKind> {
+        let Self::Number(kind) = self else {
+            return Err(ValueErrorKind::Curve);
+        };
+        kind.check_unit(curve.unit())?;
+        for (point, values) in curve.points().iter().map(Point::values).enumerate() {
+            for number in values {
+                self.check_range(number)
+                    .map_err(|_| ValueErrorKind::Point {
+                        point,
+                        number,
+                        low: kind.low,
+                        high: kind.high,
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_range(&self, number: f64) -> Result<(), ValueErrorKind> {
+        let (low, high) = self.range();
+        if (low..=high).contains(&number) {
+            Ok(())
+        } else {
+            Err(ValueErrorKind::Range { number, low, high })
+        }
+    }
+}
+
+impl Number {
+    fn check_unit(&self, given: Unit) -> Result<(), ValueErrorKind> {
+        if given == self.unit {
+            Ok(())
+        } else {
+            let expected = self.unit;
+            Err(ValueErrorKind::Unit { expected, given })
+        }
+    }
+}
+
+/// A value that a parameter can take. [`Descriptions::check`] makes it.
+///
+/// The audio side takes only values and curves that were checked, so that no node reads one that
+/// makes no sense.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CheckedValue(f64);
+
+impl CheckedValue {
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// A curve that a parameter can follow. [`Descriptions::check_curve`] makes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedCurve(Curve);
+
+impl CheckedCurve {
+    pub(crate) fn into_curve(self) -> Curve {
+        self.0
+    }
+}
+
+/// The first name that was there before.
+fn first_twice<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let mut known = BTreeSet::new();
+    names.into_iter().find(|&name| !known.insert(name))
+}
+
+/// Everything that a node type declares about its parameters, or about its settings.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Descriptions(Vec<Description>);
+
+impl Descriptions {
+    /// The parameters of a node, in the order in which people should see them.
+    ///
+    /// # Errors
+    ///
+    /// If a name appears twice, or one of them is data, which can only be a setting.
+    pub fn parameters(
+        descriptions: impl IntoIterator<Item = Description>,
+    ) -> Result<Self, DescriptionError> {
+        let all = Self::settings(descriptions)?;
+        match all.iter().find(|one| matches!(one.kind, Kind::Data(_))) {
+            Some(data) => Err(data.error(DescriptionErrorKind::DataMoves)),
+            None => Ok(all),
+        }
+    }
+
+    /// The settings of a node, in the order in which people should see them.
+    ///
+    /// # Errors
+    ///
+    /// If a name appears twice.
+    pub fn settings(
+        descriptions: impl IntoIterator<Item = Description>,
+    ) -> Result<Self, DescriptionError> {
+        let descriptions: Vec<_> = descriptions.into_iter().collect();
+        match first_twice(descriptions.iter().map(Description::name)) {
+            Some(twice) => Err(DescriptionError::new(twice, DescriptionErrorKind::Name)),
+            None => Ok(Self(descriptions)),
+        }
+    }
+
+    /// The one with this name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Description> {
+        self.iter().find(|description| description.name == name)
+    }
+
+    /// All of them.
+    pub fn iter(&self) -> std::slice::Iter<'_, Description> {
+        self.0.iter()
+    }
+
+    /// Checks values and adds the defaults of all that are missing.
+    ///
+    /// # Errors
+    ///
+    /// If values do not fit. The error has all of them.
+    pub fn complete(&self, values: &Values) -> Result<Values, ValuesError> {
+        let errors: Vec<_> = values
+            .iter()
+            .filter_map(|(name, place, value)| {
+                let checked = self.find(name, place).and_then(|one| one.kind.check(value));
+                Some(ValueError::new(name, place, checked.err()?))
+            })
+            .collect();
+        if !errors.is_empty() {
+            return Err(ValuesError(errors));
+        }
+        let mut complete = values.clone();
+        for description in self {
+            for place in 0..description.places() {
+                if let Some(default) = description.default_value(place) {
+                    let places = complete.0.entry(description.name.clone()).or_default();
+                    places.entry(place).or_insert_with(|| default.clone());
+                }
+            }
+        }
+        Ok(complete)
+    }
+
+    /// Checks a value that is sent for a parameter while its node plays.
+    ///
+    /// # Errors
+    ///
+    /// If there is no such parameter, or if it cannot take the value.
+    pub fn check(&self, name: &str, place: u32, value: &Value) -> Result<CheckedValue, ValueError> {
+        self.find(name, place)
+            .and_then(|one| one.kind.base(value))
+            .map_err(|kind| ValueError::new(name, place, kind))
+    }
+
+    /// Checks a curve that is sent for a parameter while its node plays.
+    ///
+    /// # Errors
+    ///
+    /// If there is no such parameter, if it is not a number or has another unit, or if a point or
+    /// a control point is out of its range.
+    pub fn check_curve(
+        &self,
+        name: &str,
+        place: u32,
+        curve: Curve,
+    ) -> Result<CheckedCurve, ValueError> {
+        self.find(name, place)
+            .and_then(|one| one.kind.check_curve(&curve))
+            .map_err(|kind| ValueError::new(name, place, kind))?;
+        Ok(CheckedCurve(curve))
+    }
+
+    fn find(&self, name: &str, place: u32) -> Result<&Description, ValueErrorKind> {
+        let description = self.get(name).ok_or(ValueErrorKind::Name)?;
+        let count = description.places();
+        if place < count {
+            Ok(description)
+        } else {
+            Err(ValueErrorKind::Place { count })
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Descriptions {
+    type Item = &'a Description;
+    type IntoIter = std::slice::Iter<'a, Description>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// A description that makes no sense.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct DescriptionError {
+    /// The name of the parameter or setting.
+    pub name: String,
+    /// What is wrong with it.
+    pub kind: DescriptionErrorKind,
+}
+
+impl DescriptionError {
+    fn new(name: &str, kind: DescriptionErrorKind) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind,
+        }
+    }
+}
+
+/// What is wrong with a description.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum DescriptionErrorKind {
+    /// The range is empty or endless.
+    Range {
+        /// Its lowest value.
+        low: f64,
+        /// Its highest value.
+        high: f64,
+    },
+    /// A default is not a possible value.
+    Default {
+        /// The place that has it, which is 0 for what does not repeat.
+        place: u32,
+        /// Why it is not possible.
+        error: ValueErrorKind,
+    },
+    /// A logarithmic control needs a range above zero.
+    Logarithm {
+        /// The lowest value.
+        low: f64,
+    },
+    /// The number cannot be moved by this unit.
+    Movement {
+        /// The unit of the number.
+        unit: Unit,
+        /// The unit that was to move it.
+        by: Unit,
+    },
+    /// Only a number has a scale or is moved.
+    OnlyForNumbers,
+    /// Two of its choices have this name.
+    Choice(String),
+    /// Another one has the same name.
+    Name,
+    /// A parameter cannot be data. Only a setting can.
+    DataMoves,
+    /// It depends on this setting, which could not be read.
+    Setting(ValueErrorKind),
+}
+
+impl fmt::Display for DescriptionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\": ", self.name)?;
+        match &self.kind {
+            DescriptionErrorKind::Range { low, high } => {
+                write!(f, "{low} to {high} is not a range")
+            }
+            DescriptionErrorKind::Default { place, error } => {
+                write!(f, "the default of place {place} is not possible: {error}")
+            }
+            DescriptionErrorKind::Logarithm { low } => write!(
+                f,
+                "a logarithmic control needs a range above zero, not one from {low}"
+            ),
+            DescriptionErrorKind::Movement { unit, by } => write!(f, "{by} cannot move {unit}"),
+            DescriptionErrorKind::OnlyForNumbers => {
+                f.write_str("only a number has a scale or is moved")
+            }
+            DescriptionErrorKind::Choice(name) => write!(f, "two choices are called \"{name}\""),
+            DescriptionErrorKind::Name => f.write_str("the name appears twice"),
+            DescriptionErrorKind::DataMoves => f.write_str("data can only be a setting"),
+            DescriptionErrorKind::Setting(error) => write!(f, "the setting is not usable: {error}"),
+        }
+    }
+}
+
+impl Error for DescriptionError {}
+
+/// For descriptions that depend on a setting.
+impl From<ValueError> for DescriptionError {
+    fn from(error: ValueError) -> Self {
+        Self {
+            name: error.name,
+            kind: DescriptionErrorKind::Setting(error.kind),
+        }
+    }
+}
+
+/// A value or a curve that does not fit a parameter or a setting.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ValueError {
+    /// The name for which it was given.
+    pub name: String,
+    /// The place for which it was given.
+    pub place: u32,
+    /// Why it does not fit.
+    pub kind: ValueErrorKind,
+}
+
+impl ValueError {
+    fn new(name: &str, place: u32, kind: ValueErrorKind) -> Self {
+        Self {
+            name: name.to_owned(),
+            place,
+            kind,
+        }
+    }
+}
+
+impl fmt::Display for ValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{}\", place {}: {}", self.name, self.place, self.kind)
+    }
+}
+
+impl Error for ValueError {}
+
+/// All values that do not fit, of which there is at least one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValuesError(Vec<ValueError>);
+
+impl ValuesError {
+    /// One error for each value.
+    #[must_use]
+    pub fn errors(&self) -> &[ValueError] {
+        &self.0
+    }
+}
+
+impl fmt::Display for ValuesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, error) in self.0.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "; " };
+            write!(f, "{separator}{error}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Error for ValuesError {}
+
+/// Why a value or a curve does not fit.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ValueErrorKind {
+    /// Nothing has this name.
+    Name,
+    /// It does not repeat that often.
+    Place {
+        /// How many places it has.
+        count: u32,
+    },
+    /// There is no value.
+    Missing,
+    /// The value is of another kind, such as a switch for a number.
+    Kind,
+    /// The number counts something else.
+    Unit {
+        /// The unit that belongs there.
+        expected: Unit,
+        /// The unit of the number.
+        given: Unit,
+    },
+    /// The number is out of range, or not a number.
+    Range {
+        /// The number.
+        number: f64,
+        /// The lowest value.
+        low: f64,
+        /// The highest value.
+        high: f64,
+    },
+    /// The type of the key cannot be this whole number.
+    Whole(i64),
+    /// There is no choice with this name.
+    Choice(String),
+    /// Only a number can follow a curve.
+    Curve,
+    /// A point of a curve, or a control point on the way to it, is out of range.
+    Point {
+        /// The point, counted from 0.
+        point: usize,
+        /// Its number.
+        number: f64,
+        /// The lowest value.
+        low: f64,
+        /// The highest value.
+        high: f64,
+    },
+}
+
+impl fmt::Display for ValueErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name => f.write_str("unknown name"),
+            Self::Place { count } => write!(f, "the number of places is {count}"),
+            Self::Missing => f.write_str("there is no value"),
+            Self::Kind => f.write_str("the value is of another kind"),
+            Self::Unit { expected, given } => write!(f, "expected {expected} and not {given}"),
+            Self::Range { number, low, high } => {
+                write!(f, "{number} is not between {low} and {high}")
+            }
+            Self::Whole(number) => write!(f, "{number} does not fit the type of the key"),
+            Self::Choice(name) => write!(f, "there is no choice \"{name}\""),
+            Self::Curve => f.write_str("only a number can follow a curve"),
+            Self::Point {
+                point,
+                number,
+                low,
+                high,
+            } => write!(
+                f,
+                "{number} at point {point} is not between {low} and {high}"
+            ),
+        }
+    }
+}

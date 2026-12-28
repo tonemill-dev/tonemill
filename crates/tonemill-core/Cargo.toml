@@ -1,6 +1,6 @@
 [package]
 name = "tonemill-core"
-description = "The core of Tonemill, an audio engine: exact time, samples, tempo and meter"
+description = "The core of Tonemill, an audio engine: exact time, tempo and meter, audio, CV and notes"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -9,7 +9,11 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[dependencies]
+libm.workspace = true
+
 [dev-dependencies]
+allocation-counter.workspace = true
 proptest.workspace = true
 
 [lints]
