@@ -48,14 +48,17 @@ In `crates/tonemill-nodes/src`:
 | `tools/envelope.rs` | Envelopes |
 | `tools/noise.rs` | Pink noise, which has the same strength in each octave, and white noise. Both sound equally loud at every rate |
 | `tools/partials.rs` | Many decaying sines at once |
+| `tools/burst.rs` | Short noise, as of a stick or of wires |
 | `tools/tail.rs` | The ends of voices that lost their place |
-| `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each |
+| `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each, with a folder for its parts |
+| `struck/materials.rs`, `drums/kit.rs` | What the materials and the drums are, as numbers. To tune a sound, nothing else has to be read |
+| `strike.rs` | What the struck instrument and the drum kit share |
 
 ## Boundaries and contracts
 
 ### Voices
 
-**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held. All events of one sample are heard together, so a chord can end at once in any order.
+**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held. All events of one sample are heard together, so a chord can end at once in any order, and a voice starts only after all of them.
 
 **Giving way.** The number of voices is a setting. When all are busy, the note that gives way is, in this order: the quietest of those that were released, then the oldest that is held, but never the lowest one that is held as long as another can go. It fades within 5 ms on a spare voice while the new one starts at its exact sample. An instrument can choose that loudness alone decides, as drums need it.
 
@@ -102,6 +105,7 @@ The table holds for modulation by a sine with a wide margin: at 44.1 kHz and up 
 In *draft* it is twice the rate, which left -52 dB at a depth of 0.8.
 
 With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. A driven voice with one oscillator costs 11 to 15 ms for a second of sound when several sound together, one with two oscillators 16 ms, and a voice that sounds alone up to 28 ms. It is never mixed with the same voice without drive, as they do not line up.
+
 The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate. Beyond that the highs get duller, so the synthesizer computes at eight times the rate when the width moves faster.
 
 Drive, modulation and rings can give a voice a constant offset, which adds up in a chord and thumps at the start and the end of a note. So such voices pass a high-pass at 5 Hz before the envelope of the level. A tone at 20 Hz loses 0.26 dB there.
@@ -116,9 +120,17 @@ Unison spreads voices between left and right so that the sum in mono keeps its l
 
 A set of partials with their ratio, level and decay, from a choice of materials or given by the application. Hardness of the strike, place of the strike, damping when released, stretch of the tuning, and noise of the strike. Velocity changes brightness as well as level.
 
+Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. The stretch adds to what is usual for the material, which is 0.03 semitones for each octave of the piano.
+
+The materials follow recordings in the public domain, which the file of numbers names. A bell of a church and small bells have no such recording behind them.
+
 ### Drum kit
 
 The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Each sound has tuning, decay, tone, noise, level and place. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
+
+A sound rings until it has decayed, so the end of a note means nothing. The choke group is a parameter that begins with what is usual for the sound. Sounds that start at the same sample do not end each other.
+
+The drums follow recordings of one jazz kit in the public domain. A cymbal needs both lines that last and noise: its ten strongest lines from 1 to 4 kHz hold more than a fifth of the energy there.
 
 ## Critical procedures
 
