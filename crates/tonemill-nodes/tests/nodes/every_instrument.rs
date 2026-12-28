@@ -7,6 +7,7 @@ use tonemill_core::profile::Profile;
 use tonemill_core::{
     Amount, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, Sample, SampleRate, math,
 };
+use tonemill_nodes::drums::{self, Drums};
 use tonemill_nodes::struck::{self, Material, Struck};
 
 use crate::every_node::{bits, differs, digest, sessions};
@@ -25,6 +26,12 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
             Rig::in_session::<Struck>(session, Layout::stereo())
                 .set(struck::VOICES, 2)
                 .with(struck::MATERIAL, Material::Piano)
+        }),
+        ("drums", |session| {
+            Rig::in_session::<Drums>(session, Layout::stereo())
+        }),
+        ("drums with two voices", |session| {
+            Rig::in_session::<Drums>(session, Layout::stereo()).set(drums::VOICES, 2)
         }),
     ]
 }
@@ -134,9 +141,11 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 2] = [
+const DIGESTS: [&str; 4] = [
     "struck: 4F063FD3CF1777A1",
     "struck with two voices: 7F1EAB2BF0B50C15",
+    "drums: E08507DA1C0DDCC8",
+    "drums with two voices: 90DD11699A595B4D",
 ];
 
 #[test]
@@ -181,7 +190,7 @@ fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
                         sent.expect("room");
                     };
                     match number {
-                        3 => send(start(1, 84.0, 0.8)),
+                        3 => send(start(1, 60.0, 0.8)),
                         200 => send(end(1)),
                         _ => {}
                     }

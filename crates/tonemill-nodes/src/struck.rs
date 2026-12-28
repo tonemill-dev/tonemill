@@ -9,14 +9,13 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{ControlStep, Layout, Line, Note, NoteEvent, Sample, SampleRate, math};
+use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, math};
 
-use crate::burst::{Blow, Burst};
 pub use crate::common::{NOTES, OUT};
 use crate::common::{activity, key_of};
+use crate::strike::{Blow, Burst, Fades, Strokes, audible, heard, phase, pressed, seconds, tilted};
 use crate::tools::{
-    Envelope, EnvelopeRates, EnvelopeTimes, Memory, Partial, Partials, Playing, Tail, Tone,
-    VoiceAction, Voices, number,
+    Envelope, Memory, Partial, Partials, Playing, Tail, Tone, VoiceAction, Voices, number,
 };
 
 /// The name of the type.
@@ -471,21 +470,8 @@ fn stretched(partial: u8, stiffness: f64) -> f64 {
 
 /// The time of a partial from what the body takes away, and what the string itself loses with each
 /// cycle, by its quality.
-fn with_losses(seconds: f64, quality: f64, hertz: f64) -> f64 {
-    1.0 / (1.0 / seconds + hertz / (CYCLES * quality))
-}
-
-/// About how loud a frequency seems against others of the same level, for an ear at a usual level,
-/// and only what can be heard at all: from 18 kHz on less and less, and nothing above 20.
-fn heard(hertz: f64) -> f64 {
-    let highs = hertz / 14_000.0;
-    hertz / (hertz + 80.0) / (1.0 + highs * highs)
-}
-
-/// The share of a partial that is played. Above what can be heard there is nothing, so a note is the
-/// same at every rate.
-fn audible(hertz: f64) -> f64 {
-    math::clamp((20_000.0 - hertz) / 2_000.0, 0.0, 1.0)
+fn with_losses(natural: f64, quality: f64, hertz: f64) -> f64 {
+    seconds(natural, hertz / (CYCLES * quality))
 }
 
 /// Bells, mallets, plucked strings and a simple piano, made of partials that decay.
@@ -648,15 +634,6 @@ impl<S: Sample> MakeNode<S> for Struck {
         };
         let voices = Voices::new(settings.voices as usize, rate, step);
         let memory = vec![S::ZERO; step.samples()].into_boxed_slice();
-        let fades = EnvelopeTimes {
-            attack: 0.0,
-            decay: 0.0,
-            release: 0.0,
-        }
-        .rates(rate);
-        let mut whole = Envelope::default();
-        whole.start();
-        whole.process(&fades, Line::new(1.0, 1.0, step), 0, &mut [S::ZERO]);
         Ok(Running {
             output: start.place(OUT)?,
             places: Places {
@@ -677,8 +654,7 @@ impl<S: Sample> MakeNode<S> for Struck {
             sounds: Sounds {
                 step,
                 own,
-                whole,
-                fades,
+                fades: Fades::new(rate, step),
                 all: (0..voices.places())
                     .map(|_| Sound::new(rate, step))
                     .collect(),
@@ -795,15 +771,10 @@ impl Motion {
         let hertz = mode.ratio * self.hertz;
         // Soft dampers take away the highs first.
         let damped = self.damped * (1.0 + hertz / 4_000.0);
-        let gain = if self.tilt == 0.0 {
-            1.0
-        } else {
-            math::clamp(math::powf(mode.ratio, self.tilt), 0.03, 4.0)
-        };
         Tone {
             hertz,
-            seconds: 1.0 / (1.0 / (mode.seconds * self.decay) + damped),
-            gain,
+            seconds: seconds(mode.seconds * self.decay, damped),
+            gain: tilted(mode.ratio, self.tilt),
         }
     }
 }
@@ -849,7 +820,7 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Starts a note at a sample.
-    fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, sample: u64, step: ControlStep) {
+    fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, sample: u64) {
         let key = note.pitch(sample).semitones();
         self.stretched = now.stretch * (key - 69.0) / 12.0;
         let motion = self.motion_of(note, now, sample);
@@ -896,25 +867,20 @@ impl<S: Sample> Sound<S> {
             partials.strike(modes.map(|(index, mode)| Partial {
                 tone: motion.tone(mode),
                 level: gain * mode.level,
-                // All begin at 0, but up or down by turns that keep them from adding up to a click.
-                phase: if (index & (index >> 1)).count_ones() % 2 == 0 {
-                    0.0
-                } else {
-                    0.5
-                },
+                phase: phase(index),
             }));
         }
         let [low, high] = character.band;
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
         self.burst.strike(
+            key_of(note, sample),
             &Blow {
-                key: key_of(note, sample),
                 band: [low, high * brighter],
                 rise: 0.000_1,
                 fall: character.knock,
                 level: level * now.noise * character.noise,
+                strokes: Strokes::NONE,
             },
-            step,
         );
         let place = math::clamp((key - 60.0) / 40.0, -1.0, 1.0);
         self.sides = [0.65 * place - 0.35, 0.65 * place + 0.35];
@@ -933,8 +899,7 @@ impl<S: Sample> Sound<S> {
         Motion {
             hertz: 440.0 * math::semitones_to_ratio(pitch - 69.0),
             decay: now.decay,
-            // Pressed down fully, it is over within a tenth of a second.
-            damped: released + 12.0 * pressure * pressure,
+            damped: released + pressed(pressure),
             tilt: now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
         }
     }
@@ -955,7 +920,7 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Adds the next samples to the middle, and to what the sides differ from it by.
-    fn add_to(&mut self, fades: &EnvelopeRates, step: ControlStep, memory: [&mut [S]; 4]) {
+    fn add_to(&mut self, fades: &Fades, memory: [&mut [S]; 4]) {
         let [middle, side, part, other] = memory;
         let halves = self.halves.iter_mut().zip(self.sides);
         for (half, (partials, place)) in halves.enumerate() {
@@ -967,10 +932,7 @@ impl<S: Sample> Sound<S> {
             if let Some(fade) = &self.fade {
                 // Both halves fade alike, and the state goes on after the last one.
                 let mut fade = *fade;
-                fade.process(fades, Line::new(0.0, 0.0, step), 0, other);
-                for (sample, level) in part.iter_mut().zip(&*other) {
-                    *sample *= *level;
-                }
+                fades.process(&mut fade, part, other);
                 if half == 1 {
                     self.fade = Some(fade);
                 }
@@ -1025,9 +987,7 @@ struct Sounds<S> {
     step: ControlStep,
     own: Box<[Mode]>,
     all: Box<[Sound<S>]>,
-    /// An envelope at its full level, and how fast it fades from there.
-    whole: Envelope,
-    fades: EnvelopeRates,
+    fades: Fades,
     /// The ends of notes that lost their place in a flood, for the middle and the side.
     tails: [Tail<S>; 2],
     /// Memory for a control step: the middle, the side, and two more.
@@ -1051,9 +1011,7 @@ impl<S: Sample> Sounds<S> {
             }
             VoiceAction::Move { from, to } => {
                 self.all.swap(from, to);
-                let mut fade = self.whole;
-                fade.fade();
-                self.all[to].fade = Some(fade);
+                self.all[to].fade = Some(self.fades.begin());
             }
             VoiceAction::Finish { place, .. } => self.finish(place),
             // There is no legato.
@@ -1069,11 +1027,7 @@ impl<S: Sample> Sounds<S> {
             let [middle, side, part, other] = &mut self.memory;
             middle.fill(S::ZERO);
             side.fill(S::ZERO);
-            sound.add_to(
-                &self.fades,
-                self.step,
-                [&mut *middle, &mut *side, part, other],
-            );
+            sound.add_to(&self.fades, [&mut *middle, &mut *side, part, other]);
             for (tail, sum) in self.tails.iter_mut().zip([middle, side]) {
                 tail.add(later, sum);
             }
@@ -1110,7 +1064,7 @@ impl<S: Sample> Running<S> {
             let sound = &mut self.sounds.all[place];
             let is_struck = std::mem::take(&mut sound.waits);
             if is_struck {
-                sound.strike(voice.note(), &self.sounds.own, &self.now, sample, step);
+                sound.strike(voice.note(), &self.sounds.own, &self.now, sample);
             }
             if is_struck || sound.note.as_ref() != Some(voice.note()) {
                 sound.follow(voice.note(), &self.now, sample + step.samples() as u64);
@@ -1147,7 +1101,7 @@ impl<S: Sample> Node<S> for Running<S> {
                     &mut part[..frames],
                     &mut other[..frames],
                 ];
-                sounds.all[place].add_to(&sounds.fades, sounds.step, memory);
+                sounds.all[place].add_to(&sounds.fades, memory);
             }
             let [tail, side_tail] = &mut sounds.tails;
             tail.add_to(middle);

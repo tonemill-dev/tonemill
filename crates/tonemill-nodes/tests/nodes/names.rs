@@ -14,6 +14,7 @@ use tonemill_nodes::basic::{
 };
 use tonemill_nodes::compressor::Compressor;
 use tonemill_nodes::delay::Delay;
+use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::reverb::Reverb;
@@ -58,7 +59,7 @@ fn numbers(kind: &Kind) -> String {
     ranges.collect::<Vec<_>>().join(", or ")
 }
 
-/// The settings that say how often a parameter is there, found by making each one more.
+/// The settings that say how often a parameter is there, found by changing each one.
 fn repeated_by<T: NodeType>(node_type: &T, values: &Values, name: &str) -> String {
     let settings = node_type.settings().expect("settings");
     let count = |values: &Values| {
@@ -70,9 +71,15 @@ fn repeated_by<T: NodeType>(node_type: &T, values: &Values, name: &str) -> Strin
         let Some(Value::Whole(number)) = known.by_name(one.name(), 0) else {
             return false;
         };
-        let mut more = known.clone();
-        more.insert_by_name(one.name(), 0, Value::Whole(number + 1));
-        count(&more) != count(&known)
+        // One more, or one less where there are as many as there can be.
+        let mut others = [number + 1, number - 1].into_iter().filter_map(|number| {
+            let mut other = known.clone();
+            other.insert_by_name(one.name(), 0, Value::Whole(number));
+            settings.complete(&other).ok()
+        });
+        others
+            .next()
+            .is_some_and(|other| count(&other) != count(&known))
     };
     let names = settings.iter().filter(decides);
     let names: Vec<_> = names.map(|one| format!("\"{}\"", one.name())).collect();
@@ -93,10 +100,10 @@ fn line(what: &str, one: &Description, repeated: &str) -> String {
         (0..one.count().unwrap_or(1)).map(|place| value(one.kind(), one.default_value(place)));
     let mut defaults: Vec<_> = defaults.collect();
     defaults.dedup();
-    let each = if one.count().is_some() {
-        format!(", for each of {repeated}")
-    } else {
-        String::new()
+    let each = match one.count() {
+        Some(count) if repeated.is_empty() => format!(", {count} times"),
+        Some(_) => format!(", for each of {repeated}"),
+        None => String::new(),
     };
     let (name, defaults) = (one.name(), defaults.join(", "));
     format!("{what} \"{name}\"{each}: {kind}; {defaults}")
@@ -185,6 +192,7 @@ fn every_type() -> Vec<Shown> {
         show::<Limiter>(&first),
         show::<Reverb>(&first),
         show::<Delay>(&first),
+        show::<Drums>(&first),
         show::<Struck>(&first),
     ]
 }

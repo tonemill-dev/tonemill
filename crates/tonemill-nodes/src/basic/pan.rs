@@ -75,7 +75,7 @@ impl Law {
     }
 
     /// The gains of left and right for mono sound, or for stereo sound, where nothing gets louder.
-    fn gains(self, Plain(pan): Plain, is_mono: bool) -> [f64; 2] {
+    pub(crate) fn gains(self, Plain(pan): Plain, is_mono: bool) -> [f64; 2] {
         let gains = [self.gain(1.0 - pan), self.gain(1.0 + pan)];
         let loudest = if is_mono {
             1.0

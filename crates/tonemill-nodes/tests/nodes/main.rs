@@ -4,6 +4,7 @@ mod basic;
 mod chance;
 mod compressor;
 mod delay;
+mod drums;
 mod equalizer;
 mod every_instrument;
 mod every_node;

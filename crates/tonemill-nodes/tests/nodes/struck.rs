@@ -65,7 +65,7 @@ fn hertz(pitch: f64) -> f64 {
 }
 
 /// The level of one frequency in a part of a sound, and of nothing further away than a few hertz.
-fn level_at(sound: &[f64], hz: u32, hertz: f64) -> f64 {
+pub(crate) fn level_at(sound: &[f64], hz: u32, hertz: f64) -> f64 {
     let samples = number(sound.len());
     let (mut real, mut imaginary) = (0.0, 0.0);
     for (place, sample) in sound.iter().enumerate() {
@@ -78,13 +78,13 @@ fn level_at(sound: &[f64], hz: u32, hertz: f64) -> f64 {
 }
 
 /// The mean level in decibels.
-fn mean(sound: &[f64]) -> f64 {
+pub(crate) fn mean(sound: &[f64]) -> f64 {
     let power: f64 = sound.iter().map(|one| one * one).sum();
     db((power / number(sound.len())).sqrt())
 }
 
 /// The part from a time on, in seconds, for a time.
-fn part(sound: &[f64], from: f64, seconds: f64) -> &[f64] {
+pub(crate) fn part(sound: &[f64], from: f64, seconds: f64) -> &[f64] {
     let place = |seconds: f64| {
         let place = seconds * f64::from(HZ);
         (0..sound.len())
@@ -95,7 +95,7 @@ fn part(sound: &[f64], from: f64, seconds: f64) -> &[f64] {
 }
 
 /// The middle of the power above 0 Hz, which is about how bright a sound is.
-fn brightness(sound: &[f64]) -> f64 {
+pub(crate) fn brightness(sound: &[f64]) -> f64 {
     let (mut power, mut sum) = (0.0, 0.0);
     // The power of the steps between samples grows with the square of the frequency.
     for pair in sound.windows(2) {
