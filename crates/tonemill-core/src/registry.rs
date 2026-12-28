@@ -108,7 +108,7 @@ impl<S: Sample> Registry<S> {
         let settings = settings.map_err(TypeError::Settings)?;
         let ready = Arc::clone(&registered.node_type).read(&settings, session);
         let ready = ready.map_err(TypeError::Node)?;
-        ready.description.check().map_err(TypeError::Node)?;
+        ready.description.check::<S>().map_err(TypeError::Node)?;
         Ok(ready)
     }
 }

@@ -9,7 +9,7 @@ use tonemill_core::unit::{Decibels, Seconds};
 use tonemill_core::{Sample, math};
 
 pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{count, describe_layout, ends_step, largest, steps_per_second};
+use crate::common::{activity, count, describe_layout, steps_per_second};
 use crate::dynamics::decibels;
 use crate::tools::{MeanLevel, Memory, QUIETEST};
 
@@ -24,6 +24,8 @@ pub const MEAN: Key<CvOutput<Decibels>> = Key::new("mean");
 pub const MEAN_TIME: Key<Seconds> = Key::new("mean time");
 /// The parameter for the time in which the peak falls by 20 dB. It begins at 1.7 seconds.
 pub const FALL: Key<Seconds> = Key::new("fall");
+
+const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
 
 /// Passes sound on unchanged, and gives its peak and its mean level as CV.
 ///
@@ -69,16 +71,14 @@ impl NodeType for Meter {
         Ok(NodeDescription::new()
             .with_audio_input(IN, settings.channels)
             .with_audio_output(OUT, settings.channels)
-            .with_cv_output(PEAK)
-            .with_cv_output(MEAN)
+            .with_cv_output_from(PEAK, SILENCE)
+            .with_cv_output_from(MEAN, SILENCE)
             .with_parameters(Descriptions::parameters([fall.logarithmic()?])?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Meter {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let channels = count(settings.channels, session);
         let Seconds(mean_time) = settings.mean_time;
@@ -91,15 +91,14 @@ impl<S: Sample> MakeNode<S> for Meter {
             peak: S::ZERO,
             mean: MeanLevel::new(channels, session.rate(), mean_time),
             levels: vec![S::ZERO; session.step().samples()].into(),
-            // The CV begins at 0 dB, so silence has to be told once.
-            is_silent: false,
+            is_silent: true,
         })
     }
 }
 
 /// A [`Meter`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     peak_output: Place<CvOutput<Decibels>>,
@@ -113,10 +112,11 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
+        self.is_silent = false;
         if stretch.offset() == 0 {
             let Seconds(fall) = stretch.parameter(self.fall).now;
             let steps = fall * steps_per_second(stretch.session());
@@ -134,24 +134,25 @@ impl<S: Sample> Node<S> for Running<S> {
         }
         let levels = &mut self.levels[..input.frames()];
         self.mean.process(input.channels(), levels);
-        if ends_step(stretch) {
-            // The level in decibels doubles it, and that has to be a number as well.
-            let highest = largest::<S>() * S::from_f64(0.5);
-            let mean = math::min(levels[levels.len() - 1], highest).into();
+        // The level in decibels doubles it, and that has to be a number as well.
+        let mean = math::min(levels[levels.len() - 1], S::MAX * S::from_f64(0.5));
+        // What is forgotten at the end of the step is silence already, as the node may rest then.
+        let shown = |level: S, least: f64| {
+            let level = level.into();
+            if level < least { 0.0 } else { level }
+        };
+        let peak = shown(self.peak, QUIETEST);
+        stretch.set_cv(self.peak_output, Decibels(math::gain_to_db(peak)));
+        stretch.set_cv(self.mean_output, decibels(shown(mean, QUIETEST * QUIETEST)));
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if !self.is_silent {
             self.is_silent = self.mean.end_step() && self.peak.into() < QUIETEST;
-            let (peak, mean) = if self.is_silent {
+            if self.is_silent {
                 self.peak = S::ZERO;
-                (0.0, 0.0)
-            } else {
-                (self.peak.into(), mean)
-            };
-            stretch.set_cv(self.peak_output, Decibels(math::gain_to_db(peak)));
-            stretch.set_cv(self.mean_output, decibels(mean));
+            }
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_silent)
     }
 }

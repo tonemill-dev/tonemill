@@ -28,8 +28,8 @@ use tonemill_core::graph::{
     CvAction, Edge, EdgeId, End, Graph, Group, GroupId, Id, NodeId, NodeSpec, Target,
 };
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, CvInputs, MakeNode, Node, NodeDescription,
-    NodeError, NodeType, NoteOutput, Place, Session, Start, Stretch,
+    AudioInput, AudioOutput, Channels, CvInputs, MakeNode, Node, NodeDescription, NodeError,
+    NodeType, NoteOutput, Place, Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
@@ -86,9 +86,7 @@ impl NodeType for Damp {
 }
 
 impl<S: Sample> MakeNode<S> for Damp {
-    type Node = DampNode<S>;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<DampNode<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(DampNode {
             input: start.place(IN)?,
             output: start.place(OUT)?,
@@ -104,7 +102,7 @@ struct DampNode<S> {
 }
 
 impl<S: Sample> Node<S> for DampNode<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let input = stretch.input(self.input);
         let mut output = stretch.output(self.output);
         for (output, input) in output.channels_mut().zip(input.channels()) {
@@ -113,7 +111,6 @@ impl<S: Sample> Node<S> for DampNode<S> {
                 *output = self.last;
             }
         }
-        Activity::Sounding
     }
 }
 
@@ -140,9 +137,7 @@ impl NodeType for Duck {
 }
 
 impl<S: Sample> MakeNode<S> for Duck {
-    type Node = DuckNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<DuckNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(DuckNode {
             input: start.place(IN)?,
             sidechain: start.place(SIDECHAIN)?,
@@ -158,7 +153,7 @@ struct DuckNode {
 }
 
 impl<S: Sample> Node<S> for DuckNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let inputs = [self.input, self.sidechain].map(|place| stretch.input(place));
         let [sound, sidechain] = inputs.map(|input| input.channels().next().expect("mono"));
         let mut output = stretch.output(self.output);
@@ -166,7 +161,6 @@ impl<S: Sample> Node<S> for DuckNode {
         for ((output, sound), sidechain) in output.iter_mut().zip(sound).zip(sidechain) {
             *output = *sound * (S::ONE - sidechain.abs());
         }
-        Activity::Sounding
     }
 }
 
@@ -194,9 +188,7 @@ impl NodeType for Echo {
 }
 
 impl<S: Sample> MakeNode<S> for Echo {
-    type Node = EchoNode<S>;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<EchoNode<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(EchoNode {
             input: start.place(IN)?,
             output: start.place(OUT)?,
@@ -212,7 +204,7 @@ struct EchoNode<S> {
 }
 
 impl<S: Sample> Node<S> for EchoNode<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let input = stretch.input(self.input);
         let mut output = stretch.output(self.output);
         for (output, input) in output.channels_mut().zip(input.channels()) {
@@ -222,7 +214,6 @@ impl<S: Sample> Node<S> for EchoNode<S> {
                 self.line.push_back(*output);
             }
         }
-        Activity::Sounding
     }
 }
 
@@ -255,9 +246,7 @@ impl NodeType for Gauge {
 }
 
 impl<S: Sample> MakeNode<S> for Gauge {
-    type Node = GaugeNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<GaugeNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(GaugeNode {
             cutoff: start.place(CUTOFF)?,
             cvs: start.place(PLAIN_CVS)?,
@@ -273,7 +262,7 @@ struct GaugeNode {
 }
 
 impl<S: Sample> Node<S> for GaugeNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut sum = [S::ZERO; 32];
         stretch.write_line(stretch.parameter(self.cutoff), &mut sum);
         for (_, cv) in stretch.cvs(self.cvs) {
@@ -286,7 +275,6 @@ impl<S: Sample> Node<S> for GaugeNode {
         let mut output = stretch.output(self.output);
         let [output] = output.channel_array_mut().expect("mono");
         output.copy_from_slice(&sum);
-        Activity::Sounding
     }
 }
 
@@ -2113,9 +2101,7 @@ impl NodeType for Constant {
 }
 
 impl<S: Sample> MakeNode<S> for Constant {
-    type Node = ConstantNode<S>;
-
-    fn make(&self, size: &f64, start: &Start<'_>) -> Result<ConstantNode<S>, NodeError> {
+    fn make(&self, size: &f64, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         self.made.fetch_add(1, Ordering::Relaxed);
         let output = start.place(OUT)?;
         let value = S::from_f64(size * self.times);
@@ -2129,12 +2115,11 @@ struct ConstantNode<S> {
 }
 
 impl<S: Sample> Node<S> for ConstantNode<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut output = stretch.output(self.output);
         for channel in output.channels_mut() {
             channel.fill(self.value);
         }
-        Activity::Sounding
     }
 }
 

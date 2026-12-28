@@ -56,9 +56,7 @@ impl NodeType for Width {
 }
 
 impl<S: Sample> MakeNode<S> for Width {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(Running {
             input: start.place(IN)?,
             output: start.place(OUT)?,
@@ -71,7 +69,7 @@ impl<S: Sample> MakeNode<S> for Width {
 
 /// A [`Width`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     width: Place<Ratio>,
@@ -82,9 +80,9 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         let width = stretch.parameter(self.width);
         stretch.write_line(width, &mut self.widths);
@@ -111,6 +109,9 @@ impl<S: Sample> Node<S> for Running<S> {
             }
         }
         hold(&mut output);
+    }
+
+    fn end_step(&mut self) -> Activity {
         // It remembers nothing.
         Activity::Resting
     }

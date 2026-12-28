@@ -20,8 +20,8 @@ use tonemill_core::data::{Content, Data, DataHandle, DataId, DataStore};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{Edge, EdgeId, End, Graph, Group, GroupId, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node,
-    NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
+    AudioInput, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
@@ -481,9 +481,7 @@ impl NodeType for Faulty {
 const LOUDNESS: Key<CvOutput<Decibels>> = Key::new("loudness");
 
 impl<S: Sample> MakeNode<S> for Faulty {
-    type Node = FaultyNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<FaultyNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(FaultyNode {
             sound: start.place(OUT)?,
             cv: start.place(PLAIN_CV_OUT)?,
@@ -499,7 +497,7 @@ struct FaultyNode {
 }
 
 impl<S: Sample> Node<S> for FaultyNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let samples = stretch.sample()..;
         for channel in stretch.output(self.sound).channels_mut() {
             for (sample, at) in channel.iter_mut().zip(samples.clone()) {
@@ -511,7 +509,6 @@ impl<S: Sample> Node<S> for FaultyNode {
         stretch.set_cv(self.loudness, Decibels(f64::NEG_INFINITY));
         let is_wrong = stretch.sample() == 200_000 / 32 * 32;
         stretch.set_cv(self.cv, Plain(if is_wrong { f64::NAN } else { 0.5 }));
-        Activity::Sounding
     }
 }
 
@@ -687,9 +684,7 @@ impl NodeType for Sum {
 }
 
 impl<S: Sample> MakeNode<S> for Sum {
-    type Node = SumNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<SumNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(SumNode {
             input: start.place(IN)?,
             cv: start.place(PLAIN_CV)?,
@@ -709,7 +704,7 @@ struct SumNode {
 }
 
 impl<S: Sample> Node<S> for SumNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         self.sum *= 0.5;
         for sample in stretch.input(self.input).channels().flatten() {
             self.sum += (*sample).into();
@@ -721,7 +716,6 @@ impl<S: Sample> Node<S> for SumNode {
         sound
             .channels_mut()
             .for_each(|channel| channel.fill(output));
-        Activity::Sounding
     }
 }
 
@@ -871,9 +865,7 @@ impl NodeType for Player {
 }
 
 impl<S: Sample> MakeNode<S> for Player {
-    type Node = PlayerNode;
-
-    fn make(&self, sound: &DataId, start: &Start<'_>) -> Result<PlayerNode, NodeError> {
+    fn make(&self, sound: &DataId, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(PlayerNode {
             out: start.place(OUT)?,
             sound: start.data(*sound)?,
@@ -887,16 +879,15 @@ struct PlayerNode {
 }
 
 impl<S: Sample> Node<S> for PlayerNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let Data::Numbers(numbers) = &*self.sound else {
-            return Activity::Resting;
+            return;
         };
         let mut output = stretch.output(self.out);
         let [output] = output.channel_array_mut().expect("mono");
         for (sample, number) in output.iter_mut().zip(numbers.iter().cycle()) {
             *sample = S::from_f64(*number);
         }
-        Activity::Sounding
     }
 }
 
@@ -959,9 +950,7 @@ impl NodeType for Count {
 }
 
 impl<S: Sample> MakeNode<S> for Count {
-    type Node = CountNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<CountNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let out = start.place(OUT)?;
         Ok(CountNode { out, next: 0 })
     }
@@ -973,7 +962,7 @@ struct CountNode {
 }
 
 impl<S: Sample> Node<S> for CountNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, notes) = (stretch.sample(), stretch.notes());
         let mut output = stretch.output(self.out);
         output.silence();
@@ -986,7 +975,6 @@ impl<S: Sample> Node<S> for CountNode {
                 output[place] += S::from_f64(velocity.get());
             }
         }
-        Activity::Sounding
     }
 }
 

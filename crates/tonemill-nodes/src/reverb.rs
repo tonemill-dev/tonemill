@@ -11,8 +11,8 @@ use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semiton
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Gliding, Latest, carries_low_effects, cut, describe_layout, ends_step, fade, hold, mix,
-    samples, steps_per_second, toward_hertz,
+    Gliding, Latest, activity, carries_low_effects, cut, describe_layout, fade, hold, mix, samples,
+    steps_per_second, toward_hertz,
 };
 pub use crate::common::{IN, LAYOUT, OUT};
 use crate::tools::{DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number, settle};
@@ -225,9 +225,7 @@ impl NodeType for Reverb {
 }
 
 impl<S: Sample> MakeNode<S> for Reverb {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let layout = settings.channels.layout(session);
         let channels = layout.channels().len();
@@ -366,7 +364,7 @@ impl Character {
 
 /// A [`Reverb`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     parameters: Parameters,
@@ -483,12 +481,13 @@ impl Cut {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         if stretch.offset() == 0 {
             self.begin(stretch);
+            self.is_silent = false;
         }
         let (first, step) = (stretch.offset(), stretch.session().step());
         let input = stretch.input(self.input);
@@ -503,19 +502,17 @@ impl<S: Sample> Node<S> for Running<S> {
         let shares = &mut self.memory.shares;
         mix(input, &mut output, self.mix, step, first, shares);
         hold(&mut output);
+    }
 
-        if ends_step(stretch) {
+    fn end_step(&mut self) -> Activity {
+        if !self.is_silent {
             // The room remembers what came for half a second, and a cut has forgotten it long before.
             for cut in &mut self.cuts {
                 cut.filter.end_step();
             }
             self.is_silent = self.room.end_step();
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_silent)
     }
 }
 

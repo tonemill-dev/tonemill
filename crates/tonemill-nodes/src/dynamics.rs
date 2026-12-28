@@ -108,9 +108,15 @@ impl Follower {
         self.heard
     }
 
-    /// What came out last.
-    pub(crate) const fn heard(&self) -> f64 {
-        self.heard
+    /// What came out last, or nothing if so little is left that it is forgotten with the control step.
+    pub(crate) fn heard(&self) -> f64 {
+        if self.is_over() { 0.0 } else { self.heard }
+    }
+
+    fn is_over(&self) -> bool {
+        [self.lasting, self.held, self.heard]
+            .iter()
+            .all(|part| *part < NOTHING)
     }
 }
 
@@ -120,12 +126,10 @@ impl Memory for Follower {
     }
 
     fn end_step(&mut self) -> bool {
-        let is_left = [self.lasting, self.held, self.heard]
-            .iter()
-            .any(|part| *part >= NOTHING);
-        if !is_left {
+        let is_over = self.is_over();
+        if is_over {
             self.reset();
         }
-        !is_left
+        is_over
     }
 }

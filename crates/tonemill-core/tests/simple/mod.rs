@@ -178,14 +178,12 @@ macro_rules! node_type {
         }
 
         impl<S: Sample> MakeNode<S> for $name {
-            type Node = $running;
-
-            fn make(&self, _: &$settings, start: &Start<'_>) -> Result<$running, NodeError> {
+            fn make(&self, _: &$settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
                 Ok($running { $($field: start.place($key)?,)* })
             }
         }
 
-        pub(crate) struct $running {
+        struct $running {
             $($field: Place<$kind>,)*
         }
     };
@@ -204,7 +202,7 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for LevelNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let input = stretch.input(self.input);
         let level = line(stretch, stretch.parameter(self.level));
         // It fills its output with zeros where a silent input could spare it that, which must make
@@ -218,7 +216,6 @@ impl<S: Sample> Node<S> for LevelNode {
                 *output = level * *input;
             }
         }
-        Activity::Sounding
     }
 }
 
@@ -232,10 +229,10 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for MixNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut inputs = stretch.sounding(self.inputs).peekable();
         if inputs.peek().is_none() {
-            return Activity::Resting;
+            return;
         }
         let mut output = stretch.output(self.output);
         output.silence();
@@ -247,7 +244,10 @@ impl<S: Sample> Node<S> for MixNode {
                 }
             }
         }
-        Activity::Sounding
+    }
+
+    fn end_step(&mut self) -> Activity {
+        Activity::Resting
     }
 }
 
@@ -273,9 +273,9 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for SplitNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         let input = stretch.input(self.input);
         let [left, right] = input.channel_array().expect("stereo");
@@ -294,7 +294,10 @@ impl<S: Sample> Node<S> for SplitNode {
                 *sum = *left + *right;
             }
         }
-        Activity::Sounding
+    }
+
+    fn end_step(&mut self) -> Activity {
+        Activity::Resting
     }
 }
 
@@ -329,9 +332,7 @@ impl NodeType for Tone {
 }
 
 impl<S: Sample> MakeNode<S> for Tone {
-    type Node = ToneNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<ToneNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(ToneNode {
             output: start.place(OUT)?,
             notes: start.place(NOTES)?,
@@ -343,7 +344,7 @@ impl<S: Sample> MakeNode<S> for Tone {
     }
 }
 
-pub(crate) struct ToneNode {
+struct ToneNode {
     output: Place<AudioOutput>,
     notes: Place<NoteInput>,
     quiet: Place<NoteInputs>,
@@ -353,7 +354,7 @@ pub(crate) struct ToneNode {
 }
 
 impl<S: Sample> Node<S> for ToneNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (rate, step) = (stretch.session().rate(), stretch.session().step());
         let pitch = stretch.parameter(self.pitch);
         let quiet = self.quiet.origin(3);
@@ -381,6 +382,9 @@ impl<S: Sample> Node<S> for ToneNode {
                 *left = pitch * wave;
             }
         }
+    }
+
+    fn end_step(&mut self) -> Activity {
         // Also in the step in which the last note ends, up to which it is to be heard.
         if self.voices.0.is_empty() {
             Activity::Resting
@@ -434,7 +438,7 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for HarmonyNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         for event in stretch.notes() {
             stretch.send_note(self.output, *event);
             if let Some(second) = harmony(event) {
@@ -443,6 +447,9 @@ impl<S: Sample> Node<S> for HarmonyNode {
                 stretch.send_note(self.seconds, later);
             }
         }
+    }
+
+    fn end_step(&mut self) -> Activity {
         Activity::Resting
     }
 }
@@ -474,7 +481,7 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for BeatsNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
             let (first, transport) = (piece.sample(), piece.transport());
@@ -494,7 +501,6 @@ impl<S: Sample> Node<S> for BeatsNode {
                 output[frame] += S::ONE;
             }
         }
-        Activity::Sounding
     }
 }
 
@@ -520,7 +526,7 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for WaveNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let depth = stretch.parameter(self.depth).now;
         let height = stretch.parameter(self.height).now;
         let step = stretch.sample() / stretch.session().step().samples() as u64;
@@ -529,7 +535,6 @@ impl<S: Sample> Node<S> for WaveNode {
             stretch.set_cv(self.output, value);
             stretch.set_cv(self.turned, -value);
         }
-        Activity::Sounding
     }
 }
 
@@ -550,13 +555,12 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for CvMixNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut sum = S::from_f64(stretch.cv(self.input).now);
         for (number, value) in stretch.cvs(self.inputs) {
             sum += S::from_f64(value.now) * weight(number);
         }
         stretch.set_cv(self.output, sum.into());
-        Activity::Sounding
     }
 }
 
@@ -570,14 +574,13 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for FollowerNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let input = stretch.input(self.input);
         let mut sum = S::ZERO;
         for sample in input.channels().flatten() {
             sum += *sample;
         }
         stretch.set_cv(self.output, Plain(sum.into()));
-        Activity::Sounding
     }
 }
 
@@ -591,12 +594,11 @@ node_type! {
 }
 
 impl<S: Sample> Node<S> for ToAudioNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let line = line(stretch, stretch.cv(self.input));
         for channel in stretch.output(self.output).channels_mut() {
             channel.copy_from_slice(&line[..channel.len()]);
         }
-        Activity::Sounding
     }
 }
 
@@ -641,9 +643,7 @@ impl NodeType for Swing {
 }
 
 impl<S: Sample> MakeNode<S> for Swing {
-    type Node = SwingNode<S>;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<SwingNode<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(SwingNode {
             sound: start.place(OUT)?,
             pace: start.place(PACE)?,
@@ -668,7 +668,7 @@ pub(crate) struct SwingNode<S> {
 }
 
 impl<S: Sample> Node<S> for SwingNode<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (time, rate) = (stretch.parameter(self.time), stretch.parameter(self.rate));
         let ways = [line(stretch, time), line(stretch, rate)];
         let last = stretch.sample() + stretch.frames() as u64 - 1;
@@ -690,7 +690,6 @@ impl<S: Sample> Node<S> for SwingNode<S> {
         for (channel, way) in sound.channels_mut().zip(ways) {
             channel.copy_from_slice(&way[..channel.len()]);
         }
-        Activity::Sounding
     }
 }
 

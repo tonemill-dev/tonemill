@@ -8,7 +8,7 @@ use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
 use tonemill_core::{AudioBuffer, Sample, math};
 
-use crate::common::{Delayed, count, cut, describe_layout, ends_step, samples};
+use crate::common::{Delayed, activity, count, cut, describe_layout, samples};
 pub use crate::common::{IN, LAYOUT, OUT};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
@@ -188,9 +188,7 @@ impl NodeType for Compressor {
 }
 
 impl<S: Sample> MakeNode<S> for Compressor {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let (channels, step) = (count(settings.channels, session), session.step().samples());
         let latency = settings.latency(session);
@@ -327,7 +325,7 @@ struct Begun {
 
 /// A [`Compressor`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     sidechain: Place<AudioInput>,
     output: Place<AudioOutput>,
@@ -364,7 +362,7 @@ impl<S: Sample> Running<S> {
             threshold(level.now, knee.now),
         ];
         let ratio = stretch.parameter(parameters.ratio);
-        let slopes = [ratio.before, ratio.now].map(|Plain(ratio)| 1.0 - 1.0 / ratio);
+        let slopes = ratio.map(|Plain(ratio)| 1.0 - 1.0 / ratio);
         let [before, now] = thresholds.map(Threshold::quiet);
 
         #[expect(clippy::cast_precision_loss, reason = "there are one or two")]
@@ -379,14 +377,13 @@ impl<S: Sample> Running<S> {
                 slow: has_slow_stage.then(|| slow.map(pace)),
             },
             thresholds,
-            slopes,
+            slopes: [slopes.before, slopes.now],
             quiet: math::min(before, now),
         };
 
         let hertz = stretch.parameter(parameters.low_cut);
-        let [before, now] =
-            [hertz.before, hertz.now].map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
-        self.low_cut.begin(before, now);
+        let cuts = hertz.map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
+        self.low_cut.begin(cuts.before, cuts.now);
     }
 
     /// Finds the reduction for each sample of a stretch, as a gain. The stretch begins at sample
@@ -425,15 +422,16 @@ impl<S: Sample> Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let source = if stretch.parameter(self.parameters.external).now {
             self.sidechain
         } else {
             self.input
         };
         if self.is_silent && stretch.is_silent(self.input) && stretch.is_silent(source) {
-            return Activity::Resting;
+            return;
         }
+        self.is_silent = false;
         let (first, frames) = (stretch.offset(), stretch.frames());
         if first == 0 {
             self.begin(stretch);
@@ -465,23 +463,19 @@ impl<S: Sample> Node<S> for Running<S> {
             let mut output = stretch.output(self.output);
             self.sound.process(input, &mut output, gains);
         }
+        let [_, slope] = self.begun.slopes;
+        let reduction = 0.0 - slope * self.follower.heard();
+        stretch.set_cv(self.reduction, Decibels(reduction));
+    }
 
-        if ends_step(stretch) {
-            let parts: &mut [&mut dyn Memory] = &mut [
-                &mut self.sound,
-                &mut self.filter,
-                &mut self.ear,
-                &mut self.follower,
-            ];
-            self.is_silent = parts.end_step();
-            let [_, slope] = self.begun.slopes;
-            let reduction = 0.0 - slope * self.follower.heard();
-            stretch.set_cv(self.reduction, Decibels(reduction));
-        }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+    fn end_step(&mut self) -> Activity {
+        let parts: &mut [&mut dyn Memory] = &mut [
+            &mut self.sound,
+            &mut self.filter,
+            &mut self.ear,
+            &mut self.follower,
+        ];
+        self.is_silent = self.is_silent || parts.end_step();
+        activity(self.is_silent)
     }
 }

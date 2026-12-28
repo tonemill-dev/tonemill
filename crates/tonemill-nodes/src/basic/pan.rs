@@ -138,9 +138,7 @@ impl NodeType for Pan {
 }
 
 impl<S: Sample> MakeNode<S> for Pan {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let is_mono = settings.channels == Channels::Mono;
         let sides = if is_mono {
@@ -164,7 +162,7 @@ impl<S: Sample> MakeNode<S> for Pan {
 
 /// A [`Pan`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     pan: Place<Plain>,
@@ -178,15 +176,15 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         let (law, is_mono) = (self.law, self.is_mono);
         let pan = stretch.parameter(self.pan);
-        let [before, now] = self.latest.both(pan, |pan| law.gains(pan, is_mono));
+        let gains = pan.map(|pan| self.latest.get(pan, |pan| law.gains(pan, is_mono)));
         let input = stretch.input(self.input);
-        for ((gains, before), now) in self.gains.iter_mut().zip(before).zip(now) {
+        for ((gains, before), now) in self.gains.iter_mut().zip(gains.before).zip(gains.now) {
             let line = Line::new(
                 S::from_f64(before),
                 S::from_f64(now),
@@ -207,6 +205,9 @@ impl<S: Sample> Node<S> for Running<S> {
             }
         }
         hold(&mut output);
+    }
+
+    fn end_step(&mut self) -> Activity {
         // It remembers nothing.
         Activity::Resting
     }

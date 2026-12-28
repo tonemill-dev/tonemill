@@ -8,7 +8,7 @@ use tonemill_core::node::{
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 
 pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{count, describe_layout, ends_step, hold};
+use crate::common::{activity, count, describe_layout, hold};
 use crate::tools::{Factor, Memory, Oversampler, PhaseResponse, Side};
 
 /// The name of the type.
@@ -95,9 +95,7 @@ impl NodeType for Multiply {
 }
 
 impl<S: Sample> MakeNode<S> for Multiply {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let fidelity = session.profile().fidelity();
         let by = Raised {
@@ -119,7 +117,7 @@ impl<S: Sample> MakeNode<S> for Multiply {
 
 /// A [`Multiply`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     by_input: Place<AudioInput>,
     output: Place<AudioOutput>,
@@ -137,11 +135,12 @@ struct Raised<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let is_unheard = stretch.is_silent(self.input) && stretch.is_silent(self.by_input);
         if self.is_silent && is_unheard {
-            return Activity::Resting;
+            return;
         }
+        self.is_silent = false;
         let raised = stretch.frames() * FACTOR.get();
         for (by, sound) in self
             .by
@@ -163,16 +162,15 @@ impl<S: Sample> Node<S> for Running<S> {
             });
         }
         hold(&mut output);
-        if ends_step(stretch) {
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if !self.is_silent {
             self.is_silent = self.channels.end_step();
             for by in &mut self.by {
                 self.is_silent &= by.side.end_step();
             }
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_silent)
     }
 }

@@ -9,7 +9,7 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{QuarterNotes, Seconds, Time};
 
 pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{count, describe_layout, ends_step, fade, hold, samples};
+use crate::common::{activity, count, describe_layout, fade, hold, samples};
 use crate::tools::{DelayLine, Memory, number};
 
 /// The name of the type.
@@ -78,9 +78,7 @@ impl NodeType for PureDelay {
 }
 
 impl<S: Sample> MakeNode<S> for PureDelay {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let (rate, step) = (session.rate(), session.step().samples());
         let line = DelayLine::new(samples(settings.longest, rate), step);
@@ -102,7 +100,7 @@ impl<S: Sample> MakeNode<S> for PureDelay {
 
 /// A [`PureDelay`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     time: Place<Time>,
@@ -137,13 +135,14 @@ impl<S: Sample> Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         if stretch.offset() == 0 {
             let time = stretch.parameter(self.time).now;
             self.begin(samples(time, stretch.session().rate()));
+            self.is_silent = false;
         }
         let input = stretch.input(self.input);
         let frames = input.frames();
@@ -168,16 +167,13 @@ impl<S: Sample> Node<S> for Running<S> {
         if self.next != self.place {
             self.faded += frames;
         }
-        if ends_step(stretch) {
-            if self.faded >= self.fade {
-                self.place = self.next;
-            }
-            self.is_silent = self.lines.end_step();
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if self.faded >= self.fade {
+            self.place = self.next;
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        self.is_silent = self.is_silent || self.lines.end_step();
+        activity(self.is_silent)
     }
 }

@@ -26,7 +26,7 @@ use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, 
 use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 use crate::common::{
-    Gliding, count, cut, describe_layout, ends_step, fade, hold, is, line, mix, pair, samples,
+    Gliding, activity, count, cut, describe_layout, fade, hold, is, line, mix, pair, samples,
     steps_per_second, toward_hertz,
 };
 pub use crate::common::{IN, LAYOUT, OUT};
@@ -316,9 +316,7 @@ impl NodeType for Delay {
 }
 
 impl<S: Sample> MakeNode<S> for Delay {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let step = session.step().samples();
         let channels = count(settings.channels, session);
@@ -382,7 +380,7 @@ impl<S: Sample> MakeNode<S> for Delay {
 
 /// A [`Delay`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     change: Place<Change>,
@@ -438,12 +436,13 @@ struct Piece {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         if stretch.offset() == 0 {
             self.begin(stretch);
+            self.is_silent = false;
         }
         let (first, frames) = (stretch.offset(), stretch.frames());
         let step = stretch.session().step();
@@ -514,17 +513,15 @@ impl<S: Sample> Node<S> for Running<S> {
         let shares = &mut self.memory.gains;
         mix(input, &mut output, self.wet, step, first, shares);
         hold(&mut output);
+    }
 
-        if ends_step(stretch) {
+    fn end_step(&mut self) -> Activity {
+        if !self.is_silent {
             // Whatever the loop still holds soon comes into the lines, or is never heard.
             self.repeats.end_step();
             self.is_silent = self.past.lines.end_step();
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_silent)
     }
 }
 

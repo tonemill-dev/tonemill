@@ -10,7 +10,7 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Seconds};
 use tonemill_core::{Sample, math};
 
-use crate::common::{Delayed, count, describe_layout, ends_step, samples};
+use crate::common::{Delayed, activity, count, describe_layout, samples};
 pub use crate::common::{IN, LAYOUT, OUT};
 use crate::dynamics::kept;
 use crate::tools::{Memory, TruePeak};
@@ -108,9 +108,7 @@ impl NodeType for Limiter {
 }
 
 impl<S: Sample> MakeNode<S> for Limiter {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let channels = count(settings.channels, session);
         let step = session.step().samples();
@@ -259,7 +257,7 @@ impl Smooth {
 
 /// A [`Limiter`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     reduction: Place<CvOutput<Decibels>>,
@@ -281,11 +279,12 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let is_input_silent = stretch.is_silent(self.input);
         if self.is_silent && is_input_silent {
-            return Activity::Resting;
+            return;
         }
+        self.is_silent = false;
         let frames = stretch.frames();
         let input = stretch.input(self.input);
         let highest = &mut self.highest[..frames];
@@ -317,18 +316,14 @@ impl<S: Sample> Node<S> for Running<S> {
             let mut output = stretch.output(self.output);
             self.sound.process(input, &mut output, gains);
         }
-        if ends_step(stretch) {
-            let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
-            self.is_silent = parts.end_step();
-            // It rises to 1 only when nothing below is left in any memory of the gain.
-            self.is_silent &= self.gain >= 1.0;
-            stretch.set_cv(self.reduction, Decibels(math::gain_to_db(self.gain)));
-        }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        stretch.set_cv(self.reduction, Decibels(math::gain_to_db(self.gain)));
+    }
+
+    fn end_step(&mut self) -> Activity {
+        let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
+        // The gain rises to 1 only when nothing below is left in any memory of it.
+        self.is_silent = self.is_silent || (parts.end_step() && self.gain >= 1.0);
+        activity(self.is_silent)
     }
 }
 

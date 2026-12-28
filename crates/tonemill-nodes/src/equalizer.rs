@@ -21,7 +21,7 @@ use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, mat
 
 pub use crate::common::{IN, LAYOUT, OUT};
 use crate::common::{
-    count, describe_layout, ends_step, hold, samples, steps_per_second, toward_hertz,
+    activity, count, describe_layout, hold, samples, steps_per_second, toward_hertz,
 };
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
@@ -230,9 +230,7 @@ impl NodeType for Equalizer {
 }
 
 impl<S: Sample> MakeNode<S> for Equalizer {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let channels = count(settings.channels, session);
         let step = session.step().samples();
@@ -273,7 +271,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
 
 /// An [`Equalizer`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     sidechain: Place<AudioInput>,
     output: Place<AudioOutput>,
@@ -291,11 +289,12 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let is_input_silent = stretch.is_silent(self.input);
         if self.is_silent && is_input_silent && stretch.is_silent(self.sidechain) {
-            return Activity::Resting;
+            return;
         }
+        self.is_silent = false;
         let (first, frames) = (stretch.offset(), stretch.frames());
         if first == 0 {
             for band in &mut self.bands {
@@ -330,7 +329,10 @@ impl<S: Sample> Node<S> for Running<S> {
             }
             hold(&mut output);
         }
-        if ends_step(stretch) {
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if !self.is_silent {
             self.is_sound_silent = std::mem::replace(&mut self.is_input_zero, true);
             self.is_silent = true;
             for band in &mut self.bands {
@@ -340,11 +342,7 @@ impl<S: Sample> Node<S> for Running<S> {
             }
             self.is_silent &= self.is_sound_silent;
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_silent)
     }
 }
 

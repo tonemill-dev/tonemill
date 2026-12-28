@@ -11,7 +11,7 @@ use tonemill_core::unit::{Decibels, Plain, Ratio};
 use tonemill_core::{AudioMut, ControlStep, Line, Sample, math};
 
 pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{Latest, count, describe_layout, ends_step, hold};
+use crate::common::{Latest, activity, count, describe_layout, hold};
 use crate::tools::{
     Band, ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Memory, MovingBand, QUIETEST,
     SoftSaturation, settle,
@@ -236,9 +236,7 @@ fn factor(session: &Session) -> Factor {
 }
 
 impl<S: Sample> MakeNode<S> for Saturation {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let factor = factor(session);
         let step = factor.step(session.step());
@@ -347,7 +345,7 @@ struct Begun<S> {
 
 /// A [`Saturation`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     drive: Place<Decibels>,
@@ -397,17 +395,15 @@ impl<S: Sample> Running<S> {
         let (drive, bias) = (stretch.parameter(self.drive), stretch.parameter(self.bias));
         let curve = stretch.parameter(self.curve);
         let keeps = stretch.parameter(self.keep_level);
-        let shapes = self.shape.both(
-            Reading {
-                before: (drive.before, bias.before, curve.before, keeps.before),
-                now: (drive.now, bias.now, curve.now, keeps.now),
-            },
-            Shape::new,
-        );
+        let wanted = Reading {
+            before: (drive.before, bias.before, curve.before, keeps.before),
+            now: (drive.now, bias.now, curve.now, keeps.now),
+        };
+        let shapes = wanted.map(|wanted| self.shape.get(wanted, Shape::new));
         let step = self.begun.step;
         let line = |value: fn(&Shape) -> f64| {
-            let [before, now] = [&shapes[0], &shapes[1]].map(|shape| S::from_f64(value(shape)));
-            Line::new(before, now, step)
+            let ends = shapes.map(|shape| S::from_f64(value(&shape)));
+            Line::new(ends.before, ends.now, step)
         };
         if !self.begun.has_bias {
             self.resting[0] = Bender::new(curve.before);
@@ -492,12 +488,13 @@ impl<S: Sample> Begun<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+            return;
         }
         if stretch.offset() == 0 {
             self.begin(stretch);
+            self.is_silent = false;
         }
         let (first, frames) = (stretch.offset(), stretch.frames());
         let raised = frames * self.factor;
@@ -544,17 +541,15 @@ impl<S: Sample> Node<S> for Running<S> {
             line.advance(frames);
         }
         hold(&mut output);
+    }
 
-        if ends_step(stretch) {
+    fn end_step(&mut self) -> Activity {
+        if !self.is_silent {
             self.resting.iter_mut().for_each(Bender::end_step);
             // Each of them has to end its step.
             self.is_silent = self.channels.end_step() & self.tilts.end_step() & self.dry.end_step();
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_silent)
     }
 }
 
@@ -679,7 +674,7 @@ struct Tilt {
     band: MovingBand,
     filter: Filter,
     gain: Latest<Decibels, f64>,
-    gains: [f64; 2],
+    gains: Reading<f64>,
 }
 
 impl Tilt {
@@ -690,7 +685,10 @@ impl Tilt {
             band: MovingBand::new(Self::shelf(Decibels(0.0)), session.rate(), session.step()),
             filter: Filter::new(channels),
             gain: Latest::new(Decibels(0.0), Self::half),
-            gains: [1.0; 2],
+            gains: Reading {
+                before: 1.0,
+                now: 1.0,
+            },
         }
     }
 
@@ -709,7 +707,7 @@ impl Tilt {
 
     fn begin<S: Sample>(&mut self, stretch: &Stretch<'_, S>) {
         let tilt = stretch.parameter(self.place);
-        self.gains = self.gain.both(tilt, Self::half);
+        self.gains = tilt.map(|tilt| self.gain.get(tilt, Self::half));
         self.band
             .begin(Self::shelf(tilt.before), Self::shelf(tilt.now));
     }
@@ -718,8 +716,7 @@ impl Tilt {
     fn process<S: Sample>(&mut self, sound: &mut AudioMut<'_, S>, first: usize, gains: &mut [S]) {
         let line = self.band.line();
         self.filter.process(line, first, sound.channels_mut());
-        let [before, now] = self.gains.map(S::from_f64);
-        Line::new(before, now, self.step).write(first, gains);
+        self.gains.line(self.step).write(first, gains);
         for channel in sound.channels_mut() {
             for (sample, gain) in channel.iter_mut().zip(&*gains) {
                 *sample *= *gain;

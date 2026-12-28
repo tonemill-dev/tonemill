@@ -12,11 +12,11 @@ use tonemill_core::graph::{
     Target,
 };
 use tonemill_core::node::{
-    Activity, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Session, Signal, Start, Stretch,
+    AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeType, Session,
+    Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Descriptions, Key, Value, ValueErrorKind, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Value, ValueErrorKind, Values};
 use tonemill_core::registry::{Registry, RegistryError, TypeError};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Semitones, Unit};
 use tonemill_core::{Layout, Sample, SampleRate};
@@ -461,6 +461,8 @@ enum Mistake {
     Twice,
     Undeclared,
     Settings,
+    First,
+    Refuses,
 }
 
 impl NodeType for Wrong {
@@ -471,14 +473,21 @@ impl NodeType for Wrong {
     }
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        if self.0 == Mistake::Settings {
-            return Err(NodeError::Other("it was a bad day".into()));
+        match self.0 {
+            Mistake::Settings => Err(NodeError::Other("it was a bad day".into())),
+            Mistake::Refuses => {
+                let switch = Description::switch(WIDE, "", false).repeated(2);
+                Ok(Descriptions::settings([switch])?)
+            }
+            _ => Ok(Descriptions::default()),
         }
-        Ok(Descriptions::default())
     }
 
     fn read(&self, _: &Values) -> Result<(), NodeError> {
-        Ok(())
+        match self.0 {
+            Mistake::Refuses => Err(NodeError::refused(WIDE.at(1), "it is too late for that")),
+            _ => Ok(()),
+        }
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
@@ -487,15 +496,15 @@ impl NodeType for Wrong {
             Mistake::Late => description.with_latency(100),
             // The same name for sound and for CV would leave an edge with two ends.
             Mistake::Twice => description.with_cv_output(Key::<CvOutput<Plain>>::new("out")),
+            // Too large for the samples of this core.
+            Mistake::First => description.with_cv_output_from(Key::new("cv"), Plain(1e39)),
             _ => description,
         })
     }
 }
 
 impl<S: Sample> MakeNode<S> for Wrong {
-    type Node = Nothing;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<Nothing, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         // It is there, but it carries sound.
         start.place(Key::<Ratio>::new("out"))?;
         Ok(Nothing)
@@ -505,9 +514,7 @@ impl<S: Sample> MakeNode<S> for Wrong {
 struct Nothing;
 
 impl<S: Sample> Node<S> for Nothing {
-    fn compute(&mut self, _: &mut Stretch<'_, S>) -> Activity {
-        Activity::Resting
-    }
+    fn compute(&mut self, _: &mut Stretch<'_, S>) {}
 }
 
 #[test]
@@ -531,6 +538,18 @@ fn mistakes_of_a_type_are_refused() {
     assert_eq!(
         check(Mistake::Twice),
         format!("{start} is not possible: {twice}")
+    );
+
+    let first = "the CV output \"cv\" begins at what is no value";
+    assert_eq!(
+        check(Mistake::First),
+        format!("{start} is not possible: {first}")
+    );
+    // No mistake, but refused in the same way.
+    let refused = "\"wide\", place 1: it is too late for that";
+    assert_eq!(
+        check(Mistake::Refuses),
+        format!("{start} is not possible: {refused}")
     );
 
     // This one shows only when the node is made.

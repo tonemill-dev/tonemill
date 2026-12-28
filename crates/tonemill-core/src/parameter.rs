@@ -424,6 +424,29 @@ impl Reading<f64> {
     };
 }
 
+impl<T> Reading<T> {
+    /// What follows from both values, such as a gain from a level.
+    ///
+    /// ```
+    /// use tonemill_core::parameter::Reading;
+    /// use tonemill_core::unit::{Decibels, Ratio};
+    ///
+    /// let level = Reading { before: Decibels(-6.0), now: Decibels(0.0) };
+    /// let share = level.map(|Decibels(level)| Ratio(1.0 + level / 60.0));
+    /// assert_eq!(share, Reading { before: Ratio(0.9), now: Ratio(1.0) });
+    /// ```
+    ///
+    /// Between both, a line through the result is straight, even where that of the parameter would
+    /// have led it along a bend.
+    #[must_use]
+    pub fn map<U>(self, mut follows: impl FnMut(T) -> U) -> Reading<U> {
+        Reading {
+            before: follows(self.before),
+            now: follows(self.now),
+        }
+    }
+}
+
 impl<T: PartialEq> Reading<T> {
     /// Whether nothing moves in this step, so that what was computed for the last one still
     /// holds.

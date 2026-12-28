@@ -54,7 +54,7 @@ impl NodeType for Follower {
             .with_note_input(NOTES)
             .with_cv_input(CV)
             .with_cv_inputs(CVS)
-            .with_cv_output(CV_OUT)
+            .with_cv_output_from(CV_OUT, SILENCE)
             .with_audio_output(LINES, Channels::Stereo)
             .with_audio_output(BARE, Channels::Mono)
             .with_parameters(Descriptions::parameters([
@@ -92,9 +92,7 @@ fn finds<T: Placed>(start: &Start<'_>, key: Key<T>) -> bool {
 }
 
 impl<S: Sample> MakeNode<S> for Follower {
-    type Node = Running<S>;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         // Under the right name and in the right unit, or in any.
         assert!(finds(start, CV) && finds(start, CV_OUT));
         assert!(finds(start, Key::<CvInput<f64>>::new("cv")));
@@ -143,10 +141,11 @@ struct Running<S> {
 const START: u64 = 256;
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        // Silent until a sink is heard whole, and one step longer. Then it is at 0 dB.
-        let is_early = stretch.sample() < START + 32;
-        stretch.set_cv(self.cv_out, if is_early { SILENCE } else { Decibels(0.0) });
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        // It stays where it began until a sink is heard whole, and one step longer.
+        if stretch.sample() >= START + 32 {
+            stretch.set_cv(self.cv_out, Decibels(0.0));
+        }
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
             let frames = piece.frames();
@@ -170,7 +169,6 @@ impl<S: Sample> Node<S> for Running<S> {
             bare.copy_from_slice(&values[..frames]);
             assert!(values[frames..].iter().all(|value| *value == untouched));
         }
-        Activity::Sounding
     }
 }
 
@@ -233,6 +231,87 @@ fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
     let ratios: Vec<_> = way.iter().map(|value| value / 32.0).collect();
     assert_eq!(speakers.0[&lines], [ratios.clone(), ratios]);
     assert_eq!(speakers.0[&bare], [way]);
+}
+
+/// Gives the number of control steps that have ended.
+struct Steps;
+
+impl NodeType for Steps {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "steps"
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new().with_audio_output(BARE, Channels::Mono))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Steps {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(StepsNode {
+            output: start.place(BARE)?,
+            frames: 0,
+            step: start.session().step().samples(),
+            ended: 0,
+        })
+    }
+}
+
+struct StepsNode {
+    output: Place<AudioOutput>,
+    /// Those since the last step ended.
+    frames: usize,
+    step: usize,
+    ended: u16,
+}
+
+impl<S: Sample> Node<S> for StepsNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        self.frames += stretch.frames();
+        for channel in stretch.output(self.output).channels_mut() {
+            channel.fill(S::from_f64(self.ended.into()));
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        assert_eq!(self.frames, self.step);
+        self.frames = 0;
+        self.ended += 1;
+        // Nothing reaches it, so it says the truth, or it would stop to count.
+        Activity::Sounding
+    }
+}
+
+#[test]
+fn each_control_step_ends_once_after_all_of_it_is_computed() {
+    let [steps, bare] = [1, 2].map(NodeId::new);
+    let mut graph = Graph::default();
+    graph.nodes.insert(steps, NodeSpec::new("steps"));
+    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Channels::Mono);
+    graph.nodes.insert(bare, mono);
+    let edge = Edge::new((steps, BARE), (bare, sink::IN));
+    graph.edges.insert(EdgeId::new(10), edge);
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let mut types = Registry::new();
+    types.insert(Steps).expect("an unused name");
+    let core = Core::new(Session::new(rate, Layout::stereo()), types);
+    let (_control, mut audio) = core.start(&graph).expect("a right graph");
+    let mut speakers = Speakers(BTreeMap::new());
+    // Whatever the application asks for.
+    for frames in [500, 1, 40, 259] {
+        audio.compute(frames, &mut speakers);
+    }
+    // The steps from the one on in which the sink is heard whole.
+    let steps = speakers.0[&bare][0].chunks(32).zip(0_u16..).skip(8);
+    for (heard, step) in steps {
+        assert_eq!(heard, [f32::from(step); 32]);
+    }
 }
 
 #[test]

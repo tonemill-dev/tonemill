@@ -496,9 +496,7 @@ impl NodeType for Chance {
 }
 
 impl<S: Sample> MakeNode<S> for Chance {
-    type Node = ChanceNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<ChanceNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let outputs = self.moved.iter().map(|one| {
             let place = start.place(Key::<CvOutput<f64>>::new(one.output))?;
             Ok((place, one.low, one.high))
@@ -518,7 +516,7 @@ struct ChanceNode {
 }
 
 impl<S: Sample> Node<S> for ChanceNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let samples = stretch.session().step().samples();
         let sample = usize::try_from(stretch.sample()).expect("a small number");
         let step = sample.saturating_sub(self.begin) / samples;
@@ -544,7 +542,6 @@ impl<S: Sample> Node<S> for ChanceNode {
             let event = NoteEvent::new((sample + place) as u64, NoteAction::AllEnd);
             stretch.send_note(self.cuts, event);
         }
-        Activity::Sounding
     }
 }
 
@@ -585,9 +582,7 @@ impl NodeType for CvReader {
 }
 
 impl<S: Sample> MakeNode<S> for CvReader {
-    type Node = CvReaderNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<CvReaderNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(CvReaderNode(start.place(READ)?, start.place(READ_OUT)?))
     }
 }
@@ -595,7 +590,7 @@ impl<S: Sample> MakeNode<S> for CvReader {
 struct CvReaderNode(Place<CvInput<f64>>, Place<AudioOutput>);
 
 impl<S: Sample> Node<S> for CvReaderNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let value = stretch.cv(self.0).now;
         let value = if value == f64::NEG_INFINITY {
             SILENCE
@@ -605,7 +600,6 @@ impl<S: Sample> Node<S> for CvReaderNode {
         for channel in stretch.output(self.1).channels_mut() {
             channel.fill(S::from_f64(value));
         }
-        Activity::Sounding
     }
 }
 
@@ -646,13 +640,7 @@ impl<T: NodeType> NodeType for Within<T> {
 }
 
 impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Within<T> {
-    type Node = WithinNode<T::Node>;
-
-    fn make(
-        &self,
-        settings: &T::Settings,
-        start: &Start<'_>,
-    ) -> Result<WithinNode<T::Node>, NodeError> {
+    fn make(&self, settings: &T::Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let description = self.describe(settings, start.session())?;
         let (mut inputs, mut repeated) = (Vec::new(), Vec::new());
         for end in description.inputs() {
@@ -668,6 +656,8 @@ impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Within<T> {
             inner: self.inner.make(settings, start)?,
             way: self.way,
             rests: false,
+            is_left_out: false,
+            end: 0,
             awake: Arc::clone(&self.awake),
         })
     }
@@ -679,31 +669,41 @@ struct WithinNode<N> {
     repeated: Vec<Place<AudioInputs>>,
     way: Way,
     rests: bool,
+    /// In this control step.
+    is_left_out: bool,
+    /// The end of the latest control step in which it was not.
+    end: u64,
     awake: Arc<AtomicU64>,
 }
 
 impl<S: Sample, N: Node<S>> Node<S> for WithinNode<N> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut repeated = self.repeated.iter();
         let is_silent = self.inputs.iter().all(|input| stretch.is_silent(*input))
             && repeated.all(|inputs| stretch.sounding(*inputs).next().is_none());
-        if self.way == Way::CutAndSkipped && self.rests && is_silent {
-            return Activity::Resting;
+        self.is_left_out = self.way == Way::CutAndSkipped && self.rests && is_silent;
+        if self.is_left_out {
+            return;
         }
-        let activity = if self.way == Way::CutAndSkipped {
-            let mut activity = Activity::Resting;
+        self.end = stretch.sample() + stretch.frames() as u64;
+        if self.way == Way::CutAndSkipped {
             let mut pieces = stretch.pieces();
             while let Some(mut piece) = pieces.next_piece() {
-                activity = self.inner.compute(&mut piece);
+                self.inner.compute(&mut piece);
             }
-            activity
         } else {
-            self.inner.compute(stretch)
-        };
+            self.inner.compute(stretch);
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if self.is_left_out {
+            return Activity::Resting;
+        }
+        let activity = self.inner.end_step();
         self.rests = activity == Activity::Resting;
         if !self.rests {
-            let end = stretch.sample() + stretch.frames() as u64;
-            self.awake.store(end, Ordering::Relaxed);
+            self.awake.store(self.end, Ordering::Relaxed);
         }
         activity
     }

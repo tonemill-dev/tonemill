@@ -708,7 +708,7 @@ impl<S: Sample> Outputs<S> {
                 Signal::Audio(channels) => {
                     outputs.audio.push(AudioOut::new(channels, session));
                 }
-                Signal::Cv(unit) => outputs.cv.push(CvOut::new(unit, session)),
+                Signal::Cv(unit) => outputs.cv.push(CvOut::new(unit, output.first, session)),
                 Signal::Notes => outputs.notes.push(NoteBuffer::new(note_events)),
             }
         }
@@ -756,8 +756,9 @@ pub(crate) struct CvOut<S> {
 }
 
 impl<S: Sample> CvOut<S> {
-    pub(crate) fn new(unit: Unit, session: &Session) -> Self {
-        let line = Line::new(S::ZERO, S::ZERO, session.step());
+    pub(crate) fn new(unit: Unit, first: f64, session: &Session) -> Self {
+        let first = S::from_f64(first);
+        let line = Line::new(first, first, session.step());
         Self { line, unit }
     }
 }

@@ -7,13 +7,13 @@
 //! An effect with one parameter:
 //!
 //! ```
+//! use tonemill_core::Sample;
 //! use tonemill_core::node::{
 //!     Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
 //!     NodeType, Place, Session, Start, Stretch,
 //! };
 //! use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 //! use tonemill_core::unit::Decibels;
-//! use tonemill_core::{Sample, math};
 //!
 //! pub const IN: Key<AudioInput> = Key::new("in");
 //! pub const OUT: Key<AudioOutput> = Key::new("out");
@@ -44,9 +44,7 @@
 //! }
 //!
 //! impl<S: Sample> MakeNode<S> for Level {
-//!     type Node = Running<S>;
-//!
-//!     fn make(&self, (): &(), start: &Start<'_>) -> Result<Running<S>, NodeError> {
+//!     fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
 //!         Ok(Running {
 //!             gains: vec![S::ZERO; start.session().step().samples()],
 //!             input: start.place(IN)?,
@@ -56,8 +54,7 @@
 //!     }
 //! }
 //!
-//! #[derive(Debug)]
-//! pub struct Running<S> {
+//! struct Running<S> {
 //!     input: Place<AudioInput>,
 //!     output: Place<AudioOutput>,
 //!     level: Place<Decibels>,
@@ -66,9 +63,10 @@
 //! }
 //!
 //! impl<S: Sample> Node<S> for Running<S> {
-//!     fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+//!     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+//!         // An output that is not asked for is silent.
 //!         if stretch.is_silent(self.input) {
-//!             return Activity::Resting;
+//!             return;
 //!         }
 //!         let input = stretch.input(self.input);
 //!         stretch.write_line(stretch.parameter(self.level), &mut self.gains);
@@ -77,7 +75,11 @@
 //!                 *output = *input * *gain;
 //!             }
 //!         }
-//!         Activity::Sounding
+//!     }
+//!
+//!     fn end_step(&mut self) -> Activity {
+//!         // It remembers nothing, so without further sound it stays silent.
+//!         Activity::Resting
 //!     }
 //! }
 //! ```
@@ -147,16 +149,14 @@ pub trait NodeType: Send + Sync + 'static {
 ///
 /// It is a trait of its own because everything else is the same in `f32` and in `f64`.
 pub trait MakeNode<S: Sample>: NodeType {
-    /// The node.
-    type Node: Node<S>;
-
     /// Makes a node, with all the memory that it will ever need. It exchanges its keys for places
     /// here.
     ///
     /// # Errors
     ///
     /// If the node cannot be made, as when data is missing.
-    fn make(&self, settings: &Self::Settings, start: &Start<'_>) -> Result<Self::Node, NodeError>;
+    fn make(&self, settings: &Self::Settings, start: &Start<'_>)
+    -> Result<impl Node<S>, NodeError>;
 }
 
 /// What runs in a graph.
@@ -165,12 +165,20 @@ pub trait Node<S: Sample>: Send + 'static {
     ///
     /// It runs on the audio side, where nothing may allocate, free, wait or panic. The samples have
     /// to be the same however a control step is cut into stretches.
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity;
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>);
+
+    /// Ends a control step, after all of its stretches. Here a node forgets what is no longer heard,
+    /// so that it makes no difference how the step was cut.
+    ///
+    /// A node that never says [`Activity::Resting`] works as well, but is computed in silence too.
+    fn end_step(&mut self) -> Activity {
+        Activity::Sounding
+    }
 }
 
-/// Whether a node has something to do after a stretch.
+/// Whether a node has something to do after a control step.
 ///
-/// It says nothing of the stretch itself: what the node wrote to its outputs is heard, and an output
+/// It says nothing of the step itself: what the node wrote to its outputs is heard, and an output
 /// that it did not ask for is silent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use]
@@ -180,6 +188,9 @@ pub enum Activity {
     /// Until sound, a note or a change of the transport reaches it, its audio outputs are silent and
     /// its state does not move. Its CV outputs stay where they are, so a node whose CV still moves is
     /// [`Sounding`](Self::Sounding).
+    ///
+    /// A node that remembers nothing always rests, and is called in every step in which one of these
+    /// reaches it.
     Resting,
 }
 
@@ -461,7 +472,7 @@ impl Place<NoteInputs> {
 }
 
 /// An input or an output, as its type declares it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EndDescription {
     /// The permanent name.
@@ -473,6 +484,8 @@ pub struct EndDescription {
     /// Whether the node only listens to it, as a compressor does to a sidechain: sound at this input
     /// alone leaves the node silent.
     pub listens: bool,
+    /// The value at which CV begins, before the node has set any. It is 0 for all other signals.
+    pub first: f64,
 }
 
 /// What a node has, for given settings.
@@ -562,10 +575,21 @@ impl NodeDescription {
         self.with_output(key.name(), Signal::Audio(channels))
     }
 
-    /// The same with an output for CV.
+    /// The same with an output for CV, which begins at 0.
     #[must_use]
     pub fn with_cv_output<Q: Quantity>(self, key: Key<CvOutput<Q>>) -> Self {
-        self.with_output(key.name(), Signal::Cv(Q::UNIT))
+        self.with_cv_output_from(key, Q::from(0.0))
+    }
+
+    /// The same with an output for CV that begins at this value. In decibels 0 is full level, so a
+    /// node that shows one begins at minus infinity.
+    #[must_use]
+    pub fn with_cv_output_from<Q: Quantity>(self, key: Key<CvOutput<Q>>, first: Q) -> Self {
+        let mut described = self.with_output(key.name(), Signal::Cv(Q::UNIT));
+        if let Some((_, end)) = described.outputs.last_mut() {
+            end.first = first.into();
+        }
+        described
     }
 
     /// The same with an output for CV whose unit is found out while the program runs.
@@ -607,6 +631,7 @@ impl NodeDescription {
             signal,
             repeats,
             listens: false,
+            first: 0.0,
         };
         self.inputs.push((place, end));
         self
@@ -619,6 +644,7 @@ impl NodeDescription {
             signal,
             repeats: false,
             listens: false,
+            first: 0.0,
         };
         self.outputs.push((place, end));
         self
@@ -666,8 +692,8 @@ impl NodeDescription {
         self.outputs.iter().find(|(_, end)| end.name == name)
     }
 
-    /// Finds two inputs or two outputs with the same name.
-    pub(crate) fn check(&self) -> Result<(), NodeError> {
+    /// Finds two inputs or two outputs with the same name, and CV that begins at what is no value.
+    pub(crate) fn check<S: Sample>(&self) -> Result<(), NodeError> {
         for ends in [&self.inputs, &self.outputs] {
             for (index, (_, end)) in ends.iter().enumerate() {
                 if ends[..index]
@@ -676,6 +702,12 @@ impl NodeDescription {
                 {
                     return Err(NodeError::Twice(end.name));
                 }
+            }
+        }
+        for end in self.outputs() {
+            let takes = |unit: Unit| unit.takes(S::from_f64(end.first).into());
+            if !end.signal.unit().is_none_or(takes) {
+                return Err(NodeError::First(end.name));
             }
         }
         Ok(())
@@ -702,10 +734,52 @@ pub enum NodeError {
     /// The node asked for the place of something with this name and type that its description does
     /// not have.
     Undeclared(&'static str),
+    /// The CV output with this name begins at what is no value in its unit.
+    First(&'static str),
+    /// The author does not take a setting, although its value fits the description.
+    /// [`refused`](Self::refused) makes one of these.
+    Refused {
+        /// The name of the setting.
+        setting: &'static str,
+        /// Its place, for one that repeats.
+        place: u32,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// Nobody handed over the data with this id.
     Data(DataId),
-    /// A reason of the author's own.
+    /// A reason of the author's own, for something that is no setting.
     Other(String),
+}
+
+impl NodeError {
+    /// Refuses a setting, for settings that do not go together.
+    ///
+    /// ```
+    /// use tonemill_core::node::NodeError;
+    /// use tonemill_core::parameter::Key;
+    ///
+    /// const SHORTEST: Key<u32> = Key::new("shortest");
+    ///
+    /// fn check(shortest: u32, longest: u32) -> Result<(), NodeError> {
+    ///     if shortest > longest {
+    ///         let reason = format!("{shortest} is longer than the longest, {longest}");
+    ///         return Err(NodeError::refused(SHORTEST, reason));
+    ///     }
+    ///     Ok(())
+    /// }
+    ///
+    /// let error = check(3, 2).expect_err("3 is more than 2").to_string();
+    /// assert_eq!(error, "\"shortest\", place 0: 3 is longer than the longest, 2");
+    /// ```
+    #[must_use]
+    pub fn refused<T>(setting: Key<T>, reason: impl Into<String>) -> Self {
+        Self::Refused {
+            setting: setting.name(),
+            place: setting.place(),
+            reason: reason.into(),
+        }
+    }
 }
 
 impl fmt::Display for NodeError {
@@ -725,6 +799,14 @@ impl fmt::Display for NodeError {
                     "the node uses \"{name}\", which its type does not declare"
                 )
             }
+            Self::First(name) => {
+                write!(f, "the CV output \"{name}\" begins at what is no value")
+            }
+            Self::Refused {
+                setting,
+                place,
+                reason,
+            } => write!(f, "\"{setting}\", place {place}: {reason}"),
             Self::Data(id) => write!(f, "there is no data with the id {}", id.get()),
             Self::Other(reason) => f.write_str(reason),
         }
@@ -1068,14 +1150,16 @@ impl<'a, S: Sample> Stretch<'a, S> {
     /// piece. So a node needs only one loop, for sound that nothing interrupts:
     ///
     /// ```
-    /// # use tonemill_core::node::{Activity, AudioOutput, NoteInput, Place, Stretch};
+    /// # use tonemill_core::node::{Activity, AudioOutput, Node, Place, Stretch};
     /// # use tonemill_core::{NoteEvent, Sample};
     /// # struct Instrument { output: Place<AudioOutput> }
     /// # impl Instrument {
     /// # fn hear(&mut self, _: &NoteEvent) {}
     /// # fn sing<S>(&mut self, _: &mut [S]) {}
     /// # fn sounds(&self) -> bool { true }
-    /// fn compute<S: Sample>(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    /// # }
+    /// # impl<S: Sample> Node<S> for Instrument {
+    /// fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
     ///     let mut pieces = stretch.pieces();
     ///     while let Some(mut piece) = pieces.next_piece() {
     ///         for event in piece.notes() {
@@ -1085,6 +1169,9 @@ impl<'a, S: Sample> Stretch<'a, S> {
     ///             self.sing(channel);
     ///         }
     ///     }
+    /// }
+    ///
+    /// fn end_step(&mut self) -> Activity {
     ///     if self.sounds() { Activity::Sounding } else { Activity::Resting }
     /// }
     /// # }

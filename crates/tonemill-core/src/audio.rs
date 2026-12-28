@@ -596,9 +596,9 @@ impl<S: Sample> Running<S> {
             offset: 0,
             frames: step.session.step().samples(),
         };
+        node.compute(&mut Stretch::new(heard, audio, cv, notes));
         // Skipping a node that rests would only save its time, so what it answers changes nothing.
-        let (Activity::Sounding | Activity::Resting) =
-            node.compute(&mut Stretch::new(heard, audio, cv, notes));
+        let (Activity::Sounding | Activity::Resting) = node.end_step();
 
         let mut is_right = true;
         for output in audio {

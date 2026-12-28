@@ -36,6 +36,8 @@ pub trait Sample:
     const PI: Self;
     /// A whole turn in radians.
     const TAU: Self;
+    /// The largest number that is not infinite.
+    const MAX: Self;
 
     /// The nearest value of this type.
     #[must_use]
@@ -59,6 +61,7 @@ impl Sample for f32 {
     const ONE: Self = 1.0;
     const PI: Self = std::f32::consts::PI;
     const TAU: Self = std::f32::consts::TAU;
+    const MAX: Self = Self::MAX;
 
     #[inline]
     #[expect(clippy::cast_possible_truncation, reason = "it rounds to the nearest")]
@@ -87,6 +90,7 @@ impl Sample for f64 {
     const ONE: Self = 1.0;
     const PI: Self = std::f64::consts::PI;
     const TAU: Self = std::f64::consts::TAU;
+    const MAX: Self = Self::MAX;
 
     #[inline]
     fn from_f64(value: f64) -> Self {

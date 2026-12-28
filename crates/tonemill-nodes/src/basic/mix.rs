@@ -53,9 +53,7 @@ impl NodeType for Mix {
 }
 
 impl<S: Sample> MakeNode<S> for Mix {
-    type Node = Running;
-
-    fn make(&self, _: &Settings, start: &Start<'_>) -> Result<Running, NodeError> {
+    fn make(&self, _: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(Running {
             inputs: start.place(IN)?,
             output: start.place(OUT)?,
@@ -65,13 +63,13 @@ impl<S: Sample> MakeNode<S> for Mix {
 
 /// A [`Mix`] in a graph.
 #[derive(Debug)]
-pub struct Running {
+struct Running {
     inputs: Place<AudioInputs>,
     output: Place<AudioOutput>,
 }
 
 impl<S: Sample> Node<S> for Running {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut inputs = stretch.sounding(self.inputs);
         // The first one is copied and not added to zero, so a single one stays bit for bit.
         if let Some((_, first)) = inputs.next() {
@@ -88,6 +86,10 @@ impl<S: Sample> Node<S> for Running {
             }
             hold(&mut output);
         }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        // It remembers nothing.
         Activity::Resting
     }
 }

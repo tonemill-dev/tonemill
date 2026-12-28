@@ -54,9 +54,7 @@ impl NodeType for Gain {
 }
 
 impl<S: Sample> MakeNode<S> for Gain {
-    type Node = Running<S>;
-
-    fn make(&self, _: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, _: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(Running {
             input: start.place(IN)?,
             output: start.place(OUT)?,
@@ -68,7 +66,7 @@ impl<S: Sample> MakeNode<S> for Gain {
 
 /// A [`Gain`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     gain: Place<Decibels>,
@@ -77,7 +75,7 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let gain = stretch.parameter(self.gain);
         let is_silence = gain.is_still() && gain.now == Decibels(f64::NEG_INFINITY);
         if !stretch.is_silent(self.input) && !is_silence {
@@ -89,7 +87,10 @@ impl<S: Sample> Node<S> for Running<S> {
             }
             hold(&mut output);
         }
-        // It remembers nothing, so without further sound it stays silent.
+    }
+
+    fn end_step(&mut self) -> Activity {
+        // It remembers nothing.
         Activity::Resting
     }
 }

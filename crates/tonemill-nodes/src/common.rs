@@ -2,8 +2,8 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use tonemill_core::node::{AudioInput, AudioOutput, Channels, Session, Stretch};
-use tonemill_core::parameter::{Description, DescriptionError, Key, Reading};
+use tonemill_core::node::{Activity, AudioInput, AudioOutput, Channels, Session};
+use tonemill_core::parameter::{Description, DescriptionError, Key};
 use tonemill_core::unit::Seconds;
 use tonemill_core::{
     Audio, AudioMut, Channel, ControlStep, Layout, Line, Sample, SampleRate, math,
@@ -58,9 +58,13 @@ pub(crate) fn steps_per_second(session: &Session) -> f64 {
     f64::from(session.rate().hz()) / session.step().samples() as f64
 }
 
-/// Whether this stretch is the last one of its control step.
-pub(crate) fn ends_step<S: Sample>(stretch: &Stretch<'_, S>) -> bool {
-    stretch.offset() + stretch.frames() == stretch.session().step().samples()
+/// What a node says at the end of a control step that left nothing but silence, or something else.
+pub(crate) const fn activity(is_silent: bool) -> Activity {
+    if is_silent {
+        Activity::Resting
+    } else {
+        Activity::Sounding
+    }
 }
 
 /// Fills a channel with another one behind a gain for each sample.
@@ -187,29 +191,18 @@ pub(crate) const fn cut(kind: FilterKind, hertz: f64) -> Band {
 /// Where two such sounds cancelled each other, nothing is known of what is left, and it becomes 0.
 /// A tool forgets them with the end of the control step.
 pub(crate) fn hold<S: Sample>(sound: &mut AudioMut<'_, S>) {
-    let largest = largest::<S>();
     for channel in sound.channels_mut() {
         for sample in channel {
-            *sample = if sample.abs() <= largest {
+            *sample = if sample.abs() <= S::MAX {
                 *sample
             } else if *sample > S::ZERO {
-                largest
+                S::MAX
             } else if *sample < S::ZERO {
-                -largest
+                -S::MAX
             } else {
                 S::ZERO
             };
         }
-    }
-}
-
-/// The largest number of a type.
-pub(crate) fn largest<S: Sample>() -> S {
-    let largest = S::from_f64(f64::MAX);
-    if largest.into().is_finite() {
-        largest
-    } else {
-        S::from_f64(f32::MAX.into())
     }
 }
 
@@ -294,10 +287,5 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
             *self = Self::new(key, compute);
         }
         self.value
-    }
-
-    /// The results for the value of the step before and for that of this one.
-    pub(crate) fn both(&mut self, reading: Reading<K>, compute: impl Fn(K) -> V) -> [V; 2] {
-        [reading.before, reading.now].map(|key| self.get(key, &compute))
     }
 }
