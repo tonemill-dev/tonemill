@@ -3,6 +3,10 @@
 ## Bounce
 Rendering any output of a node to a file: audio, CV or notes.
 
+## Chance
+Numbers without a pattern that come out the same each time. They follow from the seed, the id of a node, and the name that the node gives to what it needs a number for.
+**Not:** a random number, which is another one each time.
+
 ## Clock
 The time of a session, which starts at zero and only moves forward.
 **Not:** the transport, which can stand still and jump.
@@ -59,6 +63,9 @@ A number, time, rate, choice or switch of a node that can change at any time. A 
 
 ## Quality profile
 Named settings that trade fidelity for speed, such as how far nodes oversample. Draft and render are built in.
+
+## Seed
+The number that an application gives to a core, and from which all chance in it follows.
 
 ## Setting
 What is fixed when a node is created, such as the longest time of an echo. Changing it replaces the node.

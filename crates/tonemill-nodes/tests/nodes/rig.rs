@@ -64,6 +64,7 @@ pub(crate) struct Rig<S> {
     others: Vec<(&'static str, Layout)>,
     spec: NodeSpec,
     way: Way,
+    seed: u64,
     is_moved: bool,
     /// The tempo from the first sound on. Without it, it is 120 all the time.
     tempo: Option<TempoLine>,
@@ -118,6 +119,7 @@ impl<S: Sample> Rig<S> {
             others: Vec::new(),
             spec: NodeSpec::new(T::default().name()),
             way: Way::Whole,
+            seed: 0,
             is_moved: false,
             tempo: None,
             insert: insert::<S, T>,
@@ -143,6 +145,11 @@ impl<S: Sample> Rig<S> {
 
     pub(crate) fn way(self, way: Way) -> Self {
         Self { way, ..self }
+    }
+
+    /// Lets all chance in the node follow from this seed instead of 0.
+    pub(crate) fn seed(self, seed: u64) -> Self {
+        Self { seed, ..self }
     }
 
     /// Lets random CV move every number, and random values everything else.
@@ -321,7 +328,7 @@ impl<S: Sample> Rig<S> {
         (self.insert)(&mut types, self.way, Arc::clone(&awake));
         let (graph, counts) = self.graph(&description, &mut types);
 
-        let core = Core::new(self.session.clone(), types);
+        let core = Core::new(self.session.clone(), types).with_seed(self.seed);
         let (mut control, mut audio) = core.start(&graph).expect("a graph that is right");
         let mut device = Device {
             is_awake: self.way == Way::Awake,

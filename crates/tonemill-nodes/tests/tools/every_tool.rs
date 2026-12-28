@@ -4,6 +4,7 @@
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
+use tonemill_core::chance::Chance;
 use tonemill_core::profile::Fidelity;
 use tonemill_core::{
     Amount, ControlStep, Line, NoteAction, NoteEvent, NoteId, Pitch, Sample, math,
@@ -407,7 +408,7 @@ fn check_oscillator<S: Sample>(wave: &Wave<S>, is_modulated: bool) -> (String, u
 }
 
 fn check_noise<S: Sample>(colour: NoiseColour) -> (String, u64) {
-    let noise = Noise::new(3, colour, rate(44_100));
+    let noise = Noise::new(Chance::new(3), colour, rate(44_100));
     let run = |noise: &mut Noise, _, sound: &[S], result: &mut Vec<S>| {
         let mut sound = sound.to_vec();
         noise.process(&mut sound);
@@ -694,7 +695,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
     let mut choice = TableChoice::new(Factor::X4, rate(48_000), step);
     let (mut phase, mut phases) = (Phase::default(), [0; 4 * STEP]);
     let mut envelope = Envelope::default();
-    let mut noise = Noise::new(1, NoiseColour::Pink, rate(48_000));
+    let mut noise = Noise::new(Chance::new(1), NoiseColour::Pink, rate(48_000));
     let mut partials = Partials::new(20, rate(48_000), step);
     let tone = |hertz| Tone {
         hertz,

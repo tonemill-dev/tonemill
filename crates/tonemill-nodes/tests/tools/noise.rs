@@ -2,14 +2,15 @@
 
 use std::f64::consts::PI;
 
+use tonemill_core::chance::Chance;
 use tonemill_core::{Sample, math};
 use tonemill_nodes::tools::{Noise, NoiseColour};
 
 use crate::support::{db, number, rate, spectrum};
 
-fn sound<S: Sample>(key: u64, colour: NoiseColour, hz: u32, samples: usize) -> Vec<S> {
+fn sound<S: Sample>(seed: u64, colour: NoiseColour, hz: u32, samples: usize) -> Vec<S> {
     let mut sound = vec![S::ZERO; samples];
-    Noise::new(key, colour, rate(hz)).process(&mut sound);
+    Noise::new(Chance::new(seed), colour, rate(hz)).process(&mut sound);
     sound
 }
 
@@ -51,7 +52,7 @@ fn an_octave_is_as_strong_at_every_rate() {
             assert!(change.abs() < 0.5, "white at {hz}, {from} Hz: {change} dB");
         }
 
-        // Of the same key, so chance is in both. It falls by 3 dB in each octave from 20 Hz on, and
+        // Of the same chance, which is in both. It falls by 3 dB in each octave from 20 Hz on, and
         // is as strong as white noise at 1 kHz.
         let pink = lines(NoiseColour::default(), hz);
         let mut from = 20.0;
@@ -78,7 +79,7 @@ fn likeness(one: &[f64], other: &[f64]) -> f64 {
 }
 
 #[test]
-fn a_key_is_all_that_noise_depends_on() {
+fn chance_is_all_that_noise_depends_on() {
     const SAMPLES: usize = 1 << 14;
     for colour in [NoiseColour::White, NoiseColour::Pink] {
         let whole = sound::<f64>(5, colour, 48_000, 100);
@@ -87,15 +88,15 @@ fn a_key_is_all_that_noise_depends_on() {
             assert_eq!(f32::from_f64(*double).to_bits(), single.to_bits());
         }
     }
-    // Neither neighbours among the keys nor among the samples have anything in common.
-    let white = |key: u64| sound::<f64>(key, NoiseColour::White, 48_000, SAMPLES);
+    // Neither neighbours among the seeds nor among the samples have anything in common.
+    let white = |seed| sound::<f64>(seed, NoiseColour::White, 48_000, SAMPLES);
     let first = white(0);
-    for key in [1, 2, 3, 1 << 32, 1 << 63, u64::MAX, 0x9E37_79B9_7F4A_7C15] {
-        let other = white(key);
-        // A key may also give the same as another one a sample later.
+    for seed in [1, 2, 3, 1 << 32, 1 << 63, u64::MAX, 0x9E37_79B9_7F4A_7C15] {
+        let other = white(seed);
+        // A seed may also give the same as another one a sample later.
         for (one, other) in [(0, 0), (0, 1), (1, 0)].map(|(a, b)| (&first[a..], &other[b..])) {
             let like = likeness(one, other);
-            assert!(like.abs() < 0.03, "key {key}: {like}");
+            assert!(like.abs() < 0.03, "seed {seed}: {like}");
         }
     }
     for later in 1..64 {
