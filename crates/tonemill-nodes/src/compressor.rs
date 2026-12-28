@@ -187,9 +187,9 @@ impl NodeType for Compressor {
 impl<S: Sample> MakeNode<S> for Compressor {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let (channels, step) = (count(start), session.step().samples());
+        let (channels, step) = (count(start, IN)?, session.step().samples());
         let latency = settings.latency(session);
-        let listened = heard(start, SIDECHAIN);
+        let listened = heard(start, SIDECHAIN)?;
         let ear = Ear::new(settings.detector, listened, session);
         Ok(Running {
             input: start.place(IN)?,

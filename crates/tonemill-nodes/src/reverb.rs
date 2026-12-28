@@ -214,7 +214,7 @@ impl NodeType for Reverb {
 impl<S: Sample> MakeNode<S> for Reverb {
     fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let layout = &start.layouts().node;
+        let layout = start.layout(IN)?;
         let channels = layout.channels().len();
         let place = |kind, key| -> Result<Cut, NodeError> {
             Ok(Cut {

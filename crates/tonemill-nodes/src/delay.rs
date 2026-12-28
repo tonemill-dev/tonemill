@@ -356,7 +356,7 @@ impl<S: Sample> MakeNode<S> for Delay {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let step = session.step().samples();
-        let channels = count(start);
+        let channels = count(start, IN)?;
         let saturator = Saturator::new(start.place(FEEDBACK_DRIVE)?, channels, session)?;
         // The shortest repeat of a loop that saturates has to fit in as well.
         let longest =

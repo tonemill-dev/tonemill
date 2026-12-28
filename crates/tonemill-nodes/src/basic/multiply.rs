@@ -1,8 +1,8 @@
 //! A node that multiplies two sounds.
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeLayouts, NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, EndLayouts, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Key, Values};
 use tonemill_core::{Layout, Sample};
@@ -48,9 +48,9 @@ impl NodeType for Multiply {
             .with_latency(latency))
     }
 
-    fn check_layouts(&self, (): &(), layouts: &NodeLayouts) -> Result<(), NodeError> {
-        let by = layouts.input(BY);
-        if by.is_none_or(|by| *by == Layout::mono() || *by == layouts.node) {
+    fn check_layouts(&self, (): &(), layouts: EndLayouts<'_>) -> Result<(), NodeError> {
+        let by = layouts.of(BY)?;
+        if *by == Layout::mono() || by == layouts.of(IN)? {
             return Ok(());
         }
         let reason = "the second sound has to be mono, or in the layout of the first";
@@ -66,17 +66,16 @@ impl<S: Sample> MakeNode<S> for Multiply {
             side: Side::new(FACTOR, fidelity, PhaseResponse::Linear),
             sound: vec![S::ZERO; session.step().samples() * FACTOR.get()].into(),
         };
-        let by_channels = start
-            .layouts()
-            .input(BY)
-            .map_or(1, |by| by.channels().len());
         Ok(Running {
             input: start.place(IN)?,
             by_input: start.place(BY)?,
             output: start.place(OUT)?,
-            channels: vec![Oversampler::new(FACTOR, fidelity, PhaseResponse::Linear); count(start)]
-                .into(),
-            by: vec![by; by_channels].into(),
+            channels: vec![
+                Oversampler::new(FACTOR, fidelity, PhaseResponse::Linear);
+                count(start, IN)?
+            ]
+            .into(),
+            by: vec![by; count(start, BY)?].into(),
             is_silent: true,
         })
     }

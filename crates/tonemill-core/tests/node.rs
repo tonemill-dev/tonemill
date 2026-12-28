@@ -103,6 +103,14 @@ impl<S: Sample> MakeNode<S> for Follower {
         // An input that repeats has one place, whatever its numbers.
         assert!(finds(start, CVS) && !finds(start, CVS.at(1)));
         assert!(finds(start, INS) && !finds(start, INS.at(1)));
+        let layout = |key| start.layout(key).map(ToString::to_string);
+        assert_eq!(layout(LINES).as_deref(), Ok("stereo"));
+        assert_eq!(layout(BARE).as_deref(), Ok("mono"));
+        assert_eq!(start.layout(INS), Ok(&Layout::mono()));
+        let undeclared = NodeError::Undeclared("ins".into());
+        assert_eq!(layout(Key::new("ins")), Err(undeclared.clone()));
+        let single = Key::<AudioInput>::new("ins");
+        assert_eq!(start.layout(single), Err(undeclared));
         // A name can also be found out while the program runs.
         assert!(start.place_named::<AudioInputs>(INS.name()).is_ok());
         let missing = start.place_named::<AudioInput>(INS.name()).map(drop);

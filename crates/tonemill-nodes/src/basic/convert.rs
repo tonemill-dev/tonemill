@@ -57,7 +57,7 @@ impl NodeType for Convert {
 
 impl<S: Sample> MakeNode<S> for Convert {
     fn make(&self, layout: &Layout, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
-        let conversion = Conversion::new(&start.layouts().node, layout);
+        let conversion = Conversion::new(start.layout(IN)?, layout);
         Ok(Running {
             input: start.place(IN)?,
             output: start.place(OUT)?,

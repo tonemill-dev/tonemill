@@ -15,7 +15,7 @@ use tonemill_core::graph::{
     Target,
 };
 use tonemill_core::node::{
-    AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeLayouts,
+    AudioOutput, Channels, CvOutput, EndLayouts, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Session, Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
@@ -317,8 +317,8 @@ impl NodeType for Alike {
             .with_audio_output(OUT, Channels::OfNode))
     }
 
-    fn check_layouts(&self, (): &(), layouts: &NodeLayouts) -> Result<(), NodeError> {
-        let is_alike = layouts.input(SIDECHAIN) == Some(&layouts.node);
+    fn check_layouts(&self, (): &(), layouts: EndLayouts<'_>) -> Result<(), NodeError> {
+        let is_alike = layouts.of(SIDECHAIN)? == layouts.of(IN)?;
         let refusal = || NodeError::Other("both sounds need the same layout".into());
         is_alike.then_some(()).ok_or_else(refusal)
     }
@@ -650,6 +650,7 @@ enum Mistake {
     Settings,
     First,
     OwnOutput,
+    Instrument,
     Layouts,
     Refuses,
 }
@@ -689,6 +690,10 @@ impl NodeType for Wrong {
             // Too large for the samples of this core.
             Mistake::First => description.with_cv_output_from(Key::new("cv"), Plain(1e39)),
             Mistake::OwnOutput => description.with_audio_output_named("other", Channels::Own),
+            // No sound reaches it that could give it one.
+            Mistake::Instrument => description
+                .with_note_input(Key::new("notes"))
+                .with_audio_output_named("other", Channels::OfNode),
             // Sound in stereo could become either.
             Mistake::Layouts => description.with_layouts(Layouts::only([
                 Layout::mono(),
@@ -743,10 +748,9 @@ fn mistakes_of_a_type_are_refused() {
         format!("{start} is not possible: {first}")
     );
     let own = "the output \"other\" has a layout that no input gives it";
-    assert_eq!(
-        check(Mistake::OwnOutput),
-        format!("{start} is not possible: {own}")
-    );
+    for mistake in [Mistake::OwnOutput, Mistake::Instrument] {
+        assert_eq!(check(mistake), format!("{start} is not possible: {own}"));
+    }
     let layouts = "the type does not name one layout for sound in stereo";
     assert_eq!(
         check(Mistake::Layouts),

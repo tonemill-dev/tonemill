@@ -155,7 +155,7 @@ pub trait NodeType: Send + Sync + 'static {
     fn check_layouts(
         &self,
         settings: &Self::Settings,
-        layouts: &NodeLayouts,
+        layouts: EndLayouts<'_>,
     ) -> Result<(), NodeError> {
         Ok(())
     }
@@ -265,7 +265,8 @@ impl Session {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Channels {
     /// It has the layout of the node. That is the largest one that reaches any such input, or the
-    /// next larger one that the node [supports](NodeDescription::with_layouts).
+    /// next larger one that the node [supports](NodeDescription::with_layouts). An output can only
+    /// have it if there is such an input.
     OfNode,
     /// The input takes what reaches it, and that means nothing for the node. This is for another
     /// sound, such as that of a sidechain. An output cannot have it.
@@ -288,12 +289,6 @@ pub struct NodeLayouts {
 }
 
 impl NodeLayouts {
-    /// That of an input which has one of its [own](Channels::Own).
-    #[must_use]
-    pub fn input(&self, key: Key<AudioInput>) -> Option<&Layout> {
-        self.inputs.get(key.name())
-    }
-
     /// That of an input or an output. `None` if it carries no sound.
     pub(crate) fn of<'a>(&'a self, end: &'a EndDescription) -> Option<&'a Layout> {
         match end.channels.as_ref()? {
@@ -301,6 +296,33 @@ impl NodeLayouts {
             Channels::Own => self.inputs.get(&*end.name),
             Channels::Fixed(layout) => Some(layout),
         }
+    }
+}
+
+/// The layouts that the inputs and outputs of a node got, for its author.
+#[derive(Debug, Clone, Copy)]
+pub struct EndLayouts<'a> {
+    description: &'a NodeDescription,
+    layouts: &'a NodeLayouts,
+}
+
+impl<'a> EndLayouts<'a> {
+    pub(crate) const fn new(description: &'a NodeDescription, layouts: &'a NodeLayouts) -> Self {
+        Self {
+            description,
+            layouts,
+        }
+    }
+
+    /// That of an input or an output for sound.
+    ///
+    /// # Errors
+    ///
+    /// If the description has nothing with this name and this type.
+    pub fn of<T: AudioKey>(&self, key: Key<T>) -> Result<&'a Layout, NodeError> {
+        let place = T::place(key, self.description);
+        let layout = place.and_then(|place| self.layouts.of(T::end(place, self.description)));
+        layout.ok_or(NodeError::Undeclared(key.name().into()))
     }
 }
 
@@ -372,11 +394,15 @@ pub trait InputKey: Placed {}
 /// A [`Key`] with one of these names an output: [`AudioOutput`], [`CvOutput`] or [`NoteOutput`].
 pub trait OutputKey: Placed {}
 
+/// A [`Key`] with one of these names an input or an output for sound: [`AudioInput`],
+/// [`AudioInputs`] or [`AudioOutput`].
+pub trait AudioKey: Placed + sealed::Audio {}
+
 /// What a node can exchange a [`Key`] of for a [`Place`]: an input, an output or a parameter.
 pub trait Placed: sealed::Placed {}
 
 mod sealed {
-    use super::{Key, NodeDescription};
+    use super::{EndDescription, Key, NodeDescription};
 
     #[expect(unnameable_types, reason = "a name would let others implement it")]
     pub trait Placed: Sized {
@@ -388,6 +414,12 @@ mod sealed {
     pub trait End: Sized {
         /// The same for an input or an output, whose name can be found out while the program runs.
         fn find(name: &str, description: &NodeDescription) -> Option<usize>;
+    }
+
+    #[expect(unnameable_types, reason = "a name would let others implement it")]
+    pub trait Audio {
+        /// The one at a place that was found.
+        fn end(place: usize, description: &NodeDescription) -> &EndDescription;
     }
 }
 
@@ -410,6 +442,27 @@ ends! {
     CvOutput<Q>: OutputKey outputs Signal::Cv(unit) if Q::counts(unit), false;
     /// Names an output for notes.
     NoteOutput: OutputKey outputs Signal::Notes, false;
+}
+
+impl AudioKey for AudioInput {}
+impl sealed::Audio for AudioInput {
+    fn end(place: usize, description: &NodeDescription) -> &EndDescription {
+        description.audio_input(place)
+    }
+}
+
+impl AudioKey for AudioInputs {}
+impl sealed::Audio for AudioInputs {
+    fn end(place: usize, description: &NodeDescription) -> &EndDescription {
+        description.audio_input(place)
+    }
+}
+
+impl AudioKey for AudioOutput {}
+impl sealed::Audio for AudioOutput {
+    fn end(place: usize, description: &NodeDescription) -> &EndDescription {
+        description.audio_output(place)
+    }
 }
 
 impl Repeats for AudioInputs {}
@@ -774,13 +827,15 @@ impl NodeDescription {
                 }
             }
         }
+        let of_node = Some(Channels::OfNode);
+        let has_layout = self.inputs().any(|end| end.channels == of_node);
         for end in self.outputs() {
             let takes = |unit: Unit| unit.takes(S::from_f64(end.first).into());
             if !end.signal.unit().is_none_or(takes) {
                 return Err(NodeError::First(end.name.clone()));
             }
-            if end.channels == Some(Channels::Own) {
-                return Err(NodeError::OwnOutput(end.name.clone()));
+            if end.channels == Some(Channels::Own) || (end.channels == of_node && !has_layout) {
+                return Err(NodeError::OutputLayout(end.name.clone()));
             }
         }
         if self.layouts.is_clear() {
@@ -813,8 +868,9 @@ pub enum NodeError {
     Undeclared(Cow<'static, str>),
     /// The CV output with this name begins at what is no value in its unit.
     First(Cow<'static, str>),
-    /// The output with this name is to have a layout of its [own](Channels::Own).
-    OwnOutput(Cow<'static, str>),
+    /// The output with this name is to have a layout of its [own](Channels::Own), or that of a
+    /// [node](Channels::OfNode) that has no input for it.
+    OutputLayout(Cow<'static, str>),
     /// The type supports no layout, or it does not support stereo but several larger ones, so that
     /// nobody could say which of them takes the place of stereo.
     Layouts,
@@ -884,7 +940,7 @@ impl fmt::Display for NodeError {
             Self::First(name) => {
                 write!(f, "the CV output \"{name}\" begins at what is no value")
             }
-            Self::OwnOutput(name) => {
+            Self::OutputLayout(name) => {
                 write!(
                     f,
                     "the output \"{name}\" has a layout that no input gives it"
@@ -928,22 +984,19 @@ impl From<DescriptionError> for NodeError {
 #[derive(Debug)]
 pub struct Start<'a> {
     session: &'a Session,
-    description: &'a NodeDescription,
-    layouts: &'a NodeLayouts,
+    ends: EndLayouts<'a>,
     data: &'a DataStore,
 }
 
 impl<'a> Start<'a> {
     pub(crate) const fn new(
         session: &'a Session,
-        description: &'a NodeDescription,
-        layouts: &'a NodeLayouts,
+        ends: EndLayouts<'a>,
         data: &'a DataStore,
     ) -> Self {
         Self {
             session,
-            description,
-            layouts,
+            ends,
             data,
         }
     }
@@ -954,10 +1007,13 @@ impl<'a> Start<'a> {
         self.session
     }
 
-    /// The layouts that the node got.
-    #[must_use]
-    pub const fn layouts(&self) -> &'a NodeLayouts {
-        self.layouts
+    /// The layout that an input or an output for sound got.
+    ///
+    /// # Errors
+    ///
+    /// If the description has nothing with this name and this type.
+    pub fn layout<T: AudioKey>(&self, key: Key<T>) -> Result<&'a Layout, NodeError> {
+        self.ends.of(key)
     }
 
     /// The place of an input, an output or a parameter. An input that repeats has one place for all
@@ -968,7 +1024,7 @@ impl<'a> Start<'a> {
     /// If the description has nothing with this name and this type.
     pub fn place<T: Placed>(&self, key: Key<T>) -> Result<Place<T>, NodeError> {
         let index =
-            T::place(key, self.description).ok_or(NodeError::Undeclared(key.name().into()))?;
+            T::place(key, self.ends.description).ok_or(NodeError::Undeclared(key.name().into()))?;
         Ok(Place {
             index,
             kind: PhantomData,
@@ -981,7 +1037,7 @@ impl<'a> Start<'a> {
     ///
     /// As for [`place`](Self::place).
     pub fn place_named<T: sealed::End>(&self, name: &str) -> Result<Place<T>, NodeError> {
-        let index = T::find(name, self.description);
+        let index = T::find(name, self.ends.description);
         Ok(Place {
             index: index.ok_or_else(|| NodeError::Undeclared(name.to_owned().into()))?,
             kind: PhantomData,

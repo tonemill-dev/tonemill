@@ -2,7 +2,7 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use tonemill_core::node::{Activity, AudioInput, AudioOutput, Session, Start};
+use tonemill_core::node::{Activity, AudioInput, AudioKey, AudioOutput, NodeError, Session, Start};
 use tonemill_core::parameter::Key;
 use tonemill_core::unit::Seconds;
 use tonemill_core::{Audio, AudioMut, ControlStep, Line, Sample, SampleRate, math};
@@ -14,16 +14,15 @@ pub const IN: Key<AudioInput> = Key::new("in");
 /// The sound that it gives.
 pub const OUT: Key<AudioOutput> = Key::new("out");
 
-/// How many channels the layout of a node has.
-pub(crate) fn count(start: &Start<'_>) -> usize {
-    start.layouts().node.channels().len()
+/// How many channels an input or an output of a node got.
+pub(crate) fn count<T: AudioKey>(start: &Start<'_>, key: Key<T>) -> Result<usize, NodeError> {
+    Ok(start.layout(key)?.channels().len())
 }
 
 /// How many channels a node listens to that can hear either its own sound or that of a sidechain,
 /// which has a layout of its own.
-pub(crate) fn heard(start: &Start<'_>, sidechain: Key<AudioInput>) -> usize {
-    let sidechain = start.layouts().input(sidechain);
-    count(start).max(sidechain.map_or(0, |layout| layout.channels().len()))
+pub(crate) fn heard(start: &Start<'_>, sidechain: Key<AudioInput>) -> Result<usize, NodeError> {
+    Ok(count(start, IN)?.max(count(start, sidechain)?))
 }
 
 /// Copies what such a node listens to. Channels that are left over hear silence, so the loudest one

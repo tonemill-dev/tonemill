@@ -133,7 +133,7 @@ impl NodeType for Pan {
 impl<S: Sample> MakeNode<S> for Pan {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let is_mono = count(start) == 1;
+        let is_mono = count(start, IN)? == 1;
         let gains = vec![S::ZERO; session.step().samples()].into_boxed_slice();
         Ok(Running {
             input: start.place(IN)?,

@@ -81,7 +81,7 @@ impl<S: Sample> MakeNode<S> for PureDelay {
             input: start.place(IN)?,
             output: start.place(OUT)?,
             time: start.place(TIME)?,
-            lines: vec![line; count(start)].into(),
+            lines: vec![line; count(start, IN)?].into(),
             is_silent: true,
             place: 0,
             next: 0,

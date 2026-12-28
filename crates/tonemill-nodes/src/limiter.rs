@@ -105,7 +105,7 @@ impl NodeType for Limiter {
 impl<S: Sample> MakeNode<S> for Limiter {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(start);
+        let channels = count(start, IN)?;
         let step = session.step().samples();
         let latency = settings.latency(session);
         let ahead = settings.ahead(session);

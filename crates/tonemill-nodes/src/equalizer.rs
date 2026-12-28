@@ -230,8 +230,8 @@ impl NodeType for Equalizer {
 impl<S: Sample> MakeNode<S> for Equalizer {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(start);
-        let listened = heard(start, SIDECHAIN);
+        let channels = count(start, IN)?;
+        let listened = heard(start, SIDECHAIN)?;
         let step = session.step().samples();
         let fade = samples(FADE, session.rate()).div_ceil(step);
         let band = |band| -> Result<Band, NodeError> {

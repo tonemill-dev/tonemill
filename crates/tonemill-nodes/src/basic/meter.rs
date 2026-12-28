@@ -75,7 +75,7 @@ impl NodeType for Meter {
 impl<S: Sample> MakeNode<S> for Meter {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(start);
+        let channels = count(start, IN)?;
         let Seconds(mean_time) = settings.mean_time;
         Ok(Running {
             input: start.place(IN)?,

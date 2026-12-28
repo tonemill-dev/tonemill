@@ -226,7 +226,7 @@ impl<S: Sample> MakeNode<S> for Saturation {
         let step = factor.step(session.step());
         let step = step.ok_or_else(|| NodeError::Other("the control step is too long".into()))?;
         let raised = step.samples();
-        let count = count(start);
+        let count = count(start, IN)?;
         let latency = oversampler::<S>(session).latency();
         let channel = Channel {
             oversampler: oversampler(session),

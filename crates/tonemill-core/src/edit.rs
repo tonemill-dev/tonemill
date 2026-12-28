@@ -14,7 +14,7 @@ use crate::graph::{
 };
 use crate::layouts::{Sender, Taker, Way, find};
 use crate::node::{
-    Channels, EndDescription, NodeDescription, NodeError, NodeLayouts, Session, Signal,
+    Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::registry::{Make, Registry, TypeError};
@@ -773,7 +773,8 @@ fn find_layouts<S: Sample>(
             let Make::Node(author) = make else {
                 return None;
             };
-            let error = author.check_layouts(layouts).err()?;
+            let ends = EndLayouts::new(&nodes[node].description, layouts);
+            let error = author.check_layouts(ends).err()?;
             Some(refuse(node, found, &|edge, _| edge.to == node, Some(error)))
         });
         refused.collect()

@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
-use tonemill_core::edit::Edit;
+use tonemill_core::edit::{Edit, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
-    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node,
-    NodeDescription, NodeError, NodeLayouts, NodeType, NoteInput, NoteOutput, Place, Session,
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvOutput, EndLayouts,
+    MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteOutput, Place, Session,
     Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
@@ -208,9 +208,15 @@ impl<S: Sample> Rig<S> {
             .collect()
     }
 
-    /// The node with sources, sinks and what moves it, and how many channels each sink has. Adds the
-    /// types of these.
-    fn graph(&self, description: &NodeDescription, types: &mut Registry<S>) -> (Graph, Vec<usize>) {
+    /// Whether the node takes sound in these layouts.
+    pub(crate) fn is_possible(&self) -> bool {
+        let mut types = Registry::new();
+        (self.insert)(&mut types, self.way, Arc::default());
+        self.fed(&types).is_ok()
+    }
+
+    /// The node with its sources, and the edges between them.
+    fn fed(&self, types: &Registry<S>) -> Result<(Graph, Vec<Edge>), Refusals> {
         let mut graph = Graph::default();
         graph.nodes.insert(NODE, self.spec.clone());
         let mut edges = Vec::new();
@@ -222,8 +228,14 @@ impl<S: Sample> Rig<S> {
             edges.push(Edge::new((id, source::OUT), Target::Input { end, number }));
         }
         graph.edges = (1_000..).map(EdgeId::new).zip(edges.clone()).collect();
-        let found = Edit::default().apply(&mut graph, types, &self.session);
-        found.expect("layouts that fit");
+        Edit::default().apply(&mut graph, types, &self.session)?;
+        Ok((graph, edges))
+    }
+
+    /// The node with sources, sinks and what moves it, and how many channels each sink has. Adds the
+    /// types of these.
+    fn graph(&self, description: &NodeDescription, types: &mut Registry<S>) -> (Graph, Vec<usize>) {
+        let (mut graph, mut edges) = self.fed(types).expect("layouts that fit");
         let layouts = graph.nodes[&NODE].layouts.clone();
         let of_node = layouts.expect("the edit adds them").node;
         let mut counts = Vec::new();
@@ -663,7 +675,7 @@ impl<T: NodeType> NodeType for Within<T> {
     fn check_layouts(
         &self,
         settings: &T::Settings,
-        layouts: &NodeLayouts,
+        layouts: EndLayouts<'_>,
     ) -> Result<(), NodeError> {
         self.inner.check_layouts(settings, layouts)
     }

@@ -14,7 +14,7 @@ use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
 use crate::fade::{Accounts, Fade, Ingredients, Part, Parts, Returned, Touched, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
-use crate::node::{Node, NodeDescription, NodeLayouts, Session, Start};
+use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
@@ -133,7 +133,8 @@ impl<S: Sample> Workshop<S> {
             if is_made || !is_needed(id) {
                 continue;
             }
-            let start = Start::new(&self.session, &node.description, layouts, &self.data);
+            let ends = EndLayouts::new(&node.description, layouts);
+            let start = Start::new(&self.session, ends, &self.data);
             match author.make(&start) {
                 Ok(made) => others.push((
                     id,

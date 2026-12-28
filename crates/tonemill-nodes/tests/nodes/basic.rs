@@ -5,7 +5,7 @@ use tonemill_core::control::{Core, When};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{Edge, EdgeId, End, Graph, NodeId, NodeSpec};
 use tonemill_core::math;
-use tonemill_core::node::{Channels, EndDescription, NodeLayouts, NodeType, Session};
+use tonemill_core::node::{Channels, EndDescription, Session};
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Decibels, Plain, QuarterNotes, Ratio, Seconds};
@@ -473,13 +473,6 @@ fn a_product_takes_every_layout_with_the_same_or_with_mono() {
 
 #[test]
 fn a_product_refuses_a_second_sound_in_another_layout() {
-    let check = |own: Layout, by: Layout| {
-        let layouts = NodeLayouts {
-            node: own,
-            inputs: [(multiply::BY.name().to_owned(), by)].into(),
-        };
-        Multiply.check_layouts(&(), &layouts)
-    };
     let (mono, stereo, large) = (Layout::mono, Layout::stereo, Layout::surround_5_1);
     for (own, by, fits) in [
         (stereo(), mono(), true),
@@ -488,7 +481,8 @@ fn a_product_refuses_a_second_sound_in_another_layout() {
         (mono(), stereo(), false),
         (large(), Layout::surround_7_1(), false),
     ] {
-        assert_eq!(check(own, by).is_ok(), fits);
+        let rig = Rig::<f32>::new::<Multiply>(48_000, own).hears(multiply::BY, by);
+        assert_eq!(rig.is_possible(), fits);
     }
 }
 
