@@ -11,7 +11,7 @@ use crate::node::{
     EndLayouts, MakeNode, Node, NodeDescription, NodeError, NodeType, Session, Start,
 };
 use crate::nodes::{Sink, Source};
-use crate::parameter::{Descriptions, Values, ValuesError};
+use crate::parameter::{Descriptions, Values, ValuesError, is_blank};
 
 /// The node types that a graph may name, for one sample type.
 ///
@@ -50,7 +50,8 @@ impl<S: Sample> Registry<S> {
     ///
     /// # Errors
     ///
-    /// If there is one with its name, or if the description of its settings makes no sense.
+    /// If there is one with its name, if it has no [text](NodeType::text), or if the description of
+    /// its settings makes no sense.
     pub fn insert(&mut self, node_type: impl MakeNode<S>) -> Result<(), RegistryError> {
         self.insert_any(node_type.name(), Arc::new(node_type))
     }
@@ -63,6 +64,9 @@ impl<S: Sample> Registry<S> {
         let Entry::Vacant(entry) = self.0.entry(name) else {
             return Err(RegistryError::Name(name));
         };
+        if is_blank(node_type.text()) {
+            return Err(RegistryError::Text(name));
+        }
         let settings = node_type.settings();
         let settings = settings.map_err(|error| RegistryError::Type(name, error))?;
         entry.insert(Registered {
@@ -75,6 +79,13 @@ impl<S: Sample> Registry<S> {
     /// The names of all types.
     pub fn names(&self) -> impl Iterator<Item = &'static str> {
         self.0.keys().copied()
+    }
+
+    /// The [sentence](NodeType::text) that says what nodes of a type do. `None` if there is no such
+    /// type.
+    #[must_use]
+    pub fn text(&self, type_name: &str) -> Option<&'static str> {
+        Some(self.0.get(type_name)?.node_type.text())
     }
 
     /// The settings of a type. `None` if there is no such type.
@@ -166,11 +177,16 @@ impl<S: Sample, T: MakeNode<S>> Author<S> for Settled<T> {
 
 /// A node type whose settings the core does not know.
 trait AnyType<S>: Send + Sync {
+    fn text(&self) -> &'static str;
     fn settings(&self) -> Result<Descriptions, NodeError>;
     fn read(self: Arc<Self>, settings: &Values, session: &Session) -> Result<Ready<S>, NodeError>;
 }
 
 impl<S: Sample, T: MakeNode<S>> AnyType<S> for T {
+    fn text(&self) -> &'static str {
+        NodeType::text(self)
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         NodeType::settings(self)
     }
@@ -196,6 +212,10 @@ struct Own<T, S> {
 }
 
 impl<S: Sample, T: NodeType> AnyType<S> for Own<T, S> {
+    fn text(&self) -> &'static str {
+        self.node_type.text()
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         self.node_type.settings()
     }
@@ -215,6 +235,8 @@ impl<S: Sample, T: NodeType> AnyType<S> for Own<T, S> {
 pub enum RegistryError {
     /// There is a type with this name.
     Name(&'static str),
+    /// The type with this name has no text for people.
+    Text(&'static str),
     /// The type with this name describes its settings wrongly.
     Type(&'static str, NodeError),
 }
@@ -223,6 +245,9 @@ impl fmt::Display for RegistryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Name(name) => write!(f, "there is a node type \"{name}\" already"),
+            Self::Text(name) => {
+                write!(f, "node type \"{name}\" has no text that says what it does")
+            }
             Self::Type(name, _) => write!(f, "node type \"{name}\" is not possible"),
         }
     }
@@ -231,7 +256,7 @@ impl fmt::Display for RegistryError {
 impl Error for RegistryError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Name(_) => None,
+            Self::Name(_) | Self::Text(_) => None,
             Self::Type(_, error) => Some(error),
         }
     }

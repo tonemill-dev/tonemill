@@ -6,15 +6,15 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
     NodeError, NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Gliding, Latest, activity, cut, fade, hold, mix, samples, steps_per_second, toward_hertz,
+    Cut, Gliding, Latest, NO_HIGH_CUT, NO_LOW_CUT, activity, hold, mix, samples, steps_per_second,
 };
 pub use crate::common::{IN, OUT};
-use crate::tools::{DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number, settle};
+use crate::tools::{DelayLine, FilterKind, Memory, QUIETEST, number, settle};
 
 /// The name of the type.
 pub const NAME: &str = "reverb";
@@ -93,9 +93,6 @@ const CHUNK: usize = 32;
 const FADE: Seconds = Seconds(0.1);
 /// So many groups of lines take turns with that.
 const TURNS: usize = 4;
-/// The frequencies at which the cuts are off.
-const NO_LOW_CUT: f64 = 20.0;
-const NO_HIGH_CUT: f64 = 40_000.0;
 /// By how much a longer decay turns down what enters.
 ///
 /// With 1, a held sound is equally loud with every decay, and a short one gets quieter by up to 3 dB
@@ -130,6 +127,107 @@ type Lines<S> = [[S; CHUNK]; LINES];
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Reverb;
 
+/// What can change while it plays.
+fn parameters() -> Result<Descriptions, DescriptionError> {
+    let share = |key, text, default| {
+        Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
+            .in_steps_of(Ratio(0.01))
+    };
+    let times = |key, text, from, to, default| {
+        Description::number(key, text, Ratio(from)..=Ratio(to), Ratio(default))?
+            .logarithmic()?
+            .in_steps_of(Ratio(0.01))
+    };
+    let hertz = |key, text, from, to, default| {
+        Description::number(key, text, Hertz(from)..=Hertz(to), Hertz(default))?
+            .logarithmic()?
+            .in_steps_of(Semitones(1.0))
+    };
+    let decay = Seconds(0.1)..=Seconds(60.0);
+    Descriptions::parameters([
+        share(
+            SIZE,
+            "More moves the walls further apart, so that echoes follow each other more slowly.",
+            START.size,
+        )?,
+        Description::number(
+            DECAY,
+            "How long the room rings on after a sound ends.",
+            decay,
+            Seconds(START.decay),
+        )?
+        .logarithmic()?
+        .in_steps_of(Seconds(0.1))?,
+        times(
+            LOW_DECAY_RATIO,
+            "Above 1 the bass rings for longer than the rest, and below 1 it is gone sooner.",
+            0.2,
+            4.0,
+            START.low_decay,
+        )?,
+        times(
+            HIGH_DECAY_RATIO,
+            "Less makes the highs fade sooner, which sounds darker and softer.",
+            0.1,
+            1.0,
+            START.high_decay,
+        )?,
+        hertz(
+            LOW_CROSSOVER,
+            "More lets the decay of the bass reach further up.",
+            50.0,
+            1_000.0,
+            START.low_crossover,
+        )?,
+        hertz(
+            HIGH_CROSSOVER,
+            "More lets only the highest sounds fade sooner, so the room stays brighter.",
+            1_000.0,
+            16_000.0,
+            START.high_crossover,
+        )?,
+        Description::time(
+            PRE_DELAY,
+            "How long the room waits before it answers, which sets the sound apart from it.",
+            Seconds(0.0)..=LONGEST_PRE_DELAY,
+            QuarterNotes(0.0)..=QuarterNotes(4.0),
+            Time::Seconds(0.02),
+        )?
+        .in_steps_of(Seconds(0.001))?,
+        hertz(
+            LOW_CUT,
+            "A higher value keeps more bass out of the room, which makes it clearer.",
+            NO_LOW_CUT,
+            1_000.0,
+            NO_LOW_CUT,
+        )?,
+        hertz(
+            HIGH_CUT,
+            "A lower value keeps more of the highs out of the room, which makes it darker.",
+            1_000.0,
+            NO_HIGH_CUT,
+            12_000.0,
+        )?,
+        share(
+            MOVEMENT,
+            "More makes the room livelier while it rings, and at 0 it stands still.",
+            0.35,
+        )?,
+        share(
+            WIDTH,
+            "More spreads the room out around the listener, and at 0 all channels are the \
+             same.",
+            1.0,
+        )?,
+        share(
+            MIX,
+            "More brings the room forward and the original back, until only the room is left \
+             at 1.",
+            1.0,
+        )?,
+    ])
+}
+
 impl NodeType for Reverb {
     type Settings = ();
 
@@ -137,77 +235,23 @@ impl NodeType for Reverb {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Puts sound into a room, from a small chamber to a cathedral."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let share = |key, text, default| {
-            Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
-                .in_steps_of(Ratio(0.01))
-        };
-        let times = |key, text, from, to, default| {
-            Description::number(key, text, Ratio(from)..=Ratio(to), Ratio(default))?
-                .logarithmic()?
-                .in_steps_of(Ratio(0.01))
-        };
-        let hertz = |key, text, from, to, default| {
-            Description::number(key, text, Hertz(from)..=Hertz(to), Hertz(default))?
-                .logarithmic()?
-                .in_steps_of(Semitones(1.0))
-        };
-        let decay = Seconds(0.1)..=Seconds(60.0);
-        let parameters = [
-            share(SIZE, "Size", START.size)?,
-            Description::number(DECAY, "Decay", decay, Seconds(START.decay))?
-                .logarithmic()?
-                .in_steps_of(Seconds(0.1))?,
-            times(
-                LOW_DECAY_RATIO,
-                "Low decay ratio",
-                0.2,
-                4.0,
-                START.low_decay,
-            )?,
-            times(
-                HIGH_DECAY_RATIO,
-                "High decay ratio",
-                0.1,
-                1.0,
-                START.high_decay,
-            )?,
-            hertz(
-                LOW_CROSSOVER,
-                "Low crossover",
-                50.0,
-                1_000.0,
-                START.low_crossover,
-            )?,
-            hertz(
-                HIGH_CROSSOVER,
-                "High crossover",
-                1_000.0,
-                16_000.0,
-                START.high_crossover,
-            )?,
-            Description::time(
-                PRE_DELAY,
-                "Pre-delay",
-                Seconds(0.0)..=LONGEST_PRE_DELAY,
-                QuarterNotes(0.0)..=QuarterNotes(4.0),
-                Time::Seconds(0.02),
-            )?
-            .in_steps_of(Seconds(0.001))?,
-            hertz(LOW_CUT, "Low cut", NO_LOW_CUT, 1_000.0, NO_LOW_CUT)?,
-            hertz(HIGH_CUT, "High cut", 1_000.0, NO_HIGH_CUT, 12_000.0)?,
-            share(MOVEMENT, "Movement", 0.35)?,
-            share(WIDTH, "Width", 1.0)?,
-            share(MIX, "Mix", 1.0)?,
-        ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
-            .with_parameters(Descriptions::parameters(parameters)?))
+            .with_audio_input(IN, "The sound that goes into the room.", Channels::OfNode)
+            .with_audio_output(
+                OUT,
+                "The sound of the room, with as much of the original as the mix leaves.",
+                Channels::OfNode,
+            )
+            .with_parameters(parameters()?))
     }
 }
 
@@ -216,16 +260,6 @@ impl<S: Sample> MakeNode<S> for Reverb {
         let session = start.session();
         let layout = start.layout(IN)?;
         let channels = layout.channels().len();
-        let place = |kind, key| -> Result<Cut, NodeError> {
-            Ok(Cut {
-                kind,
-                frequency: start.place(key)?,
-                hertz: 0.0,
-                band: MovingBand::new(cut(kind, 1_000.0), session.rate(), session.step()),
-                filter: Filter::new(channels),
-                share: Gliding::default(),
-            })
-        };
         Ok(Running {
             input: start.place(IN)?,
             output: start.place(OUT)?,
@@ -237,15 +271,14 @@ impl<S: Sample> MakeNode<S> for Reverb {
                 low_crossover: start.place(LOW_CROSSOVER)?,
                 high_crossover: start.place(HIGH_CROSSOVER)?,
                 pre_delay: start.place(PRE_DELAY)?,
+                cuts: [start.place(LOW_CUT)?, start.place(HIGH_CUT)?],
                 movement: start.place(MOVEMENT)?,
                 width: start.place(WIDTH)?,
                 mix: start.place(MIX)?,
             },
             pace: Pace::new(session),
-            cuts: [
-                place(FilterKind::LowCut, LOW_CUT)?,
-                place(FilterKind::HighCut, HIGH_CUT)?,
-            ],
+            cuts: [FilterKind::LowCut, FilterKind::HighCut]
+                .map(|kind| Cut::new(kind, channels, session)),
             room: Room::new(layout, session),
             is_silent: true,
             mix: Gliding::default(),
@@ -266,6 +299,7 @@ struct Parameters {
     low_crossover: Place<Hertz>,
     high_crossover: Place<Hertz>,
     pre_delay: Place<Time>,
+    cuts: [Place<Hertz>; 2],
     movement: Place<Ratio>,
     width: Place<Ratio>,
     mix: Place<Ratio>,
@@ -371,70 +405,6 @@ struct Scratch<S> {
     shares: Box<[S]>,
 }
 
-/// A cut in front of the room, which can be off.
-#[derive(Debug)]
-struct Cut {
-    kind: FilterKind,
-    frequency: Place<Hertz>,
-    /// Where it is at the end of the control step.
-    hertz: f64,
-    band: MovingBand,
-    filter: Filter,
-    /// How much of the sound goes through it.
-    share: Gliding,
-}
-
-impl Cut {
-    fn begin(&mut self, wanted: f64, pace: Option<Pace>) {
-        // A control with a logarithmic scale can miss its end by the last bits.
-        let is_on = match self.kind {
-            FilterKind::LowCut => wanted > 1.000_1 * NO_LOW_CUT,
-            _ => wanted < NO_HIGH_CUT / 1.000_1,
-        };
-        if pace.is_none() || self.share.value() == 0.0 {
-            self.hertz = wanted;
-            self.filter.reset();
-        }
-        let share = if is_on { 1.0 } else { 0.0 };
-        self.share.begin(share, pace.map(|pace| pace.share));
-        let before = cut(self.kind, self.hertz);
-        self.hertz = toward_hertz(before.hertz, wanted, before.q);
-        if !self.share.stands_at(0.0) {
-            self.band.begin(before, cut(self.kind, self.hertz));
-        }
-    }
-
-    /// Takes away what this cut does. While it is off, every bit stays.
-    fn process<S: Sample>(
-        &mut self,
-        sound: &mut AudioMut<'_, S>,
-        step: ControlStep,
-        first: usize,
-        memory: &mut Scratch<S>,
-    ) {
-        if self.share.stands_at(0.0) {
-            return;
-        }
-        if self.share.stands_at(1.0) {
-            self.filter
-                .process(self.band.line(), first, sound.channels_mut());
-            return;
-        }
-        let frames = sound.frames();
-        let mut other = memory.sound.write(0..frames);
-        for (other, sound) in other.channels_mut().zip(sound.channels_mut()) {
-            other.copy_from_slice(sound);
-        }
-        self.filter
-            .process(self.band.line(), first, other.channels_mut());
-        let shares = &mut memory.shares[..frames];
-        self.share.line(step).write(first, shares);
-        for (sound, other) in sound.channels_mut().zip(other.channels_mut()) {
-            fade(sound, other, shares);
-        }
-    }
-}
-
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         let parameters = &self.parameters;
@@ -459,8 +429,8 @@ impl<S: Sample> Node<S> for Running<S> {
         let pace = (!self.is_silent).then_some(self.pace);
         self.mix
             .begin(share(parameters.mix), pace.map(|pace| pace.share));
-        for cut in &mut self.cuts {
-            cut.begin(hertz(cut.frequency), pace);
+        for (cut, hertz) in self.cuts.iter_mut().zip(parameters.cuts) {
+            cut.begin_at(controls.parameter(hertz).now, pace.map(|pace| pace.share));
         }
         self.room.begin(&wanted, pace);
     }
@@ -472,20 +442,18 @@ impl<S: Sample> Node<S> for Running<S> {
         for (output, input) in output.channels_mut().zip(input.channels()) {
             output.copy_from_slice(input);
         }
+        let Scratch { sound, shares } = &mut self.memory;
         for cut in &mut self.cuts {
-            cut.process(&mut output, step, first, &mut self.memory);
+            cut.process(&mut output, step, first, sound, shares);
         }
         self.room.process(&mut output, first);
-        let shares = &mut self.memory.shares;
         mix(input, &mut output, self.mix, step, first, shares);
         hold(&mut output);
     }
 
     fn end_step(&mut self) -> Activity {
         // The room remembers what came for half a second, and a cut has forgotten it long before.
-        for cut in &mut self.cuts {
-            cut.filter.end_step();
-        }
+        self.cuts.end_step();
         self.is_silent = self.room.end_step();
         activity(self.is_silent)
     }

@@ -17,7 +17,7 @@ use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Owne
 use tonemill_core::live::{Cv, LiveValue};
 use tonemill_core::node::{NodeDescription, NodeLayouts, Session, Signal};
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Description, Descriptions, Kind, Reading, Value};
+use tonemill_core::parameter::{Description, Descriptions, Kind, Name, Reading, Value};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, QuarterNotes, Unit};
 use tonemill_core::{
@@ -1265,7 +1265,8 @@ fn reached(leads: &BTreeMap<NodeId, BTreeSet<NodeId>>, from: NodeId) -> BTreeSet
 
 fn describe_gain(unit: Unit) -> Descriptions {
     let range = f64::MIN..=f64::MAX;
-    let gain = Description::number_in(unit, "gain", "", range, 1.0).expect("a valid range");
+    let gain = Description::number_in(unit, Name("gain"), "What it does.", range, 1.0)
+        .expect("a valid range");
     Descriptions::parameters([gain]).expect("one name")
 }
 

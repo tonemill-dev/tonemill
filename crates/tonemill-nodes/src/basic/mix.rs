@@ -29,14 +29,22 @@ impl NodeType for Mix {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Adds up several sounds."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_inputs(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode))
+            .with_audio_inputs(
+                IN,
+                "One of any number of sounds to put together.",
+                Channels::OfNode,
+            )
+            .with_audio_output(OUT, "All sounds together.", Channels::OfNode))
     }
 }
 

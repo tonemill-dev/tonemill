@@ -27,6 +27,14 @@ pub(super) struct Part {
 }
 
 impl Part {
+    /// What an input or an output for it is for, in a sentence for people.
+    pub(super) fn text(&self) -> String {
+        match self.channels.len() {
+            1 => format!("The {} channel alone.", self.name),
+            _ => format!("The {} channels, left and right together.", self.name),
+        }
+    }
+
     /// The layout in which it goes in or out: mono or stereo.
     pub(super) fn layout(&self) -> Channels {
         Channels::Fixed(match self.channels.len() {
@@ -46,8 +54,16 @@ pub(super) struct Way<T> {
 
 pub(super) fn settings() -> Result<Descriptions, NodeError> {
     Ok(Descriptions::settings([
-        Description::layout(LAYOUT, "Layout", Layout::stereo()),
-        Description::switch(PAIRS, "Pairs", false),
+        Description::layout(
+            LAYOUT,
+            "The channels to take apart or to put together, such as those of 5.1.",
+            Layout::stereo(),
+        ),
+        Description::switch(
+            PAIRS,
+            "When on, left and right of the same place stay together in stereo.",
+            false,
+        ),
     ])?)
 }
 

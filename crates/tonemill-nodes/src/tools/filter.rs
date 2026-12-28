@@ -665,3 +665,63 @@ impl<const LANES: usize> Lanes<LANES> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::FRAC_1_SQRT_2;
+
+    use super::*;
+
+    /// The level of a response at a frequency, by its formula and not by filtering a sound, so that
+    /// there is time for many of them.
+    fn level(response: &Response, hertz: f64, rate: SampleRate) -> f64 {
+        let tangent = math::tan(0.5 * TAU * hertz / f64::from(rate.hz()));
+        let x = tangent * tangent;
+        10.0 * math::log10(response.above.at(x) / response.below.at(x))
+    }
+
+    /// Two filters make a cut by 24 dB for each octave, as in the equalizer, and their errors add up.
+    #[test]
+    fn a_pair_of_cuts_stays_within_0_6_db_of_its_analog_model_up_to_20_khz() {
+        /// So many steps from the lowest to the highest value, each by the same ratio.
+        fn from_to(low: f64, high: f64, steps: usize) -> impl Iterator<Item = f64> {
+            let ratio = math::log2(high / low);
+            (0..=steps).map(move |step| low * math::exp2(ratio * number(step) / number(steps)))
+        }
+
+        let mut worst = (0.0, String::new());
+        for hz in [44_100, 48_000, 50_000, 54_000, 96_000, 192_000] {
+            let rate = SampleRate::new(hz).expect("a valid rate");
+            for kind in [FilterKind::LowCut, FilterKind::HighCut] {
+                for (hertz, q) in from_to(1_000.0, 40_000.0, 120)
+                    .flat_map(|hertz| from_to(0.3, 2.0, 8).map(move |q| (hertz, q)))
+                {
+                    let more = (q / FRAC_1_SQRT_2).sqrt();
+                    let bands = [0.541_196_1, 1.306_562_96].map(|q| Band {
+                        kind,
+                        hertz,
+                        q: q * more,
+                        gain: 0.0,
+                    });
+                    let responses = bands.map(|band| band.response(rate));
+                    for at in from_to(2_000.0, 20_000.0, 48) {
+                        let analog: f64 = bands.iter().map(|band| band.level(at)).sum();
+                        if analog <= -24.0 {
+                            continue;
+                        }
+                        let levels = responses.iter().map(|one| level(one, at, rate));
+                        let error = (levels.sum::<f64>() - analog).abs();
+                        if error > worst.0 {
+                            let place = format!("{kind:?} {hertz} Hz, q {q}, {hz} Hz, at {at} Hz");
+                            worst = (error, place);
+                        }
+                    }
+                }
+            }
+        }
+        let (error, place) = worst;
+        assert!(error < 0.6, "{place}: {error} dB");
+        // So the grid still finds the places where the errors are.
+        assert!(error > 0.5, "{place}: {error} dB");
+    }
+}

@@ -13,7 +13,7 @@ use tonemill_core::node::{
     Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Description, Descriptions, Key, Value, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Name, Value, Values};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Rate, Ratio, Seconds, Time, Unit};
 use tonemill_core::{
@@ -47,39 +47,66 @@ impl NodeType for Follower {
         "follower"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let tuning = Description::number_in(Unit::Semitones, TUNING.name(), "", 0.0..=32.0, 0.0)?;
+        let tuning = Description::number_in(
+            Unit::Semitones,
+            Name(TUNING.name()),
+            "What it does.",
+            0.0..=32.0,
+            0.0,
+        )?;
         Ok(NodeDescription::new()
-            .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
-            .with_note_input(NOTES)
-            .with_cv_input(CV)
-            .with_cv_inputs(CVS)
-            .with_cv_output_from(CV_OUT, SILENCE)
-            .with_audio_output(LINES, Channels::Fixed(Layout::stereo()))
-            .with_audio_output(BARE, Channels::Fixed(Layout::mono()))
+            .with_audio_inputs(
+                INS,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_cv_input(CV, "The value that it hears.")
+            .with_cv_inputs(CVS, "The value that it hears.")
+            .with_cv_output_from(CV_OUT, "The value that it gives.", SILENCE)
+            .with_audio_output(
+                LINES,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::stereo()),
+            )
+            .with_audio_output(
+                BARE,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            )
             .with_parameters(Descriptions::parameters([
-                Description::number(LEVEL, "", SILENCE..=Decibels(0.0), SILENCE)?,
+                Description::number(LEVEL, "What it does.", SILENCE..=Decibels(0.0), SILENCE)?,
                 tuning,
                 Description::time(
                     DELAY,
-                    "",
+                    "What it does.",
                     Seconds(0.0)..=Seconds(1.0),
                     QuarterNotes(0.0)..=QuarterNotes(1.0),
                     Seconds(1.0).into(),
                 )?,
                 Description::rate(
                     SPEED,
-                    "",
+                    "What it does.",
                     Hertz(0.0)..=Hertz(1.0),
                     QuarterNotes(1.0)..=QuarterNotes(2.0),
                     Hertz(1.0).into(),
                 )?,
-                Description::number(ATTACK, "", Seconds(0.0)..=Seconds(1.0), Seconds(0.0))?,
-                Description::switch(SWITCH, "", false),
+                Description::number(
+                    ATTACK,
+                    "What it does.",
+                    Seconds(0.0)..=Seconds(1.0),
+                    Seconds(0.0),
+                )?,
+                Description::switch(SWITCH, "What it does.", false),
             ])?))
     }
 }
@@ -264,15 +291,27 @@ impl NodeType for Steps {
         "steps"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
-            .with_note_input(NOTES)
-            .with_audio_output(BARE, Channels::Fixed(Layout::mono())))
+            .with_audio_inputs(
+                INS,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_audio_output(
+                BARE,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
@@ -409,16 +448,22 @@ fn a_node_that_rests_is_only_called_when_something_reaches_it() {
 #[test]
 fn a_program_can_see_which_inputs_a_node_only_listens_to() {
     let description = NodeDescription::new()
-        .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
+        .with_audio_inputs(
+            INS,
+            "The sound that it hears.",
+            Channels::Fixed(Layout::mono()),
+        )
         .with_listening_input(
             Key::<AudioInput>::new("sidechain"),
+            "The sound to which it only listens.",
             Channels::Fixed(Layout::mono()),
         )
         .with_listening_inputs(
             Key::<AudioInputs>::new("others"),
+            "The sound to which it only listens.",
             Channels::Fixed(Layout::stereo()),
         )
-        .with_note_input(NOTES);
+        .with_note_input(NOTES, "The notes that it hears.");
     let ends = description.inputs();
     let ends = ends.map(|end| (&*end.name, end.repeats, end.listens));
     let expected = [

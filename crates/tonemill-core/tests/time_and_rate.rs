@@ -82,7 +82,7 @@ impl Playing {
     fn time(first: impl Into<Time>, transport: Transport) -> Self {
         let own = Seconds(0.1)..=Seconds(4.0);
         let quarter_notes = QuarterNotes(0.0)..=QuarterNotes(16.0);
-        let time = Description::time(TIME, "", own, quarter_notes, first.into());
+        let time = Description::time(TIME, "What it does.", own, quarter_notes, first.into());
         Self::new(time.expect("valid ranges"), transport)
     }
 
@@ -90,7 +90,7 @@ impl Playing {
     fn rate(first: impl Into<Rate>, transport: Transport) -> Self {
         let own = Hertz(0.0)..=Hertz(8.0);
         let quarter_notes = QuarterNotes(0.25)..=QuarterNotes(16.0);
-        let rate = Description::rate(RATE, "", own, quarter_notes, first.into());
+        let rate = Description::rate(RATE, "What it does.", own, quarter_notes, first.into());
         Self::new(rate.expect("valid ranges"), transport)
     }
 

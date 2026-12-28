@@ -24,8 +24,13 @@ impl NodeType for Sink {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Leads sound out of the graph, to the speakers or into a file."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let layout = Description::layout(LAYOUT, "Layout", Layout::stereo());
+        let text = "The channels that go out, such as those of stereo or 5.1.";
+        let layout = Description::layout(LAYOUT, text, Layout::stereo());
         Ok(Descriptions::settings([layout])?)
     }
 
@@ -35,7 +40,7 @@ impl NodeType for Sink {
 
     fn describe(&self, layout: &Layout, _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_input(IN, "The sound to play or to record.", Channels::OfNode)
             .with_layouts(Layouts::only([layout.clone()])))
     }
 }

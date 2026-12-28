@@ -86,7 +86,7 @@ impl Playing {
 }
 
 fn number<Q: Quantity>(low: Q, high: Q, first: Q) -> Playing {
-    let number = Description::number(Key::new("number"), "", low..=high, first);
+    let number = Description::number(Key::new("number"), "What it does.", low..=high, first);
     Playing::new(number.expect("a valid range"))
 }
 
@@ -200,9 +200,14 @@ fn times_double_and_levels_add_up() {
 
 #[test]
 fn an_author_who_says_octaves_gets_octaves() {
-    let description = Description::number(CUTOFF, "", Hertz(20.0)..=Hertz(20_000.0), Hertz(500.0))
-        .and_then(|cutoff| cutoff.moved_by(Unit::Octaves))
-        .expect("a valid description");
+    let description = Description::number(
+        CUTOFF,
+        "What it does.",
+        Hertz(20.0)..=Hertz(20_000.0),
+        Hertz(500.0),
+    )
+    .and_then(|cutoff| cutoff.moved_by(Unit::Octaves))
+    .expect("a valid description");
     let mut live = Playing::new(description);
     assert_eq!(live.step(1, Some(Cv::Moves(2.0))).1, 2000.0);
 }
@@ -316,9 +321,9 @@ fn a_node_reads_what_was_sent_with_the_type_of_the_key() {
         live.step(1, Some(Cv::Replaces(1.0, Unit::Hertz)));
         live.live.reading()
     };
-    let wave = Description::choice(WAVE, "", Wave::Sine).expect("different names");
-    let voices = Description::whole(VOICES, "", -4..=16, 1).expect("a valid range");
-    let mute = Description::switch(MUTE, "", false);
+    let wave = Description::choice(WAVE, "What it does.", Wave::Sine).expect("different names");
+    let voices = Description::whole(VOICES, "What it does.", -4..=16, 1).expect("a valid range");
+    let mute = Description::switch(MUTE, "What it does.", false);
 
     // Each has its new value at the end of the step.
     let wave = WAVE.read(read(wave, Wave::Saw.into()));
@@ -359,10 +364,15 @@ fn a_key_of_the_wrong_type_never_leads_to_a_panic() {
 
 #[test]
 fn curves_that_do_not_fit_are_refused() {
-    let number = Description::number(CUTOFF, "", Hertz(20.0)..=Hertz(99.0), Hertz(20.0));
+    let number = Description::number(
+        CUTOFF,
+        "What it does.",
+        Hertz(20.0)..=Hertz(99.0),
+        Hertz(20.0),
+    );
     let parameters = [
         number.expect("a valid range"),
-        Description::switch(MUTE, "", false),
+        Description::switch(MUTE, "What it does.", false),
     ];
     let parameters = Descriptions::parameters(parameters).expect("different names");
     let refused = |unit, value, control| {
@@ -410,7 +420,7 @@ fn curves_that_do_not_fit_are_refused() {
 /// An application can mix up what it checked. A node still reads only what its parameter can be.
 #[test]
 fn what_was_checked_for_another_parameter_stays_in_the_range() {
-    let voices = Description::whole(VOICES, "", 1..=8, 4).expect("a valid range");
+    let voices = Description::whole(VOICES, "What it does.", 1..=8, 4).expect("a valid range");
     let mut voices = Playing::new(voices);
     let mut level = number(Decibels(SILENCE), Decibels(6.0), Decibels(SILENCE));
     let mut gain = number(Ratio(-1.0), Ratio(1.0), Ratio(1.0));

@@ -42,7 +42,8 @@ pub enum Cv {
 /// const CUTOFF: Key<Hertz> = Key::new("cutoff");
 ///
 /// let range = Hertz(20.0)..=Hertz(20_000.0);
-/// let cutoff = Description::number(CUTOFF, "Cutoff", range, Hertz(1000.0))?;
+/// let text = "Sound above this gets quieter, so less is darker.";
+/// let cutoff = Description::number(CUTOFF, text, range, Hertz(1000.0))?;
 /// let parameters = Descriptions::parameters([cutoff])?;
 ///
 /// // The control side checks a value, and the audio side plays it.

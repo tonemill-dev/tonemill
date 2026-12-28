@@ -117,6 +117,40 @@ fn a_steep_cut_has_the_level_that_its_q_says() {
     }
 }
 
+/// Whether the node gives the curve that the unit test in `tools/filter.rs` computes over a dense
+/// grid. These are the places where that misses by most.
+#[test]
+fn a_steep_cut_sounds_like_its_analog_model_where_it_misses_by_most() {
+    for (hz, kind, cutoff, hertz) in [
+        (44_100, Kind::LowCut24, 12_100.0, 19_990.0),
+        (48_000, Kind::HighCut24, 9_300.0, 19_700.0),
+        (50_000, Kind::HighCut24, 11_800.0, 19_990.0),
+    ] {
+        let filter = if kind == Kind::LowCut24 {
+            FilterKind::LowCut
+        } else {
+            FilterKind::HighCut
+        };
+        let more = (2.0 / std::f64::consts::FRAC_1_SQRT_2).sqrt();
+        let model = [0.541_196, 1.306_563].map(|q| Band {
+            kind: filter,
+            hertz: cutoff,
+            q: q * more,
+            gain: 0.0,
+        });
+        let rig = single(hz)
+            .with(equalizer::KIND, kind)
+            .with(equalizer::FREQUENCY, Hertz(cutoff))
+            .with(equalizer::Q, Plain(2.0));
+        let (_, level) = tone(&rig, hz, hertz);
+        #[expect(clippy::cast_precision_loss, reason = "a small number")]
+        let hertz = bin(hertz / f64::from(hz), SAMPLES) as f64 * f64::from(hz) / SAMPLES as f64;
+        let model: f64 = model.iter().map(|band| band.level(hertz)).sum();
+        let error = (level - model).abs();
+        assert!(error < 0.6, "{kind:?} at {hz} Hz misses by {error} dB");
+    }
+}
+
 #[test]
 fn a_band_that_is_off_does_nothing() {
     let rig = single(48_000)
@@ -392,6 +426,52 @@ fn a_band_reacts_to_a_sidechain_in_any_layout() {
     assert!(loudest < 0.005, "{loudest}");
     assert_eq!(heard(Layout::mono(), Layout::surround_5_1()), same);
     assert_eq!(heard(Layout::stereo(), Layout::mono()), same);
+}
+
+/// Loud bass for the subwoofer must not take bass from the front.
+#[test]
+fn low_effects_steer_no_band_but_follow_it() {
+    let bass = |level: f64| {
+        let place = bin(60.0 / 48_000.0, SAMPLES);
+        let tone = (0..5 * SAMPLES).map(|index| level * sine(place, SAMPLES, index));
+        tone.collect::<Vec<_>>()
+    };
+    let low_effects = 3;
+    for is_external in [false, true] {
+        // What the band does to each channel while the sound that steers it has these levels.
+        let gains = |in_low_effects: f64, in_others: f64| {
+            let mut loud = vec![bass(in_others); 6];
+            loud[low_effects] = bass(in_low_effects);
+            let own = if is_external {
+                vec![bass(0.01); 6]
+            } else {
+                loud.clone()
+            };
+            let rig = Rig::<f64>::new::<Equalizer>(48_000, Layout::surround_5_1())
+                .set(equalizer::BANDS, 1)
+                .with(equalizer::FREQUENCY, Hertz(60.0))
+                .with(equalizer::THRESHOLD, Decibels(-18.0))
+                .with(equalizer::RATIO, Plain(4.0))
+                .with(equalizer::EXTERNAL, is_external);
+            let heard = rig.run(&[&own, &loud]).sound;
+            let channels = heard.iter().zip(&own);
+            let level = |sound: &Vec<f64>| {
+                db(spectrum(&sound[4 * SAMPLES..])[bin(60.0 / 48_000.0, SAMPLES)])
+            };
+            let gains = channels.map(|(heard, own)| level(heard) - level(own));
+            gains.collect::<Vec<_>>()
+        };
+        for gain in gains(1.0, 0.01) {
+            assert!(gain.abs() < 1e-9, "external: {is_external}: {gain} dB");
+        }
+        // At -6 dB, a tone is 12 dB over the threshold. Of those, 4 to 1 leaves 3.
+        for gain in gains(0.01, 0.5) {
+            assert!(
+                (gain + 9.0).abs() < 0.1,
+                "external: {is_external}: {gain} dB"
+            );
+        }
+    }
 }
 
 #[test]

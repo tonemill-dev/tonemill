@@ -21,20 +21,20 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
     NodeError, NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{
     Audio, AudioBuffer, AudioMut, ControlStep, Layout, Layouts, Line, Sample, math,
 };
 
 use crate::common::{
-    Gliding, activity, count, cut, fade, hold, is, line, mix, samples, steps_per_second,
-    toward_hertz,
+    Cut, Gliding, NO_HIGH_CUT, NO_LOW_CUT, activity, count, fade, fade_all, hold, is, line, mix,
+    samples, steps_per_second,
 };
 pub use crate::common::{IN, OUT};
 use crate::tools::{
-    ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Interpolator, Memory, MovingBand,
-    Path, SoftSaturation, number, whole,
+    ChangeOversampler, DelayLine, Factor, FilterKind, Interpolator, Memory, Path, SoftSaturation,
+    number, whole,
 };
 
 /// The name of the type.
@@ -140,9 +140,6 @@ const LOWEST: f64 = 2.0;
 /// The loudest sample that the curve gets, 60 dB above full level. The roundings of far louder ones
 /// would be loud themselves, and take many repeats to go.
 const LOUDEST: f64 = 1_000.0;
-/// The frequencies at which the cuts are off.
-const NO_LOW_CUT: f64 = 20.0;
-const NO_HIGH_CUT: f64 = 40_000.0;
 /// The highest feedback.
 const HIGHEST_FEEDBACK: f64 = 1.25;
 /// How far the curve is driven at least if only a feedback above 1 needs it.
@@ -263,6 +260,128 @@ pub struct Settings {
     longest: Seconds,
 }
 
+/// What each tap has.
+fn of_taps(settings: &Settings) -> Result<[Description; 4], DescriptionError> {
+    let taps = settings.taps;
+    let first = |tap: u32| Time::QuarterNotes(0.5 * f64::from(tap));
+    let seconds = Seconds(SHORTEST)..=settings.longest;
+    let quarter_notes = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
+    let time = Description::time(
+        TIME,
+        "How long after the sound this echo comes.",
+        seconds,
+        quarter_notes,
+        first(1),
+    )?
+    .logarithmic()?
+    .in_steps_of(Seconds(0.001))?
+    .repeated_with((1..=taps).map(first))?;
+    let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
+    Ok([
+        Description::switch(
+            ON,
+            "When off, this echo is not heard, while the rhythm of the repeats stays.",
+            true,
+        )
+        .repeated(taps),
+        time,
+        Description::number(
+            LEVEL,
+            "More makes this echo louder, and the lowest value is silence.",
+            level,
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?
+        .repeated(taps),
+        Description::number(
+            PAN,
+            "Below 0 this echo moves to the left, and above 0 to the right.",
+            Plain(-1.0)..=Plain(1.0),
+            Plain(0.0),
+        )?
+        .in_steps_of(Plain(0.01))?
+        .repeated(taps),
+    ])
+}
+
+/// What all taps share.
+fn of_all() -> Result<[Description; 9], DescriptionError> {
+    let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
+    let low_cut = Hertz(NO_LOW_CUT)..=Hertz(2_000.0);
+    let high_cut = Hertz(200.0)..=Hertz(NO_HIGH_CUT);
+    let drive = Decibels(0.0)..=Decibels(HIGHEST_DRIVE);
+    let fade = Seconds(0.001)..=Seconds(2.0);
+    let bend = Seconds(SHORTEST_BEND)..=Seconds(10.0);
+    Ok([
+        Description::number(
+            FEEDBACK,
+            "More makes the echoes repeat for longer, and above 1 they grow until they \
+             distort.",
+            feedback,
+            Ratio(0.3),
+        )?
+        .in_steps_of(Ratio(0.01))?,
+        Description::switch(
+            PING_PONG,
+            "When on, the echoes jump from side to side.",
+            false,
+        ),
+        Description::number(
+            FEEDBACK_LOW_CUT,
+            "More takes bass away with each repeat, so that the echoes get thinner.",
+            low_cut,
+            Hertz(NO_LOW_CUT),
+        )?
+        .logarithmic()?
+        .in_steps_of(Semitones(1.0))?,
+        Description::number(
+            FEEDBACK_HIGH_CUT,
+            "Less takes highs away with each repeat, so that the echoes get darker.",
+            high_cut,
+            Hertz(NO_HIGH_CUT),
+        )?
+        .logarithmic()?
+        .in_steps_of(Semitones(1.0))?,
+        Description::number(
+            FEEDBACK_DRIVE,
+            "More makes loud repeats warmer, and then distorts them.",
+            drive,
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        Description::choice(
+            TIME_CHANGE,
+            "When the time of an echo changes, fade keeps the pitch, and bend slides it as a \
+             tape machine does.",
+            Change::default(),
+        )?,
+        Description::number(
+            FADE_TIME,
+            "How long the old time fades into the other one.",
+            fade,
+            Seconds(0.05),
+        )?
+        .logarithmic()?
+        .in_steps_of(Seconds(0.001))?,
+        Description::number(
+            BEND_TIME,
+            "How long the pitch slides until the other time is reached.",
+            bend,
+            Seconds(0.5),
+        )?
+        .logarithmic()?
+        .in_steps_of(Seconds(0.01))?,
+        Description::number(
+            MIX,
+            "More brings the echoes forward and the original back, until only echoes are left \
+             at 1.",
+            Ratio(0.0)..=Ratio(1.0),
+            Ratio(1.0),
+        )?
+        .in_steps_of(Ratio(0.01))?,
+    ])
+}
+
 impl NodeType for Delay {
     type Settings = Settings;
 
@@ -270,12 +389,32 @@ impl NodeType for Delay {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Repeats sound as echoes."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.01)..=Seconds(600.0);
-        let longest = Description::number(LONGEST, "Longest time", range, Seconds(5.0))?;
+        let longest = Description::number(
+            LONGEST,
+            "How late an echo can come at most, where more takes more memory.",
+            range,
+            Seconds(5.0),
+        )?
+        .in_steps_of(Seconds(0.1))?;
         Ok(Descriptions::settings([
-            Description::choice(OUTPUT_LAYOUT, "Output layout", OutputLayout::default())?,
-            Description::whole(TAPS, "Taps", 1..=16, 1)?,
+            Description::choice(
+                OUTPUT_LAYOUT,
+                "Stereo lets the echoes of mono sound come from both sides, and input keeps the \
+                 layout that arrives.",
+                OutputLayout::default(),
+            )?,
+            Description::whole(
+                TAPS,
+                "How many echoes there are before they all repeat, each with controls of its own.",
+                1..=16,
+                1,
+            )?,
             longest.logarithmic()?,
         ])?)
     }
@@ -289,64 +428,14 @@ impl NodeType for Delay {
     }
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        let taps = settings.taps;
-        let first = |tap: u32| Time::QuarterNotes(0.5 * f64::from(tap));
-        let seconds = Seconds(SHORTEST)..=settings.longest;
-        let quarter_notes = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
-        let time = Description::time(TIME, "Time", seconds, quarter_notes, first(1))?
-            .logarithmic()?
-            .in_steps_of(Seconds(0.001))?
-            .repeated_with((1..=taps).map(first))?;
-        let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
-        let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
-        let low_cut = Hertz(NO_LOW_CUT)..=Hertz(2_000.0);
-        let high_cut = Hertz(200.0)..=Hertz(NO_HIGH_CUT);
-        let drive = Decibels(0.0)..=Decibels(HIGHEST_DRIVE);
-        let fade = Seconds(0.001)..=Seconds(2.0);
-        let bend = Seconds(SHORTEST_BEND)..=Seconds(10.0);
-        let parameters = [
-            Description::switch(ON, "On", true).repeated(taps),
-            time,
-            Description::number(LEVEL, "Level", level, Decibels(0.0))?
-                .in_steps_of(Decibels(0.1))?
-                .repeated(taps),
-            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?
-                .in_steps_of(Plain(0.01))?
-                .repeated(taps),
-            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?
-                .in_steps_of(Ratio(0.01))?,
-            Description::switch(PING_PONG, "Ping-pong", false),
-            Description::number(
-                FEEDBACK_LOW_CUT,
-                "Feedback low cut",
-                low_cut,
-                Hertz(NO_LOW_CUT),
-            )?
-            .logarithmic()?
-            .in_steps_of(Semitones(1.0))?,
-            Description::number(
-                FEEDBACK_HIGH_CUT,
-                "Feedback high cut",
-                high_cut,
-                Hertz(NO_HIGH_CUT),
-            )?
-            .logarithmic()?
-            .in_steps_of(Semitones(1.0))?,
-            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?
-                .in_steps_of(Decibels(0.1))?,
-            Description::choice(TIME_CHANGE, "Time change", Change::default())?,
-            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?
-                .logarithmic()?
-                .in_steps_of(Seconds(0.001))?,
-            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?
-                .logarithmic()?
-                .in_steps_of(Seconds(0.01))?,
-            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?
-                .in_steps_of(Ratio(0.01))?,
-        ];
+        let parameters = of_taps(settings)?.into_iter().chain(of_all()?);
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to repeat.", Channels::OfNode)
+            .with_audio_output(
+                OUT,
+                "The echoes, with as much of the original as the mix leaves.",
+                Channels::OfNode,
+            )
             .with_layouts(settings.output.layouts())
             .with_parameters(Descriptions::parameters(parameters)?))
     }
@@ -976,13 +1065,9 @@ impl<S: Sample> Repeats<S> {
 
         let most = most.filter(|_| !is_free);
         let bent = saturator.curve[2].end().into();
-        self.offset.begin(LOWEST, bent, most.map(|_| 1.0));
-        let Hertz(low) = controls.parameter(self.low_cut).now;
-        let Hertz(high) = controls.parameter(self.high_cut).now;
-        // A control with a logarithmic scale can miss its end by the last bits.
-        let is_on = [low > 1.000_1 * NO_LOW_CUT, high < NO_HIGH_CUT / 1.000_1];
-        for ((cut, hertz), is_on) in self.cuts.iter_mut().zip([low, high]).zip(is_on) {
-            cut.begin(hertz, if is_on { 1.0 } else { 0.0 }, most);
+        self.offset.begin(Hertz(LOWEST), bent, most.map(|_| 1.0));
+        for (cut, hertz) in self.cuts.iter_mut().zip([self.low_cut, self.high_cut]) {
+            cut.begin_at(controls.parameter(hertz).now, most);
         }
     }
 
@@ -1035,7 +1120,8 @@ impl<S: Sample> Repeats<S> {
                 *sample = math::clamp(*sample, -loudest, loudest);
             }
             // Before the curve, which also holds what this leaves of a loud sample.
-            self.offset.process(piece, &mut bent, cut, gains);
+            self.offset
+                .process(&mut bent, piece.step, piece.first, cut, gains);
             saturator.process(piece, &mut bent);
             saturator
                 .share
@@ -1044,7 +1130,7 @@ impl<S: Sample> Repeats<S> {
             fade_all(fed, &mut bent, gains);
         }
         for one in &mut self.cuts {
-            one.process(piece, fed, cut, gains);
+            one.process(fed, piece.step, piece.first, cut, gains);
         }
         // The saturator sees to what is above 1.
         let way = self.returned.ends().map(|end| math::min(end, 1.0));
@@ -1061,15 +1147,8 @@ impl<S: Sample> Repeats<S> {
     fn end_step(&mut self) {
         self.saturator.channels.end_step();
         for cut in iter::once(&mut self.offset).chain(&mut self.cuts) {
-            cut.filter.end_step();
+            cut.end_step();
         }
-    }
-}
-
-/// Lets the sound of all channels [`fade`] into another one.
-fn fade_all<S: Sample>(sound: &mut AudioMut<'_, S>, other: &mut AudioMut<'_, S>, shares: &[S]) {
-    for (sound, other) in sound.channels_mut().zip(other.channels_mut()) {
-        fade(sound, other, shares);
     }
 }
 
@@ -1212,63 +1291,5 @@ impl<S: Sample> Saturator<S> {
                 }
             });
         }
-    }
-}
-
-/// A low or a high cut in the loop, which has a share of the sound. Without one, the sound passes bit
-/// for bit.
-#[derive(Debug)]
-struct Cut {
-    kind: FilterKind,
-    /// Where it is at the end of the control step.
-    hertz: f64,
-    band: MovingBand,
-    filter: Filter,
-    share: Gliding,
-}
-
-impl Cut {
-    fn new(kind: FilterKind, channels: usize, session: &Session) -> Self {
-        let band = cut(kind, NO_LOW_CUT);
-        Self {
-            kind,
-            hertz: band.hertz,
-            band: MovingBand::new(band, session.rate(), session.step()),
-            filter: Filter::new(channels),
-            share: Gliding::default(),
-        }
-    }
-
-    fn begin(&mut self, wanted: f64, share: f64, most: Option<f64>) {
-        if most.is_none() || self.share.value() == 0.0 {
-            self.hertz = wanted;
-            self.filter.reset();
-        }
-        self.share.begin(share, most);
-        let before = cut(self.kind, self.hertz);
-        self.hertz = toward_hertz(before.hertz, wanted, before.q);
-        if !self.share.stands_at(0.0) {
-            self.band.begin(before, cut(self.kind, self.hertz));
-        }
-    }
-
-    fn process<S: Sample>(
-        &mut self,
-        piece: Piece,
-        sound: &mut AudioMut<'_, S>,
-        cut: &mut AudioBuffer<S>,
-        shares: &mut [S],
-    ) {
-        if self.share.stands_at(0.0) {
-            return;
-        }
-        let mut cut = cut.write(0..piece.samples);
-        for (cut, sound) in cut.channels_mut().zip(sound.channels_mut()) {
-            cut.copy_from_slice(sound);
-        }
-        self.filter
-            .process(self.band.line(), piece.first, cut.channels_mut());
-        self.share.line(piece.step).write(piece.first, shares);
-        fade_all(sound, &mut cut, shares);
     }
 }

@@ -1,161 +1,334 @@
+source, late by 32
+    Brings sound into the graph, such as from a microphone or a file.
+  output "out": audio in stereo
+    The sound that comes in, a moment late.
+  setting "layout": any layout; stereo
+    The channels that come in, such as those of stereo or 5.1.
+sink, late by 0
+    Leads sound out of the graph, to the speakers or into a file.
+  input "in": audio
+    The sound to play or to record.
+  setting "layout": any layout; stereo
+    The channels that go out, such as those of stereo or 5.1.
 gain, late by 0
+    Makes sound louder or quieter, down to silence.
   input "in": audio
+    The sound to change.
   output "out": audio
-  parameter "gain" (Gain): -inf to 24 decibels; 0
+    The louder or quieter sound.
+  parameter "gain": -inf to 24 decibels, by 0.1 decibels; 0
+    More is louder, 0 leaves the sound as it is, and the lowest value is silence.
 mix, late by 0
+    Adds up several sounds.
   input "in": audio, repeats
+    One of any number of sounds to put together.
   output "out": audio
+    All sounds together.
 convert, late by 0
+    Brings sound into another layout, such as 5.1 into stereo.
   input "in": audio
+    The sound in the layout that it has.
   output "out": audio in stereo
-  setting "layout" (Layout): any layout; stereo
+    The same sound in the chosen layout.
+  setting "layout": any layout; stereo
+    The channels that come out, such as mono, stereo or 5.1.
 split, late by 0
+    Gives each channel an output of its own, so that each can be treated alone.
   input "in": audio
+    The sound to take apart.
   output "front left": audio in mono
+    The front left channel alone.
   output "front right": audio in mono
-  setting "layout" (Layout): any layout; stereo
-  setting "pairs" (Pairs): off | on; off
+    The front right channel alone.
+  setting "layout": any layout; stereo
+    The channels to take apart or to put together, such as those of 5.1.
+  setting "pairs": off | on; off
+    When on, left and right of the same place stay together in stereo.
 combine, late by 0
+    Puts single channels together into one sound.
   input "front left": audio in mono
+    The front left channel alone.
   input "front right": audio in mono
+    The front right channel alone.
   output "out": audio in stereo
-  setting "layout" (Layout): any layout; stereo
-  setting "pairs" (Pairs): off | on; off
+    All channels as one sound.
+  setting "layout": any layout; stereo
+    The channels to take apart or to put together, such as those of 5.1.
+  setting "pairs": off | on; off
+    When on, left and right of the same place stay together in stereo.
 split, late by 0
+    Gives each channel an output of its own, so that each can be treated alone.
   input "in": audio
+    The sound to take apart.
   output "front left": audio in mono
+    The front left channel alone.
   output "front right": audio in mono
+    The front right channel alone.
   output "centre": audio in mono
+    The centre channel alone.
   output "low effects": audio in mono
+    The low effects channel alone.
   output "rear left": audio in mono
+    The rear left channel alone.
   output "rear right": audio in mono
+    The rear right channel alone.
   output "side left": audio in mono
+    The side left channel alone.
   output "side right": audio in mono
+    The side right channel alone.
   output "top front left": audio in mono
+    The top front left channel alone.
   output "top front right": audio in mono
+    The top front right channel alone.
   output "top rear left": audio in mono
+    The top rear left channel alone.
   output "top rear right": audio in mono
-  setting "layout" (Layout): any layout; stereo
-  setting "pairs" (Pairs): off | on; off
+    The top rear right channel alone.
+  setting "layout": any layout; stereo
+    The channels to take apart or to put together, such as those of 5.1.
+  setting "pairs": off | on; off
+    When on, left and right of the same place stay together in stereo.
 combine, late by 0
+    Puts single channels together into one sound.
   input "front": audio in stereo
+    The front channels, left and right together.
   input "centre": audio in mono
+    The centre channel alone.
   input "low effects": audio in mono
+    The low effects channel alone.
   input "rear": audio in stereo
+    The rear channels, left and right together.
   input "side": audio in stereo
+    The side channels, left and right together.
   input "top front": audio in stereo
+    The top front channels, left and right together.
   input "top rear": audio in stereo
+    The top rear channels, left and right together.
   output "out": audio in 7.1.4
-  setting "layout" (Layout): any layout; stereo
-  setting "pairs" (Pairs): off | on; off
+    All channels as one sound.
+  setting "layout": any layout; stereo
+    The channels to take apart or to put together, such as those of 5.1.
+  setting "pairs": off | on; off
+    When on, left and right of the same place stay together in stereo.
 pan, late by 0
+    Moves sound between left and right.
   input "in": audio
+    The sound to move.
   output "out": audio in stereo
-  setting "law" (Pan law): -3 dB compensated | -3 dB | -4.5 dB | -6 dB; -3 dB compensated
-  parameter "pan" (Pan): -1 to 1 plain number; 0
+    The moved sound, always in stereo.
+  setting "law": -3 dB compensated | -3 dB | -4.5 dB | -6 dB; -3 dB compensated
+    How much quieter mono sound is in the centre than at a side, so that it seems equally loud on its way.
+  parameter "pan": -1 to 1 plain number, by 0.01 plain number; 0
+    Below 0 the sound moves to the left, and above 0 to the right.
 width, late by 0
+    Makes stereo sound narrower or wider.
   input "in": audio
+    The sound to change.
   output "out": audio
-  parameter "width" (Width): 0 to 2 ratio; 1
+    The narrower or wider sound.
+  parameter "width": 0 to 2 ratio, by 0.01 ratio; 1
+    More sets left and right further apart, 1 leaves them as they are, and 0 is mono.
 multiply, late by 79
+    Multiplies one sound by another, for metallic tones and fast tremolo.
   input "in": audio
+    The sound to change.
   input "by": audio in any layout
+    The sound that shapes the first one, which is silent wherever this one is.
   output "out": audio
+    The product of both sounds.
 meter, late by 0
+    Tells how loud sound is, and passes it on unchanged.
   input "in": audio
+    The sound to measure.
   output "out": audio
+    The same sound, unchanged.
   output "peak": CV in decibels
+    The highest level of all channels, which rises at once and falls slowly.
   output "mean": CV in decibels
-  setting "mean time" (Mean over): 0.01 to 10 seconds, logarithmic; 0.3
-  parameter "fall" (Peak falls 20 dB in): 0.1 to 10 seconds, logarithmic; 1.7
+    The average level of the loudest channel, which is close to how loud it seems.
+  setting "mean time": 0.01 to 10 seconds, logarithmic, by 0.01 seconds; 0.3
+    A longer time makes the average level calmer, and a shorter one lets it move faster.
+  parameter "fall": 0.1 to 10 seconds, logarithmic, by 0.1 seconds; 1.7
+    How long the peak level takes to drop by 20 dB, which is easier to read when it is longer.
 pure delay, late by 0
+    Makes sound come later, and changes nothing else.
   input "in": audio
+    The sound to hold back.
   output "out": audio
-  setting "longest time" (Longest time): 0.001 to 60 seconds, logarithmic; 1
-  parameter "time" (Time): 0 to 1 seconds, by 0.001 seconds, or 0 to 64 quarter notes; 0 seconds
+    The same sound, only later.
+  setting "longest time": 0.001 to 60 seconds, logarithmic, by 0.01 seconds; 1
+    How far the sound can be held back at most, where more takes more memory.
+  parameter "time": 0 to 1 seconds, by 0.001 seconds, or 0 to 64 quarter notes; 0 seconds
+    How much later the sound comes.
 saturation, late by 89
+    Bends loud sound, for warmth and distortion.
   input "in": audio
+    The sound to bend.
   output "out": audio
-  parameter "drive" (Drive): 0 to 24 decibels; 0
-  parameter "curve" (Curve): soft | cubic | hard; soft
-  parameter "bias" (Bias): -1 to 1 plain number; 0
-  parameter "tilt before" (Tilt before): -12 to 12 decibels; 0
-  parameter "tilt after" (Tilt after): -12 to 12 decibels; 0
-  parameter "keep level" (Keep level): off | on; on
-  parameter "mix" (Mix): 0 to 1 ratio; 1
+    The bent sound.
+  parameter "drive": 0 to 24 decibels, by 0.1 decibels; 0
+    More adds warmth at first, and then distortion.
+  parameter "curve": soft | cubic | hard; soft
+    Soft bends early, cubic bends late, and hard cuts peaks off, which is the harshest.
+  parameter "bias": -1 to 1 plain number, by 0.01 plain number; 0
+    Further from 0 there are more even harmonics, which make the sound fuller, as long as there is some drive.
+  parameter "tilt before": -12 to 12 decibels, by 0.1 decibels; 0
+    Above 0 the highs are bent more and the bass less, and below 0 it is the other way round.
+  parameter "tilt after": -12 to 12 decibels, by 0.1 decibels; 0
+    Above 0 the result is brighter, and below 0 it is darker.
+  parameter "keep level": off | on; on
+    When on, the sound stays about as loud when it is driven harder.
+  parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
+    How much of the sound is bent, while the rest stays as it came.
 equalizer, late by 0
+    Makes parts of the spectrum louder or quieter, from bass to treble.
   input "in": audio
+    The sound to shape.
   input "sidechain": audio in any layout
+    Another sound to which bands can react.
   output "out": audio
-  setting "bands" (Bands): 1 to 32; 4
-  parameter "on" (On): off | on; on
-  parameter "kind" (Kind): bell | low shelf | high shelf | low cut 12 dB | low cut 24 dB | high cut 12 dB | high cut 24 dB; low shelf, bell, high shelf
-  parameter "frequency" (Frequency): 10 to 40000 hertz, logarithmic; 100, 464.1589, 2154.4347, 10000
-  parameter "gain" (Gain): -18 to 18 decibels; 0
-  parameter "q" (Q): 0.1 to 10 plain number, logarithmic; 0.7071
-  parameter "threshold" (Threshold): -80 to 0 decibels; -24
-  parameter "ratio" (Ratio): 0.5 to 20 plain number, logarithmic; 1
-  parameter "range" (Range): 0 to 36 decibels; 36
-  parameter "attack" (Attack): 0.001 to 0.5 seconds, logarithmic; 0.01
-  parameter "release" (Release): 0.01 to 5 seconds, logarithmic; 0.15
-  parameter "external" (External): off | on; off
+    The shaped sound.
+  setting "bands": 1 to 32; 4
+    How many parts of the spectrum can be changed, each with controls of its own.
+  parameter "on", for each of "bands": off | on; on
+    When off, the band leaves the sound as it is.
+  parameter "kind", for each of "bands": bell | low shelf | high shelf | low cut 12 dB | low cut 24 dB | high cut 12 dB | high cut 24 dB; low shelf, bell, high shelf
+    A bell changes what is around the frequency, a shelf changes all on one side of it, and a cut removes one side.
+  parameter "frequency", for each of "bands": 10 to 40000 hertz, logarithmic, by 0.1 semitones; 100, 464.1589, 2154.4347, 10000
+    Where in the spectrum the band works, from bass to treble.
+  parameter "gain", for each of "bands": -18 to 18 decibels, by 0.1 decibels; 0
+    Above 0 the band makes its part louder, and below 0 quieter, while cuts ignore this.
+  parameter "q", for each of "bands": 0.1 to 10 plain number, logarithmic, by 0.01 plain number; 0.7071
+    More makes a bell narrower, and gives a shelf or a cut a bump at its edge.
+  parameter "threshold", for each of "bands": -80 to 0 decibels, by 0.1 decibels; -24
+    The band reacts when its part of the sound is louder than this, so less makes it react more often.
+  parameter "ratio", for each of "bands": 0.5 to 20 plain number, logarithmic, by 0.1 plain number; 1
+    Above 1 loud sound is held down, below 1 it is pushed up, and at 1 the band does not react.
+  parameter "range", for each of "bands": 0 to 36 decibels, by 0.1 decibels; 36
+    How far the band can go at most when it reacts.
+  parameter "attack", for each of "bands": 0.001 to 0.5 seconds, logarithmic, by 0.001 seconds; 0.01
+    How long the band takes to react when the sound gets loud.
+  parameter "release", for each of "bands": 0.01 to 5 seconds, logarithmic, by 0.001 seconds; 0.15
+    How long the band takes to go back when the sound gets quieter.
+  parameter "external", for each of "bands": off | on; off
+    When on, the band reacts to the sidechain instead of the sound itself.
 compressor, late by 0
+    Turns loud sound down, to even out levels or to make room for another sound.
   input "in": audio
+    The sound to even out.
   input "sidechain": audio in any layout
+    Another sound to react to, such as a kick that pushes a bass down.
   output "out": audio
+    The evened out sound.
   output "reduction": CV in decibels
-  setting "look ahead" (Look ahead): 0 to 0.02 seconds; 0
-  setting "detector" (Detector): mean level | peaks; mean level
-  parameter "threshold" (Threshold): -60 to 0 decibels; -18
-  parameter "ratio" (Ratio): 1 to 20 plain number, logarithmic; 2
-  parameter "knee" (Knee): 0 to 24 decibels; 6
-  parameter "attack" (Attack): 0.0001 to 0.5 seconds, logarithmic; 0.01
-  parameter "release" (Release): 0.01 to 5 seconds, logarithmic; 0.1
-  parameter "make-up" (Make-up): 0 to 24 decibels; 0
-  parameter "mix" (Mix): 0 to 1 ratio; 1
-  parameter "sidechain low cut" (Sidechain low cut): 5 to 1000 hertz, logarithmic; 5
-  parameter "external" (External): off | on; off
-  parameter "slow stage" (Slow stage): off | on; off
-  parameter "slow stage attack" (Slow stage attack): 0.1 to 10 seconds, logarithmic; 1.5
-  parameter "slow stage release" (Slow stage release): 0.1 to 30 seconds, logarithmic; 12
+    How far the sound is turned down at the moment, where 0 is not at all.
+  setting "look ahead": 0 to 0.02 seconds, by 0.0001 seconds; 0
+    More turns the sound down before a loud moment comes, and makes everything later by as much.
+  setting "detector": mean level | peaks; mean level
+    Mean level goes by how loud the sound seems, and peaks also catches short strokes.
+  parameter "threshold": -60 to 0 decibels, by 0.1 decibels; -18
+    Sound that is louder than this is turned down, so less compresses more.
+  parameter "ratio": 1 to 20 plain number, logarithmic, by 0.1 plain number; 2
+    More holds loud sound down more firmly, and 1 does nothing.
+  parameter "knee": 0 to 24 decibels, by 0.1 decibels; 6
+    More lets the compression set in more gently around the threshold.
+  parameter "attack": 0.0001 to 0.5 seconds, logarithmic, by 0.0001 seconds; 0.01
+    More lets the beginning of each stroke through before the sound is turned down.
+  parameter "release": 0.01 to 5 seconds, logarithmic, by 0.001 seconds; 0.1
+    More keeps the sound down for longer after a loud moment.
+  parameter "make-up": 0 to 24 decibels, by 0.1 decibels; 0
+    More makes the result louder, to win back what was turned down.
+  parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
+    How much of the sound is compressed, while the rest stays as it came.
+  parameter "sidechain low cut": 5 to 1000 hertz, logarithmic, by 1 semitones; 5
+    More keeps bass from causing the compression, while the bass itself stays in the sound.
+  parameter "external": off | on; off
+    When on, the sidechain causes the compression instead of the sound itself.
+  parameter "slow stage": off | on; off
+    When on, a slower stage evens out long loud passages, so that the fast one has less to do.
+  parameter "slow stage attack": 0.1 to 10 seconds, logarithmic, by 0.1 seconds; 1.5
+    More lets a loud passage last longer before the slow stage has taken over.
+  parameter "slow stage release": 0.1 to 30 seconds, logarithmic, by 0.1 seconds; 12
+    More lets the slow stage hold on for longer after a loud passage.
 limiter, late by 285
+    Holds peaks below a ceiling, so that nothing clips.
   input "in": audio
+    The sound whose peaks may be too high.
   output "out": audio
+    The sound with no peak above the ceiling.
   output "reduction": CV in decibels
-  setting "look ahead" (Look ahead): 0.0005 to 0.02 seconds, logarithmic; 0.005
-  parameter "ceiling" (Ceiling): -24 to 0 decibels; -1
-  parameter "release" (Release): 0.01 to 3 seconds, logarithmic; 0.1
+    How far the sound is turned down at the moment, where 0 is not at all.
+  setting "look ahead": 0.0005 to 0.02 seconds, logarithmic, by 0.0001 seconds; 0.005
+    More turns the sound down more gently before a peak, and makes everything later by as much.
+  parameter "ceiling": -24 to 0 decibels, by 0.1 decibels; -1
+    The highest level that comes out, so less holds more peaks down.
+  parameter "release": 0.01 to 3 seconds, logarithmic, by 0.001 seconds; 0.1
+    More brings the level back more smoothly after a peak, and less keeps the sound louder.
 reverb, late by 0
+    Puts sound into a room, from a small chamber to a cathedral.
   input "in": audio
+    The sound that goes into the room.
   output "out": audio
-  parameter "size" (Size): 0 to 1 ratio, by 0.01 ratio; 0.5
-  parameter "decay" (Decay): 0.1 to 60 seconds, logarithmic, by 0.1 seconds; 2
-  parameter "low decay ratio" (Low decay ratio): 0.2 to 4 ratio, logarithmic, by 0.01 ratio; 1
-  parameter "high decay ratio" (High decay ratio): 0.1 to 1 ratio, logarithmic, by 0.01 ratio; 0.5
-  parameter "low crossover" (Low crossover): 50 to 1000 hertz, logarithmic, by 1 semitones; 250
-  parameter "high crossover" (High crossover): 1000 to 16000 hertz, logarithmic, by 1 semitones; 4000
-  parameter "pre-delay" (Pre-delay): 0 to 0.5 seconds, by 0.001 seconds, or 0 to 4 quarter notes; 0.02 seconds
-  parameter "low cut" (Low cut): 20 to 1000 hertz, logarithmic, by 1 semitones; 20
-  parameter "high cut" (High cut): 1000 to 40000 hertz, logarithmic, by 1 semitones; 12000
-  parameter "movement" (Movement): 0 to 1 ratio, by 0.01 ratio; 0.35
-  parameter "width" (Width): 0 to 1 ratio, by 0.01 ratio; 1
-  parameter "mix" (Mix): 0 to 1 ratio, by 0.01 ratio; 1
+    The sound of the room, with as much of the original as the mix leaves.
+  parameter "size": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More moves the walls further apart, so that echoes follow each other more slowly.
+  parameter "decay": 0.1 to 60 seconds, logarithmic, by 0.1 seconds; 2
+    How long the room rings on after a sound ends.
+  parameter "low decay ratio": 0.2 to 4 ratio, logarithmic, by 0.01 ratio; 1
+    Above 1 the bass rings for longer than the rest, and below 1 it is gone sooner.
+  parameter "high decay ratio": 0.1 to 1 ratio, logarithmic, by 0.01 ratio; 0.5
+    Less makes the highs fade sooner, which sounds darker and softer.
+  parameter "low crossover": 50 to 1000 hertz, logarithmic, by 1 semitones; 250
+    More lets the decay of the bass reach further up.
+  parameter "high crossover": 1000 to 16000 hertz, logarithmic, by 1 semitones; 4000
+    More lets only the highest sounds fade sooner, so the room stays brighter.
+  parameter "pre-delay": 0 to 0.5 seconds, by 0.001 seconds, or 0 to 4 quarter notes; 0.02 seconds
+    How long the room waits before it answers, which sets the sound apart from it.
+  parameter "low cut": 20 to 1000 hertz, logarithmic, by 1 semitones; 20
+    A higher value keeps more bass out of the room, which makes it clearer.
+  parameter "high cut": 1000 to 40000 hertz, logarithmic, by 1 semitones; 12000
+    A lower value keeps more of the highs out of the room, which makes it darker.
+  parameter "movement": 0 to 1 ratio, by 0.01 ratio; 0.35
+    More makes the room livelier while it rings, and at 0 it stands still.
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 1
+    More spreads the room out around the listener, and at 0 all channels are the same.
+  parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
+    More brings the room forward and the original back, until only the room is left at 1.
 delay, late by 0
+    Repeats sound as echoes.
   input "in": audio
+    The sound to repeat.
   output "out": audio
-  setting "output layout" (Output layout): input | stereo; input
-  setting "taps" (Taps): 1 to 16; 1
-  setting "longest time" (Longest time): 0.01 to 600 seconds, logarithmic; 5
-  parameter "on" (On): off | on; on
-  parameter "time" (Time): 0.001 to 5 seconds, logarithmic, by 0.001 seconds, or 0.015625 to 64 quarter notes, logarithmic; 0.5 quarter notes
-  parameter "level" (Level): -inf to 12 decibels, by 0.1 decibels; 0
-  parameter "pan" (Pan): -1 to 1 plain number, by 0.01 plain number; 0
-  parameter "feedback" (Feedback): 0 to 1.25 ratio, by 0.01 ratio; 0.3
-  parameter "ping-pong" (Ping-pong): off | on; off
-  parameter "feedback low cut" (Feedback low cut): 20 to 2000 hertz, logarithmic, by 1 semitones; 20
-  parameter "feedback high cut" (Feedback high cut): 200 to 40000 hertz, logarithmic, by 1 semitones; 40000
-  parameter "feedback drive" (Feedback drive): 0 to 24 decibels, by 0.1 decibels; 0
-  parameter "time change" (Time change): fade | bend; fade
-  parameter "fade time" (Fade time): 0.001 to 2 seconds, logarithmic, by 0.001 seconds; 0.05
-  parameter "bend time" (Bend time): 0.01 to 10 seconds, logarithmic, by 0.01 seconds; 0.5
-  parameter "mix" (Mix): 0 to 1 ratio, by 0.01 ratio; 1
+    The echoes, with as much of the original as the mix leaves.
+  setting "output layout": input | stereo; input
+    Stereo lets the echoes of mono sound come from both sides, and input keeps the layout that arrives.
+  setting "taps": 1 to 16; 1
+    How many echoes there are before they all repeat, each with controls of its own.
+  setting "longest time": 0.01 to 600 seconds, logarithmic, by 0.1 seconds; 5
+    How late an echo can come at most, where more takes more memory.
+  parameter "on", for each of "taps": off | on; on
+    When off, this echo is not heard, while the rhythm of the repeats stays.
+  parameter "time", for each of "taps": 0.001 to 5 seconds, logarithmic, by 0.001 seconds, or 0.015625 to 64 quarter notes, logarithmic; 0.5 quarter notes
+    How long after the sound this echo comes.
+  parameter "level", for each of "taps": -inf to 12 decibels, by 0.1 decibels; 0
+    More makes this echo louder, and the lowest value is silence.
+  parameter "pan", for each of "taps": -1 to 1 plain number, by 0.01 plain number; 0
+    Below 0 this echo moves to the left, and above 0 to the right.
+  parameter "feedback": 0 to 1.25 ratio, by 0.01 ratio; 0.3
+    More makes the echoes repeat for longer, and above 1 they grow until they distort.
+  parameter "ping-pong": off | on; off
+    When on, the echoes jump from side to side.
+  parameter "feedback low cut": 20 to 2000 hertz, logarithmic, by 1 semitones; 20
+    More takes bass away with each repeat, so that the echoes get thinner.
+  parameter "feedback high cut": 200 to 40000 hertz, logarithmic, by 1 semitones; 40000
+    Less takes highs away with each repeat, so that the echoes get darker.
+  parameter "feedback drive": 0 to 24 decibels, by 0.1 decibels; 0
+    More makes loud repeats warmer, and then distorts them.
+  parameter "time change": fade | bend; fade
+    When the time of an echo changes, fade keeps the pitch, and bend slides it as a tape machine does.
+  parameter "fade time": 0.001 to 2 seconds, logarithmic, by 0.001 seconds; 0.05
+    How long the old time fades into the other one.
+  parameter "bend time": 0.01 to 10 seconds, logarithmic, by 0.01 seconds; 0.5
+    How long the pitch slides until the other time is reached.
+  parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
+    More brings the echoes forward and the original back, until only echoes are left at 1.

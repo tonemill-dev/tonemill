@@ -16,13 +16,11 @@ use tonemill_core::node::{
     NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
-use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds, Semitones};
+use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 pub use crate::common::{IN, OUT};
-use crate::common::{
-    activity, count, heard, hold, listen, samples, steps_per_second, toward_hertz,
-};
+use crate::common::{Steering, activity, count, hold, samples, steps_per_second, toward_hertz};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
 
@@ -51,8 +49,8 @@ pub const GAIN: Key<Decibels> = Key::new("gain");
 /// bell that takes away a single tone. At 10, one of -6 dB still takes 2.6 dB from the next semitone.
 pub const Q: Key<Plain> = Key::new("q");
 /// The level in decibels from which on a bell or a shelf reacts, from -80 to 0. It begins at -24.
-/// It is that of the sound which the band raises or lowers, in the loudest channel, where a sine at
-/// full scale has 0.
+/// It is that of the sound which the band raises or lowers, in the loudest channel but those for low
+/// effects, where a sine at full scale has 0.
 pub const THRESHOLD: Key<Decibels> = Key::new("threshold");
 /// How a band reacts above its threshold, from 0.5 to 20. Above 1 it lowers its gain, so that
 /// one decibel comes out for so many more that come in. Below 1 it raises it. It begins at 1, where
@@ -91,7 +89,9 @@ pub enum Kind {
     HighShelf,
     /// Takes away what lies below its frequency, by 12 dB for each octave.
     LowCut12,
-    /// The same by 24 dB.
+    /// The same by 24 dB. This and the high cut are two filters each, whose errors add up. From
+    /// 44.1 kHz on, both stay within 0.6 dB of the analog curve up to 20 kHz for a [`Q`] from 0.3 to
+    /// 2, where they let more than -24 dB through.
     LowCut24,
     /// Takes away what lies above its frequency, by 12 dB for each octave.
     HighCut12,
@@ -168,6 +168,105 @@ fn first_frequency(band: u32, bands: u32) -> Hertz {
     Hertz(100.0 * math::powf(100.0, part))
 }
 
+/// What each of so many bands does to the sound.
+fn of_curve(bands: u32) -> Result<[Description; 5], DescriptionError> {
+    let kinds = (0..bands).map(|band| first_kind(band, bands));
+    let frequencies = (0..bands).map(|band| first_frequency(band, bands));
+    Ok([
+        Description::switch(ON, "When off, the band leaves the sound as it is.", true)
+            .repeated(bands),
+        Description::choice(
+            KIND,
+            "A bell changes what is around the frequency, a shelf changes all on one side of it, \
+             and a cut removes one side.",
+            Kind::default(),
+        )?
+        .repeated_with(kinds)?,
+        Description::number(
+            FREQUENCY,
+            "Where in the spectrum the band works, from bass to treble.",
+            Hertz(10.0)..=Hertz(40_000.0),
+            Hertz(1_000.0),
+        )?
+        .logarithmic()?
+        // Fine enough for a narrow bell.
+        .in_steps_of(Semitones(0.1))?
+        .repeated_with(frequencies)?,
+        Description::number(
+            GAIN,
+            "Above 0 the band makes its part louder, and below 0 quieter, while cuts ignore this.",
+            Decibels(-18.0)..=Decibels(18.0),
+            Decibels(0.0),
+        )?
+        .in_steps_of(Decibels(0.1))?
+        .repeated(bands),
+        Description::number(
+            Q,
+            "More makes a bell narrower, and gives a shelf or a cut a bump at its edge.",
+            Plain(0.1)..=Plain(10.0),
+            Plain(FRAC_1_SQRT_2),
+        )?
+        .logarithmic()?
+        .in_steps_of(Plain(0.01))?
+        .repeated(bands),
+    ])
+}
+
+/// How each of so many bands reacts to level.
+fn of_reaction(bands: u32) -> Result<[Description; 6], DescriptionError> {
+    let time = |key, text, from, to, default| {
+        Description::number(key, text, Seconds(from)..=Seconds(to), Seconds(default))?
+            .logarithmic()?
+            .in_steps_of(Seconds(0.001))
+    };
+    let all = [
+        Description::number(
+            THRESHOLD,
+            "The band reacts when its part of the sound is louder than this, so less makes it \
+             react more often.",
+            Decibels(-80.0)..=Decibels(0.0),
+            Decibels(-24.0),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        Description::number(
+            RATIO,
+            "Above 1 loud sound is held down, below 1 it is pushed up, and at 1 the band does not \
+             react.",
+            Plain(0.5)..=Plain(20.0),
+            Plain(1.0),
+        )?
+        .logarithmic()?
+        .in_steps_of(Plain(0.1))?,
+        Description::number(
+            RANGE,
+            "How far the band can go at most when it reacts.",
+            Decibels(0.0)..=Decibels(HIGHEST_GAIN),
+            Decibels(HIGHEST_GAIN),
+        )?
+        .in_steps_of(Decibels(0.1))?,
+        time(
+            ATTACK,
+            "How long the band takes to react when the sound gets loud.",
+            0.001,
+            0.5,
+            0.01,
+        )?,
+        time(
+            RELEASE,
+            "How long the band takes to go back when the sound gets quieter.",
+            0.01,
+            5.0,
+            0.15,
+        )?,
+        Description::switch(
+            EXTERNAL,
+            "When on, the band reacts to the sidechain instead of the sound itself.",
+            false,
+        ),
+    ];
+    Ok(all.map(|one| one.repeated(bands)))
+}
+
 impl NodeType for Equalizer {
     type Settings = Settings;
 
@@ -175,8 +274,17 @@ impl NodeType for Equalizer {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Makes parts of the spectrum louder or quieter, from bass to treble."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let bands = Description::whole(BANDS, "Bands", 1..=32, 4)?;
+        let bands = Description::whole(
+            BANDS,
+            "How many parts of the spectrum can be changed, each with controls of its own.",
+            1..=32,
+            4,
+        )?;
         Ok(Descriptions::settings([bands])?)
     }
 
@@ -187,42 +295,16 @@ impl NodeType for Equalizer {
     }
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        let count = settings.bands;
-        let kinds = (0..count).map(|band| first_kind(band, count));
-        let frequencies = (0..count).map(|band| first_frequency(band, count));
-        let decibels = |key, text, from, to, default| -> Result<_, DescriptionError> {
-            let range = Decibels(from)..=Decibels(to);
-            Ok(Description::number(key, text, range, Decibels(default))?.repeated(count))
-        };
-        let plain = |key, text, from, to, default| -> Result<_, DescriptionError> {
-            let number = Description::number(key, text, Plain(from)..=Plain(to), Plain(default))?;
-            Ok(number.logarithmic()?.repeated(count))
-        };
-        let seconds = |key, text, from, to, default| -> Result<_, DescriptionError> {
-            let range = Seconds(from)..=Seconds(to);
-            let number = Description::number(key, text, range, Seconds(default))?;
-            Ok(number.logarithmic()?.repeated(count))
-        };
-        let hertz = Hertz(10.0)..=Hertz(40_000.0);
-        let parameters = [
-            Description::switch(ON, "On", true).repeated(count),
-            Description::choice(KIND, "Kind", Kind::default())?.repeated_with(kinds)?,
-            Description::number(FREQUENCY, "Frequency", hertz, Hertz(1_000.0))?
-                .logarithmic()?
-                .repeated_with(frequencies)?,
-            decibels(GAIN, "Gain", -18.0, 18.0, 0.0)?,
-            plain(Q, "Q", 0.1, 10.0, FRAC_1_SQRT_2)?,
-            decibels(THRESHOLD, "Threshold", -80.0, 0.0, -24.0)?,
-            plain(RATIO, "Ratio", 0.5, 20.0, 1.0)?,
-            decibels(RANGE, "Range", 0.0, HIGHEST_GAIN, HIGHEST_GAIN)?,
-            seconds(ATTACK, "Attack", 0.001, 0.5, 0.01)?,
-            seconds(RELEASE, "Release", 0.01, 5.0, 0.15)?,
-            Description::switch(EXTERNAL, "External", false).repeated(count),
-        ];
+        let bands = settings.bands;
+        let parameters = of_curve(bands)?.into_iter().chain(of_reaction(bands)?);
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_input(SIDECHAIN, Channels::Own)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to shape.", Channels::OfNode)
+            .with_audio_input(
+                SIDECHAIN,
+                "Another sound to which bands can react.",
+                Channels::Own,
+            )
+            .with_audio_output(OUT, "The shaped sound.", Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }
@@ -231,7 +313,8 @@ impl<S: Sample> MakeNode<S> for Equalizer {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let channels = count(start, IN)?;
-        let listened = heard(start, SIDECHAIN)?;
+        let steering = Steering::new(start, SIDECHAIN)?;
+        let listened = steering.channels();
         let step = session.step().samples();
         let fade = samples(FADE, session.rate()).div_ceil(step);
         let band = |band| -> Result<Band, NodeError> {
@@ -256,7 +339,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
         };
         Ok(Running {
             input: start.place(IN)?,
-            sidechain: start.place(SIDECHAIN)?,
+            steering,
             output: start.place(OUT)?,
             bands: (0..settings.bands).map(band).collect::<Result<_, _>>()?,
             is_sound_silent: true,
@@ -272,7 +355,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
 #[derive(Debug)]
 struct Running<S> {
     input: Place<AudioInput>,
-    sidechain: Place<AudioInput>,
+    steering: Steering,
     output: Place<AudioOutput>,
     bands: Box<[Band]>,
     /// Whether nothing of the sound is left: silence came in for a whole control step, and no filter
@@ -297,14 +380,11 @@ impl<S: Sample> Node<S> for Running<S> {
         let (first, frames) = (stretch.offset(), stretch.frames());
         let step = stretch.session().step();
         for band in self.bands.iter_mut().filter(|band| band.ear.kind.is_some()) {
-            let source = if stretch.parameter(band.parameters.external).now {
-                self.sidechain
-            } else {
-                self.input
-            };
-            let (sound, heard) = (stretch.input(source), self.heard.write(0..frames));
+            let is_external = stretch.parameter(band.parameters.external).now;
+            let mut heard = self.heard.write(0..frames);
+            self.steering.listen(stretch, is_external, &mut heard);
             band.ear
-                .listen(sound, first, step, heard, &mut self.levels[..frames]);
+                .listen(heard, first, step, &mut self.levels[..frames]);
         }
         if !self.is_sound_silent || !stretch.is_silent(self.input) {
             let input = stretch.input(self.input);
@@ -721,17 +801,15 @@ impl Ear {
         }
     }
 
-    /// Hears a stretch, which begins at sample `first` of a control step of `step` samples. The rest
-    /// is memory for it.
+    /// Hears a stretch, which begins at sample `first` of a control step of `step` samples. It changes
+    /// what it has `heard`, and `levels` is memory for it.
     fn listen<S: Sample>(
         &mut self,
-        sound: Audio<'_, S>,
+        mut heard: AudioMut<'_, S>,
         first: usize,
         step: ControlStep,
-        mut heard: AudioMut<'_, S>,
         levels: &mut [S],
     ) {
-        listen(&mut heard, sound);
         for stage in &mut self.stages {
             stage.process(first, heard.channels_mut());
         }

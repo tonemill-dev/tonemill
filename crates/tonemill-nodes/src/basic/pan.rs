@@ -109,8 +109,17 @@ impl NodeType for Pan {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Moves sound between left and right."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let law = Description::choice(LAW, "Pan law", Law::default())?;
+        let law = Description::choice(
+            LAW,
+            "How much quieter mono sound is in the centre than at a side, so that it seems \
+             equally loud on its way.",
+            Law::default(),
+        )?;
         Ok(Descriptions::settings([law])?)
     }
 
@@ -121,10 +130,20 @@ impl NodeType for Pan {
     }
 
     fn describe(&self, _: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        let pan = Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?;
+        let pan = Description::number(
+            PAN,
+            "Below 0 the sound moves to the left, and above 0 to the right.",
+            Plain(-1.0)..=Plain(1.0),
+            Plain(0.0),
+        )?
+        .in_steps_of(Plain(0.01))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::Fixed(Layout::stereo()))
+            .with_audio_input(IN, "The sound to move.", Channels::OfNode)
+            .with_audio_output(
+                OUT,
+                "The moved sound, always in stereo.",
+                Channels::Fixed(Layout::stereo()),
+            )
             .with_layouts(Layouts::only([Layout::mono(), Layout::stereo()]))
             .with_parameters(Descriptions::parameters([pan])?))
     }

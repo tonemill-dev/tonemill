@@ -21,7 +21,7 @@ use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{NodeDescription, Session, Signal};
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Choice, Description, Kind, Number, Value};
+use tonemill_core::parameter::{Choice, Description, Kind, Name, Number, Value};
 use tonemill_core::unit::Unit;
 use tonemill_core::{
     Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
@@ -1259,7 +1259,8 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
         for (id, edge) in &graph.edges {
             if !known.contains(&id.get()) {
                 let unit = unit_of_gain(edge, &nodes);
-                let gain = Description::number_in(unit, "gain", "", -2.0..=2.0, 1.0);
+                let gain =
+                    Description::number_in(unit, Name("gain"), "What it does.", -2.0..=2.0, 1.0);
                 values.push((Err(*id), gain.expect("a valid range").kind().clone()));
             }
         }

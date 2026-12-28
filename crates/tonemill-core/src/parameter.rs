@@ -1,5 +1,6 @@
 //! What a node type says about its parameters and settings, and the values that they take.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -62,7 +63,8 @@ pub enum Value {
 /// }
 ///
 /// const WAVE: Key<Wave> = Key::new("wave");
-/// let wave = Description::choice(WAVE, "Wave", Wave::Saw)?;
+/// let text = "A saw sounds bright, and a square hollow.";
+/// let wave = Description::choice(WAVE, text, Wave::Saw)?;
 /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
 /// ```
 pub trait Choice: Copy + 'static {
@@ -384,6 +386,28 @@ impl<T> Key<T> {
     }
 }
 
+/// A name that is found out while the program runs, so that no [`Key`] can hold it.
+///
+/// A text for people stands beside it, and both are strings. With this, the compiler finds the two
+/// in the wrong order:
+///
+/// ```compile_fail,E0308
+/// use tonemill_core::node::{Channels, NodeDescription};
+/// use tonemill_core::parameter::Name;
+///
+/// let text = "The left channel alone.";
+/// NodeDescription::new().with_audio_output_named(text, Name("left"), Channels::OfNode);
+/// ```
+///
+/// ```
+/// # use tonemill_core::node::{Channels, NodeDescription};
+/// # use tonemill_core::parameter::Name;
+/// # let text = "The left channel alone.";
+/// NodeDescription::new().with_audio_output_named(Name("left"), text, Channels::OfNode);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Name<N>(pub N);
+
 impl<T: Repeats> Key<T> {
     /// The key for one place of a parameter that repeats, counted from 0, or for one of the numbers
     /// of an input that does.
@@ -685,9 +709,11 @@ pub enum Kind {
 ///
 /// fn parameters(settings: &Values) -> Result<Descriptions, DescriptionError> {
 ///     let longest = settings.get(LONGEST)?;
+///     let time = "How long after the sound its echo comes.";
+///     let damping = "The echo loses what lies above this, so less is darker.";
 ///     Descriptions::parameters([
-///         Description::number(TIME, "Time", Seconds(0.0)..=longest, longest)?,
-///         Description::number(DAMPING, "Damping", Hertz(20.0)..=Hertz(20_000.0), Hertz(6000.0))?
+///         Description::number(TIME, time, Seconds(0.0)..=longest, longest)?,
+///         Description::number(DAMPING, damping, Hertz(20.0)..=Hertz(20_000.0), Hertz(6000.0))?
 ///             .logarithmic()?,
 ///     ])
 /// }
@@ -699,7 +725,7 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Description {
     name: String,
-    text: String,
+    text: Cow<'static, str>,
     kind: Kind,
     count: Option<u32>,
     /// `None` for data.
@@ -711,7 +737,7 @@ pub struct Description {
 impl Description {
     fn new(
         name: &str,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         kind: Kind,
         default: Value,
     ) -> Result<Self, DescriptionError> {
@@ -740,7 +766,7 @@ impl Description {
         DescriptionError::new(&self.name, kind)
     }
 
-    /// A number, with a text for people. A control for it is linear, and it is moved by
+    /// A number, with a [text](Self::text) for people. A control for it is linear, and it is moved by
     /// [the usual unit](Unit::moved_by).
     ///
     /// # Errors
@@ -749,14 +775,14 @@ impl Description {
     /// minus infinity, which is silence.
     pub fn number<Q: Quantity>(
         key: Key<Q>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<Q>,
         default: Q,
     ) -> Result<Self, DescriptionError> {
         let (low, high) = range.into_inner();
         Self::number_in(
             Q::UNIT,
-            key.name,
+            Name(key.name),
             text,
             low.into()..=high.into(),
             default.into(),
@@ -770,8 +796,8 @@ impl Description {
     /// As for [`number`](Self::number).
     pub fn number_in(
         unit: Unit,
-        name: &str,
-        text: impl Into<String>,
+        Name(name): Name<&str>,
+        text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<f64>,
         default: f64,
     ) -> Result<Self, DescriptionError> {
@@ -795,7 +821,8 @@ impl Description {
     /// let seconds = Seconds(0.001)..=Seconds(2.0);
     /// let quarter_notes = QuarterNotes(0.125)..=QuarterNotes(8.0);
     /// let default = Time::QuarterNotes(0.5);
-    /// let time = Description::time(TIME, "Time", seconds, quarter_notes, default)?;
+    /// let text = "How long after the sound its echo comes.";
+    /// let time = Description::time(TIME, text, seconds, quarter_notes, default)?;
     /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
     /// ```
     ///
@@ -805,7 +832,7 @@ impl Description {
     /// unit.
     pub fn time(
         key: Key<Time>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         seconds: RangeInclusive<Seconds>,
         quarter_notes: RangeInclusive<QuarterNotes>,
         default: Time,
@@ -825,7 +852,7 @@ impl Description {
     /// As for [`time`](Self::time), and if a cycle could be as short as nothing.
     pub fn rate(
         key: Key<Rate>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         hertz: RangeInclusive<Hertz>,
         quarter_notes: RangeInclusive<QuarterNotes>,
         default: Rate,
@@ -852,7 +879,7 @@ impl Description {
     /// If the range is empty or the default is not in it.
     pub fn whole<N: WholeNumber>(
         key: Key<N>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<N>,
         default: N,
     ) -> Result<Self, DescriptionError> {
@@ -876,7 +903,7 @@ impl Description {
     /// If two values have the same name, or the default is not in the list.
     pub fn choice<C: Choice>(
         key: Key<C>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         default: C,
     ) -> Result<Self, DescriptionError> {
         let names: Vec<_> = C::ALL.iter().map(|choice| choice.name()).collect();
@@ -890,7 +917,7 @@ impl Description {
 
     /// Something that is on or off.
     #[must_use]
-    pub fn switch(key: Key<bool>, text: impl Into<String>, default: bool) -> Self {
+    pub fn switch(key: Key<bool>, text: impl Into<Cow<'static, str>>, default: bool) -> Self {
         Self {
             name: key.name.to_owned(),
             text: text.into(),
@@ -904,7 +931,7 @@ impl Description {
     /// A setting that names data. It has no default, so the node has to do without data or refuse
     /// to be made.
     #[must_use]
-    pub fn data(key: Key<DataId>, text: impl Into<String>, content: Content) -> Self {
+    pub fn data(key: Key<DataId>, text: impl Into<Cow<'static, str>>, content: Content) -> Self {
         Self {
             name: key.name.to_owned(),
             text: text.into(),
@@ -917,7 +944,7 @@ impl Description {
 
     /// A setting that names a layout, for a node whose layout does not follow from its input.
     #[must_use]
-    pub fn layout(key: Key<Layout>, text: impl Into<String>, default: Layout) -> Self {
+    pub fn layout(key: Key<Layout>, text: impl Into<Cow<'static, str>>, default: Layout) -> Self {
         Self {
             name: key.name.to_owned(),
             text: text.into(),
@@ -968,7 +995,8 @@ impl Description {
     /// use tonemill_core::unit::{Hertz, Semitones};
     ///
     /// let range = Hertz(20.0)..=Hertz(20_000.0);
-    /// let cutoff = Description::number(Key::new("cutoff"), "Cutoff", range, Hertz(1_000.0))?
+    /// let text = "Sound above this gets quieter, so less is darker.";
+    /// let cutoff = Description::number(Key::new("cutoff"), text, range, Hertz(1_000.0))?
     ///     .logarithmic()?
     ///     .in_steps_of(Semitones(1.0))?;
     /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
@@ -1062,7 +1090,8 @@ impl Description {
         &self.name
     }
 
-    /// The text for people.
+    /// A sentence for people that says what one hears or gets when the value changes. An
+    /// application can show it as help, and the [name](Self::name) beside the control.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -1326,6 +1355,11 @@ impl CheckedCurve {
     }
 }
 
+/// Whether nobody could read anything in a text.
+pub(crate) fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 /// The first name that was there before.
 fn first_twice<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut known = BTreeSet::new();
@@ -1341,7 +1375,8 @@ impl Descriptions {
     ///
     /// # Errors
     ///
-    /// If a name appears twice, or one of them is data or a layout, which can only be settings.
+    /// If a name appears twice, if one of them has no text, or if one is data or a layout, which can
+    /// only be settings.
     pub fn parameters(
         descriptions: impl IntoIterator<Item = Description>,
     ) -> Result<Self, DescriptionError> {
@@ -1357,13 +1392,16 @@ impl Descriptions {
     ///
     /// # Errors
     ///
-    /// If a name appears twice.
+    /// If a name appears twice, or if one of them has no text.
     pub fn settings(
         descriptions: impl IntoIterator<Item = Description>,
     ) -> Result<Self, DescriptionError> {
         let descriptions: Vec<_> = descriptions.into_iter().collect();
-        match first_twice(descriptions.iter().map(Description::name)) {
-            Some(twice) => Err(DescriptionError::new(twice, DescriptionErrorKind::Name)),
+        if let Some(twice) = first_twice(descriptions.iter().map(Description::name)) {
+            return Err(DescriptionError::new(twice, DescriptionErrorKind::Name));
+        }
+        match descriptions.iter().find(|one| is_blank(&one.text)) {
+            Some(silent) => Err(silent.error(DescriptionErrorKind::Text)),
             None => Ok(Self(descriptions)),
         }
     }
@@ -1554,6 +1592,8 @@ pub enum DescriptionErrorKind {
     Choice(String),
     /// Another one has the same name.
     Name,
+    /// It has no text for people.
+    Text,
     /// A parameter cannot be data or a layout. Only a setting can.
     OnlyASetting,
     /// It depends on this setting, which could not be read.
@@ -1586,6 +1626,7 @@ impl fmt::Display for DescriptionError {
             }
             DescriptionErrorKind::Choice(name) => write!(f, "two choices are called \"{name}\""),
             DescriptionErrorKind::Name => f.write_str("the name appears twice"),
+            DescriptionErrorKind::Text => f.write_str("there is no text that says what it does"),
             DescriptionErrorKind::OnlyASetting => {
                 f.write_str("data and layouts can only be settings")
             }

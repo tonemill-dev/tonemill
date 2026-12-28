@@ -30,15 +30,25 @@ impl NodeType for Width {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Makes stereo sound narrower or wider."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let width = Description::number(WIDTH, "Width", Ratio(0.0)..=Ratio(2.0), Ratio(1.0))?;
+        let width = Description::number(
+            WIDTH,
+            "More sets left and right further apart, 1 leaves them as they are, and 0 is mono.",
+            Ratio(0.0)..=Ratio(2.0),
+            Ratio(1.0),
+        )?
+        .in_steps_of(Ratio(0.01))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to change.", Channels::OfNode)
+            .with_audio_output(OUT, "The narrower or wider sound.", Channels::OfNode)
             .with_layouts(Layouts::only([Layout::stereo()]))
             .with_parameters(Descriptions::parameters([width])?))
     }

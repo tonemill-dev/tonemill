@@ -47,7 +47,8 @@ What needs care here:
 - The filters between two rates come with linear and with minimum phase. Linear is for every effect: a sound beside it lines up with a latency that is the same for all frequencies. Minimum has no latency and is only for what makes sound. `PhaseResponse` says more.
 - A node gives its input back bit for bit at its neutral values, and says so in its documentation. `tests/nodes` checks it, and puts every node through random CV, cut control steps and rest.
 - What a node gives is always a number, whatever numbers it hears. Sound that gets too large for its type is held at the largest one.
-- What depends on level follows the loudest channel, and all channels get the same gain. So a sound is treated alike on one side and on both.
+- What depends on level follows the loudest channel, and all channels get the same gain. So a sound is treated alike on one side and on both. In the compressor and the equalizer, channels for low effects do not count for that, also in a sidechain. The limiter and the meter go by all channels.
+- A node, and each of its inputs, outputs, settings and parameters, has one sentence that tells somebody who mixes music what it does, as help in an application. Every number suggests a step for its control. `tests/nodes/names.txt` lists all of this.
 - A node says which layouts it supports, and is made for the one that reaches it. `tests/nodes/every_node.rs` lists what each one takes. A sidechain can have another layout than the sound.
 - Every tool gives the same bits on every platform and however the sound is cut into stretches. `tests/tools` checks both for each of them.
 - Nodes and tools allocate only when they are made. Tests count it.

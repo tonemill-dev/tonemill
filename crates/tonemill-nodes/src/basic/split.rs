@@ -4,7 +4,7 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Descriptions, Values};
+use tonemill_core::parameter::{Descriptions, Name, Values};
 use tonemill_core::{Layouts, Sample};
 
 use super::parts::{self, Part, Way};
@@ -30,6 +30,10 @@ impl NodeType for Split {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Gives each channel an output of its own, so that each can be treated alone."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         parts::settings()
     }
@@ -40,12 +44,12 @@ impl NodeType for Split {
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let description = NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_input(IN, "The sound to take apart.", Channels::OfNode)
             .with_layouts(Layouts::only([settings.layout.clone()]));
         let parts = settings.parts().into_iter();
         Ok(parts.fold(description, |description, part| {
-            let layout = part.layout();
-            description.with_audio_output_named(part.name, layout)
+            let (text, layout) = (part.text(), part.layout());
+            description.with_audio_output_named(Name(part.name), text, layout)
         }))
     }
 }

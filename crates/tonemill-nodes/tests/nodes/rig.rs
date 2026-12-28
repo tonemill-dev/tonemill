@@ -530,14 +530,23 @@ impl NodeType for Chance {
         "chance"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
-        let description = NodeDescription::new().with_note_output(CUTS_OUT);
+        let description =
+            NodeDescription::new().with_note_output(CUTS_OUT, "The notes that it gives.");
         Ok(self.moved.iter().fold(description, |description, one| {
-            description.with_cv_output_in(one.unit, Key::new(one.output))
+            description.with_cv_output_in(
+                one.unit,
+                Key::new(one.output),
+                "The value that it gives.",
+            )
         }))
     }
 }
@@ -617,14 +626,22 @@ impl NodeType for CvReader {
         self.0
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_cv_input_in(self.1, READ)
-            .with_audio_output(READ_OUT, Channels::Fixed(Layout::mono())))
+            .with_cv_input_in(self.1, READ, "The value that it hears.")
+            .with_audio_output(
+                READ_OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
@@ -665,6 +682,10 @@ impl<T: NodeType> NodeType for Within<T> {
         self.inner.name()
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         self.inner.settings()
     }
@@ -688,7 +709,7 @@ impl<T: NodeType> NodeType for Within<T> {
     ) -> Result<NodeDescription, NodeError> {
         let description = self.inner.describe(settings, session)?.with_latency(0);
         Ok(match self.way {
-            Way::CutAndSkipped => description.with_note_input(CUTS),
+            Way::CutAndSkipped => description.with_note_input(CUTS, "The notes that it hears."),
             Way::Whole | Way::Awake => description,
         })
     }

@@ -85,14 +85,26 @@ impl NodeType for Damp {
         "damp"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::Fixed(Layout::mono()))
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_audio_input(
+                IN,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
@@ -135,15 +147,31 @@ impl NodeType for Duck {
         "duck"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::Fixed(Layout::mono()))
-            .with_listening_input(SIDECHAIN, Channels::Fixed(Layout::mono()))
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_audio_input(
+                IN,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_listening_input(
+                SIDECHAIN,
+                "The sound to which it only listens.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
@@ -187,14 +215,26 @@ impl NodeType for Echo {
         "echo"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::Fixed(Layout::mono()))
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_audio_input(
+                IN,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
@@ -242,16 +282,24 @@ impl NodeType for Gauge {
         "gauge"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let range = Hertz(0.0)..=Hertz(20_000.0);
-        let cutoff = Description::number(CUTOFF, "", range, Hertz(100.0))?;
+        let cutoff = Description::number(CUTOFF, "What it does.", range, Hertz(100.0))?;
         Ok(NodeDescription::new()
-            .with_cv_inputs(PLAIN_CVS)
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono()))
+            .with_cv_inputs(PLAIN_CVS, "The value that it hears.")
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            )
             .with_parameters(Descriptions::parameters([cutoff])?))
     }
 }
@@ -2094,6 +2142,10 @@ impl NodeType for Constant {
         self.name
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Ratio(0.0)..=Ratio(1.0);
         let size = Description::number(SIZE, "Size", range, Ratio(1.0))?;
@@ -2106,8 +2158,16 @@ impl NodeType for Constant {
 
     fn describe(&self, _: &f64, _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_listening_input(SIDECHAIN, Channels::Own)
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_listening_input(
+                SIDECHAIN,
+                "The sound to which it only listens.",
+                Channels::Own,
+            )
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 

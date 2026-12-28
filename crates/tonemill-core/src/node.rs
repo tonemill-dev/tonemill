@@ -29,16 +29,21 @@
 //!         "level"
 //!     }
 //!
+//!     fn text(&self) -> &'static str {
+//!         "Makes a sound louder or quieter."
+//!     }
+//!
 //!     fn read(&self, _: &Values) -> Result<(), NodeError> {
 //!         Ok(())
 //!     }
 //!
 //!     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
 //!         let range = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
-//!         let level = Description::number(LEVEL, "Level", range, Decibels(0.0))?;
+//!         let text = "Above 0 the sound gets louder, and below 0 quieter.";
+//!         let level = Description::number(LEVEL, text, range, Decibels(0.0))?;
 //!         Ok(NodeDescription::new()
-//!             .with_audio_input(IN, Channels::OfNode)
-//!             .with_audio_output(OUT, Channels::OfNode)
+//!             .with_audio_input(IN, "The sound to change.", Channels::OfNode)
+//!             .with_audio_output(OUT, "The changed sound.", Channels::OfNode)
 //!             .with_parameters(Descriptions::parameters([level])?))
 //!     }
 //! }
@@ -91,7 +96,8 @@ use std::marker::PhantomData;
 
 use crate::data::{DataHandle, DataId, DataStore};
 use crate::parameter::{
-    DescriptionError, Descriptions, Key, ParameterType, Reading, Repeats, ValueError, Values,
+    DescriptionError, Descriptions, Key, Name, ParameterType, Reading, Repeats, ValueError, Values,
+    is_blank,
 };
 use crate::profile::Profile;
 use crate::schedule::{AudioOut, CvOut, Inputs, Playing};
@@ -111,6 +117,13 @@ pub trait NodeType: Send + Sync + 'static {
 
     /// The permanent name by which graphs call it.
     fn name(&self) -> &'static str;
+
+    /// A sentence for people that says what its nodes do, which an application can show as help.
+    /// Inputs, outputs, settings and parameters have one as well. No [`Registry`] takes a type
+    /// without it.
+    ///
+    /// [`Registry`]: crate::registry::Registry
+    fn text(&self) -> &'static str;
 
     /// The settings that a graph can give, with their defaults. There are none unless a type says
     /// so.
@@ -542,6 +555,8 @@ impl Place<NoteInputs> {
 pub struct EndDescription {
     /// The permanent name.
     pub name: Cow<'static, str>,
+    /// A sentence for people that says what belongs here or what comes from here.
+    pub text: Cow<'static, str>,
     /// What it carries.
     pub signal: Signal,
     /// How it comes to its layout. `None` if it carries no sound.
@@ -568,7 +583,7 @@ pub struct NodeDescription {
 }
 
 impl NodeDescription {
-    /// A node that has nothing.
+    /// A node that has nothing. What it gets comes with a [text](EndDescription::text) for people.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -576,104 +591,193 @@ impl NodeDescription {
 
     /// The same with an input for sound.
     #[must_use]
-    pub fn with_audio_input(self, key: Key<AudioInput>, channels: Channels) -> Self {
-        self.with_audio_input_named(key.name(), channels)
+    pub fn with_audio_input(
+        self,
+        key: Key<AudioInput>,
+        text: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_audio_input_named(Name(key.name()), text, channels)
     }
 
     /// The same with an input for sound whose name is found out while the program runs.
     #[must_use]
     pub fn with_audio_input_named(
         self,
-        name: impl Into<Cow<'static, str>>,
+        Name(name): Name<impl Into<Cow<'static, str>>>,
+        text: impl Into<Cow<'static, str>>,
         channels: Channels,
     ) -> Self {
-        self.with_input(name.into(), Signal::Audio, Some(channels), false)
+        self.with_input(
+            name.into(),
+            text.into(),
+            Signal::Audio,
+            Some(channels),
+            false,
+        )
     }
 
     /// The same with an input for sound that repeats as often as needed.
     #[must_use]
-    pub fn with_audio_inputs(self, key: Key<AudioInputs>, channels: Channels) -> Self {
-        self.with_input(key.name().into(), Signal::Audio, Some(channels), true)
+    pub fn with_audio_inputs(
+        self,
+        key: Key<AudioInputs>,
+        text: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_input(
+            key.name().into(),
+            text.into(),
+            Signal::Audio,
+            Some(channels),
+            true,
+        )
     }
 
     /// The same with an input for sound to which the node only
     /// [listens](EndDescription::listens).
     #[must_use]
-    pub fn with_listening_input(self, key: Key<AudioInput>, channels: Channels) -> Self {
-        self.with_audio_input(key, channels).listening()
+    pub fn with_listening_input(
+        self,
+        key: Key<AudioInput>,
+        text: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_audio_input(key, text, channels).listening()
     }
 
     /// The same with an input that repeats, and to which the node only
     /// [listens](EndDescription::listens).
     #[must_use]
-    pub fn with_listening_inputs(self, key: Key<AudioInputs>, channels: Channels) -> Self {
-        self.with_audio_inputs(key, channels).listening()
+    pub fn with_listening_inputs(
+        self,
+        key: Key<AudioInputs>,
+        text: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_audio_inputs(key, text, channels).listening()
     }
 
     /// The same with an input for CV.
     #[must_use]
-    pub fn with_cv_input<Q: Quantity>(self, key: Key<CvInput<Q>>) -> Self {
-        self.with_input(key.name().into(), Signal::Cv(Q::UNIT), None, false)
+    pub fn with_cv_input<Q: Quantity>(
+        self,
+        key: Key<CvInput<Q>>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_input(
+            key.name().into(),
+            text.into(),
+            Signal::Cv(Q::UNIT),
+            None,
+            false,
+        )
     }
 
     /// The same with an input for CV whose unit is found out while the program runs.
     #[must_use]
-    pub fn with_cv_input_in(self, unit: Unit, key: Key<CvInput<f64>>) -> Self {
-        self.with_input(key.name().into(), Signal::Cv(unit), None, false)
+    pub fn with_cv_input_in(
+        self,
+        unit: Unit,
+        key: Key<CvInput<f64>>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_input(
+            key.name().into(),
+            text.into(),
+            Signal::Cv(unit),
+            None,
+            false,
+        )
     }
 
     /// The same with an input for CV that repeats as often as needed.
     #[must_use]
-    pub fn with_cv_inputs<Q: Quantity>(self, key: Key<CvInputs<Q>>) -> Self {
-        self.with_input(key.name().into(), Signal::Cv(Q::UNIT), None, true)
+    pub fn with_cv_inputs<Q: Quantity>(
+        self,
+        key: Key<CvInputs<Q>>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_input(
+            key.name().into(),
+            text.into(),
+            Signal::Cv(Q::UNIT),
+            None,
+            true,
+        )
     }
 
     /// The same with an input for CV that repeats, and whose unit is found out while the program
     /// runs.
     #[must_use]
-    pub fn with_cv_inputs_in(self, unit: Unit, key: Key<CvInputs<f64>>) -> Self {
-        self.with_input(key.name().into(), Signal::Cv(unit), None, true)
+    pub fn with_cv_inputs_in(
+        self,
+        unit: Unit,
+        key: Key<CvInputs<f64>>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_input(key.name().into(), text.into(), Signal::Cv(unit), None, true)
     }
 
     /// The same with an input for notes. An application can send notes to every node that has one.
     #[must_use]
-    pub fn with_note_input(self, key: Key<NoteInput>) -> Self {
-        self.with_input(key.name().into(), Signal::Notes, None, false)
+    pub fn with_note_input(self, key: Key<NoteInput>, text: impl Into<Cow<'static, str>>) -> Self {
+        self.with_input(key.name().into(), text.into(), Signal::Notes, None, false)
     }
 
     /// The same with an input for notes that repeats as often as needed.
     #[must_use]
-    pub fn with_note_inputs(self, key: Key<NoteInputs>) -> Self {
-        self.with_input(key.name().into(), Signal::Notes, None, true)
+    pub fn with_note_inputs(
+        self,
+        key: Key<NoteInputs>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_input(key.name().into(), text.into(), Signal::Notes, None, true)
     }
 
     /// The same with an output for sound.
     #[must_use]
-    pub fn with_audio_output(self, key: Key<AudioOutput>, channels: Channels) -> Self {
-        self.with_audio_output_named(key.name(), channels)
+    pub fn with_audio_output(
+        self,
+        key: Key<AudioOutput>,
+        text: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_audio_output_named(Name(key.name()), text, channels)
     }
 
     /// The same with an output for sound whose name is found out while the program runs.
     #[must_use]
     pub fn with_audio_output_named(
         self,
-        name: impl Into<Cow<'static, str>>,
+        Name(name): Name<impl Into<Cow<'static, str>>>,
+        text: impl Into<Cow<'static, str>>,
         channels: Channels,
     ) -> Self {
-        self.with_output(name.into(), Signal::Audio, Some(channels))
+        self.with_output(name.into(), text.into(), Signal::Audio, Some(channels))
     }
 
     /// The same with an output for CV, which begins at 0.
     #[must_use]
-    pub fn with_cv_output<Q: Quantity>(self, key: Key<CvOutput<Q>>) -> Self {
-        self.with_cv_output_from(key, Q::from(0.0))
+    pub fn with_cv_output<Q: Quantity>(
+        self,
+        key: Key<CvOutput<Q>>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_cv_output_from(key, text, Q::from(0.0))
     }
 
     /// The same with an output for CV that begins at this value. In decibels 0 is full level, so a
     /// node that shows one begins at minus infinity.
     #[must_use]
-    pub fn with_cv_output_from<Q: Quantity>(self, key: Key<CvOutput<Q>>, first: Q) -> Self {
-        let mut described = self.with_output(key.name().into(), Signal::Cv(Q::UNIT), None);
+    pub fn with_cv_output_from<Q: Quantity>(
+        self,
+        key: Key<CvOutput<Q>>,
+        text: impl Into<Cow<'static, str>>,
+        first: Q,
+    ) -> Self {
+        let mut described =
+            self.with_output(key.name().into(), text.into(), Signal::Cv(Q::UNIT), None);
         if let Some((_, end)) = described.outputs.last_mut() {
             end.first = first.into();
         }
@@ -682,14 +786,23 @@ impl NodeDescription {
 
     /// The same with an output for CV whose unit is found out while the program runs.
     #[must_use]
-    pub fn with_cv_output_in(self, unit: Unit, key: Key<CvOutput<f64>>) -> Self {
-        self.with_output(key.name().into(), Signal::Cv(unit), None)
+    pub fn with_cv_output_in(
+        self,
+        unit: Unit,
+        key: Key<CvOutput<f64>>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_output(key.name().into(), text.into(), Signal::Cv(unit), None)
     }
 
     /// The same with an output for notes.
     #[must_use]
-    pub fn with_note_output(self, key: Key<NoteOutput>) -> Self {
-        self.with_output(key.name().into(), Signal::Notes, None)
+    pub fn with_note_output(
+        self,
+        key: Key<NoteOutput>,
+        text: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        self.with_output(key.name().into(), text.into(), Signal::Notes, None)
     }
 
     /// The same with these parameters.
@@ -721,6 +834,7 @@ impl NodeDescription {
     fn with_input(
         mut self,
         name: Cow<'static, str>,
+        text: Cow<'static, str>,
         signal: Signal,
         channels: Option<Channels>,
         repeats: bool,
@@ -728,6 +842,7 @@ impl NodeDescription {
         let place = count(self.inputs(), signal);
         let end = EndDescription {
             name,
+            text,
             signal,
             channels,
             repeats,
@@ -741,12 +856,14 @@ impl NodeDescription {
     fn with_output(
         mut self,
         name: Cow<'static, str>,
+        text: Cow<'static, str>,
         signal: Signal,
         channels: Option<Channels>,
     ) -> Self {
         let place = count(self.outputs(), signal);
         let end = EndDescription {
             name,
+            text,
             signal,
             channels,
             repeats: false,
@@ -818,8 +935,8 @@ impl NodeDescription {
         self.outputs.iter().find(|(_, end)| end.name == name)
     }
 
-    /// Finds what makes no sense: two inputs or two outputs with the same name, CV that begins at
-    /// what is no value, and layouts that say too little.
+    /// Finds what makes no sense: two inputs or two outputs with the same name, one without a text,
+    /// CV that begins at what is no value, and layouts that say too little.
     pub(crate) fn check<S: Sample>(&self) -> Result<(), NodeError> {
         for ends in [&self.inputs, &self.outputs] {
             for (index, (_, end)) in ends.iter().enumerate() {
@@ -828,6 +945,9 @@ impl NodeDescription {
                     .any(|(_, other)| other.name == end.name)
                 {
                     return Err(NodeError::Twice(end.name.clone()));
+                }
+                if is_blank(&end.text) {
+                    return Err(NodeError::Text(end.name.clone()));
                 }
             }
         }
@@ -867,6 +987,8 @@ pub enum NodeError {
     Description(DescriptionError),
     /// Two inputs or two outputs have this name.
     Twice(Cow<'static, str>),
+    /// The input or the output with this name has no text for people.
+    Text(Cow<'static, str>),
     /// The node asked for the place of something with this name and type that its description does
     /// not have.
     Undeclared(Cow<'static, str>),
@@ -933,6 +1055,12 @@ impl fmt::Display for NodeError {
                 write!(
                     f,
                     "the type gives the name \"{name}\" to two inputs or outputs"
+                )
+            }
+            Self::Text(name) => {
+                write!(
+                    f,
+                    "the input or output \"{name}\" has no text that says what it is for"
                 )
             }
             Self::Undeclared(name) => {

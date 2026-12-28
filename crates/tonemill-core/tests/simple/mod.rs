@@ -177,7 +177,7 @@ fn carries() -> Result<Descriptions, NodeError> {
 fn ratio(key: Key<Ratio>) -> Result<Description, NodeError> {
     Ok(Description::number(
         key,
-        "",
+        "What it does.",
         Ratio(-2.0)..=Ratio(2.0),
         Ratio(1.0),
     )?)
@@ -208,6 +208,10 @@ macro_rules! node_type {
 
             fn name(&self) -> &'static str {
                 $text
+            }
+
+            fn text(&self) -> &'static str {
+                "Does what a test needs."
             }
 
             fn settings(&self) -> Result<Descriptions, NodeError> {
@@ -246,8 +250,8 @@ node_type! {
     Level as "level", Supported: supports(), |settings| Ok(settings.get(SUPPORTS)?);
     |supported| {
         let description = NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound that it hears.", Channels::OfNode)
+            .with_audio_output(OUT, "The sound that it gives.", Channels::OfNode)
             .with_layouts(supported.layouts());
         Ok(description.with_parameters(Descriptions::parameters([ratio(LEVEL)?])?))
     };
@@ -276,8 +280,8 @@ node_type! {
     /// The sum of its inputs, each of which counts by its number as well.
     Mix as "mix", Supported: supports(), |settings| Ok(settings.get(SUPPORTS)?);
     |supported| Ok(NodeDescription::new()
-        .with_audio_inputs(INS, Channels::OfNode)
-        .with_audio_output(OUT, Channels::OfNode)
+        .with_audio_inputs(INS, "The sound that it hears.", Channels::OfNode)
+        .with_audio_output(OUT, "The sound that it gives.", Channels::OfNode)
         .with_layouts(supported.layouts()));
     MixNode { inputs: AudioInputs = INS, output: AudioOutput = OUT, }
 }
@@ -314,11 +318,11 @@ node_type! {
     /// The sum of left and right, and beside it their difference if that is wanted.
     Split as "split", (): Ok(Descriptions::default()), |_| Ok(());
     |()| Ok(NodeDescription::new()
-        .with_audio_input(IN, Channels::OfNode)
-        .with_audio_output(OUT, Channels::Fixed(Layout::mono()))
-        .with_audio_output(SIDE, Channels::Fixed(Layout::mono()))
+        .with_audio_input(IN, "The sound that it hears.", Channels::OfNode)
+        .with_audio_output(OUT, "The sound that it gives.", Channels::Fixed(Layout::mono()))
+        .with_audio_output(SIDE, "The sound that it gives.", Channels::Fixed(Layout::mono()))
         .with_layouts(Layouts::only([Layout::stereo()]))
-        .with_parameters(Descriptions::parameters([Description::switch(WIDE, "", false)])?));
+        .with_parameters(Descriptions::parameters([Description::switch(WIDE, "What it does.", false)])?));
     SplitNode {
         input: AudioInput = IN,
         sum: AudioOutput = OUT,
@@ -371,6 +375,10 @@ impl NodeType for Tone {
         "tone"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let layout = Description::layout(LAYOUT, "Layout", Layout::stereo());
         Ok(Descriptions::settings([layout])?)
@@ -382,12 +390,20 @@ impl NodeType for Tone {
 
     fn describe(&self, layout: &Layout, _: &Session) -> Result<NodeDescription, NodeError> {
         let range = Hertz(20.0)..=Hertz(20_000.0);
-        let pitch = Description::number(PITCH, "", range, Hertz(440.0))?;
+        let pitch = Description::number(PITCH, "What it does.", range, Hertz(440.0))?;
         Ok(NodeDescription::new()
-            .with_note_input(NOTES)
-            .with_note_inputs(QUIET)
-            .with_listening_input(SIDECHAIN, Channels::Own)
-            .with_audio_output(OUT, Channels::Fixed(layout.clone()))
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_note_inputs(QUIET, "The notes that it hears.")
+            .with_listening_input(
+                SIDECHAIN,
+                "The sound to which it only listens.",
+                Channels::Own,
+            )
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(layout.clone()),
+            )
             .with_parameters(Descriptions::parameters([pitch])?))
     }
 }
@@ -493,7 +509,7 @@ node_type! {
     /// Hands on what it hears, and gives each note a second one above it. The second ones come once
     /// more on their own and later, as far as the control step goes.
     Harmony as "harmony", (): Ok(Descriptions::default()), |_| Ok(());
-    |()| Ok(NodeDescription::new().with_note_input(NOTES).with_note_output(NOTES_OUT).with_note_output(SECONDS));
+    |()| Ok(NodeDescription::new().with_note_input(NOTES, "The notes that it hears.").with_note_output(NOTES_OUT, "The notes that it gives.").with_note_output(SECONDS, "The notes that it gives."));
     HarmonyNode { output: NoteOutput = NOTES_OUT, seconds: NoteOutput = SECONDS, }
 }
 
@@ -536,7 +552,7 @@ node_type! {
     /// A click on every beat and wherever the music jumps, over a level that says where it is. Notes
     /// cut its stretch and do nothing else.
     Beats as "beats", (): Ok(Descriptions::default()), |_| Ok(());
-    |()| Ok(NodeDescription::new().with_note_input(NOTES).with_audio_output(OUT, Channels::Fixed(Layout::mono())));
+    |()| Ok(NodeDescription::new().with_note_input(NOTES, "The notes that it hears.").with_audio_output(OUT, "The sound that it gives.", Channels::Fixed(Layout::mono())));
     BeatsNode { output: AudioOutput = OUT, }
 }
 
@@ -574,8 +590,8 @@ node_type! {
     /// CV that goes up and down with the clock, and beside it the same upside down.
     Wave as "wave", Carried: carries(), |settings| Ok(settings.get(CARRIES)?);
     |carried| Ok(NodeDescription::new()
-        .with_cv_output_in(carried.unit(), CV_OUT)
-        .with_cv_output_in(carried.unit(), TURNED)
+        .with_cv_output_in(carried.unit(), CV_OUT, "The value that it gives.")
+        .with_cv_output_in(carried.unit(), TURNED, "The value that it gives.")
         .with_parameters(Descriptions::parameters([ratio(DEPTH)?, ratio(HEIGHT)?])?));
     WaveNode {
         output: CvOutput<f64> = CV_OUT,
@@ -608,9 +624,9 @@ node_type! {
     /// The sum of its inputs, each of which counts by its number as well.
     CvMix as "cv mix", Carried: carries(), |settings| Ok(settings.get(CARRIES)?);
     |carried| Ok(NodeDescription::new()
-        .with_cv_input_in(carried.unit(), CV)
-        .with_cv_inputs_in(carried.unit(), CVS)
-        .with_cv_output_in(carried.unit(), CV_OUT));
+        .with_cv_input_in(carried.unit(), CV, "The value that it hears.")
+        .with_cv_inputs_in(carried.unit(), CVS, "The value that it hears.")
+        .with_cv_output_in(carried.unit(), CV_OUT, "The value that it gives."));
     CvMixNode { input: CvInput<f64> = CV, inputs: CvInputs<f64> = CVS, output: CvOutput<f64> = CV_OUT, }
 }
 
@@ -628,8 +644,8 @@ node_type! {
     /// CV with the sum of a control step of sound.
     Follower as "follower", (): Ok(Descriptions::default()), |_| Ok(());
     |()| Ok(NodeDescription::new()
-        .with_audio_input(IN, Channels::Fixed(Layout::mono()))
-        .with_cv_output(PLAIN_CV_OUT));
+        .with_audio_input(IN, "The sound that it hears.", Channels::Fixed(Layout::mono()))
+        .with_cv_output(PLAIN_CV_OUT, "The value that it gives."));
     FollowerNode { input: AudioInput = IN, output: CvOutput<Plain> = PLAIN_CV_OUT, }
 }
 
@@ -648,8 +664,8 @@ node_type! {
     /// The straight lines of CV as sound.
     ToAudio as "to audio", (): Ok(Descriptions::default()), |_| Ok(());
     |()| Ok(NodeDescription::new()
-        .with_cv_input(PLAIN_CV)
-        .with_audio_output(OUT, Channels::Fixed(Layout::mono())));
+        .with_cv_input(PLAIN_CV, "The value that it hears.")
+        .with_audio_output(OUT, "The sound that it gives.", Channels::Fixed(Layout::mono())));
     ToAudioNode { input: CvInput<Plain> = PLAIN_CV, output: AudioOutput = OUT, }
 }
 
@@ -675,6 +691,10 @@ impl NodeType for Swing {
         "swing"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
@@ -682,22 +702,30 @@ impl NodeType for Swing {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let time = Description::time(
             TIME,
-            "",
+            "What it does.",
             Seconds(0.05)..=Seconds(4.0),
             QuarterNotes(0.0)..=QuarterNotes(16.0),
             Time::QuarterNotes(1.0),
         )?;
         let rate = Description::rate(
             RATE,
-            "",
+            "What it does.",
             Hertz(0.0)..=Hertz(8.0),
             QuarterNotes(0.25)..=QuarterNotes(16.0),
             Rate::Cycle(QuarterNotes(4.0)),
         )?;
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, Channels::Fixed(Layout::stereo()))
-            .with_audio_output(PACE, Channels::Fixed(Layout::mono()))
-            .with_cv_output(PLAIN_CV_OUT)
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::stereo()),
+            )
+            .with_audio_output(
+                PACE,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_cv_output(PLAIN_CV_OUT, "The value that it gives.")
             .with_parameters(Descriptions::parameters([time, rate])?))
     }
 }

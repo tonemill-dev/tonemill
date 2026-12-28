@@ -471,15 +471,23 @@ impl NodeType for Faulty {
         "faulty"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono()))
-            .with_cv_output(PLAIN_CV_OUT)
-            .with_cv_output(LOUDNESS))
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_cv_output(PLAIN_CV_OUT, "The value that it gives.")
+            .with_cv_output(LOUDNESS, "The value that it gives."))
     }
 }
 
@@ -675,16 +683,28 @@ impl NodeType for Sum {
         "sum"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::Fixed(Layout::mono()))
-            .with_cv_input(PLAIN_CV)
-            .with_cv_input(SUM_LEVEL)
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_audio_input(
+                IN,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_cv_input(PLAIN_CV, "The value that it hears.")
+            .with_cv_input(SUM_LEVEL, "The value that it hears.")
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 
@@ -849,10 +869,14 @@ impl NodeType for Player {
         "player"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let sound = Description::data(
             SOUND,
-            "",
+            "What it does.",
             Content::Numbers {
                 meaning: "samples".into(),
             },
@@ -865,7 +889,11 @@ impl NodeType for Player {
     }
 
     fn describe(&self, _: &DataId, _: &Session) -> Result<NodeDescription, NodeError> {
-        Ok(NodeDescription::new().with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+        Ok(NodeDescription::new().with_audio_output(
+            OUT,
+            "The sound that it gives.",
+            Channels::Fixed(Layout::mono()),
+        ))
     }
 }
 
@@ -943,14 +971,22 @@ impl NodeType for Count {
         "count"
     }
 
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_note_input(NOTES)
-            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_audio_output(
+                OUT,
+                "The sound that it gives.",
+                Channels::Fixed(Layout::mono()),
+            ))
     }
 }
 

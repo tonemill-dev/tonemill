@@ -33,6 +33,10 @@ impl NodeType for Multiply {
         NAME
     }
 
+    fn text(&self) -> &'static str {
+        "Multiplies one sound by another, for metallic tones and fast tremolo."
+    }
+
     fn read(&self, _: &Values) -> Result<(), NodeError> {
         Ok(())
     }
@@ -41,9 +45,13 @@ impl NodeType for Multiply {
         let fidelity = session.profile().fidelity();
         let latency = Oversampler::<f32>::latency_with(FACTOR, fidelity, PhaseResponse::Linear);
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::OfNode)
-            .with_audio_input(BY, Channels::Own)
-            .with_audio_output(OUT, Channels::OfNode)
+            .with_audio_input(IN, "The sound to change.", Channels::OfNode)
+            .with_audio_input(
+                BY,
+                "The sound that shapes the first one, which is silent wherever this one is.",
+                Channels::Own,
+            )
+            .with_audio_output(OUT, "The product of both sounds.", Channels::OfNode)
             .with_latency(latency))
     }
 

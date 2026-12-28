@@ -1,10 +1,12 @@
-//! What a graph can say of each node. Files of users hold these names, so none of them may change,
-//! and a default that changes would change their sound.
+//! What a graph can say of each node, and what it says of itself to people. Files of users hold the
+//! names, so none of them may change, and a default that changes would change their sound.
 
 use std::fmt::Write;
 
-use tonemill_core::node::{Channels, EndDescription, NodeType, Session, Signal};
+use tonemill_core::node::{Channels, EndDescription, NodeDescription, NodeType, Session, Signal};
+use tonemill_core::nodes::{Sink, Source};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Values};
+use tonemill_core::unit::Unit;
 use tonemill_core::{Layout, SampleRate};
 use tonemill_nodes::basic::{
     Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, split,
@@ -53,7 +55,29 @@ fn numbers(kind: &Kind) -> String {
     ranges.collect::<Vec<_>>().join(", or ")
 }
 
-fn line(what: &str, one: &Description) -> String {
+/// The settings that say how often a parameter is there, found by making each one more.
+fn repeated_by<T: NodeType>(node_type: &T, values: &Values, name: &str) -> String {
+    let settings = node_type.settings().expect("settings");
+    let count = |values: &Values| {
+        let node = describe_node(node_type, values);
+        node.parameters().get(name).and_then(Description::count)
+    };
+    let known = settings.complete(values).expect("values that fit");
+    let decides = |one: &&Description| {
+        let Some(Value::Whole(number)) = known.by_name(one.name(), 0) else {
+            return false;
+        };
+        let mut more = known.clone();
+        more.insert_by_name(one.name(), 0, Value::Whole(number + 1));
+        count(&more) != count(&known)
+    };
+    let names = settings.iter().filter(decides);
+    let names: Vec<_> = names.map(|one| format!("\"{}\"", one.name())).collect();
+    names.join(" and ")
+}
+
+/// A line for a setting or a parameter, without its sentence.
+fn line(what: &str, one: &Description, repeated: &str) -> String {
     let kind = match one.kind() {
         Kind::Whole { low, high, .. } => format!("{low} to {high}"),
         Kind::Choice { names, .. } => names.join(" | "),
@@ -65,26 +89,40 @@ fn line(what: &str, one: &Description) -> String {
         (0..one.count().unwrap_or(1)).map(|place| value(one.kind(), one.default_value(place)));
     let mut defaults: Vec<_> = defaults.collect();
     defaults.dedup();
-    let (name, text) = (one.name(), one.text());
-    format!(
-        "  {what} \"{name}\" ({text}): {kind}; {}\n",
-        defaults.join(", ")
-    )
+    let each = if one.count().is_some() {
+        format!(", for each of {repeated}")
+    } else {
+        String::new()
+    };
+    let (name, defaults) = (one.name(), defaults.join(", "));
+    format!("{what} \"{name}\"{each}: {kind}; {defaults}")
 }
 
-fn describe<T: NodeType + Default>(list: &mut String) {
-    describe_with::<T>(&Values::new(), list);
-}
-
-fn describe_with<T: NodeType + Default>(values: &Values, list: &mut String) {
-    let node_type = T::default();
+fn describe_node<T: NodeType>(node_type: &T, values: &Values) -> NodeDescription {
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    let session = Session::new(rate);
-    let settings: Descriptions = node_type.settings().expect("settings");
+    let settings = node_type.settings().expect("settings");
     let values = settings.complete(values).expect("values that fit");
     let read = node_type.read(&values).expect("values that fit");
-    let node = node_type.describe(&read, &session).expect("a node");
-    writeln!(list, "{}, late by {}", node_type.name(), node.latency()).expect("text");
+    node_type
+        .describe(&read, &Session::new(rate))
+        .expect("a node")
+}
+
+/// A node type, as one of its nodes shows it.
+struct Shown {
+    name: &'static str,
+    text: &'static str,
+    settings: Descriptions,
+    node: NodeDescription,
+    /// A line for everything that the node has, and its sentence.
+    entries: Vec<(String, String)>,
+}
+
+fn show<T: NodeType + Default>(values: &Values) -> Shown {
+    let node_type = &T::default();
+    let settings = node_type.settings().expect("settings");
+    let node = describe_node(node_type, values);
+    let mut entries = Vec::new();
     let signal = |end: &EndDescription| match (end.signal, &end.channels) {
         (Signal::Audio, Some(Channels::Own)) => "audio in any layout".to_owned(),
         (Signal::Audio, Some(Channels::Fixed(layout))) => format!("audio in {layout}"),
@@ -94,43 +132,102 @@ fn describe_with<T: NodeType + Default>(values: &Values, list: &mut String) {
     };
     for end in node.inputs() {
         let many = if end.repeats { ", repeats" } else { "" };
-        writeln!(list, "  input \"{}\": {}{many}", end.name, signal(end)).expect("text");
+        let line = format!("input \"{}\": {}{many}", end.name, signal(end));
+        entries.push((line, end.text.to_string()));
     }
     for end in node.outputs() {
-        writeln!(list, "  output \"{}\": {}", end.name, signal(end)).expect("text");
+        let line = format!("output \"{}\": {}", end.name, signal(end));
+        entries.push((line, end.text.to_string()));
     }
     for one in &settings {
-        list.push_str(&line("setting", one));
+        entries.push((line("setting", one, ""), one.text().to_owned()));
     }
     for one in node.parameters() {
-        list.push_str(&line("parameter", one));
+        let repeated = repeated_by(node_type, values, one.name());
+        entries.push((line("parameter", one, &repeated), one.text().to_owned()));
+    }
+    Shown {
+        name: node_type.name(),
+        text: node_type.text(),
+        settings,
+        node,
+        entries,
     }
 }
 
-#[test]
-fn names_ranges_and_defaults_stay() {
-    let mut list = String::new();
-    describe::<Gain>(&mut list);
-    describe::<Mix>(&mut list);
-    describe::<Convert>(&mut list);
-    describe::<Split>(&mut list);
-    describe::<Combine>(&mut list);
+/// Every node type, with settings that show all that it has.
+fn every_type() -> Vec<Shown> {
+    let first = Values::new();
     // The names of all channels that come with the core.
     let large = Values::new().with(split::LAYOUT, Layout::surround_7_1_4());
-    describe_with::<Split>(&large, &mut list);
-    describe_with::<Combine>(&large.with(split::PAIRS, true), &mut list);
-    describe::<Pan>(&mut list);
-    describe::<Width>(&mut list);
-    describe::<Multiply>(&mut list);
-    describe::<Meter>(&mut list);
-    describe::<PureDelay>(&mut list);
-    describe::<Saturation>(&mut list);
-    describe::<Equalizer>(&mut list);
-    describe::<Compressor>(&mut list);
-    describe::<Limiter>(&mut list);
-    describe::<Reverb>(&mut list);
-    describe::<Delay>(&mut list);
+    vec![
+        show::<Source>(&first),
+        show::<Sink>(&first),
+        show::<Gain>(&first),
+        show::<Mix>(&first),
+        show::<Convert>(&first),
+        show::<Split>(&first),
+        show::<Combine>(&first),
+        show::<Split>(&large),
+        show::<Combine>(&large.with(split::PAIRS, true)),
+        show::<Pan>(&first),
+        show::<Width>(&first),
+        show::<Multiply>(&first),
+        show::<Meter>(&first),
+        show::<PureDelay>(&first),
+        show::<Saturation>(&first),
+        show::<Equalizer>(&first),
+        show::<Compressor>(&first),
+        show::<Limiter>(&first),
+        show::<Reverb>(&first),
+        show::<Delay>(&first),
+    ]
+}
+
+#[test]
+fn names_ranges_defaults_and_texts_stay() {
+    let mut list = String::new();
+    for one in every_type() {
+        let latency = one.node.latency();
+        writeln!(list, "{}, late by {latency}\n    {}", one.name, one.text).expect("text");
+        for (line, text) in one.entries {
+            writeln!(list, "  {line}\n    {text}").expect("text");
+        }
+    }
     // By lines, as Git may change their ends.
     let known = include_str!("names.txt").lines();
     assert!(list.lines().eq(known), "not as in names.txt:\n{list}");
+}
+
+/// The core only refuses a text that is empty.
+#[test]
+fn everything_explains_itself_in_one_sentence() {
+    let check = |what: &str, text: &str| {
+        let is_sentence = text.starts_with(char::is_uppercase)
+            && text.ends_with('.')
+            && !text.contains(". ")
+            && !text.contains("  ")
+            && text.split(' ').count() > 2;
+        assert!(is_sentence, "{what}: {text:?}");
+    };
+    for one in every_type() {
+        check(one.name, one.text);
+        for (line, text) in one.entries {
+            check(&format!("{}, {line}", one.name), &text);
+        }
+    }
+}
+
+/// But for whole numbers, which go by 1. In quarter notes there is none either, as the lengths of
+/// notes are not evenly spaced: a triplet lies between two sixteenths.
+#[test]
+fn every_number_suggests_a_step() {
+    for shown in every_type() {
+        for one in shown.settings.iter().chain(shown.node.parameters()) {
+            for number in one.kind().numbers() {
+                let has_one = number.step.is_some() || number.unit == Unit::QuarterNotes;
+                assert!(has_one, "{}: {}", shown.name, one.name());
+            }
+        }
+    }
 }

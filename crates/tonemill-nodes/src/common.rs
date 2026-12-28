@@ -2,12 +2,16 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use tonemill_core::node::{Activity, AudioInput, AudioKey, AudioOutput, NodeError, Session, Start};
+use tonemill_core::node::{
+    Activity, AudioInput, AudioKey, AudioOutput, NodeError, Place, Session, Start, Stretch,
+};
 use tonemill_core::parameter::Key;
-use tonemill_core::unit::Seconds;
-use tonemill_core::{Audio, AudioMut, ControlStep, Line, Sample, SampleRate, math};
+use tonemill_core::unit::{Hertz, Seconds};
+use tonemill_core::{
+    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
+};
 
-use crate::tools::{Band, DelayLine, FilterKind, Memory};
+use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
@@ -19,21 +23,72 @@ pub(crate) fn count<T: AudioKey>(start: &Start<'_>, key: Key<T>) -> Result<usize
     Ok(start.layout(key)?.channels().len())
 }
 
-/// How many channels a node listens to that can hear either its own sound or that of a sidechain,
-/// which has a layout of its own.
-pub(crate) fn heard(start: &Start<'_>, sidechain: Key<AudioInput>) -> Result<usize, NodeError> {
-    Ok(count(start, IN)?.max(count(start, sidechain)?))
+/// What a node goes by whose gain follows a level: its own sound, or that of a sidechain, which has a
+/// layout of its own.
+#[derive(Debug)]
+pub(crate) struct Steering {
+    own: Heard,
+    sidechain: Heard,
 }
 
-/// Copies what such a node listens to. Channels that are left over hear silence, so the loudest one
-/// stays the same.
-pub(crate) fn listen<S: Sample>(heard: &mut AudioMut<'_, S>, sound: Audio<'_, S>) {
-    for (place, heard) in heard.channels_mut().enumerate() {
-        match sound.channel(place) {
-            Some(sound) => heard.copy_from_slice(sound),
-            None => heard.fill(S::ZERO),
+/// One of these sounds.
+#[derive(Debug)]
+struct Heard {
+    input: Place<AudioInput>,
+    /// The places of the channels whose level counts.
+    channels: Box<[usize]>,
+}
+
+impl Steering {
+    pub(crate) fn new(start: &Start<'_>, sidechain: Key<AudioInput>) -> Result<Self, NodeError> {
+        let heard = |key| -> Result<Heard, NodeError> {
+            Ok(Heard {
+                input: start.place(key)?,
+                channels: that_steer(start.layout(key)?.channels()),
+            })
+        };
+        Ok(Self {
+            own: heard(IN)?,
+            sidechain: heard(sidechain)?,
+        })
+    }
+
+    /// How many channels count at most.
+    pub(crate) fn channels(&self) -> usize {
+        self.own.channels.len().max(self.sidechain.channels.len())
+    }
+
+    /// Copies the channels that count. What is left over hears silence, so the loudest one stays the
+    /// same.
+    pub(crate) fn listen<S: Sample>(
+        &self,
+        stretch: &Stretch<'_, S>,
+        is_external: bool,
+        heard: &mut AudioMut<'_, S>,
+    ) {
+        let source = if is_external {
+            &self.sidechain
+        } else {
+            &self.own
+        };
+        let sound = stretch.input(source.input);
+        let mut places = source.channels.iter();
+        for heard in heard.channels_mut() {
+            match places.next().and_then(|place| sound.channel(*place)) {
+                Some(sound) => heard.copy_from_slice(sound),
+                None => heard.fill(S::ZERO),
+            }
         }
     }
+}
+
+/// The places of the channels whose level counts: all but those for low effects. Bass that is mixed
+/// for the subwoofer, where players make it 10 dB louder, would otherwise turn down everything else
+/// with each stroke. Every layout has others.
+fn that_steer(channels: &[Channel]) -> Box<[usize]> {
+    let places = channels.iter().enumerate();
+    let places = places.filter(|(_, one)| !one.is_for_low_effects());
+    places.map(|(place, _)| place).collect()
 }
 
 /// The samples that come closest to a time.
@@ -77,6 +132,17 @@ pub(crate) fn fade<S: Sample>(sound: &mut [S], other: &[S], shares: &[S]) {
         } else {
             *sample + (*other - *sample) * *share
         };
+    }
+}
+
+/// Lets the sound of all channels [`fade`] into another one.
+pub(crate) fn fade_all<S: Sample>(
+    sound: &mut AudioMut<'_, S>,
+    other: &mut AudioMut<'_, S>,
+    shares: &[S],
+) {
+    for (sound, other) in sound.channels_mut().zip(other.channels_mut()) {
+        fade(sound, other, shares);
     }
 }
 
@@ -177,6 +243,99 @@ pub(crate) const fn cut(kind: FilterKind, hertz: f64) -> Band {
         hertz,
         q: FRAC_1_SQRT_2,
         gain: 0.0,
+    }
+}
+
+/// The frequencies in hertz at which the control of a cut switches it off.
+pub(crate) const NO_LOW_CUT: f64 = 20.0;
+pub(crate) const NO_HIGH_CUT: f64 = 40_000.0;
+
+/// A low or a high cut that has a share of the sound. Without one, the sound passes bit for bit.
+#[derive(Debug)]
+pub(crate) struct Cut {
+    kind: FilterKind,
+    /// Where it is at the end of the control step.
+    hertz: f64,
+    band: MovingBand,
+    filter: Filter,
+    share: Gliding,
+}
+
+impl Cut {
+    /// One without a share.
+    pub(crate) fn new(kind: FilterKind, channels: usize, session: &Session) -> Self {
+        let band = cut(kind, NO_LOW_CUT);
+        Self {
+            kind,
+            hertz: band.hertz,
+            band: MovingBand::new(band, session.rate(), session.step()),
+            filter: Filter::new(channels),
+            share: Gliding::default(),
+        }
+    }
+
+    /// Begins a control step in which it goes toward a frequency and a share. The share goes no
+    /// further than `most`. Without a limit, as when nothing is heard, both are there at once.
+    pub(crate) fn begin(&mut self, Hertz(wanted): Hertz, share: f64, most: Option<f64>) {
+        if most.is_none() || self.share.value() == 0.0 {
+            self.hertz = wanted;
+            self.filter.reset();
+        }
+        self.share.begin(share, most);
+        let before = cut(self.kind, self.hertz);
+        self.hertz = toward_hertz(before.hertz, wanted, before.q);
+        if !self.share.stands_at(0.0) {
+            self.band.begin(before, cut(self.kind, self.hertz));
+        }
+    }
+
+    /// The same for one with a control, which switches it off at the end of its way.
+    pub(crate) fn begin_at(&mut self, Hertz(wanted): Hertz, most: Option<f64>) {
+        // A control with a logarithmic scale can miss its end by the last bits.
+        let is_on = match self.kind {
+            FilterKind::LowCut => wanted > 1.000_1 * NO_LOW_CUT,
+            _ => wanted < NO_HIGH_CUT / 1.000_1,
+        };
+        self.begin(Hertz(wanted), if is_on { 1.0 } else { 0.0 }, most);
+    }
+
+    /// Takes away what it cuts from a stretch that begins at sample `first` of a control step.
+    /// `memory` and `shares` are memory for that.
+    pub(crate) fn process<S: Sample>(
+        &mut self,
+        sound: &mut AudioMut<'_, S>,
+        step: ControlStep,
+        first: usize,
+        memory: &mut AudioBuffer<S>,
+        shares: &mut [S],
+    ) {
+        if self.share.stands_at(0.0) {
+            return;
+        }
+        let band = self.band.line();
+        if self.share.stands_at(1.0) {
+            self.filter.process(band, first, sound.channels_mut());
+            return;
+        }
+        let frames = sound.frames();
+        let mut other = memory.write(0..frames);
+        for (other, sound) in other.channels_mut().zip(sound.channels_mut()) {
+            other.copy_from_slice(sound);
+        }
+        self.filter.process(band, first, other.channels_mut());
+        let shares = &mut shares[..frames];
+        self.share.line(step).write(first, shares);
+        fade_all(sound, &mut other, shares);
+    }
+}
+
+impl Memory for Cut {
+    fn reset(&mut self) {
+        self.filter.reset();
+    }
+
+    fn end_step(&mut self) -> bool {
+        self.filter.end_step()
     }
 }
 
