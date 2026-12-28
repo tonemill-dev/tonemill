@@ -52,7 +52,7 @@ assert!(left.0.iter().any(|sample| *sample != 0.0));
 
 Here both sides of the core are on one thread. With a device, `audio` goes to its thread, and the loop runs with `control` and the time that `control.time()` gives. As that core already runs, the plan has to start some time after its present one, not at zero.
 
-The limiter looks ahead, so all sound comes a little later than the time for which it was sent. `control.latency()` says by how many samples. Who writes a file leaves out as many at its beginning and computes as many more at its end. Who shows a position subtracts them from the time of the core.
+The limiter looks ahead, so all sound comes a little later than the time for which it was sent. `control.latency()` says by how much. Who writes a file leaves out as much at its beginning and computes as much more at its end. Who shows a position subtracts it from the time of the core.
 
 ## Adding a ninth instrument
 

@@ -18,7 +18,7 @@ use crate::exchange::{Ingredients, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
-use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
+use crate::parts::{Accounts, Fade, Part, Parts};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{GAIN, HandSize, describe_gain};
@@ -323,11 +323,6 @@ impl<S: Sample> Core<S> {
     }
 }
 
-/// A latency that the core has accepted, which can be counted.
-fn samples(latency: u64) -> usize {
-    usize::try_from(latency).unwrap_or(usize::MAX)
-}
-
 /// Music that stands still.
 fn standing(session: &Session) -> Transport {
     let tempo = Tempo::from_bpm(120).expect("a valid tempo");
@@ -417,6 +412,8 @@ struct State {
     applies: Option<u64>,
     graph: Arc<Graph>,
     parts: Parts,
+    /// That of the graph.
+    latency: Flicks,
 }
 
 /// When an edit applies.
@@ -452,28 +449,27 @@ impl<S: Sample> ControlSide<S> {
         Flicks::from_sample(self.queue.next_sample(), self.session().rate())
     }
 
-    /// By how many samples the sinks give the sound later than it comes in, or than notes are sent for.
-    /// It is the same for all of them, as the core lines them up.
+    /// By how much the sinks give the sound later than it comes in, or than notes are sent for. It is
+    /// the same for all of them, as the core lines them up, and always so many whole
+    /// [samples](Flicks::sample).
     ///
     /// This is that of the graph after all edits that were sent. What is heard now can still have that of
     /// an earlier graph, until the edits have applied and their fades are over. A source has a latency of
     /// one control step, which counts like that of any other node. Without a sink nothing is heard, and
     /// this is 0.
     #[must_use]
-    pub fn latency(&self) -> usize {
-        let parts = &self.last().parts;
-        let mut nodes = parts.nodes.values().map(|slot| &parts.all[*slot]);
-        let sink = nodes.find(|part| part.kind == PartKind::Sink);
-        sink.map_or(0, |sink| samples(sink.lag))
+    pub fn latency(&self) -> Flicks {
+        self.last().latency
     }
 
-    /// By how many samples the outputs of a node give the sound later than it comes in, in the graph
-    /// after all edits that were sent. For a sink, that is the [latency](Self::latency) of all. `None` if
-    /// there is no such node.
+    /// By how much the outputs of a node give the sound later than it comes in, in the graph after all
+    /// edits that were sent. For a sink, that is the [latency](Self::latency) of all. `None` if there is
+    /// no such node.
     #[must_use]
-    pub fn latency_of(&self, node: NodeId) -> Option<usize> {
+    pub fn latency_of(&self, node: NodeId) -> Option<Flicks> {
         let node = self.last().parts.node(node)?;
-        Some(samples(node.lag) + node.description.latency())
+        let given = node.lag + node.description.latency() as u64;
+        Some(Flicks::from_sample(given, self.session().rate()))
     }
 
     /// What holds from the start of the core to its end.
@@ -789,8 +785,8 @@ impl<S: Sample> ControlSide<S> {
         taken.expect("there was room, and only this side takes it");
         let number = self.last().edit;
         let (nodes, edges) = (fitted.checked.nodes.len(), fitted.checked.edges.len());
-        let latency = self.latency();
-        info!(edit = %number, nodes, edges, latency, "accepted");
+        let latency = fitted.checked.latency;
+        info!(edit = %number, nodes, edges, latency_flicks = latency.get(), "accepted");
         Ok(SentEdit {
             number,
             at,
@@ -1064,6 +1060,7 @@ impl<S: Sample> ControlSide<S> {
             applies: None,
             graph: Arc::clone(&fitted.graph),
             parts,
+            latency: fitted.checked.latency,
         });
         (Box::new(transition), times)
     }
@@ -1167,7 +1164,7 @@ pub struct SentEdit {
     pub ends: Flicks,
     /// The [latency](ControlSide::latency) of the graph from this edit on. What is heard has it once
     /// the fades are over.
-    pub latency: usize,
+    pub latency: Flicks,
     /// The graph from this edit on, with the layouts of its nodes.
     pub graph: Arc<Graph>,
     /// The nodes that it exchanges although it does not name them, as in
@@ -1201,6 +1198,16 @@ impl<S> PreparedEdit<S> {
     #[must_use]
     pub fn renewed(&self) -> &[NodeId] {
         &self.fitted.renewed
+    }
+
+    /// The [latency](ControlSide::latency) that the core has from this edit on, known before anybody
+    /// hears it.
+    ///
+    /// If another edit is sent before this one, it can change, and the [answer](SentEdit::latency) has
+    /// the right one.
+    #[must_use]
+    pub const fn latency(&self) -> Flicks {
+        self.fitted.checked.latency
     }
 
     /// What it changes, without its nodes.

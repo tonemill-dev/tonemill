@@ -47,6 +47,10 @@ fn at(sample: usize) -> Flicks {
     Flicks::from_sample(sample as u64, rate())
 }
 
+fn samples(time: Flicks) -> usize {
+    usize::try_from(time.sample(rate())).expect("a short time")
+}
+
 fn node(id: u64, node: NodeSpec) -> Change {
     Change::AddNode {
         id: NodeId::new(id),
@@ -118,11 +122,12 @@ fn graph(changes: Vec<Change>) -> Graph {
 }
 
 /// Says which latency the core has from this edit on.
-fn send(control: &mut ControlSide<f32>, time: usize, changes: Vec<Change>) -> usize {
+fn send(control: &mut ControlSide<f32>, time: usize, changes: Vec<Change>) -> Flicks {
     let ready = control.preparer().expect("nothing is withdrawn");
     let edit = ready.prepare(Edit::new(changes)).expect("it makes sense");
+    let expected = edit.latency();
     let sent = control.send_edit(edit, at(time)).expect("there is room");
-    assert_eq!(sent.latency, control.latency());
+    assert_eq!([sent.latency, control.latency()], [expected; 2]);
     sent.latency
 }
 
@@ -902,8 +907,8 @@ fn a_node_that_goes_leaves_no_notes_behind() {
     compute_until(&mut control, 12_000);
     let heard = device.heard.iter().enumerate();
     let clicks = heard.filter(|(_, sample)| **sample > 0.0);
-    let clicks: Vec<_> = clicks.map(|(at, _)| at).collect();
-    assert_eq!(clicks, [10_000 + latency]);
+    let clicks: Vec<_> = clicks.map(|(sample, _)| at(sample)).collect();
+    assert_eq!(clicks, [at(10_000) + latency]);
 }
 
 /// How many notes for a node find room in the queue.
@@ -930,7 +935,7 @@ fn a_removed_edge_ends_with_the_lag_of_its_reader() {
         edge(12, into_mix(SOURCE, 1)),
         edge(13, way(MIX, SINK)),
     ]);
-    let mut latency = 0;
+    let mut latency = Flicks::ZERO;
     let heard = play_with(
         &graph,
         |_| 1.0,
@@ -942,7 +947,7 @@ fn a_removed_edge_ends_with_the_lag_of_its_reader() {
         },
     );
     let [one, other] = [0, 1].map(simple::weight::<f32>);
-    let ends = LATER + latency;
+    let ends = LATER + samples(latency);
     assert_eq!(heard[ends - 1], one + other);
     let rest = &heard[ends + FADE..];
     assert!(
@@ -1134,7 +1139,7 @@ fn effects_behind_much_latency_are_exchanged_when_their_moment_is_heard() {
         |_| 1.0,
         16_000,
         |control| {
-            assert_eq!(control.latency(), latency);
+            assert_eq!(control.latency(), at(latency));
             for (time, value) in [(first, 0.5), (second, 0.25)] {
                 let (id, node) = (NodeId::new(MASTER), level(value));
                 send(control, time, vec![Change::ReplaceNode { id, node }]);
@@ -1203,21 +1208,31 @@ fn an_application_learns_the_latency_of_the_core_and_of_every_node() {
     let (mut control, _audio) = core().start(&start).expect("a right graph");
     let of = |control: &ControlSide<f32>, ids: &[u64]| {
         let of = ids.iter().map(|id| control.latency_of(NodeId::new(*id)));
+        let of = of.map(|latency| latency.map(samples));
         of.collect::<Vec<_>>()
     };
     let all = [SOURCE, LATE, MIX, SINK, 99];
-    assert_eq!(control.latency(), 132);
+    assert_eq!(control.latency(), at(132));
     let of_all = [Some(32), Some(132), Some(132), Some(132), None];
     assert_eq!(of(&control, &all), of_all);
     // All sinks are lined up, also with one that nothing reaches.
     send(&mut control, 0, vec![mono(9, sink::NAME)]);
     assert_eq!(of(&control, &[9, SINK]), [Some(132); 2]);
+    // One that was prepared before another was sent knows the latency without that.
+    let ready = control.preparer().expect("nothing is withdrawn");
+    let clear = Edit::new([Change::ClearNode {
+        id: NodeId::new(MIX),
+    }]);
+    let clear = ready.prepare(clear).expect("it makes sense");
     let latency = send(&mut control, 0, changes_to(By::MoreThanAFade));
-    assert_eq!(latency, 562);
+    assert_eq!(latency, at(562));
+    assert_eq!(clear.latency(), at(132));
+    let sent = control.send_edit(clear, at(0)).expect("there is room");
+    assert_eq!(sent.latency, latency);
     let gone = Change::RemoveNode {
         id: NodeId::new(LATE),
     };
-    assert_eq!(send(&mut control, 0, vec![gone]), 32);
+    assert_eq!(send(&mut control, 0, vec![gone]), at(32));
 
     // Where there is no latency, there is nothing to report.
     let instrument = graph(vec![
@@ -1226,7 +1241,7 @@ fn an_application_learns_the_latency_of_the_core_and_of_every_node() {
         edge(10, way(TONE, SINK)),
     ]);
     let (control, _audio) = core().start(&instrument).expect("a right graph");
-    assert_eq!(control.latency(), 0);
+    assert_eq!(control.latency(), Flicks::ZERO);
 }
 
 /// What a graph needs of memory for delays.
@@ -1264,7 +1279,7 @@ fn a_graph_that_needs_too_much_memory_for_delays_is_refused() {
     let edit = edit.prepare(Edit::new(changes_to(By::MoreThanAFade)));
     let PrepareError { refusals, .. } = edit.expect_err("too much");
     assert_eq!(refusals.to_string(), refused.to_string());
-    assert_eq!(control.latency(), 33);
+    assert_eq!(control.latency(), at(33));
 }
 
 /// Also where nobody hears the node that has it.
