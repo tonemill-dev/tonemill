@@ -1,13 +1,14 @@
 //! The struck instrument: its materials against what tells real ones apart, and each parameter.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
 use tonemill_core::parameter::Choice;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, math};
+use tonemill_core::{ControlStep, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, math};
 use tonemill_nodes::struck::{self, Material, OwnPartial, Struck};
+use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
 
 use crate::every_instrument::{amount, at, change, end, start};
 use crate::measure::{lines, tick};
@@ -715,7 +716,11 @@ fn the_hardness_of_a_clapper_goes_from_felt_to_metal() {
             continue;
         }
         let (click, ring) = (tick(&bell[..96], HZ, 0), tick(&bell[..2_400], HZ, 480));
-        assert!(click > ring + 3.0, "{material:?}: {click}, {ring}");
+        // Far above the ring, it would be a noise and not the bell.
+        assert!(
+            (3.0..20.0).contains(&(click - ring)),
+            "{material:?}: {click}, {ring}"
+        );
         let later = tick(&bell, HZ, 4_800);
         assert!(later > ring - 20.0, "{material:?}: {later}, {ring}");
     }
@@ -964,8 +969,32 @@ fn the_width_spreads_notes_and_none_is_mono() {
     }
 }
 
+/// The partials of a bell begin in step, so the hit stands out from what rings. If each began anywhere in
+/// its cycle, it would sink into the ring.
+#[test]
+fn a_clapper_starts_all_partials_at_once() {
+    let mut bell = ring(rig(Material::ChurchBell), 0.1, 48.0);
+    for (kind, hertz) in [
+        (FilterKind::LowCut, 1_000.0),
+        (FilterKind::HighCut, 4_000.0),
+    ] {
+        let band = Band {
+            kind,
+            hertz,
+            q: FRAC_1_SQRT_2,
+            gain: 0.0,
+        };
+        let band = MovingBand::new(band, rate(HZ), ControlStep::for_rate(rate(HZ)));
+        Filter::new(1).process(band.line(), 0, [&mut bell[..]]);
+    }
+    let first = part(&bell, 0.0, 0.0015).iter().map(|one| one.abs());
+    let hit = db(first.fold(0.0, math::max));
+    let ring = mean(part(&bell, 0.002, 0.018));
+    assert!(hit > ring + 11.0, "{hit}, {ring}");
+}
+
 /// Where a part lies between the sides is up to the mixer. So one in the usual keys of a material leans
-/// to neither, and no note of it far.
+/// to neither, and no note of it far. Bars that have hardly more than one partial are still not mono.
 #[test]
 fn no_part_leans_to_one_side() {
     for (material, keys) in [
@@ -984,16 +1013,27 @@ fn no_part_leans_to_one_side() {
         ),
         (Material::Piano, [36.0, 48.0, 55.0, 60.0, 64.0, 76.0]),
     ] {
-        let leans = |keys: &[f64]| {
+        let both = |keys: &[f64]| {
             let notes = keys.iter().enumerate().map(|(id, pitch)| {
                 let step = id * HZ as usize / 128;
                 (step, start(id as u64, *pitch, 0.7))
             });
-            let [left, right] = sides(rig(material), 3.0, &notes.collect::<Vec<_>>());
+            sides(rig(material), 3.0, &notes.collect::<Vec<_>>())
+        };
+        let leans = |keys: &[f64]| {
+            let [left, right] = both(keys);
             mean(&right) - mean(&left)
         };
         let part = leans(&keys);
         assert!(part.abs() < 1.0, "{material:?}: {part}");
+        if matches!(material, Material::Vibraphone | Material::Marimba) {
+            let [left, right] = both(&keys);
+            let pairs = || left.iter().zip(&right);
+            let side: Vec<_> = pairs().map(|(left, right)| left - right).collect();
+            let middle: Vec<_> = pairs().map(|(left, right)| left + right).collect();
+            let wide = mean(&side) - mean(&middle);
+            assert!(wide > -24.0, "{material:?}: {wide}");
+        }
         for key in keys {
             let note = leans(&[key]);
             assert!(note.abs() < 2.0, "{material:?}, {key}: {note}");

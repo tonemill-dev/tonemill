@@ -53,8 +53,9 @@ pub(crate) fn db(gain: f64) -> f64 {
 }
 
 /// The peaks of the sines that add up to this sound, as many of them as fit into half of its
-/// length.
+/// length, which has to be a power of two.
 pub(crate) fn spectrum(sound: &[f64]) -> Vec<f64> {
+    assert!(sound.len().is_power_of_two(), "{} samples", sound.len());
     let scale = 2.0 / number(sound.len());
     let waves = transform(sound.iter().map(|sample| (*sample, 0.0)).collect());
     let half = waves.into_iter().take(sound.len() / 2);
