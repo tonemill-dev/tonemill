@@ -155,6 +155,7 @@ name = "tonemill"
 version = "0.0.1"
 dependencies = [
  "tonemill-core",
+ "tonemill-nodes",
 ]
 
 [[package]]
