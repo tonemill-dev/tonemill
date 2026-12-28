@@ -19,7 +19,9 @@ use tonemill_core::node::{
     NodeError, NodeType, Session, Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Description, Descriptions, Key, Value, ValueErrorKind, Values};
+use tonemill_core::parameter::{
+    Description, Descriptions, Key, Name, Value, ValueErrorKind, Values,
+};
 use tonemill_core::registry::{Registry, RegistryError, TypeError};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Semitones, Unit};
 use tonemill_core::{Layout, Layouts, Sample, SampleRate};
@@ -795,14 +797,18 @@ impl NodeType for Wrong {
                 Plain(1e39),
             ),
             Mistake::OwnOutput => description.with_audio_output_named(
-                "other",
+                Name("other"),
                 "The sound that it gives.",
                 Channels::Own,
             ),
             // No sound reaches it that could give it one.
             Mistake::Instrument => description
                 .with_note_input(Key::new("notes"), "The notes that it hears.")
-                .with_audio_output_named("other", "The sound that it gives.", Channels::OfNode),
+                .with_audio_output_named(
+                    Name("other"),
+                    "The sound that it gives.",
+                    Channels::OfNode,
+                ),
             // Sound in stereo could become either.
             Mistake::Layouts => description.with_layouts(Layouts::only([
                 Layout::mono(),

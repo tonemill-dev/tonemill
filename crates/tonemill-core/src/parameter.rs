@@ -1,5 +1,6 @@
 //! What a node type says about its parameters and settings, and the values that they take.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -385,6 +386,28 @@ impl<T> Key<T> {
     }
 }
 
+/// A name that is found out while the program runs, so that no [`Key`] can hold it.
+///
+/// A text for people stands beside it, and both are strings. With this, the compiler finds the two
+/// in the wrong order:
+///
+/// ```compile_fail,E0308
+/// use tonemill_core::node::{Channels, NodeDescription};
+/// use tonemill_core::parameter::Name;
+///
+/// let text = "The left channel alone.";
+/// NodeDescription::new().with_audio_output_named(text, Name("left"), Channels::OfNode);
+/// ```
+///
+/// ```
+/// # use tonemill_core::node::{Channels, NodeDescription};
+/// # use tonemill_core::parameter::Name;
+/// # let text = "The left channel alone.";
+/// NodeDescription::new().with_audio_output_named(Name("left"), text, Channels::OfNode);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Name<N>(pub N);
+
 impl<T: Repeats> Key<T> {
     /// The key for one place of a parameter that repeats, counted from 0, or for one of the numbers
     /// of an input that does.
@@ -702,7 +725,7 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Description {
     name: String,
-    text: String,
+    text: Cow<'static, str>,
     kind: Kind,
     count: Option<u32>,
     /// `None` for data.
@@ -714,7 +737,7 @@ pub struct Description {
 impl Description {
     fn new(
         name: &str,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         kind: Kind,
         default: Value,
     ) -> Result<Self, DescriptionError> {
@@ -752,7 +775,7 @@ impl Description {
     /// minus infinity, which is silence.
     pub fn number<Q: Quantity>(
         key: Key<Q>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<Q>,
         default: Q,
     ) -> Result<Self, DescriptionError> {
@@ -774,7 +797,7 @@ impl Description {
     pub fn number_in(
         unit: Unit,
         name: &str,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<f64>,
         default: f64,
     ) -> Result<Self, DescriptionError> {
@@ -809,7 +832,7 @@ impl Description {
     /// unit.
     pub fn time(
         key: Key<Time>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         seconds: RangeInclusive<Seconds>,
         quarter_notes: RangeInclusive<QuarterNotes>,
         default: Time,
@@ -829,7 +852,7 @@ impl Description {
     /// As for [`time`](Self::time), and if a cycle could be as short as nothing.
     pub fn rate(
         key: Key<Rate>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         hertz: RangeInclusive<Hertz>,
         quarter_notes: RangeInclusive<QuarterNotes>,
         default: Rate,
@@ -856,7 +879,7 @@ impl Description {
     /// If the range is empty or the default is not in it.
     pub fn whole<N: WholeNumber>(
         key: Key<N>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<N>,
         default: N,
     ) -> Result<Self, DescriptionError> {
@@ -880,7 +903,7 @@ impl Description {
     /// If two values have the same name, or the default is not in the list.
     pub fn choice<C: Choice>(
         key: Key<C>,
-        text: impl Into<String>,
+        text: impl Into<Cow<'static, str>>,
         default: C,
     ) -> Result<Self, DescriptionError> {
         let names: Vec<_> = C::ALL.iter().map(|choice| choice.name()).collect();
@@ -894,7 +917,7 @@ impl Description {
 
     /// Something that is on or off.
     #[must_use]
-    pub fn switch(key: Key<bool>, text: impl Into<String>, default: bool) -> Self {
+    pub fn switch(key: Key<bool>, text: impl Into<Cow<'static, str>>, default: bool) -> Self {
         Self {
             name: key.name.to_owned(),
             text: text.into(),
@@ -908,7 +931,7 @@ impl Description {
     /// A setting that names data. It has no default, so the node has to do without data or refuse
     /// to be made.
     #[must_use]
-    pub fn data(key: Key<DataId>, text: impl Into<String>, content: Content) -> Self {
+    pub fn data(key: Key<DataId>, text: impl Into<Cow<'static, str>>, content: Content) -> Self {
         Self {
             name: key.name.to_owned(),
             text: text.into(),
@@ -921,7 +944,7 @@ impl Description {
 
     /// A setting that names a layout, for a node whose layout does not follow from its input.
     #[must_use]
-    pub fn layout(key: Key<Layout>, text: impl Into<String>, default: Layout) -> Self {
+    pub fn layout(key: Key<Layout>, text: impl Into<Cow<'static, str>>, default: Layout) -> Self {
         Self {
             name: key.name.to_owned(),
             text: text.into(),

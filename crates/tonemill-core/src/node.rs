@@ -96,7 +96,7 @@ use std::marker::PhantomData;
 
 use crate::data::{DataHandle, DataId, DataStore};
 use crate::parameter::{
-    DescriptionError, Descriptions, Key, ParameterType, Reading, Repeats, ValueError, Values,
+    DescriptionError, Descriptions, Key, Name, ParameterType, Reading, Repeats, ValueError, Values,
     is_blank,
 };
 use crate::profile::Profile;
@@ -597,14 +597,14 @@ impl NodeDescription {
         text: impl Into<Cow<'static, str>>,
         channels: Channels,
     ) -> Self {
-        self.with_audio_input_named(key.name(), text, channels)
+        self.with_audio_input_named(Name(key.name()), text, channels)
     }
 
     /// The same with an input for sound whose name is found out while the program runs.
     #[must_use]
     pub fn with_audio_input_named(
         self,
-        name: impl Into<Cow<'static, str>>,
+        Name(name): Name<impl Into<Cow<'static, str>>>,
         text: impl Into<Cow<'static, str>>,
         channels: Channels,
     ) -> Self {
@@ -743,14 +743,14 @@ impl NodeDescription {
         text: impl Into<Cow<'static, str>>,
         channels: Channels,
     ) -> Self {
-        self.with_audio_output_named(key.name(), text, channels)
+        self.with_audio_output_named(Name(key.name()), text, channels)
     }
 
     /// The same with an output for sound whose name is found out while the program runs.
     #[must_use]
     pub fn with_audio_output_named(
         self,
-        name: impl Into<Cow<'static, str>>,
+        Name(name): Name<impl Into<Cow<'static, str>>>,
         text: impl Into<Cow<'static, str>>,
         channels: Channels,
     ) -> Self {
