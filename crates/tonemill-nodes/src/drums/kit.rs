@@ -793,7 +793,7 @@ const WIRES: Blow = Blow {
     band: [1_100.0, 7_000.0],
     rise: 0.012,
     fall: 0.3,
-    level: 0.9,
+    level: 0.7,
     ..NOISE
 };
 /// The bead of a stick.
@@ -801,7 +801,7 @@ const STICK: Blow = Blow {
     band: [900.0, 5_000.0],
     rise: 0.000_1,
     fall: 0.014,
-    level: 0.5,
+    level: 0.3,
     ..NOISE
 };
 const SNARE: Recipe = Recipe {
