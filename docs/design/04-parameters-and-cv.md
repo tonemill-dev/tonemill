@@ -70,7 +70,9 @@ What parameters there are, their units and how far they reach can depend on the 
 
 - All points of a curve have the same unit. If the base stands in the other one when a movement begins, it is converted first, at the tempo of that moment. So a movement can lead from half a second to a dotted eighth.
 - CV that replaces the base has one of the two units. CV that moves around it does so by octaves, in both.
-- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there, and a condition says so. Where CV alone goes beyond the range, there is none, as that is normal.
+- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there, and a condition names the parameter. Where CV alone goes beyond the range, there is none, as that is normal.
+
+**A step for controls.** The description of a number can suggest a step, such as 0.1 dB or a semitone, so that a control moves in amounts that make sense. For lengths in quarter notes the core has one list for all: the note values from a whole note to 1/64, each also dotted and as a triplet, with their names, such as "1/8", "1/8D" and "1/16T". It turns names into lengths and back. Nothing enforces a step: curves and CV pass through everything between, and an application can send any value.
 
 **Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help.
 
@@ -153,6 +155,7 @@ A node that joins the graph starts at the value that its base and its CV give to
 | No hidden smoothing | A smoothing time for each parameter | An application knows whether a hand moves a knob or a sequence sets a step. A fixed time is wrong for one of them |
 | Frequencies are moved by semitones, times by octaves | By hertz or seconds, or by a share of the range | Equal steps sound equal everywhere, and no signal can make a time negative |
 | Descriptions for given settings | One description for each type | An echo that was made for two seconds shows a knob for two seconds |
+| Steps are suggested | Values are rounded to them; no word about steps | A slow fade in steps of 0.1 dB is a staircase that can be heard, and a late echo or five in the time of four would be impossible. The author of a node knows which step makes sense, an application would have to guess |
 | One parameter for a time, in either unit | Two parameters and a switch | One knob, and no value that does nothing. Every node with times gets it from the core |
 | Data as a kind of setting | Data as edges, or past the graph | A graph stays plain and names all it needs, and large data is not copied |
 | The depth is the gain of the edge | A depth beside the gain | Two numbers that multiply each other would do one job |
