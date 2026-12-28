@@ -7,6 +7,8 @@ use tonemill_core::data::Content;
 use tonemill_core::node::{Channels, EndDescription, NodeDescription, NodeType, Session, Signal};
 use tonemill_core::nodes::{Sink, Source};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Values};
+#[cfg(not(target_family = "wasm"))]
+use tonemill_core::registry::Registry;
 use tonemill_core::unit::Unit;
 use tonemill_core::{Layout, SampleRate};
 use tonemill_nodes::basic::{
@@ -212,6 +214,41 @@ fn names_ranges_defaults_and_texts_stay() {
     // By lines, as Git may change their ends.
     let known = include_str!("names.txt").lines();
     assert!(list.lines().eq(known), "not as in names.txt:\n{list}");
+}
+
+#[test]
+fn the_registry_has_every_type() {
+    let mut names: Vec<_> = every_type().iter().map(|one| one.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    let types = tonemill_nodes::registry::<f32>();
+    assert_eq!(types.names().collect::<Vec<_>>(), names);
+}
+
+/// Both lists are written by hand, so a type could be missing from both. In WASM there are no files.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn no_type_in_the_sources_is_forgotten() {
+    use std::path::Path;
+
+    fn count(folder: &Path) -> usize {
+        let entries = std::fs::read_dir(folder).expect("a folder");
+        let counts = entries.map(|entry| {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                return count(&path);
+            }
+            let text = std::fs::read_to_string(&path).expect("text");
+            let is_type = |line: &&str| line.starts_with("impl") && line.contains("NodeType for ");
+            text.lines().filter(is_type).count()
+        });
+        counts.sum()
+    }
+
+    let types = tonemill_nodes::registry::<f32>().names().count();
+    let of_the_core = Registry::<f32>::new().names().count();
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert_eq!(count(&sources), types - of_the_core);
 }
 
 /// The core only refuses a text that is empty.

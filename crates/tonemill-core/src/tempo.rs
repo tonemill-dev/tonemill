@@ -65,6 +65,32 @@ impl From<Tempo> for TempoLine {
 }
 
 impl TempoLine {
+    /// The line that goes from one tempo to another while the music moves by a distance, such as some
+    /// bars of a score. `None` if the distance is negative, or takes longer than a clock can count.
+    ///
+    /// The tempo still moves evenly over time, and so not evenly over the beats. The line is the
+    /// shortest one in whole flicks under which the music moves this far.
+    ///
+    /// ```
+    /// use tonemill_core::{Flicks, Position, Tempo, TempoLine};
+    ///
+    /// let [slow, fast] = [60, 120].map(|bpm| Tempo::from_bpm(bpm).expect("a tempo"));
+    /// // The mean tempo is 90, so 90 quarter notes take a minute.
+    /// let line = TempoLine::over_distance(slow, fast, Position::from_quarter_notes(90));
+    /// assert_eq!(line.expect("a short way").over, Flicks::from_seconds(60));
+    /// ```
+    #[must_use]
+    pub fn over_distance(from: Tempo, to: Tempo, distance: Position) -> Option<Self> {
+        // Less than a flick would be rounded up to nothing.
+        if distance < Position::ZERO {
+            return None;
+        }
+        // The whole area under the line: see `steps`.
+        let over = div_ceil(distance.0, from.wide() + to.wide());
+        let over = Flicks::new(u64::try_from(over).ok()?);
+        Some(Self { from, to, over })
+    }
+
     /// The tempo after some time, to the nearest thousandth.
     #[expect(clippy::missing_panics_doc, reason = "it lies between two tempos")]
     #[must_use]

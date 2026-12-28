@@ -5,14 +5,14 @@
 //! use tonemill_core::nodes::{sink, source};
 //! use tonemill_core::unit::Ratio;
 //!
-//! // An application takes random numbers, or derives them from names of its own.
-//! let microphone = NodeId::new(0x9e37_79b9_7f4a_7c15);
+//! // An application takes names of its own, or random numbers.
+//! const MICROPHONE: NodeId = NodeId::from_name("microphone");
 //! let speakers: NodeId = "b8n5qjz1s3hd4".parse()?;
 //!
 //! let mut graph = Graph::default();
-//! graph.nodes.insert(microphone, NodeSpec::new(source::NAME));
+//! graph.nodes.insert(MICROPHONE, NodeSpec::new(source::NAME));
 //! graph.nodes.insert(speakers, NodeSpec::new(sink::NAME));
-//! let way = Edge::new((microphone, source::OUT), (speakers, sink::IN)).with_gain(Ratio(0.5));
+//! let way = Edge::new((MICROPHONE, source::OUT), (speakers, sink::IN)).with_gain(Ratio(0.5));
 //! graph.edges.insert("2zr0c1fv8kqxm".parse()?, way);
 //! # Ok::<(), tonemill_core::graph::IdError>(())
 //! ```
@@ -22,6 +22,7 @@ use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
 
+use crate::chance::Chance;
 use crate::node::{InputKey, NodeLayouts, OutputKey};
 use crate::parameter::{Key, ParameterType, Value, ValueType, Values};
 use crate::unit::Ratio;
@@ -114,7 +115,7 @@ impl Edge {
         }
     }
 
-    /// The same with another gain.
+    /// The same with another gain. For a level, it is `Ratio::from(Decibels(-6.0))`.
     #[must_use]
     pub fn with_gain(self, gain: impl Into<Value>) -> Self {
         Self {
@@ -450,13 +451,24 @@ impl fmt::Display for IdError {
 
 impl Error for IdError {}
 
+/// The number of an id that follows from a name. The kind of the id is its seed, so that a node and an
+/// edge with the same name have different ones.
+const fn number_from_name(kind: u64, name: &str) -> u64 {
+    let (mut number, mut rest) = (Chance::new(kind), name.as_bytes());
+    while let [byte, others @ ..] = rest {
+        number = number.of(*byte as u64);
+        rest = others;
+    }
+    number.bits()
+}
+
 macro_rules! ids {
-    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+    ($($(#[$doc:meta])* $name:ident = $kind:literal;)*) => {$(
         $(#[$doc])*
         ///
-        /// It is a random number, or one derived from a fixed name, and never counts up. It is
-        /// different from the ids of all other nodes, edges and groups in the graph. It is written
-        /// with 13 characters, which are in the same order as the numbers.
+        /// It is a random number, or one that [follows from a name](Self::from_name), and never
+        /// counts up. It is different from the ids of all other nodes, edges and groups in the graph.
+        /// It is written with 13 characters, which are in the same order as the numbers.
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(u64);
 
@@ -465,6 +477,19 @@ macro_rules! ids {
             #[must_use]
             pub const fn new(id: u64) -> Self {
                 Self(id)
+            }
+
+            /// The id that follows from a name, always the same one.
+            ///
+            /// The chance of a node follows from its id, so with another name it sounds a little
+            /// different. The bytes of the name count, so an accent that is written in another way in
+            /// Unicode gives another id.
+            ///
+            /// A node, an edge and a group may share a name, two of a kind may not: in a [`Graph`],
+            /// the later one takes the place of the earlier, without an error.
+            #[must_use]
+            pub const fn from_name(name: &str) -> Self {
+                Self(number_from_name($kind, name))
             }
 
             /// Its number.
@@ -498,11 +523,11 @@ macro_rules! ids {
 
 ids! {
     /// The id of a node.
-    NodeId;
+    NodeId = 1;
     /// The id of an edge.
-    EdgeId;
+    EdgeId = 2;
     /// The id of a group.
-    GroupId;
+    GroupId = 3;
 }
 
 /// An id of any kind.

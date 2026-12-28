@@ -236,6 +236,17 @@ impl sealed::AnyQuantity for Decibels {
     }
 }
 
+/// The gain of a level: 1 for 0 dB, and 0 for silence.
+///
+/// So the gain of an edge can be written in decibels. An
+/// [exponential](crate::curve::Shape::Exponential) way between two such gains is a straight line in
+/// decibels.
+impl From<Decibels> for Ratio {
+    fn from(level: Decibels) -> Self {
+        Self(math::db_to_gain(level.0))
+    }
+}
+
 quantities! {
     /// A number without a unit.
     Plain;

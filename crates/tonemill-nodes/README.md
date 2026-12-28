@@ -2,7 +2,7 @@
 
 Effects and instruments for [Tonemill](https://github.com/tonemill-dev/tonemill), an audio engine, and the tools they are made of.
 
-It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter, a pure delay, and three that convert, split and combine layouts), six effects (a saturation, an equalizer, a compressor, a limiter, a reverb and a delay), and three instruments: a synthesizer, one that plays bells, mallets, plucked strings and a simple piano, and a drum kit. An application registers the types that its graphs may name:
+It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter, a pure delay, and three that convert, split and combine layouts), six effects (a saturation, an equalizer, a compressor, a limiter, a reverb and a delay), and three instruments: a synthesizer, one that plays bells, mallets, plucked strings and a simple piano, and a drum kit. `registry()` has them all. An application that needs only some of them registers these:
 
 ```rust
 use tonemill_core::graph::NodeSpec;
