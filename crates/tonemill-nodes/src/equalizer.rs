@@ -23,7 +23,9 @@ use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds, Semitones};
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 pub use crate::common::{IN, OUT};
-use crate::common::{Steering, activity, count, hold, samples, steps_per_second, toward_hertz};
+use crate::common::{
+    Steering, activity, count, hold, is_zero, samples, steps_per_second, toward_hertz,
+};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
 
@@ -402,11 +404,7 @@ impl<S: Sample> Node<S> for Running<S> {
         }
         if !self.is_sound_silent || !stretch.is_silent(self.input) {
             let input = stretch.input(self.input);
-            // Zeros that nobody announces count as silence too, as all of it is a matter of what is
-            // heard.
-            self.is_input_zero &= input
-                .channels()
-                .all(|channel| channel.iter().all(|sample| *sample == S::ZERO));
+            self.is_input_zero &= is_zero(input);
             let mut output = stretch.output(self.output);
             for (output, input) in output.channels_mut().zip(input.channels()) {
                 output.copy_from_slice(input);

@@ -156,6 +156,13 @@ pub(crate) const fn activity(is_silent: bool) -> Activity {
     }
 }
 
+/// Whether a sound is all zeros. Those that nobody announces count too, as silence is a matter of what
+/// is heard.
+pub(crate) fn is_zero<S: Sample>(sound: Audio<'_, S>) -> bool {
+    let mut channels = sound.channels();
+    channels.all(|channel| channel.iter().all(|sample| *sample == S::ZERO))
+}
+
 /// Fills a channel with another one behind a gain for each sample.
 pub(crate) fn scale<S: Sample>(output: &mut [S], input: &[S], gains: &[S]) {
     for ((output, input), gain) in output.iter_mut().zip(input).zip(gains) {

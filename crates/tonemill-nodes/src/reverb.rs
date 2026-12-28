@@ -14,7 +14,8 @@ use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semiton
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Cut, Gliding, Latest, NO_HIGH_CUT, NO_LOW_CUT, activity, hold, mix, samples, steps_per_second,
+    Cut, Gliding, Latest, NO_HIGH_CUT, NO_LOW_CUT, activity, hold, is_zero, mix, samples,
+    steps_per_second,
 };
 pub use crate::common::{IN, OUT};
 use crate::tools::{DelayLine, FilterKind, Memory, QUIETEST, number, settle};
@@ -289,6 +290,7 @@ impl<S: Sample> MakeNode<S> for Reverb {
                 .map(|kind| Cut::new(kind, channels, session)),
             room: Room::new(layout, session),
             is_silent: true,
+            is_input_zero: true,
             mix: Gliding::default(),
             memory: Scratch {
                 sound: AudioBuffer::new(channels, session.step().samples()),
@@ -401,7 +403,10 @@ struct Running<S> {
     /// Low and high, in front of the room.
     cuts: [Cut; 2],
     room: Room<S>,
+    /// Whether nothing of any sound is left, neither in the room nor of one that passes it by.
     is_silent: bool,
+    /// Whether only zeros came in so far in this control step.
+    is_input_zero: bool,
     mix: Gliding,
     memory: Scratch<S>,
 }
@@ -446,6 +451,7 @@ impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, step) = (stretch.offset(), stretch.session().step());
         let input = stretch.input(self.input);
+        self.is_input_zero &= is_zero(input);
         let mut output = stretch.output(self.output);
         for (output, input) in output.channels_mut().zip(input.channels()) {
             output.copy_from_slice(input);
@@ -462,7 +468,9 @@ impl<S: Sample> Node<S> for Running<S> {
     fn end_step(&mut self) -> Activity {
         // The room remembers what came for half a second, and a cut has forgotten it long before.
         self.cuts.end_step();
-        self.is_silent = self.room.end_step();
+        // The room does not hear low effects, but the mix lets them pass.
+        let is_input_zero = std::mem::replace(&mut self.is_input_zero, true);
+        self.is_silent = self.room.end_step() && is_input_zero;
         activity(self.is_silent)
     }
 }
