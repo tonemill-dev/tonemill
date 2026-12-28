@@ -934,6 +934,41 @@ fn the_filter_envelope_moves_modulation_and_oscillators() {
             }
         }
     }
+    // What an oscillator does to the other one does not follow its own level.
+    let modulated = || both().with(synth::FREQUENCY_MODULATION, Ratio(0.5));
+    let ringing = || both().with(synth::RING_LEVEL, Decibels(0.0));
+    let faded =
+        |rig: Rig<f64>, which| rig.with(synth::ENVELOPE_TO_OSCILLATOR_LEVEL.at(which), Ratio(1.0));
+    for (what, faded, whole) in [
+        ("modulation", faded(modulated(), 1), modulated()),
+        ("a ring", faded(ringing(), 0), ringing()),
+        ("a ring", faded(ringing(), 1), ringing()),
+    ] {
+        let [is, should] =
+            [faded, whole].map(|rig| harmonic(&settled(rig, 0.25), 440.0 + second, hz));
+        assert!((is - should).abs() < 0.05, "{what}: {is} dB, not {should}");
+    }
+}
+
+/// Neither the depth of modulation nor the level of an oscillator goes in steps after an envelope.
+/// Two low sines have nothing of their own that far up.
+#[test]
+fn the_filter_envelope_leaves_no_steps() {
+    let hz = 48_000;
+    let moved = |rig: Rig<f64>| {
+        let rig = rig
+            .with(synth::WAVE.at(0), Waveform::Sine)
+            .with(synth::WAVE.at(1), Waveform::Sine)
+            .with(synth::FILTER_DECAY, Seconds(0.3))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+            .play([(0, start(1, 45.0, 1.0))]);
+        tick(&listen(&rig, 24_000)[0], hz, 1_000)
+    };
+    let modulated = plain(hz).with(synth::ENVELOPE_TO_FREQUENCY_MODULATION, Ratio(1.0));
+    let faded = plain(hz).with(synth::ENVELOPE_TO_OSCILLATOR_LEVEL.at(0), Ratio(1.0));
+    for (what, tick) in [("modulation", moved(modulated)), ("level", moved(faded))] {
+        assert!(tick < -120.0, "{what}: {tick}");
+    }
 }
 
 /// As vibrato that a player lets come in late. The next note begins without it, and one that takes
@@ -972,6 +1007,56 @@ fn a_slow_oscillator_can_fade_in() {
                     "{mode:?}, {note}, {part}: {is} dB, not {expected}"
                 );
             }
+        }
+    }
+}
+
+/// At the start of a slow fade in, nothing that a slow oscillator moves has gone far. The fade of the
+/// other one makes no difference.
+#[test]
+fn all_that_a_slow_oscillator_moves_fades_in() {
+    type Moved<'a> = &'a dyn Fn(Rig<f64>) -> Rig<f64>;
+
+    for which in [0, 1] {
+        let play = |[own, other]: [f64; 2], move_one: Moved<'_>| {
+            let rig = plain(48_000)
+                .with(synth::WAVE, Waveform::Pulse)
+                .with(synth::WAVE_POSITION.at(0), Ratio(0.5))
+                .with(synth::FILTER, Filtering::Low)
+                .with(synth::CUTOFF, Hertz(500.0))
+                .with(synth::SLOW_WAVE.at(which), SlowWave::Square)
+                .with(synth::SLOW_FADE_IN.at(which), Seconds(own))
+                .with(synth::SLOW_FADE_IN.at(1 - which), Seconds(other));
+            let rig = move_one(rig).play([(0, start(1, 57.0, 1.0))]);
+            listen(&rig, 4_800).swap_remove(0)
+        };
+        let still = play([0.001; 2], &|rig| rig);
+        let targets: [(&str, Moved<'_>); 5] = [
+            ("pitch", &|rig| {
+                rig.with(synth::SLOW_TO_PITCH.at(which), Semitones(3.0))
+            }),
+            ("width", &|rig| {
+                rig.with(synth::SLOW_TO_WIDTH.at(which), Ratio(0.2))
+            }),
+            ("position", &|rig| {
+                rig.with(synth::SLOW_TO_WAVE_POSITION.at(which), Ratio(0.3))
+            }),
+            ("cutoff", &|rig| {
+                rig.with(synth::SLOW_TO_CUTOFF.at(which), Octaves(1.0))
+            }),
+            ("level", &|rig| {
+                rig.with(synth::SLOW_TO_LEVEL.at(which), Decibels(6.0))
+            }),
+        ];
+        for (what, move_one) in targets {
+            let moved = |fades| {
+                let sound = play(fades, move_one);
+                let away = sound.iter().zip(&still).map(|(one, other)| one - other);
+                level(&away.collect::<Vec<_>>()) - level(&still)
+            };
+            let (at_once, late) = (moved([0.001, 5.0]), moved([5.0, 0.001]));
+            assert!(at_once > -40.0, "{which}, {what}: {at_once} dB");
+            assert!(late < at_once - 40.0, "{which}, {what}: {late} dB");
         }
     }
 }
@@ -1404,6 +1489,7 @@ fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
             .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
             .with(synth::RING_LEVEL, Decibels(0.0))
     };
+    let below = Semitones(-12.0);
     let moved = |attack| {
         sines(StartPhase::Chance)
             .with(synth::ENVELOPE_TO_FREQUENCY_MODULATION, Ratio(1.5))
@@ -1411,7 +1497,11 @@ fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
             .with(synth::FILTER_DECAY, Seconds(0.4))
             .with(synth::FILTER_SUSTAIN, Ratio(0.0))
     };
-    let below = Semitones(-12.0);
+    let moved_below = |attack| moved(attack).with(synth::TUNING.at(1), below);
+    // Up to a pitch of which cycles are whole here too, and it stays there.
+    let bent = moved(0.001)
+        .with(synth::ENVELOPE_TO_PITCH, Semitones(24.0))
+        .with(synth::FILTER_SUSTAIN, Ratio(1.0));
     // Each plays the wave of the other one.
     let reached = by(Waveform::Sine)
         .with(synth::WAVE.at(0), Waveform::Pulse)
@@ -1430,8 +1520,14 @@ fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
         ("a pulse", by(Waveform::Pulse), -28.0),
         ("a saw", by(Waveform::Saw), -20.0),
         ("a position", reached, -28.0),
-        ("an envelope", moved(0.001), -24.0),
-        ("a slow envelope", moved(0.1), -28.0),
+        ("an envelope of 1 ms", moved(0.001), -23.0),
+        ("an envelope of 5 ms", moved(0.005), -23.0),
+        ("an envelope of 10 ms", moved(0.01), -23.0),
+        ("an envelope of 100 ms", moved(0.1), -28.0),
+        ("1 ms, an octave below", moved_below(0.001), -21.0),
+        ("5 ms, an octave below", moved_below(0.005), -21.0),
+        ("10 ms, an octave below", moved_below(0.01), -21.0),
+        ("an envelope that moves the pitch too", bent, -28.0),
         ("a ring", ring(StartPhase::Chance), -28.0),
         ("a fixed ring", ring(StartPhase::Fixed), -28.0),
     ] {
@@ -1457,6 +1553,38 @@ fn two_oscillators_together_do_not_thump_at_the_start_of_a_note() {
             level(&apart.collect::<Vec<_>>()) > level(notes[0]) - 40.0
         });
         assert_eq!(unlike, !what.contains("fixed"), "{what}");
+    }
+}
+
+/// The depth of modulation can also move in the middle of a note.
+#[test]
+fn a_knob_for_modulation_does_not_thump() {
+    let (cycle, every) = (240, 12_000);
+    let notes = (0..6_usize).map(|note| (every * note, start(note as u64, semitones(200.0), 1.0)));
+    let rig = plain(48_000)
+        .with(synth::MODE, VoiceMode::Mono)
+        .with(synth::START_PHASE, StartPhase::Chance)
+        .with(synth::WAVE.at(0), Waveform::Sine)
+        .with(synth::WAVE.at(1), Waveform::Sine)
+        .with(synth::FREQUENCY_MODULATION, Ratio(0.3))
+        .play(notes.collect::<Vec<_>>());
+    let step = rig.step();
+    let sound = rig.run_with(&[&[vec![0.0; 6 * every]]], |number, time, control| {
+        let depth = match number % (every / step) {
+            0 => 0.3,
+            199 => 1.5,
+            _ => return,
+        };
+        control
+            .send_value(NODE, synth::FREQUENCY_MODULATION, time, Ratio(depth))
+            .expect("room");
+    });
+    for note in sound.sound[0].chunks_exact(every) {
+        // Whole cycles, once the knob has arrived.
+        let sound = &note[200 * step..][..4 * cycle];
+        let mean = sound.iter().sum::<f64>() / number(sound.len());
+        let mean = db(mean.abs()) - level(sound);
+        assert!(mean < -24.0, "{mean} dB");
     }
 }
 
@@ -2137,6 +2265,30 @@ fn breath_surrounds_the_tone() {
         }
         assert_eq!(sound[0] == sound[1], width == 0.0, "{case}");
     }
+}
+
+/// An oscillator that the envelope has faded out leaves the breath to the other one.
+#[test]
+fn breath_follows_the_oscillator_that_is_left() {
+    let play = |second, breath| {
+        let rig = plain(48_000)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::OSCILLATOR_LEVEL.at(1), second)
+            .with(synth::TUNING.at(1), Semitones(36.0))
+            .with(synth::ENVELOPE_TO_OSCILLATOR_LEVEL.at(1), Ratio(1.0))
+            .with(synth::FILTER_DECAY, Seconds(0.1))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+            .with(synth::BREATH_LEVEL, breath)
+            .play([(0, start(1, 57.0, 1.0))]);
+        let sound = listen(&rig, 20_000 + 8 * SAMPLES).swap_remove(0);
+        sound[20_000..].to_vec()
+    };
+    let [faded, alone] = [Decibels(0.0), SILENCE].map(|second| {
+        let (tone, sound) = (play(second, SILENCE), play(second, Decibels(-20.0)));
+        let breath = sound.iter().zip(&tone).map(|(sound, tone)| sound - tone);
+        level(&breath.collect::<Vec<_>>())
+    });
+    assert!((faded - alone).abs() < 0.1, "{faded} dB, not {alone}");
 }
 
 /// The air is there before the tone has settled.

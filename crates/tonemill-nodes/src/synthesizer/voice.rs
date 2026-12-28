@@ -91,9 +91,9 @@ pub(super) struct Aim {
     /// Where each oscillator is between the two waves.
     pub(super) positions: [f64; 2],
     /// The share of its level that the envelope leaves each oscillator.
-    pub(super) shares: [f64; 2],
-    /// How much further the envelope lets the second oscillator swing the first one.
-    pub(super) further: f64,
+    pub(super) heard: [f64; 2],
+    /// How far the second oscillator swings the first one.
+    pub(super) swing: f64,
     pub(super) level: f64,
     /// The frequency of the filter in hertz.
     pub(super) cutoff: f64,
@@ -110,8 +110,8 @@ impl Aim {
             hertz: ways(self.hertz, other.hertz),
             widths: ways(self.widths, other.widths),
             positions: ways(self.positions, other.positions),
-            shares: ways(self.shares, other.shares),
-            further: way(self.further, other.further),
+            heard: ways(self.heard, other.heard),
+            swing: way(self.swing, other.swing),
             level: way(self.level, other.level),
             cutoff: way(self.cutoff, other.cutoff),
         }
@@ -161,8 +161,8 @@ impl Motion {
             hertz: [0.0; 2],
             widths: [0.0; 2],
             positions: [0.0; 2],
-            shares: [0.0; 2],
-            further: 0.0,
+            heard: [0.0; 2],
+            swing: 0.0,
             level: 0.0,
             cutoff: 0.0,
         };
@@ -288,11 +288,6 @@ impl Motion {
         self.ends[0].on_way(&self.ends[1], shared.share(self.since))
     }
 
-    /// The share of the control step that was left at the latest event.
-    pub(super) fn rest(&self, shared: &Shared) -> f64 {
-        1.0 - shared.share(self.since)
-    }
-
     /// Lines, given at both ends of the control step, for numbers that follow from an aim in curves.
     ///
     /// They are right where the voice is and at the end. The start of the step can be a place where
@@ -307,7 +302,7 @@ impl Motion {
             return [of(&self.ends[0]), end];
         }
         let now = of(&self.now(shared));
-        let back = 1.0 / self.rest(shared);
+        let back = 1.0 / (1.0 - shared.share(self.since));
         let start = std::array::from_fn(|place| end[place] + (now[place] - end[place]) * back);
         [start, end]
     }
@@ -444,15 +439,15 @@ impl Motion {
             hertz: moment.oscillators.each_ref().map(hertz),
             widths: moment.oscillators.each_ref().map(widths),
             positions: moment.oscillators.each_ref().map(positions),
-            shares: moment.oscillators.each_ref().map(heard),
-            further: math::clamp(swing, 0.0, 2.0) - common.by_other,
+            heard: moment.oscillators.each_ref().map(heard),
+            swing: math::clamp(swing, 0.0, 2.0),
             level: VOICE_LEVEL * math::db_to_gain(level),
             cutoff: math::clamp(math::exp2(common.cutoff + octaves), 5.0, 100_000.0),
         }
     }
 }
 
-/// Lets the envelope for the filter and the pitch go through some samples of a control step.
+/// Lets the envelope for all but the level go through some samples of a control step.
 fn run(envelope: &mut Envelope, shared: &Shared, samples: std::ops::Range<usize>) {
     let sustain = shared.line(|moment| moment.common.filter_sustain);
     let mut levels = [0.0; 32];

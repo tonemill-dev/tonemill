@@ -53,6 +53,9 @@ pub(super) struct Sound<S> {
     envelope: Envelope,
     /// The level at the latest sample.
     level: S,
+    /// What the second oscillator has added up to since its peak, in cycles, while the depth of its
+    /// swing moves in a control step.
+    sum: Option<f64>,
     /// Whether nothing was left at the end of the latest control step, while the note is held.
     is_silent: bool,
 }
@@ -232,6 +235,7 @@ impl<S: Sample> Sound<S> {
                 .map(|chance| Raised::new(Breath::new(chance))),
             envelope,
             level: S::ZERO,
+            sum: None,
             is_silent: false,
         }
     }
@@ -286,6 +290,24 @@ impl<S: Sample> Sound<S> {
         }
     }
 
+    /// Adds up the second oscillator while the depth of its swing moves. For each sample of its `wave`,
+    /// which begins at a phase, `sums` has its pitch and gets the sum, in samples at that pitch.
+    fn add_up(
+        &mut self,
+        modulator: impl FnOnce() -> Modulator,
+        phase: u32,
+        wave: &[S],
+        sums: &mut [S],
+    ) {
+        let so_far = || modulator().sum_since_peak(f64::from(phase) / 4_294_967_296.0);
+        let total = self.sum.get_or_insert_with(so_far);
+        for (sum, sample) in sums.iter_mut().zip(wave) {
+            let pitch: f64 = (*sum).into();
+            *total += (*sample).into() * pitch;
+            *sum = S::from_f64(*total / pitch);
+        }
+    }
+
     /// The same sound for a stage that computes at another rate, from the start of a control step on.
     pub(super) fn moved(&self) -> Self {
         Self {
@@ -300,6 +322,8 @@ impl<S: Sample> Sound<S> {
         self.saturations.end_step();
         settle(&mut self.offsets, QUIETEST);
         settle(&mut self.slow, QUIETEST);
+        // The next step finds it anew, so that no error adds up.
+        self.sum = None;
         self.is_silent = self.envelope.end_step();
     }
 
@@ -385,6 +409,8 @@ pub(super) struct Scratch<S> {
     /// By how much sound raises the frequency of an oscillator, and that of the second one alone.
     factors: Box<[S]>,
     other: Box<[S]>,
+    /// What the second one has added up to since its peak, in samples at its pitch.
+    sums: Box<[S]>,
     /// Both sides of both oscillators.
     oscillators: [[Box<[S]>; 2]; 2],
     lanes: [Box<[S]>; LANES],
@@ -402,6 +428,7 @@ impl<S: Sample> Scratch<S> {
             part: sound(),
             factors: sound(),
             other: sound(),
+            sums: sound(),
             oscillators: [[sound(), sound()], [sound(), sound()]],
             lanes: [sound(), sound(), sound(), sound()],
             levels: sound(),
@@ -596,7 +623,7 @@ impl<S: Sample> Stage<S> {
         let is_swung = moments.iter().any(Moment::is_swung);
         let levels = [0, 1].map(|which: usize| {
             [0, 1].map(|end: usize| {
-                moments[end].oscillators[which].level * motion.ends[end].shares[which]
+                moments[end].oscillators[which].level * motion.ends[end].heard[which]
             })
         });
         let rings = is_used(ring);
@@ -689,7 +716,7 @@ impl<S: Sample> Stage<S> {
                 swing.pitches[end] = math::max(swing.pitches[end], pitch);
             }
         };
-        let depths = [0, 1].map(|end: usize| common[end].by_other + motion.ends[end].further);
+        let depths = motion.ends.each_ref().map(|aim| aim.swing);
         if which == 0 && is_used(depths) {
             let peak = |wave: usize, width: f64| match motion.chosen.waves[wave] {
                 // Its mean is 0, so a narrow one is high.
@@ -712,7 +739,21 @@ impl<S: Sample> Stage<S> {
             let depths = common.map(|common| common.by_input);
             hear(&self.input[..samples], [INPUT_HERTZ; 2], depths, task.swing);
         }
+        if which == 0 {
+            // Each change of the depth counts from the peak of the second one, as the whole depth does
+            // at the start of a note. Otherwise it would leave a constant part, and the note would
+            // thump.
+            let more = self.deepening(motion);
+            let more = line([more, more], step);
+            add(factors, &scratch.sums, more, first, &mut scratch.line);
+        }
         swing
+    }
+
+    /// By how much the second oscillator swings the first one further with each sample.
+    fn deepening(&self, motion: &Motion) -> f64 {
+        let [from, to] = motion.ends.each_ref().map(|aim| aim.swing);
+        (to - from) / number(self.rates.step.samples())
     }
 
     /// The tables for an oscillator with these pitches at both ends of the control step, in cycles
@@ -819,6 +860,14 @@ impl<S: Sample> Stage<S> {
             }
             if modulates {
                 scratch.other[..samples].copy_from_slice(wave);
+                if self.deepening(motion) == 0.0 {
+                    sound.sum = None;
+                } else {
+                    let sums = &mut scratch.sums[..samples];
+                    line(pitches, step).write(first, sums);
+                    let modulator = || Modulator::new(motion, task.waves, task.own);
+                    sound.add_up(modulator, phases[0], wave, sums);
+                }
             }
             if is_heard {
                 for (side, sum) in sum.iter_mut().enumerate() {
@@ -1070,21 +1119,37 @@ fn raise<S: Sample>(
     }
 }
 
-/// The harmonics with which the second oscillator of a voice begins.
-pub(super) fn modulator<S: Sample>(
-    motion: &Motion,
-    waves: &Waves<S>,
-    own: &OwnWaves<S>,
-) -> Harmonics {
-    let aim = &motion.ends[1];
-    let both = [0, 1].map(|wave: usize| {
-        waves.harmonics(
-            motion.chosen.waves[wave],
-            own[wave].as_deref(),
-            aim.widths[wave],
-        )
-    });
-    Harmonics::mixed(both, waves::mix(&both, 1, aim.positions[1]))
+/// The second oscillator of a voice, as it swings the first one.
+pub(super) struct Modulator {
+    harmonics: Harmonics,
+    /// Where in its cycle it is at its highest.
+    pub(super) peak: f64,
+}
+
+impl Modulator {
+    pub(super) fn new<S: Sample>(motion: &Motion, waves: &Waves<S>, own: &OwnWaves<S>) -> Self {
+        let aim = &motion.ends[1];
+        let both = [0, 1].map(|wave: usize| {
+            waves.harmonics(
+                motion.chosen.waves[wave],
+                own[wave].as_deref(),
+                aim.widths[wave],
+            )
+        });
+        let wave = usize::from(aim.positions[1] >= 0.5);
+        Self {
+            harmonics: Harmonics::mixed(both, waves::mix(&both, 1, aim.positions[1])),
+            peak: match motion.chosen.waves[wave] {
+                Waveform::Pulse => 0.5 * aim.widths[wave],
+                _ => 0.25,
+            },
+        }
+    }
+
+    /// What it adds up to from its peak to a phase, in cycles.
+    pub(super) fn sum_since_peak(&self, phase: f64) -> f64 {
+        self.harmonics.sum(phase) - self.harmonics.sum(self.peak)
+    }
 }
 
 /// How much an oscillator plays of each of the two waves.
@@ -1106,7 +1171,7 @@ fn harmonics<S: Sample>(motion: &Motion, task: &Task<'_, S>, widths: [f64; 2]) -
 fn pitch_heard(moment: &Moment, aim: &Aim) -> f64 {
     let hertz = aim.hertz;
     let powers = [0, 1].map(|which: usize| {
-        let level = moment.oscillators[which].level * aim.shares[which];
+        let level = moment.oscillators[which].level * aim.heard[which];
         level * level
     });
     let power = powers[0] + powers[1];

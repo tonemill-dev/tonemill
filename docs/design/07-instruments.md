@@ -118,7 +118,7 @@ Without unison, both oscillators of a note begin nearly in step, at most a sixth
 
 If the second oscillator modulates the first or rings with it, a start at any point would leave a constant part, and the note would thump. So both enter a movement that leaves little of it: the second one is at its peak while the first one is at 0. A fixed phase starts there, and chance enters the same movement anywhere, so repeated notes still differ. An uneven pulse as the first wave cannot be cured this way, and a saw as the second one leaves some of the thump. Where the second one is heard as well, the attack takes at least 1 ms.
 
-If the envelope moves the depth of frequency modulation, the phases at the start allow for its way up during the first cycle, or a fast envelope would leave a constant part again. The first oscillator then does not begin at 0, so the attack takes at least 1 ms.
+When the envelope or a knob moves the depth of modulation during a note, each change of it would leave a constant part too, by where the second oscillator is at that moment. So the first one is moved by as much in each sample as if the depth had been there from the start. A correction held for a control step would make false tones. A note that begins without modulation keeps its constant part when a knob brings some in, as its oscillators have not entered that movement.
 
 **Between two waves** an oscillator plays a mixture of their harmonics, and stays as strong as with one of them. Only harmonics that are opposite in both waves take away from each other. The slow wave *wander* goes to another level with each cycle, without a step.
 

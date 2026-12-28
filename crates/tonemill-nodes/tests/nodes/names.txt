@@ -479,7 +479,7 @@ synthesizer, late by 0
   parameter "envelope to frequency modulation": -2 to 2 ratio, by 0.01 ratio; 0
     How much further the second oscillator makes the pitch of the first one swing while the filter envelope is up, so that a note begins bright and settles.
   parameter "envelope to oscillator level", 2 times: -1 to 1 ratio, by 0.01 ratio; 0
-    How far the oscillator follows the filter envelope: at 1 it fades out with it, as the strike of a key does, and at -1 it comes in when the envelope has gone.
+    How far the oscillator, but not its ring or its modulation, follows the filter envelope: at 1 it fades out with it, as the strike of a key does, and at -1 it is heard while the envelope is down, also at the very start and after the end.
   parameter "attack": 0.0001 to 10 seconds, logarithmic, by 0.0001 seconds; 0.005
     How long a note takes to its full level, where less than 0.001 needs the fixed start phase, no unison, and a silent second oscillator if that modulates or rings.
   parameter "decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.6

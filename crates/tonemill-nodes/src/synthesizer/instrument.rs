@@ -12,10 +12,10 @@ use tonemill_core::{NoteEvent, Sample, SampleRate, math};
 
 use super::moment::{Begins, Moment, Numbers, Places};
 use super::slow::SlowPhase;
-use super::sound::{self, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
+use super::sound::{Modulator, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
 use super::unison::UNISON;
 use super::voice::{Chosen, Motion, Shared};
-use super::waves::{Harmonics, OwnWaves, Waves};
+use super::waves::{OwnWaves, Waves};
 use super::{MODULATION, OUT, StartPhase, Waveform};
 use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
 use crate::tools::{
@@ -82,7 +82,7 @@ impl<S> std::ops::IndexMut<Need> for Stages<S> {
 }
 
 /// The rates of the envelope for the level, of the one for notes that could click with that, and of
-/// the one for the filter and the pitch.
+/// the one for all else.
 type AllRates = [EnvelopeRates; 3];
 
 /// A synthesizer in a graph.
@@ -417,7 +417,7 @@ impl<S: Sample> Ensemble<S> {
             VoiceAction::Start { place: slot, voice } => {
                 let motion = self.start(&voice, step, sample);
                 let phases = phases(&motion, step, || {
-                    sound::modulator(&motion, &self.waves, &self.own)
+                    Modulator::new(&motion, &self.waves, &self.own)
                 });
                 let chance = step.begins.chance.of_note(voice.note());
                 let breath = chance.of(BREATH);
@@ -480,11 +480,9 @@ impl<S: Sample> Ensemble<S> {
             counts,
             filter,
             slope,
-            // With a fixed phase, a second one that is bound to the first one starts at its peak, and
-            // an envelope on their bond moves the first one away from 0.
+            // With a fixed phase, a second one that is bound to the first one starts at its peak.
             is_soft: phase == StartPhase::Chance
                 || counts != [1, 1]
-                || step.shared.moments[1].common.envelope_to_other != 0.0
                 || (is_bound(&step.shared) && is_second_heard(&step.shared)),
             restarts,
             fades,
@@ -647,47 +645,11 @@ fn is_bound(shared: &Shared) -> bool {
     moments.any(|moment| moment.is_swung() || moment.common.ring != 0.0)
 }
 
-/// By how much what the envelope adds to a swing would move the first oscillator to one side, as it
-/// comes in when the second one is at `now` and not at its `peak`.
-///
-/// Each part counts from where it is added. Over a whole cycle and more that is even.
-fn swung_by_envelope(
-    motion: &Motion,
-    shared: &Shared,
-    modulator: &Harmonics,
-    [peak, now]: [f64; 2],
-) -> f64 {
-    /// In seconds. A second oscillator with longer cycles does not make a tone.
-    const LONGEST: f64 = 0.05;
-
-    let step = number(shared.step.samples()) / f64::from(shared.rate.hz());
-    let cycles = motion.ends[1].hertz[1] * step;
-    let mut left = whole((math::min(1.0 / cycles, LONGEST / step)).ceil());
-    let held = shared.held(shared.step.samples());
-    let (mut ahead, mut place, mut swung) = (*motion, now, 0.0);
-    let mut way = cycles * motion.rest(shared);
-    let mut further = 0.0;
-    loop {
-        let more = ahead.ends[1].further - further;
-        if more != 0.0 {
-            swung += more * (modulator.mean_sum(place, place + way) - modulator.sum(peak));
-        }
-        if left == 0 {
-            return swung;
-        }
-        left -= 1;
-        further = ahead.ends[1].further;
-        place += way;
-        way = cycles;
-        ahead.begin_step(&held);
-    }
-}
-
 /// Where the oscillators of a note begin.
 fn phases(
     motion: &Motion,
     step: &Step,
-    modulator: impl FnOnce() -> Harmonics,
+    modulator: impl FnOnce() -> Modulator,
 ) -> [[Phase; UNISON]; 2] {
     let begins = &step.begins;
     let chance = match begins.phase {
@@ -707,19 +669,10 @@ fn phases(
         };
         let modulator = modulator();
         let [first, second] = motion.ends[1].hertz;
-        let aim = &motion.ends[1];
         let ratio = second / first;
-        let wave = usize::from(aim.positions[1] >= 0.5);
-        let peak = match motion.chosen.waves[wave] {
-            Waveform::Pulse => 0.5 * aim.widths[wave],
-            _ => 0.25,
-        };
-        let now = peak + ago * ratio;
-        let common = &step.shared.moments[1].common;
-        let mut swung = common.by_other / ratio * (modulator.sum(now) - modulator.sum(peak));
-        if common.envelope_to_other != 0.0 {
-            swung += swung_by_envelope(motion, &step.shared, &modulator, [peak, now]) / ratio;
-        }
+        let now = modulator.peak + ago * ratio;
+        let depth = motion.now(&step.shared).swing;
+        let swung = depth / ratio * modulator.sum_since_peak(now);
         return [ago + swung, now].map(|cycles| {
             let mut phases = [Phase::default(); UNISON];
             phases[0] = Phase::new(Phase::offset(cycles));

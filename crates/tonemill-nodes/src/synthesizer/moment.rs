@@ -217,7 +217,7 @@ pub(super) struct Places {
     noise_colour: Place<NoiseColour>,
     filter: Place<Filtering>,
     slope: Place<Slope>,
-    /// Attack, decay and release for the level, and then for the filter and the pitch.
+    /// Attack, decay and release for the level, and then for all else.
     times: [[Place<Seconds>; 3]; 2],
     slow_rates: [Place<Rate>; 2],
     slow_waves: [Place<SlowWave>; 2],

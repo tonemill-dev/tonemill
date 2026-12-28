@@ -74,18 +74,6 @@ impl Harmonics {
         }
     }
 
-    /// The mean of [`sum`](Self::sum) between two phases.
-    pub(super) fn mean_sum(&self, from: f64, to: f64) -> f64 {
-        let parts = self.first.iter().zip(1_u8..).map(|(harmonic, n)| {
-            let turn = TAU * f64::from(n);
-            let at = |phase| {
-                harmonic.cosine * math::cos(turn * phase) + harmonic.sine * math::sin(turn * phase)
-            };
-            (at(from) - at(to)) / (turn * turn)
-        });
-        parts.sum::<f64>() / (to - from)
-    }
-
     /// What the wave adds up to until a phase, in cycles.
     pub(super) fn sum(&self, phase: f64) -> f64 {
         let parts = self.first.iter().zip(1_u8..).map(|(harmonic, n)| {

@@ -177,23 +177,22 @@ pub const ENVELOPE_TO_PITCH: Key<Semitones> = Key::new("envelope to pitch");
 /// The parameter for how much further the second oscillator swings the first one at the top of the
 /// filter envelope, from -2 to 2. It begins at 0. Together with [`FREQUENCY_MODULATION`] it stays
 /// between 0 and 2.
-///
-/// The phases at the start allow for the way of the envelope up, so that a note does not thump.
 pub const ENVELOPE_TO_FREQUENCY_MODULATION: Key<Ratio> =
     Key::new("envelope to frequency modulation");
 /// The parameter for how far each oscillator follows the filter envelope, from -1 to 1. It begins at
 /// 0, where the envelope leaves its level alone.
 ///
 /// At 1 the oscillator is as loud as [`OSCILLATOR_LEVEL`] says at the top of the envelope, and silent
-/// where the envelope is at 0. At -1 it is the other way round.
+/// where the envelope is at 0. At -1 it is the other way round, so the oscillator is also heard at the
+/// very start of a note, and after its end once the envelope has gone. The ring and the depth of
+/// modulation do not follow.
 pub const ENVELOPE_TO_OSCILLATOR_LEVEL: Key<Ratio> = Key::new("envelope to oscillator level");
 
 /// The parameter for how long a note takes to its full level, from 0.0001 to 10 seconds. It begins
 /// at 0.005.
 ///
 /// Below 0.001 it needs [`StartPhase::Fixed`], no unison, and a silent second oscillator if that
-/// modulates or rings. [`ENVELOPE_TO_FREQUENCY_MODULATION`] has to be 0. Otherwise a note would begin
-/// with a click, and takes 0.001.
+/// modulates or rings. Otherwise a note would begin with a click, and takes 0.001.
 pub const ATTACK: Key<Seconds> = Key::new("attack");
 /// The parameter for how long it takes from there to the level of [`SUSTAIN`], from 0.001 to 20
 /// seconds. It begins at 0.6.
@@ -726,8 +725,9 @@ fn filter() -> Described {
         )?,
         ratio(
             ENVELOPE_TO_OSCILLATOR_LEVEL,
-            "How far the oscillator follows the filter envelope: at 1 it fades out with it, as the \
-             strike of a key does, and at -1 it comes in when the envelope has gone.",
+            "How far the oscillator, but not its ring or its modulation, follows the filter envelope: \
+             at 1 it fades out with it, as the strike of a key does, and at -1 it is heard while the \
+             envelope is down, also at the very start and after the end.",
             [-1.0, 1.0],
             0.0,
         )?
