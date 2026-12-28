@@ -1,6 +1,7 @@
 //! The synthesizer: clean tones, exact starts, voices that give way, and what a player does.
 
 use std::f64::consts::TAU;
+use std::num::NonZeroU32;
 
 use tonemill_core::control::Core;
 use tonemill_core::data::{Data, DataId, DataStore};
@@ -19,7 +20,7 @@ use tonemill_core::{
 use tonemill_nodes::synthesizer::{
     self as synth, Filtering, SlowWave, StartPhase, Synthesizer, Waveform,
 };
-use tonemill_nodes::tools::{GlideNotes, Slope, VoiceMode};
+use tonemill_nodes::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 
 use crate::measure::tick;
 use crate::rig::{NODE, Rig};
@@ -135,6 +136,16 @@ fn level(sound: &[f64]) -> f64 {
     let mean = sound.iter().sum::<f64>() / number(sound.len());
     let power = sound.iter().map(|one| (one - mean) * (one - mean));
     db((power.sum::<f64>() / number(sound.len())).sqrt())
+}
+
+/// The level of the tone at a frequency, in decibels.
+fn harmonic(sound: &[f64], hertz: f64, hz: u32) -> f64 {
+    let near = bin(hertz / f64::from(hz), sound.len());
+    let peak = tones(sound)[near - 4..=near + 4]
+        .iter()
+        .copied()
+        .fold(0.0, math::max);
+    db(peak)
 }
 
 /// The part of a sound above 1.5 kHz against all of it, in decibels.
@@ -517,21 +528,34 @@ fn pressure_does_not_leap_in_legato() {
 /// A thousand notes at once sound as those that are left of them, and end with them.
 #[test]
 fn a_thousand_notes_at_once_are_no_more_than_the_voices() {
-    let notes = 1_000_u64;
-    let spread = |apart: usize| {
-        let melody = (0..notes).flat_map(move |note| {
-            let at = usize::try_from(note).expect("a small number") * apart;
-            let pitch = 36.0 + number(usize::try_from(note % 48).expect("a small number"));
-            [(100 + at, start(note, pitch, 1.0)), (6_000, end(note))]
+    let play = |notes: std::ops::Range<usize>, apart: usize| {
+        let melody = notes.flat_map(|note| {
+            // The last ones are the lowest, so that no other one is kept for the bass.
+            let pitch = if note < 984 {
+                72 + note % 24
+            } else {
+                note - 984 + 36
+            };
+            let id = u64::try_from(note).expect("a small number");
+            let start = start(id, number(pitch), 1.0);
+            [(100 + note * apart, start), (6_000, end(id))]
         });
-        synthesizer::<f32>(48_000).play(melody.collect::<Vec<_>>())
+        synthesizer::<f64>(48_000)
+            .play(melody.collect::<Vec<_>>())
+            .run(&[&[vec![0.0; 48_000]]])
     };
     for apart in [0, 1] {
-        let sound = spread(apart).run(&[&[vec![0.0; 48_000]]]);
-        let loudest = sound.sound.iter().flatten().copied().map(f32::abs);
-        let loudest = loudest.fold(0.0, math::max);
-        assert!((0.2..2.0).contains(&loudest), "{loudest}");
-        assert!(sound.awake < 6_000 + 24_000, "it does not rest");
+        let (all, left) = (play(0..1_000, apart), play(984..1_000, apart));
+        // Those that had to give way have faded within 5 ms.
+        let from = 100 + apart * 1_000 + if apart == 0 { 0 } else { 240 };
+        for (all, left) in all.sound.iter().zip(&left.sound) {
+            let away = all[from..].iter().zip(&left[from..]);
+            let away = away.map(|(all, left)| (all - left).abs());
+            let away = away.fold(0.0, math::max);
+            assert!(away < 1e-5, "{apart} apart: {away}");
+            assert!(level(&left[from..6_000]) > -30.0);
+        }
+        assert!(all.awake < 6_000 + 24_000, "it does not rest");
     }
 }
 
@@ -713,6 +737,38 @@ fn one_voice_can_play_a_melody() {
     assert!((middle / 155.6 - 1.0).abs() < 0.03, "{middle}");
 }
 
+/// The time of a glide is for the whole way, or for each octave of it. Notes that do not overlap glide
+/// only if all do.
+#[test]
+fn a_glide_takes_its_time_to_the_notes_that_it_is_for() {
+    let hz = 48_000;
+    let after = |time, notes, ends: usize| {
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::MODE, VoiceMode::Mono)
+            .with(synth::GLIDE, Seconds(0.5))
+            .with(synth::GLIDE_TIME, time)
+            .with(synth::GLIDE_NOTES, notes)
+            .play([
+                (0, start(1, 45.0, 1.0)),
+                (ends, end(1)),
+                (24_000, start(2, 69.0, 1.0)),
+            ]);
+        let sound = listen(&rig, 60_000).swap_remove(0);
+        // How far it is after a quarter of a second, in semitones above the first note.
+        semitones(frequency(&sound[35_400..36_600], hz)) - 45.0
+    };
+    for (time, notes, ends, expected) in [
+        (GlideTime::Step, GlideNotes::Overlapping, 30_000, 12.0),
+        (GlideTime::Octave, GlideNotes::Overlapping, 30_000, 6.0),
+        (GlideTime::Step, GlideNotes::Overlapping, 20_000, 24.0),
+        (GlideTime::Step, GlideNotes::All, 20_000, 12.0),
+    ] {
+        let far = after(time, notes, ends);
+        assert!((far - expected).abs() < 0.3, "{time:?}, {notes:?}: {far}");
+    }
+}
+
 /// The filter opens with its envelope and closes again. The envelope can also move the pitch.
 #[test]
 fn the_filter_envelope_moves_filter_and_pitch() {
@@ -746,10 +802,7 @@ fn filters_leave_their_part() {
         let rig = plain(hz)
             .with(synth::OSCILLATOR_LEVEL, SILENCE)
             .with(synth::NOISE_LEVEL, Decibels(0.0))
-            .with(
-                synth::NOISE_COLOUR,
-                tonemill_nodes::tools::NoiseColour::White,
-            )
+            .with(synth::NOISE_COLOUR, NoiseColour::White)
             .with(synth::FILTER, filter)
             .with(synth::SLOPE, slope)
             .with(synth::CUTOFF, Hertz(1_000.0))
@@ -838,7 +891,7 @@ fn a_slow_oscillator_can_follow_the_tempo() {
             .with(synth::SLOW_RATE.at(0), slow)
             .with(synth::SLOW_TO_LEVEL.at(0), Decibels(20.0))
             .play([(at, start(1, 81.0, 1.0))]);
-        let input = [vec![0.0; 6 * 48_000]];
+        let input = [vec![0.0; 10 * 48_000]];
         let heard = rig.run_with(&[&input], |step, time, control| {
             if step == 0 {
                 let tempo = Tempo::from_bpm(120).expect("not 0");
@@ -890,9 +943,10 @@ fn a_slow_oscillator_can_follow_the_tempo() {
         let peaks = peaks(&play(in_time, at, None), at + 1_200);
         assert!(apart(&peaks) > 0.49 && at_bars(&peaks, 24_000), "{peaks:?}");
     }
-    // It moves from sample 32,000 to 128,000, without a leap. Then it returns to the bars.
+    // It moves from sample 32,000 to 128,000, without a leap. Then it returns to the bars,
+    // which takes some cycles.
     let sound = play(in_time, 0, Some(2.0));
-    let peaks = peaks(&sound, 134_400);
+    let peaks = peaks(&sound, 270_000);
     assert!(at_bars(&peaks, 48_000), "{peaks:?}");
     let levels: Vec<_> = sound[33_000..126_000]
         .chunks_exact(300)
@@ -907,6 +961,8 @@ fn a_slow_oscillator_can_follow_the_tempo() {
 #[test]
 fn slow_waves_move_as_far_as_they_say() {
     let hz = 48_000;
+    let rig = plain(hz).with(synth::WAVE, Waveform::Sine);
+    let whole_level = level(&listen(&rig.play([(64, start(1, 45.0, 1.0))]), 48_000)[0][24_000..]);
     for wave in [
         SlowWave::Sine,
         SlowWave::Triangle,
@@ -926,6 +982,25 @@ fn slow_waves_move_as_far_as_they_say() {
             listen(&rig, 96_000).swap_remove(0)
         };
         let sound = moving(synth::SLOW_TO_LEVEL.at(0), false);
+        // From 0 to 1, a sixteenth of a cycle after each eighth of the first one, which begins with the
+        // note.
+        let curve = [0, 1, 2, 3, 4, 5, 6, 7].map(|eighth| {
+            let middle = 64 + 1_000 + eighth * 2_000;
+            let level = level(&sound[middle - 218..middle + 218]);
+            1.0 + (level - whole_level) / 12.0
+        });
+        let expected = match wave {
+            SlowWave::Sine => [0.69, 0.96, 0.96, 0.69, 0.31, 0.04, 0.04, 0.31],
+            SlowWave::Triangle => [0.625, 0.875, 0.875, 0.625, 0.375, 0.125, 0.125, 0.375],
+            SlowWave::Rise => [0.06, 0.19, 0.31, 0.44, 0.56, 0.69, 0.82, 0.94],
+            SlowWave::Fall => [0.94, 0.82, 0.69, 0.56, 0.44, 0.31, 0.19, 0.06],
+            SlowWave::Square => [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            // The same all the way, wherever that is.
+            _ => [curve[3]; 8],
+        };
+        let mut pairs = curve.iter().zip(expected);
+        let is_right = pairs.all(|(level, expected)| (level - expected).abs() < 0.05);
+        assert!(is_right, "{wave:?}: {curve:?}");
         let levels: Vec<_> = sound[4_800..].chunks_exact(436).map(level).collect();
         let loudest = levels.iter().copied().fold(f64::MIN, math::max);
         let quietest = levels.iter().copied().fold(f64::MAX, math::min);
@@ -954,13 +1029,23 @@ fn knobs_move_without_a_zipper() {
             .with(synth::UNISON_COUNT.at(0), 3_u32)
             .play([(0, start(1, 45.0, 1.0))]);
         let input = [vec![0.0; 72_000]];
-        let sound = rig.run_with(&[&input], |step, time, control| {
-            let share = math::clamp((number(step) - 400.0) / 375.0, 0.0, 1.0);
-            control
-                .send_value(NODE, key, time, value(share))
-                .expect("room");
-        });
-        tick(&sound.sound[0], hz, 24_000)
+        let play = |end: f64| {
+            let sound = rig.run_with(&[&input], |step, time, control| {
+                let share = math::clamp((number(step) - 750.0) / 750.0, 0.0, end);
+                control
+                    .send_value(NODE, key, time, value(share))
+                    .expect("room");
+            });
+            sound.sound.into_iter().next().expect("a channel")
+        };
+        let (still, sound) = (play(0.0), play(1.0));
+        let away: Vec<_> = still
+            .iter()
+            .zip(&sound)
+            .map(|(one, other)| one - other)
+            .collect();
+        assert!(level(&away[48_000..]) > -60.0, "a knob does nothing");
+        tick(&sound, hz, 24_000)
     }
     let between = |from: f64, to: f64| move |share: f64| from + (to - from) * share;
     let ratio = |share| Ratio(share);
@@ -1052,5 +1137,431 @@ fn a_wave_that_makes_no_sound_is_refused() {
     ] {
         let refusal = refusal(levels);
         assert!(refusal.contains(reason), "{levels:?}: {refusal}");
+    }
+}
+
+/// What modulation, a ring or a drive leave of a constant part is taken away, but not the bass.
+#[test]
+fn nothing_constant_is_left_of_a_voice() {
+    let hz = 48_000;
+    let settled = |rig: Rig<f64>, hertz: f64| {
+        let rig = rig.play([(0, start(1, semitones(hertz), 1.0))]);
+        listen(&rig, 144_000).swap_remove(0).split_off(96_000)
+    };
+    let tuned = || plain(hz).with(synth::WAVE.at(1), Waveform::Sine);
+    for (what, rig) in [
+        (
+            "drive",
+            plain(hz)
+                .with(synth::WAVE, Waveform::Pulse)
+                .with(synth::WIDTH, Ratio(0.1))
+                .with(synth::DRIVE, Decibels(24.0)),
+        ),
+        (
+            "modulation",
+            tuned().with(synth::FREQUENCY_MODULATION, Ratio(1.0)),
+        ),
+        ("ring", tuned().with(synth::RING_LEVEL, Decibels(0.0))),
+    ] {
+        // Whole cycles.
+        let sound = settled(rig, 100.0);
+        let mean = sound.iter().sum::<f64>() / number(sound.len());
+        assert!(db(mean.abs()) < level(&sound) - 60.0, "{what}: {mean}");
+    }
+    let bass = |drive| {
+        let rig = plain(hz).with(synth::WAVE, Waveform::Sine);
+        level(&settled(rig.with(synth::DRIVE, Decibels(drive)), 20.0))
+    };
+    let lost = bass(0.0) - bass(0.001);
+    assert!((0.0..0.3).contains(&lost), "it loses {lost} dB");
+}
+
+/// A spread that goes to 0 leaves the right side as it is until both sides are the same.
+#[test]
+fn a_spread_that_closes_does_not_click() {
+    let hz = 48_000;
+    let rig = plain(hz)
+        .with(synth::UNISON_COUNT.at(0), 7_u32)
+        .with(synth::FILTER, Filtering::Low)
+        .with(synth::CUTOFF, Hertz(100.0))
+        .with(synth::RESONANCE, Ratio(0.9))
+        .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0))
+        .play([(0, start(1, 33.0, 1.0))]);
+    let input = [vec![0.0; 96_000]];
+    let sound = rig.run_with(&[&input], |step, time, control| {
+        if step == 750 {
+            let closed = Ratio(0.0);
+            control
+                .send_value(NODE, synth::UNISON_SPREAD.at(0), time, closed)
+                .expect("room");
+        }
+    });
+    for side in &sound.sound {
+        let tick = tick(side, hz, 12_000);
+        assert!(tick < -80.0, "{tick}");
+    }
+    let [left, right] = [0, 1].map(|side: usize| &sound.sound[side][84_000..]);
+    let away = left.iter().zip(right).map(|(left, right)| left - right);
+    assert!(level(&away.collect::<Vec<_>>()) < -90.0);
+}
+
+/// The lowest tone of a bass is as strong with each note, though both oscillators beat, and begin
+/// anywhere.
+#[test]
+fn every_bass_note_has_the_same_weight() {
+    for tuning in [0.0, -12.0] {
+        let weights = (0..12_usize).map(|note| {
+            let at = 100 + 977 * note;
+            let rig = synthesizer::<f64>(48_000)
+                .with(synth::TUNING.at(1), Semitones(tuning))
+                .play([(
+                    at,
+                    start(u64::try_from(note).expect("a small number"), 28.0, 0.8),
+                )]);
+            let sound = listen(&rig, at + SAMPLES);
+            // Within the first 0.7 seconds, below 60 Hz.
+            let spectrum = tones(&sound[0][at..]);
+            db(spectrum[5..41].iter().copied().fold(0.0, math::max))
+        });
+        let weights: Vec<_> = weights.collect();
+        let most = weights.iter().copied().fold(f64::MIN, math::max);
+        let least = weights.iter().copied().fold(f64::MAX, math::min);
+        assert!(most - least < 0.5, "{tuning}: {weights:?}");
+    }
+}
+
+/// If the music jumps, a slow oscillator comes back to the bars at no more than twice its speed. One
+/// that starts with each note goes on as it is.
+#[test]
+fn a_slow_oscillator_follows_a_jump_gently() {
+    let hz = 48_000;
+    // The pitch after each hundredth of a second, in semitones.
+    let play = |jumps: bool, restarts: bool| {
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::SLOW_RATE.at(0), Rate::from(QuarterNotes(1.0)))
+            .with(synth::SLOW_TO_PITCH.at(0), Semitones(2.0))
+            .with(synth::SLOW_RESTART.at(0), restarts)
+            .play([(0, start(1, 93.0, 1.0))]);
+        let input = [vec![0.0; 192_000]];
+        let sound = rig.run_with(&[&input], |step, time, control| {
+            let tempo = Tempo::from_bpm(120).expect("not 0");
+            let meter = Meter::new(4, 4).expect("a valid meter");
+            let transport = Transport::new(rate(hz), tempo, meter).started(time);
+            if step == 0 {
+                control.send_transport(transport).expect("room");
+            }
+            if jumps && step == 1_500 {
+                // To 0.4 of a cycle.
+                let ticks = NonZeroU32::new(10).expect("not 0");
+                let there = Position::from_ticks(4, ticks).expect("a position");
+                let transport = transport.moved_to(time, there);
+                control.send_transport(transport).expect("room");
+            }
+        });
+        let parts = sound.sound[0][4_800..].chunks_exact(480);
+        parts
+            .map(|part| semitones(frequency(part, hz)))
+            .collect::<Vec<_>>()
+    };
+    let fastest = |pitches: &[f64]| {
+        let ways = pitches.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        ways.fold(0.0, math::max)
+    };
+    let (usual, jumped) = (play(false, false), play(true, false));
+    assert!(fastest(&jumped) < 2.2 * fastest(&usual), "it leaps");
+    // At the end it is where the bars are, a tenth of a second behind those without a jump.
+    let end = usual.len() - 100;
+    let away = (end..usual.len() - 20).map(|place| (jumped[place] - usual[place + 20]).abs());
+    assert!(away.fold(0.0, math::max) < 0.3);
+    assert_eq!(play(true, true), play(false, true));
+}
+
+/// A filter that sounds by itself does so however fast it moves.
+#[test]
+fn the_tone_of_a_filter_outlives_any_movement() {
+    let hz = 48_000;
+    let own = |rig: Rig<f64>| {
+        let rig = rig
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::RESONANCE, Ratio(1.0))
+            .with(synth::KEY_TO_CUTOFF, Ratio(0.0))
+            .with(synth::FILTER_DECAY, Seconds(0.05))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+            .play([(0, start(1, 60.0, 1.0))]);
+        listen(&rig, 96_000).swap_remove(0)
+    };
+    let still = plain(hz).with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0));
+    let still = level(&own(still)[48_000..]);
+    let swept = |wave| {
+        plain(hz)
+            .with(synth::CUTOFF, Hertz(1_000.0))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0))
+            .with(synth::SLOW_WAVE.at(0), wave)
+            .with(synth::SLOW_RATE.at(0), Rate::Hertz(20.0))
+            .with(synth::SLOW_TO_CUTOFF.at(0), Octaves(4.0))
+    };
+    let shut = plain(hz)
+        .with(synth::CUTOFF, Hertz(60.0))
+        .with(synth::ENVELOPE_TO_CUTOFF, Octaves(8.0));
+    for (what, rig) in [
+        ("sine", swept(SlowWave::Sine)),
+        ("square", swept(SlowWave::Square)),
+        ("envelope", shut),
+    ] {
+        let sound = own(rig);
+        for part in [4_800..24_000, 72_000..96_000] {
+            let lost = still - level(&sound[part]);
+            assert!(lost < 2.0, "{what}: it loses {lost} dB");
+        }
+    }
+}
+
+/// Four of the hardest notes at once stay below full scale without any setting, as each voice is soft.
+#[test]
+fn a_chord_has_room() {
+    let melody = [40.0, 47.0, 52.0, 56.0].into_iter().zip(1..);
+    let melody = melody.map(|(pitch, id)| (0, start(id, pitch, 1.0)));
+    let sound = listen(&synthesizer::<f64>(48_000).play(melody), 48_000);
+    let highest = sound[0].iter().map(|one| one.abs()).fold(0.0, math::max);
+    assert!((0.5..1.0).contains(&highest), "{highest}");
+    let sine = plain(48_000).with(synth::WAVE, Waveform::Sine);
+    let sound = listen(&sine.play([(0, start(1, 57.0, 1.0))]), 48_000);
+    // The root of 2, for a peak.
+    let voice = level(&sound[0][24_000..]) + db(2.0_f64.sqrt());
+    assert!((voice + 17.0).abs() < 0.1, "a voice peaks at {voice} dB");
+}
+
+/// The second oscillator has a wave, a level, a tuning and a unison of its own.
+#[test]
+fn the_second_oscillator_plays_its_own_tone() {
+    let hz = 48_000;
+    let second = || {
+        plain(hz)
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::OSCILLATOR_LEVEL.at(1), Decibels(-6.0))
+            .with(synth::WAVE.at(1), Waveform::Sine)
+    };
+    let play = |rig: Rig<f64>| {
+        let sound = listen(&rig.play([(0, start(1, 57.0, 1.0))]), 24_000 + SAMPLES);
+        [0, 1].map(|side: usize| sound[side][24_000..].to_vec())
+    };
+    let [left, right] = play(second());
+    assert_eq!(left, right);
+    assert!((frequency(&left, hz) - 220.0).abs() < 0.05);
+    let [louder, _] = play(second().with(synth::OSCILLATOR_LEVEL.at(1), Decibels(0.0)));
+    assert!((level(&louder) - level(&left) - 6.0).abs() < 0.01);
+
+    let tuned = second()
+        .with(synth::TUNING.at(1), Semitones(7.0))
+        .with(synth::FINE_TUNING.at(1), Semitones(0.4));
+    let above = semitones(frequency(&play(tuned)[0], hz)) - 57.0;
+    assert!((above - 7.4).abs() < 0.01, "{above}");
+
+    // Of two copies, the lower one is on the left.
+    let sides = play(
+        second()
+            .with(synth::UNISON_COUNT.at(1), 2_u32)
+            .with(synth::UNISON_DETUNE.at(1), Semitones(0.5))
+            .with(synth::UNISON_SPREAD.at(1), Ratio(1.0)),
+    );
+    let [low, high] = sides.map(|side| semitones(frequency(&side, hz)) - 57.0);
+    assert!(
+        (low + 0.5).abs() < 0.01 && (high - 0.5).abs() < 0.01,
+        "{low}, {high}"
+    );
+}
+
+/// Each slow oscillator reaches each of its targets, as far as its depth says, in both directions.
+#[test]
+fn slow_oscillators_reach_their_targets() {
+    let hz = 48_000;
+    for which in [0, 1] {
+        // High in the first quarter of a second, and low in the second one.
+        let halves = |rig: Rig<f64>| {
+            let rig = rig
+                .with(synth::SLOW_WAVE.at(which), SlowWave::Square)
+                .with(synth::SLOW_RATE.at(which), Rate::Hertz(2.0))
+                .play([(0, start(1, 57.0, 1.0))]);
+            let sound = listen(&rig, 24_000).swap_remove(0);
+            [2_400, 14_400].map(|from: usize| sound[from..from + 8_192].to_vec())
+        };
+        let sine = plain(hz).with(synth::WAVE, Waveform::Sine);
+        let pitches = halves(sine.with(synth::SLOW_TO_PITCH.at(which), Semitones(3.0)));
+        let [high, low] = pitches.map(|part| semitones(frequency(&part, hz)) - 57.0);
+        assert!(
+            (high - 3.0).abs() < 0.02 && (low + 3.0).abs() < 0.02,
+            "{high}, {low}"
+        );
+
+        // Two octaves apart, 24 dB for each octave take 48 dB of a tone far above.
+        let filtered = plain(hz)
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::RESONANCE, Ratio(0.0))
+            .with(synth::CUTOFF, Hertz(1_000.0))
+            .with(synth::KEY_TO_CUTOFF, Ratio(0.0))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0));
+        let colours = halves(filtered.with(synth::SLOW_TO_CUTOFF.at(which), Octaves(1.0)));
+        let [open, shut] = colours.map(|part| harmonic(&part, 8_800.0, hz));
+        assert!((open - shut - 48.0).abs() < 2.0, "{open}, {shut}");
+
+        // The second harmonic of a pulse has the level of `sin(2 pi width) / 2`, and the third one
+        // that of `sin(3 pi width) / 3`.
+        let pulse = plain(hz)
+            .with(synth::WAVE, Waveform::Pulse)
+            .with(synth::WIDTH, Ratio(0.4));
+        let widths = halves(pulse.with(synth::SLOW_TO_WIDTH.at(which), Ratio(0.15)));
+        let shares = widths.map(|part| harmonic(&part, 440.0, hz) - harmonic(&part, 660.0, hz));
+        for (share, width) in shares.into_iter().zip([0.55, 0.25]) {
+            let [second, third] = [2.0, 3.0].map(|n| (math::sin(n * 0.5 * TAU * width) / n).abs());
+            let expected = db(second / third);
+            assert!(
+                (share - expected).abs() < 0.8,
+                "{width}: {share}, {expected}"
+            );
+        }
+    }
+}
+
+/// A slow oscillator that restarts begins with each note, and otherwise all notes share it.
+#[test]
+fn a_slow_oscillator_can_start_with_each_note() {
+    let hz = 48_000;
+    let pitches = |restarts| {
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::OSCILLATOR_LEVEL.at(0), Decibels(0.0))
+            .with(synth::SLOW_WAVE.at(0), SlowWave::Rise)
+            .with(synth::SLOW_RATE.at(0), Rate::Hertz(1.0))
+            .with(synth::SLOW_TO_PITCH.at(0), Semitones(6.0))
+            .with(synth::SLOW_RESTART.at(0), restarts)
+            .with(synth::RELEASE, Seconds(0.001))
+            .play([
+                (0, start(1, 57.0, 1.0)),
+                (21_000, end(1)),
+                // Before the first one is over, so that nothing begins anew by itself.
+                (20_999, start(2, 57.0, 1.0)),
+            ]);
+        let sound = listen(&rig, 48_000).swap_remove(0);
+        [3_600, 27_600].map(|from: usize| {
+            let part = &sound[from..from + 2_400];
+            semitones(frequency(part, hz)) - 57.0
+        })
+    };
+    // From -6 to 6 within a second.
+    let [first, second] = pitches(false);
+    assert!(
+        (first + 4.8).abs() < 0.1 && (second - 1.2).abs() < 0.1,
+        "{first}, {second}"
+    );
+    let [first, second] = pitches(true);
+    let expected = -6.0 + 12.0 * (27_600.0 + 1_200.0 - 20_999.0) / 48_000.0;
+    assert!(
+        (first + 4.8).abs() < 0.1 && (second - expected).abs() < 0.1,
+        "{first}, {second}"
+    );
+}
+
+/// After its end, a note falls by 60 dB in the time of its release, and its filter closes in that of
+/// the filter envelope.
+#[test]
+fn releases_take_their_time() {
+    let hz = 48_000;
+    let released = |rig: Rig<f64>| {
+        let rig = rig.play([(0, start(1, 57.0, 1.0)), (24_000, end(1))]);
+        listen(&rig, 72_000).swap_remove(0)
+    };
+    for (seconds, quarter) in [(0.2, 2_400), (0.8, 9_600)] {
+        let sine = plain(hz).with(synth::WAVE, Waveform::Sine);
+        let sound = released(sine.with(synth::RELEASE, Seconds(seconds)));
+        let [early, late] = [1, 2].map(|quarters| {
+            let middle = 24_000 + quarters * quarter;
+            level(&sound[middle - 436..middle + 436])
+        });
+        assert!(
+            (early - late - 15.0).abs() < 1.0,
+            "{seconds}: {early}, {late}"
+        );
+
+        let filtered = plain(hz)
+            .with(synth::RELEASE, Seconds(5.0))
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::RESONANCE, Ratio(0.0))
+            .with(synth::CUTOFF, Hertz(200.0))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(5.0))
+            .with(synth::FILTER_SUSTAIN, Ratio(1.0));
+        let sound = released(filtered.with(synth::FILTER_RELEASE, Seconds(seconds)));
+        let part = |at: usize| brightness(&sound[at..at + 2_048], hz);
+        // After a tenth of a second, a short one has closed by 4.8 octaves, and a long one by 2.9.
+        let closed = part(20_000) - part(24_000 + 4_800);
+        let expected = if seconds < 0.5 {
+            48.0..90.0
+        } else {
+            25.0..42.0
+        };
+        assert!(expected.contains(&closed), "{seconds}: {closed}");
+    }
+}
+
+/// The level is that of everything. Pink noise falls by 3 dB for each octave, white noise does not, and
+/// both sides hear the same noise.
+#[test]
+fn level_and_noise_are_as_their_parameters_say() {
+    let hz = 48_000;
+    let noise = |colour, loud: f64| {
+        let rig = plain(hz)
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::NOISE_LEVEL, Decibels(0.0))
+            .with(synth::NOISE_COLOUR, colour)
+            // So that both sides are computed.
+            .with(synth::UNISON_COUNT.at(0), 2_u32)
+            .with(synth::LEVEL, Decibels(loud))
+            .play([(0, start(1, 60.0, 1.0))]);
+        listen(&rig, 4 * SAMPLES)
+    };
+    let slope = |colour| {
+        let sound = noise(colour, 0.0);
+        assert!(sound[0] == sound[1], "it is the same on both sides");
+        let spectrum = tones(&sound[0][3 * SAMPLES..]);
+        let [low, high] = [250.0, 8_000.0].map(|hertz: f64| {
+            let [from, to] = [0.7, 1.4].map(|by| bin(by * hertz / f64::from(hz), SAMPLES));
+            let power = spectrum[from..to].iter().map(|one| one * one);
+            0.5 * db(power.sum::<f64>() / number(to - from))
+        });
+        // Over five octaves.
+        (high - low) / 5.0
+    };
+    assert!(slope(NoiseColour::White).abs() < 0.3);
+    assert!((slope(NoiseColour::Pink) + 3.0).abs() < 0.3);
+    let [loud, soft] = [6.0, -14.0].map(|loud| level(&noise(NoiseColour::White, loud)[0]));
+    assert!((loud - soft - 20.0).abs() < 1e-6, "{loud}, {soft}");
+}
+
+/// A pulse whose width moves fast keeps its highs, as they are at a rate that has room for them.
+#[test]
+fn a_width_that_moves_fast_keeps_the_highs() {
+    let highs = |hz: u32, times: usize| {
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Pulse)
+            .with(synth::SLOW_WAVE, SlowWave::Triangle)
+            .with(synth::SLOW_RATE.at(0), Rate::Hertz(20.0))
+            .with(synth::SLOW_TO_WIDTH.at(0), Ratio(0.48))
+            .play([(0, start(1, 16.0, 1.0))]);
+        let samples = SAMPLES * times;
+        let sound = listen(&rig, samples + samples / 2).swap_remove(0);
+        let spectrum = tones(&sound[samples / 2..]);
+        [
+            [2_000.0, 10_000.0],
+            [10_000.0, 15_000.0],
+            [15_000.0, 20_000.0],
+        ]
+        .map(|band: [f64; 2]| {
+            let [from, to] = band.map(|hertz| bin(hertz / f64::from(hz), samples));
+            0.5 * db(spectrum[from..to].iter().map(|one| one * one).sum())
+        })
+    };
+    for (here, there) in highs(48_000, 1).into_iter().zip(highs(192_000, 4)) {
+        assert!((here - there).abs() < 0.2, "{here}, {there}");
     }
 }

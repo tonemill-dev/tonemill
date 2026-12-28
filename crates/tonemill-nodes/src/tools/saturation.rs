@@ -100,6 +100,13 @@ impl<S: Sample> SoftSaturation<S> {
         *self = before;
     }
 
+    /// Whether what is left of the past differs from that of another one by no more than this.
+    pub(crate) fn is_close_to(&self, other: &Self, most: f64) -> bool {
+        let all = |one: &Self| [one.sound, one.driven, one.straight, one.bent].map(Into::into);
+        let mut pairs = all(self).into_iter().zip(all(other));
+        pairs.all(|(one, other): (f64, f64)| (one - other).abs() <= most)
+    }
+
     /// Replaces a share of the sound by bent sound, for sound that has not gone another way: what
     /// comes out is `(1 - share) * x + share * level * curve(drive * x)`, one sample late. With a
     /// share of 0 it is the sound itself.

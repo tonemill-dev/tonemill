@@ -337,6 +337,16 @@ impl VoiceFilter {
         self.states[1][0] = self.power.sqrt();
     }
 
+    /// Whether what is left of the past differs from that of another filter by no more than this.
+    pub(crate) fn is_close_to(&self, other: &Self, most: f64) -> bool {
+        let all = |filter: &Self| {
+            let [[a, b], [c, d]] = filter.states;
+            [a, b, c, d, filter.power, filter.taken]
+        };
+        let mut pairs = all(self).into_iter().zip(all(other));
+        pairs.all(|(one, other)| (one - other).abs() <= most)
+    }
+
     /// Filters a stretch of any number of voices, which begins at sample `first` of the control step.
     /// It makes no difference to a bit which of them are computed together, as long as they have the same
     /// rate.

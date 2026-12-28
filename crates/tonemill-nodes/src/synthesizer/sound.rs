@@ -1,5 +1,6 @@
 //! The sound of the voices, computed at a higher rate than that of the session.
 
+use std::f64::consts::TAU;
 use std::ops::Range;
 
 use tonemill_core::chance::Chance;
@@ -13,9 +14,9 @@ use super::voice::{Motion, Shared};
 use super::waves::Waves;
 use crate::common::line;
 use crate::tools::{
-    Bending, Envelope, Factor, Lowerer, Memory, Noise, NoiseColour, Phase, PhaseResponse, Raiser,
-    SoftSaturation, TableChoice, TableLine, Tail, VoiceBand, VoiceFilter, VoiceFilterPart,
-    VoiceResponseLine, Wave, number,
+    Bending, Envelope, Factor, Lowerer, Memory, Noise, NoiseColour, Phase, PhaseResponse, QUIETEST,
+    Raiser, SoftSaturation, TableChoice, TableLine, Tail, VoiceBand, VoiceFilter, VoiceFilterPart,
+    VoiceResponse, VoiceResponseLine, Wave, number, settle, whole,
 };
 
 /// As many channels of voices are computed side by side.
@@ -40,6 +41,8 @@ pub(super) struct Sound<S> {
     /// None if the voice has no filter, or before its first way.
     response: Option<Response>,
     saturations: [SoftSaturation<S>; 2],
+    /// What is constant in the sound of each side.
+    offsets: [S; 2],
     noise: Noise,
     /// The latest samples of the noise.
     heard_noise: [S; 3],
@@ -50,11 +53,137 @@ pub(super) struct Sound<S> {
     is_silent: bool,
 }
 
-/// The way of a filter, and where it leads.
+/// The way of a filter through a control step, and where it leads.
 #[derive(Debug, Clone, Copy)]
 struct Response {
-    line: VoiceResponseLine,
+    way: Way,
     band: VoiceBand,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Way {
+    Straight(VoiceResponseLine),
+    Leap(Leap),
+}
+
+impl Response {
+    /// Where it is before a sample of the control step, at the rate of a stage. At the start of a
+    /// step it is still where the one before has led.
+    fn at(&self, sample: usize, stage: &Rates) -> VoiceResponse {
+        let sample = if sample == 0 {
+            stage.step.samples()
+        } else {
+            sample
+        };
+        match &self.way {
+            Way::Straight(line) => line.at(sample),
+            Way::Leap(leap) => leap.at(sample),
+        }
+    }
+}
+
+/// The way of a filter that moves so far in a control step that a straight line would not do.
+///
+/// Between two filters that lie far apart, such a line leads through some that are damped more than
+/// both. That would silence a filter that sounds by itself. So it goes in several lines, through
+/// filters that lie evenly between both.
+#[derive(Debug, Clone, Copy)]
+struct Leap {
+    from: VoiceResponse,
+    bands: [VoiceBand; 2],
+    /// The sample from which it leaves.
+    first: usize,
+    step: ControlStep,
+    /// The length of a line.
+    part: ControlStep,
+    rate: SampleRate,
+}
+
+impl Leap {
+    /// None if a straight line does.
+    fn new(
+        from: VoiceResponse,
+        bands: [VoiceBand; 2],
+        first: usize,
+        stage: &Rates,
+    ) -> Option<Self> {
+        /// The octaves that one line may lead.
+        const FAR: f64 = 0.125;
+        const MOST: usize = 16;
+        const SHORTEST: usize = 4;
+
+        let [start, end] = bands.map(|band| band.hertz);
+        // Most filters hardly move, and this costs less than a logarithm.
+        if start < 1.09 * end && end < 1.09 * start {
+            return None;
+        }
+        let octaves = math::log2(end / start).abs();
+        let samples = stage.step.samples();
+        let parts = whole((octaves / FAR).ceil()).next_power_of_two();
+        let part = ControlStep::new(samples / parts.min(MOST).min(samples / SHORTEST).max(1))?;
+        Some(Self {
+            from,
+            bands,
+            first,
+            step: stage.step,
+            part,
+            rate: stage.rate,
+        })
+    }
+
+    /// Where it is between two lines, or where it leaves.
+    fn between(&self, sample: usize) -> VoiceResponse {
+        if sample <= self.first {
+            return self.from;
+        }
+        let [start, end] = self.bands;
+        let share = number(sample - self.first) / number(self.step.samples() - self.first);
+        let band = VoiceBand {
+            hertz: start.hertz * math::powf(end.hertz / start.hertz, share),
+            resonance: start.resonance + (end.resonance - start.resonance) * share,
+            ..end
+        };
+        band.response(self.rate)
+    }
+
+    /// The line that begins at a sample.
+    fn line(&self, start: usize) -> VoiceResponseLine {
+        let leaves = self.first.max(start);
+        let [from, to] = [leaves, start + self.part.samples()].map(|sample| self.between(sample));
+        VoiceResponseLine::new(from, to, leaves - start, self.part)
+    }
+
+    fn at(&self, sample: usize) -> VoiceResponse {
+        let within = sample % self.part.samples();
+        if within == 0 {
+            self.between(sample)
+        } else {
+            self.line(sample - within).at(within)
+        }
+    }
+
+    /// Lets both sides of a voice through their filters, from a sample of the control step on.
+    fn process<S: Sample>(
+        &self,
+        filters: &mut [VoiceFilter; 2],
+        lanes: &mut [Box<[S]>],
+        samples: Range<usize>,
+    ) {
+        let mut place = samples.start;
+        while place < samples.end {
+            let within = place % self.part.samples();
+            let next = (place + self.part.samples() - within).min(samples.end);
+            let line = self.line(place - within);
+            let sides = filters.iter_mut().zip(&mut *lanes);
+            let parts = sides.map(|(filter, lane)| VoiceFilterPart {
+                filter,
+                line: &line,
+                sound: &mut lane[place - samples.start..next - samples.start],
+            });
+            VoiceFilter::process_all(parts, within);
+            place = next;
+        }
+    }
 }
 
 impl<S: Sample> Sound<S> {
@@ -74,6 +203,7 @@ impl<S: Sample> Sound<S> {
             filters: [VoiceFilter::default(); 2],
             response: None,
             saturations: [SoftSaturation::default(); 2],
+            offsets: [S::ZERO; 2],
             noise: Noise::new(Chance::new(key), colour, raised),
             heard_noise: [S::ZERO; 3],
             envelope,
@@ -112,11 +242,23 @@ impl<S: Sample> Sound<S> {
         self.envelope.is_over()
     }
 
+    /// Whether nothing that is left of the past differs between left and right. A difference below
+    /// -120 dB does not count, as it would take long to fade.
+    fn is_same_on_both_sides(&self) -> bool {
+        const CLOSE: f64 = 1e-6;
+
+        let [left, right] = &self.filters;
+        let filters = left.is_close_to(right, CLOSE);
+        let [left, right] = &self.saturations;
+        let [one, other] = self.offsets.map(Into::into);
+        filters && left.is_close_to(right, CLOSE) && (one - other).abs() <= CLOSE
+    }
+
     /// Holds the filter where it stands before a sample of the control step.
     pub(super) fn hold(&mut self, stage: &Rates, sample: usize) {
         if let Some(response) = &mut self.response {
-            let now = response.line.at(sample * stage.factor.get());
-            response.line = VoiceResponseLine::new(now, now, 0, stage.step);
+            let now = response.at(sample * stage.factor.get(), stage);
+            response.way = Way::Straight(VoiceResponseLine::new(now, now, 0, stage.step));
         }
     }
 
@@ -132,6 +274,7 @@ impl<S: Sample> Sound<S> {
     pub(super) fn end_step(&mut self) {
         self.filters.end_step();
         self.saturations.end_step();
+        settle(&mut self.offsets, QUIETEST);
         self.is_silent = self.envelope.end_step();
     }
 
@@ -141,28 +284,24 @@ impl<S: Sample> Sound<S> {
             return;
         };
         let first = sample * stage.factor.get();
-        let from = match &self.response {
-            Some(response) if sample == 0 && response.band == band => {
-                // It has arrived there, and stays.
-                let there = response.line.at(stage.step.samples());
-                self.response = Some(Response {
-                    line: VoiceResponseLine::new(there, there, 0, stage.step),
-                    ..*response
-                });
-                return;
-            }
-            Some(response) if sample == 0 => response.line.at(stage.step.samples()),
-            Some(response) => response.line.at(first),
-            None => {
-                let start = motion.band(shared, sample).unwrap_or(band);
-                start.response(stage.rate)
-            }
+        let start = match &self.response {
+            Some(response) if sample == 0 => response.band,
+            _ => motion.band(shared, sample).unwrap_or(band),
         };
-        let to = band.response(stage.rate);
-        self.response = Some(Response {
-            line: VoiceResponseLine::new(from, to, first, stage.step),
-            band,
-        });
+        let from = match &self.response {
+            Some(response) => response.at(first, stage),
+            None => start.response(stage.rate),
+        };
+        let way = if sample == 0 && start == band && self.response.is_some() {
+            // It has arrived there, and stays.
+            Way::Straight(VoiceResponseLine::new(from, from, 0, stage.step))
+        } else if let Some(leap) = Leap::new(from, [start, band], first, stage) {
+            Way::Leap(leap)
+        } else {
+            let to = band.response(stage.rate);
+            Way::Straight(VoiceResponseLine::new(from, to, first, stage.step))
+        };
+        self.response = Some(Response { way, band });
     }
 }
 
@@ -246,8 +385,10 @@ impl<S: Sample> Scratch<S> {
 #[derive(Debug)]
 pub(super) struct Stage<S> {
     pub(super) rates: Rates,
-    /// Whether every voice is driven here.
-    is_driven: bool,
+    need: Need,
+    /// What is constant in a voice is followed by the mean of so many samples, and how far each time.
+    offset_samples: usize,
+    offset_follows: S,
     /// Up to where the rate allows it, and up to [`TABLES_END`].
     choices: [TableChoice; 2],
     /// By how much further the first one goes.
@@ -273,12 +414,22 @@ impl<S: Sample> Stage<S> {
         rate: SampleRate,
         step: ControlStep,
     ) -> Self {
+        /// What lies below is no tone. At 20 Hz, 0.3 dB are lost.
+        const LOWEST: f64 = 5.0;
+        /// So many means for each sample of the session. With fewer, tones around their rate would
+        /// fold back into the mean, and be heard.
+        const MEANS: usize = 8;
+
         let sound = || vec![S::ZERO; rates.step.samples()].into_boxed_slice();
+        let offset_samples = (rates.factor.get() / MEANS).max(1);
+        let seconds = number(offset_samples) / f64::from(rates.rate.hz());
         let choice = TableChoice::new(rates.factor, rate, step);
         let lowerer = || Lowerer::new(rates.factor, fidelity, PhaseResponse::Minimum);
         Self {
             rates,
-            is_driven: need == Need::Driven,
+            need,
+            offset_samples,
+            offset_follows: S::from_f64(1.0 - math::exp(-TAU * LOWEST * seconds)),
             choices: [choice, choice.with_end(TABLES_END)],
             further: choice.end() / math::min(TABLES_END, choice.end()),
             end: choice.end() / f64::from(rates.rate.hz()),
@@ -377,7 +528,11 @@ impl<S: Sample> Stage<S> {
                 continue;
             }
             let is_mono = motion.unison.iter().flatten().all(Unison::is_mono);
-            let needs = if is_mono { 1 } else { 2 };
+            let needs = if is_mono && sound.is_same_on_both_sides() {
+                1
+            } else {
+                2
+            };
             if lanes + needs > LANES {
                 self.pass_on(&mut batch, task, scratch);
                 (count, lanes) = (0, 0);
@@ -560,7 +715,7 @@ impl<S: Sample> Stage<S> {
         let tables = task.waves.of(waveform, task.own);
         // What swings another one needs no more either, and with more it would swing it so fast that
         // there are tones up to any height.
-        let is_ended = self.is_driven
+        let is_ended = self.need == Need::Driven
             || moments.iter().any(|moment| {
                 moment.common.ring != 0.0 || (which == 1 && moment.common.by_other != 0.0)
             });
@@ -636,11 +791,18 @@ impl<S: Sample> Stage<S> {
             let Sound {
                 filters, response, ..
             } = &mut **sound;
-            let (Some(response), Some(all)) = (&*response, parts.get_mut(own.clone())) else {
-                continue;
-            };
-            for (part, filter) in all.iter_mut().zip(filters) {
-                *part = Some((filter, &response.line));
+            match response.as_ref().map(|response| &response.way) {
+                None => {}
+                Some(Way::Leap(leap)) => {
+                    let lanes = &mut scratch.lanes[own.clone()];
+                    leap.process(filters, lanes, first..first + samples);
+                }
+                Some(Way::Straight(line)) => {
+                    let sides = parts.iter_mut().skip(own.start).take(own.len());
+                    for (part, filter) in sides.zip(filters) {
+                        *part = Some((filter, line));
+                    }
+                }
             }
         }
         let parts = parts.into_iter().zip(&mut scratch.lanes);
@@ -668,15 +830,26 @@ impl<S: Sample> Stage<S> {
         let share = S::from_f64(1.0 / number(factor));
         for (motion, sound, own) in batch.iter_mut().flatten() {
             let lanes = &mut scratch.lanes[own.clone()];
-            if self.is_driven {
+            if self.need == Need::Driven {
                 for (lane, saturation) in lanes.iter_mut().zip(&mut sound.saturations) {
                     saturation.bend(&mut lane[..samples], bending, first);
+                }
+            }
+            if self.need != Need::Plain {
+                for (lane, offset) in lanes.iter_mut().zip(&mut sound.offsets) {
+                    take_offset(
+                        &mut lane[..samples],
+                        self.offset_samples,
+                        offset,
+                        self.offset_follows,
+                    );
                 }
             }
             if own.len() == 1 {
                 // The other side goes on from here when the two begin to differ.
                 sound.filters[1] = sound.filters[0];
                 sound.saturations[1] = sound.saturations[0];
+                sound.offsets[1] = sound.offsets[0];
             }
 
             let rates = if motion.chosen.is_soft {
@@ -737,6 +910,23 @@ impl<S: Sample> Sound<S> {
                 self.heard_noise = [b, c, d];
             }
         }
+    }
+}
+
+/// Takes away what is constant in a sound, as modulation, a ring and drive leave it. With several
+/// voices it would add up, and use up what is left to full scale.
+///
+/// It is a gentle low cut, which follows the mean of each `count` samples.
+fn take_offset<S: Sample>(sound: &mut [S], count: usize, offset: &mut S, follows: S) {
+    let share = follows * S::from_f64(1.0 / number(count));
+    let stays = S::ONE - follows;
+    for samples in sound.chunks_exact_mut(count) {
+        let mut sum = S::ZERO;
+        for sample in samples {
+            sum += *sample;
+            *sample -= *offset;
+        }
+        *offset = *offset * stays + sum * share;
     }
 }
 

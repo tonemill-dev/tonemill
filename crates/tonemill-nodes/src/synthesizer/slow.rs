@@ -13,6 +13,8 @@ use crate::tools::scatter;
 pub(super) struct SlowPhase {
     /// In cycles since it began, at both ends of the step.
     ends: [f64; 2],
+    /// The same if no bars had ever led it elsewhere.
+    alone: [f64; 2],
     /// The cycles that go by in the step at its rate.
     way: f64,
     /// In hertz, at the end.
@@ -21,10 +23,9 @@ pub(super) struct SlowPhase {
 
 impl SlowPhase {
     /// Goes on by the rate for a control step of so many seconds. If the bars say where it should be
-    /// at the end, it goes there, but not by a leap.
+    /// at the end, it comes closer to that, and is there after about two cycles. On the way it goes
+    /// at most twice as fast, and never backwards, so that it does not stand out.
     pub(super) fn begin(&mut self, hertz: Reading<f64>, seconds: f64, bars: Option<f64>) {
-        /// The seconds in which it comes closer by a factor of *e*.
-        const FOLLOWS: f64 = 0.02;
         /// So close, in cycles, nobody hears the last step.
         const THERE: f64 = 1e-4;
 
@@ -38,10 +39,12 @@ impl SlowPhase {
             end += if away.abs() < THERE {
                 away
             } else {
-                away * (1.0 - math::exp(-seconds / FOLLOWS))
+                // It is half a cycle at most, and this no more than twice the way.
+                away * (1.0 - math::exp(-2.0 * self.way))
             };
         }
         self.ends = [start, end];
+        self.alone = [self.alone[1], self.alone[1] + self.way];
         self.hertz = hertz.now;
     }
 
@@ -51,11 +54,17 @@ impl SlowPhase {
         // Nothing of what came before may be left, as it differs if the core has left out a rest.
         let end = bars.unwrap_or(self.way * (1.0 - share));
         self.ends = [end - self.way, end];
+        self.alone = self.ends;
     }
 
     /// The phase after a share of the control step.
     pub(super) fn at(&self, share: f64) -> f64 {
         self.ends[0] + (self.ends[1] - self.ends[0]) * share
+    }
+
+    /// The same for a voice that has let it start with its note, and so does not follow the bars.
+    pub(super) fn alone_at(&self, share: f64) -> f64 {
+        self.alone[0] + (self.alone[1] - self.alone[0]) * share
     }
 
     /// The value of a wave at a phase, from -1 to 1. Its steps take about 2 ms, so that they do not

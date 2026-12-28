@@ -128,7 +128,8 @@ pub const CUTOFF: Key<Hertz> = Key::new("cutoff");
 /// the filter sounds by itself, and with [`KEY_TO_CUTOFF`] at 1 it can be played.
 pub const RESONANCE: Key<Ratio> = Key::new("resonance");
 /// The parameter for how far the sound of each voice is driven into a soft curve behind the filter,
-/// up to 24 dB. It begins at 0, where nothing is bent. The level stays about the same.
+/// up to 24 dB. It begins at 0, where nothing is bent. A loud sound keeps about its level. What is
+/// quiet, or leaves little behind the filter, gets louder, by the whole drive at most.
 ///
 /// A driven voice takes about ten times as long to compute.
 pub const DRIVE: Key<Decibels> = Key::new("drive");
@@ -140,11 +141,6 @@ pub const ENVELOPE_TO_CUTOFF: Key<Octaves> = Key::new("envelope to cutoff");
 /// The parameter for how far the filter envelope moves the pitch, from -48 to 48 semitones. It begins
 /// at 0.
 pub const ENVELOPE_TO_PITCH: Key<Semitones> = Key::new("envelope to pitch");
-/// The parameter for how much lower the filter is for the softest notes, up to 6 octaves. It begins
-/// at 1.
-pub const VELOCITY_TO_CUTOFF: Key<Octaves> = Key::new("velocity to cutoff");
-/// The parameter for how much quieter the softest notes are, up to 60 dB. It begins at 20 dB.
-pub const VELOCITY_TO_LEVEL: Key<Decibels> = Key::new("velocity to level");
 
 /// The parameter for how long a note takes to its full level, from 0.0001 to 10 seconds. It begins
 /// at 0.005.
@@ -169,17 +165,19 @@ pub const FILTER_SUSTAIN: Key<Ratio> = Key::new("filter sustain");
 /// As [`RELEASE`], for the envelope of the filter and the pitch. It begins at 0.3.
 pub const FILTER_RELEASE: Key<Seconds> = Key::new("filter release");
 
-/// The parameter for how fast each slow oscillator swings, from 0.01 to 20 Hz or from 1/16 to 64
+/// The parameter for how fast each slow oscillator, or LFO, swings, from 0.01 to 20 Hz or from 1/16 to 64
 /// quarter notes. They begin at 5 and 0.2 Hz.
 ///
-/// In quarter notes it follows the bars while the transport runs.
+/// In quarter notes it follows the bars while the transport runs. If the music jumps or the rate
+/// moves, it is back with them after about two cycles, without a leap. Notes for which it starts anew
+/// do not follow.
 pub const SLOW_RATE: Key<Rate> = Key::new("slow rate");
 /// The parameter for the wave of each slow oscillator. Both begin as [`SlowWave::Sine`].
 pub const SLOW_WAVE: Key<SlowWave> = Key::new("slow wave");
 /// The parameter that lets a slow oscillator start with each note, for that note alone. It begins
 /// switched off: then all voices move together, and it starts with the first note after silence.
 pub const SLOW_RESTART: Key<bool> = Key::new("slow restart");
-/// The parameter for how far each slow oscillator moves the pitch, up to 24 semitones in both
+/// The parameter for how far each slow oscillator moves the pitch, up to 12 semitones in both
 /// directions. This and the other depths begin at 0.
 pub const SLOW_TO_PITCH: Key<Semitones> = Key::new("slow to pitch");
 /// The same for the width of a pulse, up to 0.48.
@@ -190,6 +188,11 @@ pub const SLOW_TO_CUTOFF: Key<Octaves> = Key::new("slow to cutoff");
 /// to 40 dB.
 pub const SLOW_TO_LEVEL: Key<Decibels> = Key::new("slow to level");
 
+/// The parameter for how much quieter the softest notes are, up to 60 dB. It begins at 20 dB.
+pub const VELOCITY_TO_LEVEL: Key<Decibels> = Key::new("velocity to level");
+/// The parameter for how much lower the filter is for the softest notes, up to 6 octaves. It begins
+/// at 1.
+pub const VELOCITY_TO_CUTOFF: Key<Octaves> = Key::new("velocity to cutoff");
 /// The parameter for how much louder full pressure makes a note, up to 24 dB. It begins at 6 dB.
 pub const PRESSURE_TO_LEVEL: Key<Decibels> = Key::new("pressure to level");
 /// The parameter for how far full pressure moves the filter, up to 6 octaves. It begins at 1.
@@ -446,11 +449,12 @@ fn seconds(
     key: Key<Seconds>,
     text: &'static str,
     range: [f64; 2],
+    step: f64,
     default: f64,
 ) -> Result<Description, NodeError> {
     let range = Seconds(range[0])..=Seconds(range[1]);
     let number = Description::number(key, text, range, Seconds(default))?;
-    Ok(number.logarithmic()?.in_steps_of(Seconds(0.001))?)
+    Ok(number.logarithmic()?.in_steps_of(Seconds(step))?)
 }
 
 /// How notes follow each other.
@@ -467,6 +471,7 @@ fn playing() -> Described {
             "How long the pitch slides from one note to the next, where the lowest value lets it \
              jump.",
             [NO_GLIDE, 5.0],
+            0.001,
             NO_GLIDE,
         )?,
         Description::choice(
@@ -482,7 +487,7 @@ fn playing() -> Described {
         Description::choice(
             START_PHASE,
             "By chance the notes of a chord spread and each attack differs a little, and fixed makes \
-             all attacks the same, which suits basses and drums.",
+             all attacks the same, which suits drums.",
             StartPhase::default(),
         )?,
     ])
@@ -494,7 +499,7 @@ fn oscillators() -> Described {
         Description::choice(
             WAVE,
             "The colour of the tone: saw is bright, pulse is hollow, triangle is soft, and sine is \
-             the purest.",
+             the purest, for notes that start from then on.",
             Waveform::default(),
         )?
         .repeated(2),
@@ -533,7 +538,7 @@ fn oscillators() -> Described {
         Description::whole(
             UNISON_COUNT,
             "How many slightly different copies of the oscillator play together, where more is \
-             bigger and softer.",
+             bigger and softer, for notes that start from then on.",
             1..=9,
             1,
         )?
@@ -581,7 +586,8 @@ fn oscillators() -> Described {
         )?,
         Description::choice(
             NOISE_COLOUR,
-            "White noise hisses, and pink noise is as strong in the bass as in the highs.",
+            "White noise hisses, and pink noise is as strong in the bass as in the highs, for notes \
+             that start from then on.",
             NoiseColour::default(),
         )?,
     ])
@@ -593,12 +599,13 @@ fn filter() -> Described {
         Description::choice(
             FILTER,
             "Which part of the sound is left: low pass makes it darker, high pass thinner, and band \
-             pass leaves the middle.",
+             pass leaves the middle, for notes that start from then on.",
             Filtering::default(),
         )?,
         Description::choice(
             SLOPE,
-            "How steeply the filter takes away the rest for each octave.",
+            "How steeply the filter takes away the rest for each octave, for notes that start from \
+             then on.",
             Slope::default(),
         )?,
         Description::number(
@@ -618,7 +625,8 @@ fn filter() -> Described {
         )?,
         decibels(
             DRIVE,
-            "More makes each note warmer at first, and then distorted, at about the same level.",
+            "More makes each note warmer at first and then distorted, and quiet or dark sound louder, \
+             for about ten times as much computing.",
             24.0,
             0.0,
         )?,
@@ -652,14 +660,17 @@ fn envelopes() -> Described {
     Ok(vec![
         seconds(
             ATTACK,
-            "How long a note takes to its full level.",
+            "How long a note takes to its full level, where less than 0.001 needs the fixed start phase \
+             and no unison.",
             [0.0001, 10.0],
+            0.0001,
             0.005,
         )?,
         seconds(
             DECAY,
             "How long a note then takes down to the level at which it is held.",
             [0.001, 20.0],
+            0.001,
             0.6,
         )?,
         ratio(
@@ -672,6 +683,7 @@ fn envelopes() -> Described {
             RELEASE,
             "How long a note fades after its end.",
             [0.001, 20.0],
+            0.001,
             0.3,
         )?,
         seconds(
@@ -679,24 +691,28 @@ fn envelopes() -> Described {
             "How long the filter envelope takes to its highest point, from where it moves the \
              filter and the pitch.",
             [0.0001, 10.0],
+            0.0001,
             0.005,
         )?,
         seconds(
             FILTER_DECAY,
-            "How long the filter envelope then takes down to where it is held.",
+            "How long the filter envelope, for filter and pitch, then takes down to where it is held.",
             [0.001, 20.0],
+            0.001,
             0.6,
         )?,
         ratio(
             FILTER_SUSTAIN,
-            "Where the filter envelope stays while a note is held.",
+            "Where the filter envelope, for filter and pitch, stays while a note is held.",
             [0.0, 1.0],
             0.3,
         )?,
         seconds(
             FILTER_RELEASE,
-            "How long the filter envelope takes back to its start after the end of a note.",
+            "How long the filter envelope, for filter and pitch, takes back to its start after the end \
+             of a note.",
             [0.001, 20.0],
+            0.001,
             0.3,
         )?,
     ])
@@ -707,7 +723,7 @@ fn slow_oscillators() -> Described {
     Ok(vec![
         Description::rate(
             SLOW_RATE,
-            "How fast the slow oscillator swings, or how long a swing takes in time with the \
+            "How fast the slow oscillator (LFO) swings, or how long a swing takes in time with the \
              music.",
             Hertz(0.01)..=Hertz(20.0),
             QuarterNotes(0.0625)..=QuarterNotes(64.0),
@@ -718,7 +734,7 @@ fn slow_oscillators() -> Described {
         .repeated_with([5.0, 0.2].map(Rate::Hertz))?,
         Description::choice(
             SLOW_WAVE,
-            "How the slow oscillator moves: smoothly, in lines, in steps or by chance.",
+            "How the slow oscillator (LFO) moves: smoothly, in lines, in steps or by chance.",
             SlowWave::default(),
         )?
         .repeated(2),
@@ -732,7 +748,7 @@ fn slow_oscillators() -> Described {
         semitones(
             SLOW_TO_PITCH,
             "How far the slow oscillator moves the pitch, where a little is a vibrato.",
-            [0.0, 24.0],
+            [0.0, 12.0],
             0.01,
             0.0,
         )?

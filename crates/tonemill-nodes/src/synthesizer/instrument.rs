@@ -412,7 +412,7 @@ impl<S: Sample> Ensemble<S> {
         match action {
             VoiceAction::Start { place: slot, voice } => {
                 let motion = self.start(&voice, step, sample);
-                let phases = phases(&voice, &step.begins);
+                let phases = phases(&motion, &step.begins);
                 let key = scatter(key_of(&voice) ^ NOISE);
                 for used in in_use {
                     let colour = step.begins.colour;
@@ -623,9 +623,9 @@ fn key_of(voice: &Voice) -> u64 {
 }
 
 /// Where the oscillators of a note begin.
-fn phases(voice: &Voice, begins: &Begins) -> [[Phase; UNISON]; 2] {
+fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {
     let key = match begins.phase {
-        StartPhase::Chance => key_of(voice),
+        StartPhase::Chance => key_of(&motion.voice),
         StartPhase::Fixed => 0,
     };
     let mut phases = [[Phase::default(); UNISON]; 2];
@@ -639,6 +639,14 @@ fn phases(voice: &Voice, begins: &Begins) -> [[Phase; UNISON]; 2] {
             let [a, b, c, d, ..] = scatter(key ^ scatter(PHASES + of)).to_be_bytes();
             *phase = Phase::new(u32::from_be_bytes([a, b, c, d]));
         }
+    }
+    if begins.phase == StartPhase::Chance && begins.counts == [1, 1] {
+        // As if both had begun together, a part of a cycle of the first one ago. If each had a chance
+        // of its own, a bass would now and then begin without its lowest tone.
+        let [a, b, c, d, ..] = scatter(key ^ scatter(PHASES)).to_be_bytes();
+        let ago = f64::from(u32::from_be_bytes([a, b, c, d])) / 4_294_967_296.0;
+        let [first, second] = motion.ends[1].hertz;
+        phases[1][0] = Phase::new(Phase::offset(ago * second / first));
     }
     phases
 }

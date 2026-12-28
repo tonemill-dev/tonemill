@@ -485,8 +485,8 @@ const DIGESTS: [&str; 26] = [
     "convert: 600074D4739EF0C0",
     "split: 90D29610D6373C2E",
     "combine: 425301F193BF9371",
-    "synthesizer: FC3B14D287E0CE2E",
-    "synthesizer without drive: ED3B51A15B70A286",
+    "synthesizer: A29F4ACE85FFC35C",
+    "synthesizer without drive: 655C9798758EEC05",
 ];
 
 #[test]

@@ -10,8 +10,9 @@ use super::{Filtering, SlowWave, Waveform};
 use crate::common::is;
 use crate::tools::{Envelope, EnvelopeRates, Memory, Pass, Slope, Voice, VoiceBand, number};
 
-/// A voice alone, against full scale: a full chord then stays below it.
-const VOICE_LEVEL: f64 = 0.25;
+/// A voice alone, against full scale. Four of the hardest notes that start at once then stay below
+/// it, though the oscillators of each begin in step.
+const VOICE_LEVEL: f64 = 0.177;
 
 /// What holds for all voices in a control step.
 #[derive(Debug, Clone, Copy)]
@@ -112,8 +113,8 @@ pub(super) struct Motion {
     pub(super) chosen: Chosen,
     /// How hard the note was struck with which the voice started.
     velocity: f64,
-    /// By how much each slow oscillator is ahead of the shared one.
-    ahead: [f64; 2],
+    /// Where each slow oscillator was when the voice started, if it starts with the note.
+    began: [Option<f64>; 2],
     /// What pressure and timbre still have of the note from which this one has taken over.
     left: [f64; 2],
     /// The envelope for the filter and the pitch, before sample `since` of the control step.
@@ -130,13 +131,8 @@ impl Motion {
     /// A voice that starts before `sample` of a control step.
     pub(super) fn new(voice: Voice, chosen: Chosen, shared: &Shared, sample: usize) -> Self {
         let share = shared.share(sample);
-        let ahead = [0, 1].map(|slow| {
-            if chosen.restarts[slow] {
-                -shared.slow[slow].at(share)
-            } else {
-                0.0
-            }
-        });
+        let began = [0, 1]
+            .map(|slow: usize| chosen.restarts[slow].then(|| shared.slow[slow].alone_at(share)));
         let unison = [0, 1].map(|end: usize| {
             let oscillators = &shared.moments[end].oscillators;
             [0, 1].map(|which: usize| {
@@ -156,7 +152,7 @@ impl Motion {
             voice,
             chosen,
             velocity: voice.note().velocity().get(),
-            ahead,
+            began,
             left: [0.0; 2],
             envelope,
             since: sample,
@@ -325,7 +321,10 @@ impl Motion {
             if is_idle {
                 continue;
             }
-            let phase = shared.slow[which].at(share) + self.ahead[which];
+            let phase = match self.began[which] {
+                Some(began) => shared.slow[which].alone_at(share) - began,
+                None => shared.slow[which].at(share),
+            };
             let key = self.chosen.slow_keys[which];
             let value = shared.slow[which].value(shared.slow_waves[which], phase, key);
             pitch += value * slow.pitch;
