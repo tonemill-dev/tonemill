@@ -346,10 +346,17 @@ impl Boost {
             row[index] += COST * number(PLACES);
         }
         let [a, b, c, d] = solve(products, target);
-        (
-            above.moved(ways, [a, b]).held_near(above),
-            below.moved(below_ways, [c, d]).held_near(below),
-        )
+        let above = above.moved(ways, [a, b]).held_near(above);
+        let mut below = below.moved(below_ways, [c, d]).held_near(below);
+        // Its model rises nowhere above 1 if this part is not negative. Then the filter may not
+        // either, not even by the little that the fit leaves: in a loop that would grow.
+        let has_no_bump = self.below.0[1] > -1e-9;
+        if self.kind == FilterKind::HighCut && has_no_bump {
+            for (below, above) in below.0.iter_mut().zip(above.0) {
+                *below = math::max(*below, above);
+            }
+        }
+        (above, below)
     }
 }
 
@@ -425,6 +432,62 @@ impl ResponseLine {
     #[must_use]
     pub const fn new(from: Response, to: Response, step: ControlStep) -> Self {
         Self { from, to, step }
+    }
+}
+
+/// A [`Band`] that moves from control step to control step, as the parameters of a node do. It
+/// computes a response only when the band is another one than before.
+///
+/// ```
+/// # use tonemill_core::{ControlStep, SampleRate};
+/// # use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
+/// let rate = SampleRate::new(48_000).expect("a valid rate");
+/// let bell = |gain| Band { kind: FilterKind::Bell, hertz: 1_000.0, q: 1.0, gain };
+/// let mut band = MovingBand::new(bell(0.0), rate, ControlStep::for_rate(rate));
+/// let mut filter = Filter::new(1);
+///
+/// for step in 0..6_u8 {
+///     let gain = f64::from(step);
+///     band.begin(bell(gain), bell(gain + 1.0));
+///     filter.process(band.line(), 0, [&mut [0.5_f32; 32][..]]);
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovingBand {
+    rate: SampleRate,
+    /// The latest band with what was computed from it. It is no state: without it, the result
+    /// would be the same.
+    latest: (Band, Response),
+    line: ResponseLine,
+}
+
+impl MovingBand {
+    /// A band that stands still until it begins a control step.
+    #[must_use]
+    pub fn new(band: Band, rate: SampleRate, step: ControlStep) -> Self {
+        let response = band.response(rate);
+        Self {
+            rate,
+            latest: (band, response),
+            line: ResponseLine::new(response, response, step),
+        }
+    }
+
+    /// Begins a control step in which the band goes from one value to another.
+    pub fn begin(&mut self, before: Band, now: Band) {
+        let [from, to] = [before, now].map(|band| {
+            if band != self.latest.0 {
+                self.latest = (band, band.response(self.rate));
+            }
+            self.latest.1
+        });
+        self.line = ResponseLine::new(from, to, self.line.step);
+    }
+
+    /// The way through the control step that began last.
+    #[must_use]
+    pub const fn line(&self) -> &ResponseLine {
+        &self.line
     }
 }
 

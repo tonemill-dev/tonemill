@@ -1,0 +1,133 @@
+gain, late by 0
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  parameter "gain" (Gain): -inf to 24 decibels; 0
+mix, late by 0
+  input "in": audio, repeats
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+pan, late by 0
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "law" (Pan law): -3 dB compensated | -3 dB | -4.5 dB | -6 dB; -3 dB compensated
+  parameter "pan" (Pan): -1 to 1 plain number; 0
+width, late by 0
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  parameter "width" (Width): 0 to 2 ratio; 1
+multiply, late by 79
+  input "in": audio
+  input "by": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "layout of by" (Layout of the second sound): same | mono; same
+meter, late by 0
+  input "in": audio
+  output "out": audio
+  output "peak": CV in decibels
+  output "mean": CV in decibels
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "mean time" (Mean over): 0.01 to 10 seconds, logarithmic; 0.3
+  parameter "fall" (Peak falls 20 dB in): 0.1 to 10 seconds, logarithmic; 1.7
+pure delay, late by 0
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "longest time" (Longest time): 0.001 to 60 seconds, logarithmic; 1
+  parameter "time" (Time): 0 to 1 seconds; 0
+saturation, late by 89
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  parameter "drive" (Drive): 0 to 24 decibels; 0
+  parameter "curve" (Curve): soft | cubic | hard; soft
+  parameter "bias" (Bias): -1 to 1 plain number; 0
+  parameter "tilt before" (Tilt before): -12 to 12 decibels; 0
+  parameter "tilt after" (Tilt after): -12 to 12 decibels; 0
+  parameter "keep level" (Keep level): off | on; on
+  parameter "mix" (Mix): 0 to 1 ratio; 1
+equalizer, late by 0
+  input "in": audio
+  input "sidechain": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "bands" (Bands): 1 to 32; 4
+  parameter "on" (On): off | on; on
+  parameter "kind" (Kind): bell | low shelf | high shelf | low cut 12 dB | low cut 24 dB | high cut 12 dB | high cut 24 dB; low shelf, bell, high shelf
+  parameter "frequency" (Frequency): 10 to 40000 hertz, logarithmic; 100, 464.1589, 2154.4347, 10000
+  parameter "gain" (Gain): -18 to 18 decibels; 0
+  parameter "q" (Q): 0.1 to 10 plain number, logarithmic; 0.7071
+  parameter "threshold" (Threshold): -80 to 0 decibels; -24
+  parameter "ratio" (Ratio): 0.5 to 20 plain number, logarithmic; 1
+  parameter "range" (Range): 0 to 36 decibels; 36
+  parameter "attack" (Attack): 0.001 to 0.5 seconds, logarithmic; 0.01
+  parameter "release" (Release): 0.01 to 5 seconds, logarithmic; 0.15
+  parameter "external" (External): off | on; off
+compressor, late by 0
+  input "in": audio
+  input "sidechain": audio
+  output "out": audio
+  output "reduction": CV in decibels
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "look ahead" (Look ahead): 0 to 0.02 seconds; 0
+  setting "detector" (Detector): mean level | peaks; mean level
+  parameter "threshold" (Threshold): -60 to 0 decibels; -18
+  parameter "ratio" (Ratio): 1 to 20 plain number, logarithmic; 2
+  parameter "knee" (Knee): 0 to 24 decibels; 6
+  parameter "attack" (Attack): 0.0001 to 0.5 seconds, logarithmic; 0.01
+  parameter "release" (Release): 0.01 to 5 seconds, logarithmic; 0.1
+  parameter "make-up" (Make-up): 0 to 24 decibels; 0
+  parameter "mix" (Mix): 0 to 1 ratio; 1
+  parameter "sidechain low cut" (Sidechain low cut): 5 to 1000 hertz, logarithmic; 5
+  parameter "external" (External): off | on; off
+  parameter "slow stage" (Slow stage): off | on; off
+  parameter "slow stage attack" (Slow stage attack): 0.1 to 10 seconds, logarithmic; 1.5
+  parameter "slow stage release" (Slow stage release): 0.1 to 30 seconds, logarithmic; 12
+limiter, late by 285
+  input "in": audio
+  output "out": audio
+  output "reduction": CV in decibels
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "look ahead" (Look ahead): 0.0005 to 0.02 seconds, logarithmic; 0.005
+  parameter "ceiling" (Ceiling): -24 to 0 decibels; -1
+  parameter "release" (Release): 0.01 to 3 seconds, logarithmic; 0.1
+reverb, late by 0
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  parameter "size" (Size): 0 to 1 ratio; 0.5
+  parameter "decay" (Decay): 0.1 to 60 seconds, logarithmic; 2
+  parameter "low decay ratio" (Low decay ratio): 0.2 to 4 ratio, logarithmic; 1
+  parameter "high decay ratio" (High decay ratio): 0.1 to 1 ratio, logarithmic; 0.5
+  parameter "low crossover" (Low crossover): 50 to 1000 hertz, logarithmic; 250
+  parameter "high crossover" (High crossover): 1000 to 16000 hertz, logarithmic; 4000
+  parameter "pre-delay" (Pre-delay): 0 to 0.5 seconds; 0.02
+  parameter "low cut" (Low cut): 20 to 1000 hertz, logarithmic; 20
+  parameter "high cut" (High cut): 1000 to 40000 hertz, logarithmic; 12000
+  parameter "movement" (Movement): 0 to 1 ratio; 0.35
+  parameter "width" (Width): 0 to 1 ratio; 1
+  parameter "mix" (Mix): 0 to 1 ratio; 1
+delay, late by 0
+  input "in": audio
+  output "out": audio
+  setting "layout" (Layout): mono | stereo | project; project
+  setting "taps" (Taps): 1 to 16; 1
+  setting "longest time" (Longest time): 0.01 to 600 seconds, logarithmic; 5
+  parameter "sync" (Sync): off | on; on
+  parameter "on" (On): off | on; on
+  parameter "time" (Time): 0.001 to 5 seconds, logarithmic; 0.25
+  parameter "synced time" (Synced time): 0.015625 to 64 quarter notes, logarithmic; 0.5
+  parameter "level" (Level): -inf to 12 decibels; 0
+  parameter "pan" (Pan): -1 to 1 plain number; 0
+  parameter "feedback" (Feedback): 0 to 1.25 ratio; 0.3
+  parameter "ping-pong" (Ping-pong): off | on; off
+  parameter "feedback low cut" (Feedback low cut): 20 to 2000 hertz, logarithmic; 20
+  parameter "feedback high cut" (Feedback high cut): 200 to 40000 hertz, logarithmic; 40000
+  parameter "feedback drive" (Feedback drive): 0 to 24 decibels; 0
+  parameter "time change" (Time change): fade | bend; fade
+  parameter "fade time" (Fade time): 0.001 to 2 seconds, logarithmic; 0.05
+  parameter "bend time" (Bend time): 0.01 to 10 seconds, logarithmic; 0.5
+  parameter "mix" (Mix): 0 to 1 ratio; 1

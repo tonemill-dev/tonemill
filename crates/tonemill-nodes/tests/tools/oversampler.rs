@@ -1,42 +1,50 @@
 //! The oversampler alone, and with the curve that bends sound.
 
+use std::f64::consts::TAU;
+
+use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 use tonemill_nodes::tools::{
-    ChangeOversampler, Factor, Lowerer, Oversampler, Quality, Raiser, Side, SoftSaturation,
+    ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side, SoftSaturation,
 };
 
 use crate::support::{STEP, bin, db, false_tones, noise, number, rate, sine, spectrum, step};
 
 /// Every factor in both qualities, with its latency.
-const ALL: [(Factor, Quality, usize); 10] = [
-    (Factor::X2, Quality::Render, 79),
-    (Factor::X4, Quality::Render, 86),
-    (Factor::X8, Quality::Render, 88),
-    (Factor::X16, Quality::Render, 88),
-    (Factor::X32, Quality::Render, 89),
-    (Factor::X2, Quality::Draft, 63),
-    (Factor::X4, Quality::Draft, 69),
-    (Factor::X8, Quality::Draft, 71),
-    (Factor::X16, Quality::Draft, 71),
-    (Factor::X32, Quality::Draft, 72),
+const ALL: [(Factor, Fidelity, usize); 10] = [
+    (Factor::X2, Fidelity::Full, 79),
+    (Factor::X4, Fidelity::Full, 86),
+    (Factor::X8, Fidelity::Full, 88),
+    (Factor::X16, Fidelity::Full, 88),
+    (Factor::X32, Fidelity::Full, 89),
+    (Factor::X2, Fidelity::Reduced, 63),
+    (Factor::X4, Fidelity::Reduced, 69),
+    (Factor::X8, Fidelity::Reduced, 71),
+    (Factor::X16, Fidelity::Reduced, 71),
+    (Factor::X32, Fidelity::Reduced, 72),
 ];
 
 /// How far the level may be off, in decibels.
-fn flatness(quality: Quality) -> f64 {
-    match quality {
-        Quality::Render => 0.0001,
-        Quality::Draft => 0.0005,
+fn flatness(fidelity: Fidelity) -> f64 {
+    match fidelity {
+        Fidelity::Full => 0.0001,
+        Fidelity::Reduced => 0.0005,
     }
 }
 
 /// Checks the answer to a single sample of 1: its delay, the same for every frequency because it is
 /// the same forwards and backwards, and its level up to 20 kHz at 44.1 kHz.
-fn check_answer(answer: &[f64], delay: usize, factor: usize, quality: Quality, what: &str) {
+fn check_answer(answer: &[f64], delay: usize, factor: usize, fidelity: Fidelity, what: &str) {
     for distance in 1..=delay {
         let (before, after) = (answer[delay - distance], answer[delay + distance]);
         assert!((before - after).abs() < 1e-12, "{what}: {distance} beside");
         assert!(before.abs() < answer[delay], "{what}: {distance} beside");
     }
+    check_level(answer, factor, fidelity, what);
+}
+
+/// Checks the level of the answer to a single sample of 1 up to 20 kHz at 44.1 kHz.
+fn check_level(answer: &[f64], factor: usize, fidelity: Fidelity, what: &str) {
     let highest = answer.len() * 200 / 441 / factor;
     for (bin, level) in spectrum(answer)
         .into_iter()
@@ -46,7 +54,7 @@ fn check_answer(answer: &[f64], delay: usize, factor: usize, quality: Quality, w
     {
         let level = db(level * number(answer.len()) / 2.0);
         assert!(
-            level.abs() < flatness(quality),
+            level.abs() < flatness(fidelity),
             "{what}: {level} dB in {bin}"
         );
     }
@@ -54,38 +62,38 @@ fn check_answer(answer: &[f64], delay: usize, factor: usize, quality: Quality, w
 
 #[test]
 fn it_delays_by_whole_samples_and_changes_no_level() {
-    for (factor, quality, latency) in ALL {
-        let mut oversampler = Oversampler::<f64>::new(factor, quality);
+    for (factor, fidelity, latency) in ALL {
+        let mut oversampler = Oversampler::<f64>::new(factor, fidelity, PhaseResponse::Linear);
         assert_eq!(oversampler.latency(), latency);
         let mut sound = [0.0; 1024];
         sound[0] = 1.0;
         oversampler.process(&mut sound, |_, _| {});
-        let what = format!("{factor:?} {quality:?}");
-        check_answer(&sound, latency, 1, quality, &what);
+        let what = format!("{factor:?} {fidelity:?}");
+        check_answer(&sound, latency, 1, fidelity, &what);
     }
 }
 
 #[test]
 fn each_way_alone_delays_by_whole_samples_too() {
-    for (factor, quality, _) in ALL.into_iter().filter(|(factor, ..)| factor.get() <= 8) {
-        let what = format!("{factor:?} {quality:?}");
+    for (factor, fidelity, _) in ALL.into_iter().filter(|(factor, ..)| factor.get() <= 8) {
+        let what = format!("{factor:?} {fidelity:?}");
         let times = factor.get();
 
-        let mut raiser = Raiser::<f64>::new(factor, quality);
+        let mut raiser = Raiser::<f64>::new(factor, fidelity, PhaseResponse::Linear);
         let mut sound = [0.0; 512];
         sound[0] = 1.0;
         let mut higher = vec![0.0; sound.len() * times];
         raiser.process(&sound, &mut higher);
         // Raised sound has as many times more samples, and the same level.
         let answer: Vec<f64> = higher.iter().map(|sample| sample / number(times)).collect();
-        check_answer(&answer, raiser.latency() * times, times, quality, &what);
+        check_answer(&answer, raiser.latency() * times, times, fidelity, &what);
 
         // The answer to a single raised sample appears in as many parts as there are places for it
         // in a sample of the lower rate.
         let mut answer = vec![0.0; higher.len()];
         let mut latency = 0;
         for offset in 0..times {
-            let mut lowerer = Lowerer::<f64>::new(factor, quality);
+            let mut lowerer = Lowerer::<f64>::new(factor, fidelity, PhaseResponse::Linear);
             latency = lowerer.latency();
             higher.fill(0.0);
             higher[times - 1 - offset] = 1.0;
@@ -95,15 +103,124 @@ fn each_way_alone_delays_by_whole_samples_too() {
             }
         }
         // It is as if all of the raised samples had come later by one less than the factor.
-        check_answer(&answer, latency * times + times - 1, times, quality, &what);
+        check_answer(&answer, latency * times + times - 1, times, fidelity, &what);
+    }
+}
+
+/// How much later a frequency comes than it went in, from the answer to a single sample of 1. The
+/// frequency is in parts of the rate, and the result in samples.
+fn delay_at(answer: &[f64], frequency: f64) -> f64 {
+    let (mut wave, mut slope) = ([0.0; 2], [0.0; 2]);
+    for (place, sample) in answer.iter().enumerate() {
+        let angle = TAU * frequency * number(place);
+        for (part, turn) in [math::cos(angle), math::sin(angle)].into_iter().enumerate() {
+            wave[part] += sample * turn;
+            slope[part] += sample * turn * number(place);
+        }
+    }
+    let power = wave[0] * wave[0] + wave[1] * wave[1];
+    (wave[0] * slope[0] + wave[1] * slope[1]) / power
+}
+
+#[test]
+fn minimum_phase_changes_no_level_and_hardly_delays() {
+    for (factor, fidelity, _) in ALL {
+        let times = factor.get();
+        let what = format!("{factor:?} {fidelity:?}");
+        let mut raiser = Raiser::<f64>::new(factor, fidelity, PhaseResponse::Minimum);
+        let mut lowerer = Lowerer::<f64>::new(factor, fidelity, PhaseResponse::Minimum);
+        let mut whole = Oversampler::<f64>::new(factor, fidelity, PhaseResponse::Minimum);
+        let latencies = [raiser.latency(), lowerer.latency(), whole.latency()];
+        assert_eq!(latencies, [0; 3], "{what}");
+
+        let mut sound = [0.0; 1024];
+        sound[0] = 1.0;
+        let mut higher = vec![0.0; sound.len() * times];
+        raiser.process(&sound, &mut higher);
+        let mut answer = sound;
+        whole.process(&mut answer, |_, _| {});
+        lowerer.process(&higher, &mut sound);
+        // With no delay to make up for, both ways alone are the same as both together.
+        assert_eq!(sound, answer, "{what}");
+        check_level(&answer, 1, fidelity, &what);
+        for sample in &mut higher {
+            *sample /= number(times);
+        }
+        check_level(&higher, times, fidelity, &what);
+
+        // In samples: 0.05, 0.07 and 0.16 ms at 48 kHz.
+        for (hertz, samples) in [(100.0, 2.55), (10_000.0, 3.2), (20_000.0, 7.6)] {
+            let part = hertz / 48_000.0;
+            let up = delay_at(&higher, part / number(times)) / number(times);
+            let down = delay_at(&answer, part) - up;
+            assert!(
+                (0.0..samples).contains(&down),
+                "{what}: {hertz} Hz {down} samples late on the way down"
+            );
+            assert!(
+                (0.0..samples + 1.0).contains(&up),
+                "{what}: {hertz} Hz {up} samples late on the way up"
+            );
+        }
+    }
+}
+
+#[test]
+fn with_minimum_phase_nothing_sounds_before_its_sample() {
+    for (factor, fidelity, _) in ALL {
+        const START: usize = 40;
+        let mut raised = [0.0_f32; 64 * 32];
+        let raised = &mut raised[..64 * factor.get()];
+        raised[START * factor.get()..].fill(1.0);
+        let mut sound = [0.0; 64];
+        Lowerer::new(factor, fidelity, PhaseResponse::Minimum).process(raised, &mut sound);
+        assert_eq!(sound[..START], [0.0; START], "{factor:?}");
+        assert!(sound[START] > 0.0, "{factor:?}");
+    }
+}
+
+#[test]
+fn sound_close_to_the_largest_number_stays_finite_with_minimum_phase() {
+    // Its first edge overshoots by almost a quarter.
+    let loud = 0.75 * f32::MAX;
+    for (factor, fidelity, _) in ALL {
+        let raised = vec![loud; 512 * factor.get()];
+        let mut sound = [0.0; 512];
+        Lowerer::new(factor, fidelity, PhaseResponse::Minimum).process(&raised, &mut sound);
+        assert!(sound.iter().all(|sample| sample.is_finite()), "{factor:?}");
+        assert!((sound[511] / loud - 1.0).abs() < 1e-6, "{factor:?}");
+    }
+}
+
+#[test]
+fn raising_with_minimum_phase_leaves_no_mirror_images() {
+    const SAMPLES: usize = 512;
+    for (fidelity, limit) in [(Fidelity::Full, -124.0), (Fidelity::Reduced, -98.0)] {
+        // Up to 20 kHz at 44.1 kHz.
+        for part in [0.05, 0.25, 0.45] {
+            let tone = bin(part, SAMPLES);
+            let sound: Vec<f64> = (0..2 * SAMPLES)
+                .map(|place| sine(tone, SAMPLES, place))
+                .collect();
+            let mut raised = vec![0.0; sound.len() * 32];
+            Raiser::new(Factor::X32, fidelity, PhaseResponse::Minimum).process(&sound, &mut raised);
+            let mut lines = spectrum(&raised[SAMPLES * 32..]);
+            lines[tone] = 0.0;
+            let level = db(lines.into_iter().fold(0.0, math::max));
+            assert!(level < limit, "{fidelity:?} {part}: {level} dB");
+        }
     }
 }
 
 #[test]
 fn lowering_takes_away_what_would_fold_below_20_khz() {
-    for (factor, quality, limit) in [
-        (Factor::X8, Quality::Render, -118.0),
-        (Factor::X4, Quality::Draft, -97.0),
+    use PhaseResponse::{Linear, Minimum};
+    for (factor, fidelity, phase, limit) in [
+        (Factor::X8, Fidelity::Full, Linear, -118.0),
+        (Factor::X4, Fidelity::Reduced, Linear, -97.0),
+        (Factor::X2, Fidelity::Full, Minimum, -129.0),
+        (Factor::X8, Fidelity::Full, Minimum, -124.0),
+        (Factor::X8, Fidelity::Reduced, Minimum, -98.0),
     ] {
         const SAMPLES: usize = 512;
         let times = factor.get();
@@ -114,14 +231,18 @@ fn lowering_takes_away_what_would_fold_below_20_khz() {
                 .map(|place| sine(tone, SAMPLES * times, place))
                 .collect();
             let mut sound = [0.0; 2 * SAMPLES];
-            Lowerer::new(factor, quality).process(&raised, &mut sound);
+            Lowerer::new(factor, fidelity, phase).process(&raised, &mut sound);
             let below = spectrum(&sound[SAMPLES..]);
             let highest = below
                 .iter()
                 .take(SAMPLES * 200 / 441)
                 .copied()
                 .fold(0.0, math::max);
-            assert!(db(highest) < limit, "{factor:?} {part}: {} dB", db(highest));
+            assert!(
+                db(highest) < limit,
+                "{factor:?} {phase:?} {part}: {} dB",
+                db(highest)
+            );
         }
     }
 }
@@ -129,23 +250,31 @@ fn lowering_takes_away_what_would_fold_below_20_khz() {
 #[test]
 fn a_second_sound_lines_up_with_the_raised_one() {
     let sound = noise::<f64>(300);
-    for (factor, quality, _) in ALL {
-        let mut oversampler = Oversampler::new(factor, quality);
-        let mut side = Side::new(factor, quality);
-        let mut raised_side = vec![0.0; sound.len() * factor.get()];
-        side.process(&sound, &mut raised_side);
-        oversampler.process(&mut sound.clone(), |place, raised| {
-            assert_eq!(*raised, raised_side[place..place + raised.len()]);
-        });
+    for (factor, fidelity, _) in ALL {
+        for phase in [PhaseResponse::Linear, PhaseResponse::Minimum] {
+            let mut oversampler = Oversampler::new(factor, fidelity, phase);
+            let mut side = Side::new(factor, fidelity, phase);
+            let mut raised_side = vec![0.0; sound.len() * factor.get()];
+            side.process(&sound, &mut raised_side);
+            oversampler.process(&mut sound.clone(), |place, raised| {
+                assert_eq!(*raised, raised_side[place..place + raised.len()]);
+            });
+        }
     }
 }
 
 /// Bends sound with a drive and a level that stand still.
-fn saturate<S: Sample>(sound: &mut [S], factor: Factor, quality: Quality, drive: f64, level: f64) {
+fn saturate<S: Sample>(
+    sound: &mut [S],
+    factor: Factor,
+    fidelity: Fidelity,
+    drive: f64,
+    level: f64,
+) {
     let step = ControlStep::new(32).expect("a power of two");
     let still = |value: f64| Line::new(S::from_f64(value), S::from_f64(value), step);
     let mut saturation = SoftSaturation::default();
-    ChangeOversampler::new(factor, quality, SoftSaturation::<S>::LATE).process(
+    ChangeOversampler::new(factor, fidelity, SoftSaturation::<S>::LATE).process(
         sound,
         |place, raised| {
             saturation.change(raised, still(drive), still(level), place);
@@ -156,7 +285,7 @@ fn saturate<S: Sample>(sound: &mut [S], factor: Factor, quality: Quality, drive:
 /// The spectrum of a sine at full scale that was bent, and the place of the sine in it.
 fn bent_sine<S: Sample>(
     factor: Factor,
-    quality: Quality,
+    fidelity: Fidelity,
     drive: f64,
     part: f64,
 ) -> (Vec<f64>, usize) {
@@ -165,7 +294,7 @@ fn bent_sine<S: Sample>(
     let mut sound: Vec<S> = (0..SAMPLES + 256)
         .map(|place| S::from_f64(sine(tone, SAMPLES, place)))
         .collect();
-    saturate(&mut sound, factor, quality, drive, 1.0);
+    saturate(&mut sound, factor, fidelity, drive, 1.0);
     let sound = sound[256..].iter().map(|sample| (*sample).into()).collect();
     (sound, tone)
 }
@@ -181,7 +310,7 @@ fn saturation_leaves_no_false_tones() {
             for drive in [1.0, 16.0] {
                 let level = level(bent_sine::<f32>(
                     Factor::X32,
-                    Quality::Render,
+                    Fidelity::Full,
                     drive,
                     tone / rate,
                 ));
@@ -189,7 +318,7 @@ fn saturation_leaves_no_false_tones() {
             }
             let level = level(bent_sine::<f32>(
                 Factor::X4,
-                Quality::Draft,
+                Fidelity::Reduced,
                 1.0,
                 tone / rate,
             ));
@@ -198,7 +327,7 @@ fn saturation_leaves_no_false_tones() {
     }
     let level = level(bent_sine::<f64>(
         Factor::X32,
-        Quality::Render,
+        Fidelity::Full,
         4.0,
         19_384.0 / 44_100.0,
     ));
@@ -207,9 +336,9 @@ fn saturation_leaves_no_false_tones() {
 
 #[test]
 fn a_bent_sine_has_the_level_that_the_curve_gives() {
-    for (factor, quality, limit) in [
-        (Factor::X32, Quality::Render, 0.02),
-        (Factor::X4, Quality::Draft, 0.6),
+    for (factor, fidelity, limit) in [
+        (Factor::X32, Fidelity::Full, 0.02),
+        (Factor::X4, Fidelity::Reduced, 0.6),
     ] {
         for drive in [1.0, 4.0, 16.0] {
             // The first harmonic of the curve, as the mean over one cycle.
@@ -222,7 +351,7 @@ fn a_bent_sine_has_the_level_that_the_curve_gives() {
                 })
                 .sum::<f64>();
             for tone in [1_000.0, 10_000.0, 20_000.0] {
-                let (sound, tone) = bent_sine::<f64>(factor, quality, drive, tone / 44_100.0);
+                let (sound, tone) = bent_sine::<f64>(factor, fidelity, drive, tone / 44_100.0);
                 let error = db(spectrum(&sound)[tone] / expected);
                 assert!(
                     error.abs() < limit,
@@ -235,9 +364,12 @@ fn a_bent_sine_has_the_level_that_the_curve_gives() {
 
 #[test]
 fn drive_raises_nothing_above_the_range_of_the_filters() {
-    for (factor, quality) in [(Factor::X32, Quality::Render), (Factor::X4, Quality::Draft)] {
+    for (factor, fidelity) in [
+        (Factor::X32, Fidelity::Full),
+        (Factor::X4, Fidelity::Reduced),
+    ] {
         for part in [0.46, 0.47, 0.48, 0.49, 0.4999] {
-            let (sound, tone) = bent_sine::<f64>(factor, quality, 16.0, part);
+            let (sound, tone) = bent_sine::<f64>(factor, fidelity, 16.0, part);
             let level = db(spectrum(&sound)[tone]);
             // It came at 0 dB, and the curve gives 2 dB.
             assert!(
@@ -254,7 +386,7 @@ fn saturation_bends_along_its_curve() {
     for sound in [-20.0, -1.0, 0.001, 0.5, 3.0] {
         for (drive, level) in [(1.0, 1.0), (5.0, 0.5)] {
             let mut bent = [sound; 512];
-            saturate(&mut bent, Factor::X2, Quality::Render, drive, level);
+            saturate(&mut bent, Factor::X2, Fidelity::Full, drive, level);
             let expected = level * drive * sound / (1.0 + drive * drive * sound * sound).sqrt();
             assert!(
                 (bent[511] - expected).abs() < 1e-6 * (1.0 + sound.abs()),
@@ -273,7 +405,7 @@ fn quiet_sound_passes_a_saturation_bit_for_bit() {
         .map(|sample| sample * 1e-4)
         .collect();
     let mut sound = quiet.clone();
-    saturate(&mut sound, Factor::X32, Quality::Render, 1.0, 1.0);
+    saturate(&mut sound, Factor::X32, Fidelity::Full, 1.0, 1.0);
     assert_eq!(sound[89..], quiet[..1024 - 89]);
 }
 
@@ -284,7 +416,7 @@ fn drive_and_level_move_without_steps() {
     let step = ControlStep::new(256 * 32).expect("a power of two");
     let mut sound = [0.001_f64; 1024];
     let mut saturation = SoftSaturation::default();
-    let mut oversampler = ChangeOversampler::new(Factor::X32, Quality::Render, 1);
+    let mut oversampler = ChangeOversampler::new(Factor::X32, Fidelity::Full, 1);
     let ways = [
         ((1.0, 1.0), (1.0, 1.0)),
         ((1.0, 2.0), (1.0, 3.0)),
@@ -313,11 +445,11 @@ fn drive_and_level_move_without_steps() {
 #[test]
 fn what_is_not_changed_passes_bit_for_bit() {
     fn check<S: Sample>() {
-        for (factor, quality, latency) in ALL {
+        for (factor, fidelity, latency) in ALL {
             let mut sound = noise::<S>(1024);
             sound[3] = -S::ZERO;
             let original = sound.clone();
-            let mut oversampler = ChangeOversampler::new(factor, quality, 0);
+            let mut oversampler = ChangeOversampler::new(factor, fidelity, 0);
             assert_eq!(oversampler.latency(), latency);
             oversampler.process(&mut sound, |_, raised| raised.fill(S::ZERO));
             let bits = |sound: &[S]| -> Vec<u64> {
@@ -337,7 +469,7 @@ fn what_is_not_changed_passes_bit_for_bit() {
 fn a_change_that_comes_late_still_meets_its_sound() {
     // Taking away all of the sound, by as many raised samples too late as the oversampler is told.
     for (factor, late) in [(Factor::X2, 1), (Factor::X32, 1), (Factor::X4, 5)] {
-        let mut oversampler = ChangeOversampler::new(factor, Quality::Render, late);
+        let mut oversampler = ChangeOversampler::new(factor, Fidelity::Full, late);
         let mut waiting = vec![0.0; late];
         let tone = bin(0.2, 512);
         let mut sound: Vec<f64> = (0..1024).map(|place| sine(tone, 512, place)).collect();
@@ -359,19 +491,40 @@ fn a_change_that_comes_late_still_meets_its_sound() {
 #[test]
 #[should_panic(expected = "samples of raised sound")]
 fn raised_sound_that_does_not_fit_is_noticed() {
-    Raiser::new(Factor::X2, Quality::Draft).process(&[0.0_f32; 8], &mut [0.0; 17]);
+    Raiser::new(Factor::X2, Fidelity::Reduced, PhaseResponse::Linear)
+        .process(&[0.0_f32; 8], &mut [0.0; 17]);
 }
 
 #[test]
 #[should_panic(expected = "samples of raised sound")]
 fn a_side_that_does_not_fit_is_noticed() {
-    Side::new(Factor::X2, Quality::Draft).process(&[0.0_f32; 8], &mut [0.0; 15]);
+    Side::new(Factor::X2, Fidelity::Reduced, PhaseResponse::Linear)
+        .process(&[0.0_f32; 8], &mut [0.0; 15]);
 }
 
 #[test]
 #[should_panic(expected = "samples of raised sound")]
 fn lowered_sound_that_does_not_fit_is_noticed() {
-    Lowerer::new(Factor::X2, Quality::Draft).process(&[0.0_f32; 16], &mut [0.0; 9]);
+    Lowerer::new(Factor::X2, Fidelity::Reduced, PhaseResponse::Linear)
+        .process(&[0.0_f32; 16], &mut [0.0; 9]);
+}
+
+#[test]
+fn a_factor_stays_within_what_a_profile_allows() {
+    for (allowed, factor) in [
+        (0, Factor::X2),
+        (3, Factor::X2),
+        (4, Factor::X4),
+        (7, Factor::X4),
+        (8, Factor::X8),
+        (15, Factor::X8),
+        (16, Factor::X16),
+        (31, Factor::X16),
+        (32, Factor::X32),
+        (u32::MAX, Factor::X32),
+    ] {
+        assert_eq!(Factor::at_most(allowed), factor, "{allowed}");
+    }
 }
 
 #[test]

@@ -2,13 +2,14 @@
 
 use std::f64::consts::{PI, TAU};
 
+use tonemill_core::profile::Fidelity;
 use tonemill_core::{Sample, SampleRate, math};
 
 use super::channels::Channels;
 use super::memory::{Memory, QUIETEST, settle};
-use super::oversampler::{Factor, Raiser};
+use super::number;
+use super::oversampler::{Factor, PhaseResponse, Raiser};
 use super::past::WithPast;
-use super::{Quality, number};
 
 /// Samples that are computed in one go. Longer stretches are cut.
 const LONGEST: usize = 32;
@@ -134,31 +135,27 @@ fn turning_points(count: usize, edge: f64) -> impl Iterator<Item = f64> {
     })
 }
 
-/// The mean power of all channels together.
+/// The mean power of the loudest channel. So the same sound reads the same on one side and on both.
 ///
 /// The square of a tone swings at twice its frequency. A gain that follows this swing bends the
-/// tone, which makes harmonics, and false tones where they fold back. So the best quality takes
-/// the squares of the sound and of a copy that is turned by a quarter of a cycle: for a steady tone
-/// their sum stands still. The faster one smooths the squares in two stages instead, which leaves a
-/// swing, of up to 1.5 dB at 50 Hz with 5 ms.
+/// tone, which makes harmonics, and false tones where they fold back. So it takes the squares of the
+/// sound and of a copy that is turned by a quarter of a cycle: for a steady tone their sum stands
+/// still.
 ///
-/// What turns the copy also delays the bass. So the best quality takes the smoothed squares as
-/// well, lowered so far that their swing stays below the steady level of any tone from 30 Hz up to
-/// 30 Hz below Nyquist, and uses the higher of both. With 5 ms, those are the squares lowered by 1.9 dB. A tone that begins
-/// reaches 63% of its power after so many milliseconds:
+/// What turns the copy also delays the bass. So it takes the smoothed squares as well, lowered so
+/// far that their swing stays below the steady level of any tone from 30 Hz up to 30 Hz below
+/// Nyquist, and uses the higher of both. With 5 ms, those are the squares lowered by 1.9 dB. A tone
+/// that begins reaches 63% of its power after so many milliseconds:
 ///
-/// | Tone | Render | Draft |
-/// |---|---|---|
-/// | 30 Hz | 8.4 | 7.0 |
-/// | 60 Hz | 6.5 | 4.9 |
-/// | 100 Hz | 9.1 | 4.4 |
-/// | 1 kHz | 5.4 | 5.3 |
+/// | 30 Hz | 60 Hz | 100 Hz | 1 kHz |
+/// |---|---|---|---|
+/// | 8.4 | 6.5 | 9.1 | 5.4 |
 ///
 /// The last 1.9 dB of a bass come later: 60 Hz has 80% after 15 ms.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeanLevel {
     channels: usize,
-    turn: Option<QuarterTurn>,
+    turn: QuarterTurn,
     /// How much of the distance to a new power the level goes with each sample, and the same for each
     /// of two stages that take as long together.
     share: f64,
@@ -188,7 +185,7 @@ impl MeanLevel {
     /// A level that has heard only silence, for so many channels. It goes 63% of the way to a
     /// new level within about `seconds`.
     #[must_use]
-    pub fn new(channels: usize, rate: SampleRate, seconds: f64, quality: Quality) -> Self {
+    pub fn new(channels: usize, rate: SampleRate, seconds: f64) -> Self {
         /// The lowest tone whose level stands still, in hertz.
         const LOWEST: f64 = 30.0;
 
@@ -199,10 +196,7 @@ impl MeanLevel {
         let swing = 1.0 / (1.0 + angle * angle);
         Self {
             channels,
-            turn: match quality {
-                Quality::Render => Some(QuarterTurn::new(channels, hertz)),
-                Quality::Draft => None,
-            },
+            turn: QuarterTurn::new(channels, hertz),
             share: share(seconds),
             share_of_stage: share(seconds / 2.0),
             early: 1.0 / (1.0 + swing),
@@ -210,8 +204,8 @@ impl MeanLevel {
         }
     }
 
-    /// Fills `levels` with the power at each sample: the sum over all channels of the mean of
-    /// their squares. That of a tone in one channel is half the square of its peak.
+    /// Fills `levels` with the power at each sample: the highest one of all channels, each with the
+    /// mean of its squares. That of a tone is half the square of its peak.
     ///
     /// # Panics
     ///
@@ -241,17 +235,12 @@ impl MeanLevel {
                 let [first, second] = &mut means.stages;
                 follow(first, squares, self.share_of_stage);
                 follow(second, *first, self.share_of_stage);
-                let mean = match &mut self.turn {
-                    Some(turn) => {
-                        let power = turn.channels[pair].next(&turn.points, samples);
-                        follow(&mut means.turned, power, self.share);
-                        std::array::from_fn(|channel| {
-                            math::max(self.early * second[channel], means.turned[channel])
-                        })
-                    }
-                    None => *second,
-                };
-                *level += S::from_f64(mean[0] + mean[1]);
+                let power = self.turn.channels[pair].next(&self.turn.points, samples);
+                follow(&mut means.turned, power, self.share);
+                let [first, second]: [f64; 2] = std::array::from_fn(|channel| {
+                    math::max(self.early * second[channel], means.turned[channel])
+                });
+                *level = math::max(S::from_f64(math::max(first, second)), *level);
             }
         }
         channels.end();
@@ -260,14 +249,12 @@ impl MeanLevel {
 
 impl Memory for MeanLevel {
     fn reset(&mut self) {
-        if let Some(turn) = &mut self.turn {
-            turn.reset();
-        }
+        self.turn.reset();
         self.means.fill(Means::default());
     }
 
     fn end_step(&mut self) -> bool {
-        let is_silent = self.turn.as_mut().is_none_or(QuarterTurn::end_step);
+        let is_silent = self.turn.end_step();
         self.means.iter_mut().fold(is_silent, |is_silent, means| {
             settle(&mut means.turned, QUIETEST * QUIETEST)
                 & settle(means.stages.as_flattened_mut(), QUIETEST * QUIETEST)
@@ -296,9 +283,9 @@ pub struct PeakLevel<S> {
 impl<S: Sample> PeakLevel<S> {
     /// A level that has heard only silence, for so many channels.
     #[must_use]
-    pub fn new(channels: usize, rate: SampleRate, quality: Quality) -> Self {
+    pub fn new(channels: usize, rate: SampleRate, fidelity: Fidelity) -> Self {
         Self {
-            raisers: vec![Raiser::new(Factor::X2, quality); channels],
+            raisers: vec![Raiser::new(Factor::X2, fidelity, PhaseResponse::Linear); channels],
             turn: QuarterTurn::new(channels, 2.0 * f64::from(rate.hz())),
         }
     }
@@ -363,9 +350,9 @@ impl<S: Sample> Memory for PeakLevel<S> {
 /// The highest point of the wave between the samples, over all channels: what a converter makes of
 /// the sound, and what a limiter has to keep below its ceiling.
 ///
-/// The wave is computed at eight times the rate, or four times in the faster quality, and a
+/// The wave is computed at eight times the rate, or four times with reduced fidelity, and a
 /// parabola through three points finds the crest between them. For sound below 0.9 of Nyquist it
-/// reads at most 0.01 dB too low, or 0.07 dB in the faster quality.
+/// reads at most 0.01 dB too low, or 0.07 dB with reduced fidelity.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TruePeak<S> {
     channels: Vec<Wave<S>>,
@@ -382,13 +369,13 @@ struct Wave<S> {
 impl<S: Sample> TruePeak<S> {
     /// A meter that has heard only silence, for so many channels.
     #[must_use]
-    pub fn new(channels: usize, quality: Quality) -> Self {
-        let factor = match quality {
-            Quality::Render => Factor::X8,
-            Quality::Draft => Factor::X4,
+    pub fn new(channels: usize, fidelity: Fidelity) -> Self {
+        let factor = match fidelity {
+            Fidelity::Full => Factor::X8,
+            Fidelity::Reduced => Factor::X4,
         };
         let wave = Wave {
-            raiser: Raiser::new(factor, quality),
+            raiser: Raiser::new(factor, fidelity, PhaseResponse::Linear),
             points: WithPast::new(2, LONGEST * factor.get()),
         };
         Self {

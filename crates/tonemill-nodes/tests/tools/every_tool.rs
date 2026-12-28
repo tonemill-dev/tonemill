@@ -4,14 +4,15 @@
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
+use tonemill_core::profile::Fidelity;
 use tonemill_core::{
     Amount, ControlStep, Line, NoteAction, NoteEvent, NoteId, Pitch, Sample, math,
 };
 use tonemill_nodes::tools::{
     Band, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor, Filter, FilterKind,
     Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler, Partial, Partials,
-    PeakLevel, Phase, Playing, Quality, Raiser, ResponseLine, Side, SoftSaturation, TableChoice,
-    TableLine, Tail, Tone, TruePeak, Voices, Wave,
+    PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side, SoftSaturation,
+    TableChoice, TableLine, Tail, Tone, TruePeak, Voices, Wave,
 };
 
 use crate::support::{STEP, noise, number, rate, step};
@@ -173,12 +174,12 @@ impl<A: Memory, B: Memory> Memory for Both<A, B> {
     }
 }
 
-fn check_oversampler<S: Sample>(factor: Factor, quality: Quality) -> [(String, u64); 3] {
-    let of = format!("{factor:?}, {quality:?}");
+fn check_oversampler<S: Sample>(factor: Factor, fidelity: Fidelity) -> [(String, u64); 3] {
+    let of = format!("{factor:?}, {fidelity:?}");
     let saturation = check(
         &format!("saturation, {of}"),
         &Both(
-            ChangeOversampler::new(factor, quality, SoftSaturation::<S>::LATE),
+            ChangeOversampler::new(factor, fidelity, SoftSaturation::<S>::LATE),
             SoftSaturation::default(),
         ),
         |Both(oversampler, saturation), place, sound: &[S], result| {
@@ -195,7 +196,10 @@ fn check_oversampler<S: Sample>(factor: Factor, quality: Quality) -> [(String, u
     );
     let both_ways = check(
         &format!("raised and lowered, {of}"),
-        &Both(Raiser::new(factor, quality), Lowerer::new(factor, quality)),
+        &Both(
+            Raiser::new(factor, fidelity, PhaseResponse::Linear),
+            Lowerer::new(factor, fidelity, PhaseResponse::Linear),
+        ),
         |Both(raiser, lowerer), _, sound: &[S], result| {
             let mut higher = vec![S::ZERO; sound.len() * factor.get()];
             raiser.process(sound, &mut higher);
@@ -206,7 +210,7 @@ fn check_oversampler<S: Sample>(factor: Factor, quality: Quality) -> [(String, u
     );
     let side = check(
         &format!("side, {of}"),
-        &Side::new(factor, quality),
+        &Side::new(factor, fidelity, PhaseResponse::Linear),
         |side, _, sound: &[S], result| {
             let mut raised = vec![S::ZERO; sound.len() * factor.get()];
             side.process(sound, &mut raised);
@@ -214,6 +218,24 @@ fn check_oversampler<S: Sample>(factor: Factor, quality: Quality) -> [(String, u
         },
     );
     [saturation, both_ways, side]
+}
+
+fn check_minimum_phase<S: Sample>(factor: Factor, fidelity: Fidelity) -> (String, u64) {
+    let of = format!("minimum phase, {factor:?}, {fidelity:?}");
+    check(
+        &format!("raised and lowered, {of}"),
+        &Both(
+            Raiser::new(factor, fidelity, PhaseResponse::Minimum),
+            Lowerer::new(factor, fidelity, PhaseResponse::Minimum),
+        ),
+        |Both(raiser, lowerer), _, sound: &[S], result| {
+            let mut higher = vec![S::ZERO; sound.len() * factor.get()];
+            raiser.process(sound, &mut higher);
+            let mut sound = sound.to_vec();
+            lowerer.process(&higher, &mut sound);
+            result.extend(sound);
+        },
+    )
 }
 
 fn check_filter<S: Sample>(kind: FilterKind) -> (String, u64) {
@@ -241,19 +263,23 @@ fn check_filter<S: Sample>(kind: FilterKind) -> (String, u64) {
     )
 }
 
-fn check_levels<S: Sample>(quality: Quality) -> [(String, u64); 3] {
-    let mean = check(
-        &format!("mean level, {quality:?}"),
-        &MeanLevel::new(2, rate(44_100), 0.005, quality),
-        |level, _, sound: &[S], result| {
-            let mut levels = vec![S::ZERO; sound.len()];
-            level.process([sound, sound], &mut levels);
-            result.extend(levels);
-        },
-    );
+fn check_mean_level<S: Sample>() -> (String, u64) {
+    let level = MeanLevel::new(2, rate(44_100), 0.005);
+    check("mean level", &level, |level, _, sound: &[S], result| {
+        let quiet: Vec<_> = sound
+            .iter()
+            .map(|sample| *sample * S::from_f64(0.5))
+            .collect();
+        let mut levels = vec![S::ZERO; sound.len()];
+        level.process([&quiet[..], sound], &mut levels);
+        result.extend(levels);
+    })
+}
+
+fn check_levels<S: Sample>(fidelity: Fidelity) -> [(String, u64); 2] {
     let peak = check(
-        &format!("peak level, {quality:?}"),
-        &PeakLevel::new(1, rate(44_100), quality),
+        &format!("peak level, {fidelity:?}"),
+        &PeakLevel::new(1, rate(44_100), fidelity),
         |level, _, sound: &[S], result| {
             let mut levels = vec![S::ZERO; 2 * sound.len()];
             level.process([sound], &mut levels);
@@ -261,15 +287,15 @@ fn check_levels<S: Sample>(quality: Quality) -> [(String, u64); 3] {
         },
     );
     let true_peak = check(
-        &format!("true peak, {quality:?}"),
-        &TruePeak::new(2, quality),
+        &format!("true peak, {fidelity:?}"),
+        &TruePeak::new(2, fidelity),
         |level, _, sound: &[S], result| {
             let mut peaks = vec![S::ZERO; sound.len()];
             level.process([sound, sound], &mut peaks);
             result.extend(peaks);
         },
     );
-    [mean, peak, true_peak]
+    [peak, true_peak]
 }
 
 /// `change` is how many samples the delay moves in each control step.
@@ -320,7 +346,7 @@ fn check_oscillator<S: Sample>(wave: &Wave<S>, is_modulated: bool) -> (String, u
     let new = Oscillator {
         phase: Phase::new(99),
         choice: TableChoice::new(Factor::X2, hz, step()),
-        lowerer: Lowerer::new(Factor::X2, Quality::Render),
+        lowerer: Lowerer::new(Factor::X2, Fidelity::Full, PhaseResponse::Linear),
         envelope,
         modulated: vec![S::ZERO; RAISED],
         tables: None,
@@ -427,9 +453,12 @@ fn check_partials<S: Sample>() -> (String, u64) {
 
 fn check_all<S: Sample>() -> Vec<(String, u64)> {
     let mut digests = Vec::new();
-    digests.extend(check_oversampler::<S>(Factor::X2, Quality::Render));
-    digests.extend(check_oversampler::<S>(Factor::X32, Quality::Render));
-    digests.extend(check_oversampler::<S>(Factor::X4, Quality::Draft));
+    digests.extend(check_oversampler::<S>(Factor::X2, Fidelity::Full));
+    digests.extend(check_oversampler::<S>(Factor::X32, Fidelity::Full));
+    digests.extend(check_oversampler::<S>(Factor::X4, Fidelity::Reduced));
+    digests.push(check_minimum_phase::<S>(Factor::X2, Fidelity::Full));
+    digests.push(check_minimum_phase::<S>(Factor::X32, Fidelity::Full));
+    digests.push(check_minimum_phase::<S>(Factor::X4, Fidelity::Reduced));
     for kind in [
         FilterKind::LowCut,
         FilterKind::HighCut,
@@ -439,8 +468,9 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
     ] {
         digests.push(check_filter::<S>(kind));
     }
-    for quality in [Quality::Render, Quality::Draft] {
-        digests.extend(check_levels::<S>(quality));
+    digests.push(check_mean_level::<S>());
+    for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        digests.extend(check_levels::<S>(fidelity));
     }
     digests.push(check_line::<S>("slowly", 0.37));
     digests.push(check_line::<S>("a little up", -2.3));
@@ -456,30 +486,32 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
 
 /// The digests of each tool in `f32` and `f64`. CI computes them on every platform. A change that is
 /// meant to change the sound changes them too.
-const DIGESTS: [&str; 29] = [
-    "saturation, X2, Render: 7E8BBE6E677079A0 08A0DB8ACFAAF34D",
-    "raised and lowered, X2, Render: 1F2DAD134FDEC08F 04B2DFE280182177",
-    "side, X2, Render: C4E0FF5C1DCDE655 2DBC2BF6CB983C2E",
-    "saturation, X32, Render: 9EAB9BB96AED1147 4D6ECF0CBC7E9475",
-    "raised and lowered, X32, Render: 245FEDD9291FFB51 8210F3514B92E29C",
-    "side, X32, Render: 8D6906D95B8ED1D9 E03D38F34238789B",
-    "saturation, X4, Draft: F2EF1AA1FE3FAFF8 E311D56AE521FA3B",
-    "raised and lowered, X4, Draft: 2F2CB1289285C00B 50EB385860ED08C9",
-    "side, X4, Draft: EB8177AA45808398 DE1C141CFDD17F65",
+const DIGESTS: [&str; 31] = [
+    "saturation, X2, Full: 7E8BBE6E677079A0 08A0DB8ACFAAF34D",
+    "raised and lowered, X2, Full: 1F2DAD134FDEC08F 04B2DFE280182177",
+    "side, X2, Full: C4E0FF5C1DCDE655 2DBC2BF6CB983C2E",
+    "saturation, X32, Full: 9EAB9BB96AED1147 4D6ECF0CBC7E9475",
+    "raised and lowered, X32, Full: 245FEDD9291FFB51 8210F3514B92E29C",
+    "side, X32, Full: 8D6906D95B8ED1D9 E03D38F34238789B",
+    "saturation, X4, Reduced: F2EF1AA1FE3FAFF8 E311D56AE521FA3B",
+    "raised and lowered, X4, Reduced: 2F2CB1289285C00B 50EB385860ED08C9",
+    "side, X4, Reduced: EB8177AA45808398 DE1C141CFDD17F65",
+    "raised and lowered, minimum phase, X2, Full: EE2135515266DE1E 6BD95C589E6694EF",
+    "raised and lowered, minimum phase, X32, Full: BD6AEE9DFE7D5E96 9E3C7306A33FCBEE",
+    "raised and lowered, minimum phase, X4, Reduced: 5A72937441292BE6 57A45345EDD9C95B",
     "LowCut: 363961619619EBDF 33389DC7E7416D18",
     "HighCut: 986024B27D250A6A D5B4270D89A154A3",
     "Bell: 304A26AE503B8B3E 50B4B442637B43EF",
     "LowShelf: EDC380989ECD4FA7 FB0C2E3AB424BE7B",
     "HighShelf: 0C2245B56DEA8FB3 1EB2B41EF8A49DCC",
-    "mean level, Render: CC9D321F418B49AC 4EEB4BC95DF12552",
-    "peak level, Render: F0EEBD55AF9219D3 0DBC68C0D8882B23",
-    "true peak, Render: 642D12543E8A0CAD B5F10F57DA6CA44E",
-    "mean level, Draft: A20AF7F2C57757EA 4B102C7AB82D11E2",
-    "peak level, Draft: 7F0120DAAAF4E8FF D5DFE2E7131D3A82",
-    "true peak, Draft: 0E35C5BCE7795A69 ADEB9A2B393D4E5B",
+    "mean level: C186811B944D47AC D0405A0A90A4CD92",
+    "peak level, Full: F0EEBD55AF9219D3 0DBC68C0D8882B23",
+    "true peak, Full: 642D12543E8A0CAD B5F10F57DA6CA44E",
+    "peak level, Reduced: 7F0120DAAAF4E8FF D5DFE2E7131D3A82",
+    "true peak, Reduced: 0E35C5BCE7795A69 ADEB9A2B393D4E5B",
     "line, slowly: 3857B070538E54BE 4F7758A1E2CAB31B",
-    "line, a little up: D564511B27DBD255 CC00FBDF7CD53101",
-    "line, up: 98396167DEFC708D FEBBA6142E896E0D",
+    "line, a little up: 7C0FD6282F57DC31 619FD187A2DF795B",
+    "line, up: 3FDA3BFBB27DE7E4 CA34D8C114BFE4F9",
     "oscillator, bent: F6E003D29DEC3FD1 F37C2FA09AE83E76",
     "oscillator, modulated: A5FEE5E519CDD1E9 8FA2DB1F4CB0C00C",
     "White noise: 755DCC813D35D4E1 5FE015264C1A00AF",
@@ -508,9 +540,9 @@ fn the_platform_makes_no_difference() {
 #[test]
 fn a_long_stretch_gives_the_same_as_short_ones() {
     let sound = noise::<f32>(1_000);
-    let mut oversampler = Oversampler::new(Factor::X8, Quality::Render);
-    let mut peaks = PeakLevel::new(1, rate(48_000), Quality::Render);
-    let mut true_peaks = TruePeak::new(1, Quality::Render);
+    let mut oversampler = Oversampler::new(Factor::X8, Fidelity::Full, PhaseResponse::Linear);
+    let mut peaks = PeakLevel::new(1, rate(48_000), Fidelity::Full);
+    let mut true_peaks = TruePeak::new(1, Fidelity::Full);
     let mut others = (oversampler.clone(), peaks.clone(), true_peaks.clone());
 
     let square = |_, raised: &mut [f32]| raised.iter_mut().for_each(|sample| *sample *= *sample);
@@ -595,18 +627,19 @@ fn tools_take_no_memory_while_they_run() {
     let mut sound = [0.5_f32; STEP];
     let (mut higher, mut levels) = ([0.0; 4 * STEP], [0.0; 2 * STEP]);
 
-    let (factor, quality) = (Factor::X4, Quality::Render);
-    let mut raiser = Raiser::new(factor, quality);
-    let mut lowerer = Lowerer::new(factor, quality);
-    let mut side = Side::new(factor, quality);
-    let mut whole = Oversampler::new(factor, quality);
-    let mut change = ChangeOversampler::new(factor, quality, 1);
+    let (factor, fidelity) = (Factor::X4, Fidelity::Full);
+    let mut raiser = Raiser::new(factor, fidelity, PhaseResponse::Linear);
+    let mut lowerer = Lowerer::new(factor, fidelity, PhaseResponse::Linear);
+    let mut side = Side::new(factor, fidelity, PhaseResponse::Linear);
+    let mut whole = Oversampler::new(factor, fidelity, PhaseResponse::Linear);
+    let mut change = ChangeOversampler::new(factor, fidelity, 1);
+    let mut early = Oversampler::new(factor, fidelity, PhaseResponse::Minimum);
     let mut saturation = SoftSaturation::default();
     let mut filter = Filter::new(1);
     let mut line = DelayLine::new(100, STEP);
-    let mut mean = MeanLevel::new(1, rate(48_000), 0.005, quality);
-    let mut peak = PeakLevel::new(1, rate(48_000), quality);
-    let mut true_peak = TruePeak::new(1, quality);
+    let mut mean = MeanLevel::new(1, rate(48_000), 0.005);
+    let mut peak = PeakLevel::new(1, rate(48_000), fidelity);
+    let mut true_peak = TruePeak::new(1, fidelity);
 
     let info = allocation_counter::measure(|| {
         for gain in [0.0, 6.0] {
@@ -614,6 +647,7 @@ fn tools_take_no_memory_while_they_run() {
             lowerer.process(&higher, &mut sound);
             side.process(&sound, &mut higher);
             whole.process(&mut sound, |_, _| {});
+            early.process(&mut sound, |_, _| {});
             let still = Line::new(2.0, 1.0, raised_step);
             change.process(&mut sound, |place, raised| {
                 saturation.change(raised, still, still, place);
@@ -629,12 +663,13 @@ fn tools_take_no_memory_while_they_run() {
             peak.process([&sound[..]], &mut levels);
             true_peak.process([&sound[..]], &mut levels[..STEP]);
         }
-        let tools: [&mut dyn Memory; 11] = [
+        let tools: [&mut dyn Memory; 12] = [
             &mut raiser,
             &mut lowerer,
             &mut side,
             &mut whole,
             &mut change,
+            &mut early,
             &mut saturation,
             &mut filter,
             &mut line,

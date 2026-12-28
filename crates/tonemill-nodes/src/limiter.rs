@@ -1,0 +1,345 @@
+//! An effect that keeps peaks below a ceiling.
+
+use std::collections::VecDeque;
+
+use tonemill_core::node::{
+    Activity, AudioInput, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
+};
+use tonemill_core::parameter::{Description, Descriptions, Key, Values};
+use tonemill_core::unit::{Decibels, Seconds};
+use tonemill_core::{Sample, math};
+
+use crate::common::{Delayed, count, describe_layout, ends_step, samples};
+pub use crate::common::{IN, LAYOUT, OUT};
+use crate::dynamics::kept;
+use crate::tools::{Memory, TruePeak};
+
+/// The name of the type.
+pub const NAME: &str = "limiter";
+/// The gain that the reduction takes, in decibels: 0 without any, and below it otherwise.
+pub const REDUCTION: Key<CvOutput<Decibels>> = Key::new("reduction");
+/// The setting for how long before a peak the gain begins to fall, from 0.5 to 20 ms. It begins at
+/// 5 ms. The sound is late by as much, and by the time that finding the peaks takes.
+pub const LOOK_AHEAD: Key<Seconds> = Key::new("look ahead");
+/// The parameter for the highest level that comes out, from -24 to 0 dB. It begins at -1.
+pub const CEILING: Key<Decibels> = Key::new("ceiling");
+/// The parameter for the time in which 63% of a reduction is gone, from 10 ms to 3 s. It begins at
+/// 100 ms.
+pub const RELEASE: Key<Seconds> = Key::new("release");
+
+/// How long after a peak the gain waits before it rises again. The peaks of a bass from 33 Hz on
+/// come faster than this, so the gain stands still for it and does not bend it.
+const HOLD: Seconds = Seconds(0.015);
+
+/// Keeps peaks below a ceiling, also those between the samples.
+///
+/// In *render*, sound below 0.9 of Nyquist passes the ceiling by at most 0.05 dB, and in *draft* by
+/// 0.1 dB. Every channel gets the same gain, so that the image does not move. Sound that stays below
+/// the ceiling passes bit for bit, only later by the latency.
+///
+/// A ceiling that moves holds for the sound that comes in from then on.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Limiter;
+
+/// The settings of a [`Limiter`].
+#[derive(Debug, Clone)]
+pub struct Settings {
+    channels: Channels,
+    look_ahead: Seconds,
+}
+
+impl Settings {
+    /// The samples in which the gain falls.
+    fn ahead(&self, session: &Session) -> usize {
+        samples(self.look_ahead, session.rate()).max(1)
+    }
+
+    /// By how many samples the sound is late.
+    fn latency(&self, session: &Session) -> usize {
+        // It is the same for any number of channels. A peak lies between two samples, and the gain
+        // has to be down at the first of them.
+        let peaks = TruePeak::<f32>::new(1, session.profile().fidelity());
+        peaks.latency() + self.ahead(session) + 1
+    }
+}
+
+impl NodeType for Limiter {
+    type Settings = Settings;
+
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let times = Seconds(0.000_5)..=Seconds(0.02);
+        let look_ahead = Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.005))?;
+        Ok(Descriptions::settings([
+            describe_layout()?,
+            look_ahead.logarithmic()?,
+        ])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
+        Ok(Settings {
+            channels: settings.get(LAYOUT)?,
+            look_ahead: settings.get(LOOK_AHEAD)?,
+        })
+    }
+
+    fn describe(
+        &self,
+        settings: &Settings,
+        session: &Session,
+    ) -> Result<NodeDescription, NodeError> {
+        let ceiling = Decibels(-24.0)..=Decibels(0.0);
+        let release = Seconds(0.01)..=Seconds(3.0);
+        let parameters = [
+            Description::number(CEILING, "Ceiling", ceiling, Decibels(-1.0))?,
+            Description::number(RELEASE, "Release", release, Seconds(0.1))?.logarithmic()?,
+        ];
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, settings.channels)
+            .with_audio_output(OUT, settings.channels)
+            .with_cv_output(REDUCTION)
+            .with_parameters(Descriptions::parameters(parameters)?)
+            .with_latency(settings.latency(session)))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Limiter {
+    type Node = Running<S>;
+
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+        let session = start.session();
+        let channels = count(settings.channels, session);
+        let step = session.step().samples();
+        let latency = settings.latency(session);
+        let ahead = settings.ahead(session);
+        Ok(Running {
+            input: start.place(IN)?,
+            output: start.place(OUT)?,
+            reduction: start.place(REDUCTION)?,
+            ceiling: start.place(CEILING)?,
+            release: start.place(RELEASE)?,
+            sound: Delayed::new(channels, latency, step),
+            peaks: TruePeak::new(channels, session.profile().fidelity()),
+            lowest: Lowest::new(ahead + 2 + samples(HOLD, session.rate())),
+            released: Gain::ONE,
+            smooth: Smooth::new(ahead + 1),
+            gain: 1.0,
+            is_silent: true,
+            highest: vec![S::ZERO; step].into(),
+            gains: vec![S::ZERO; step].into(),
+        })
+    }
+}
+
+/// A gain from 0 to 1 as a whole number, so that adding up many of them and taking them away again
+/// leaves no rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Gain(u64);
+
+impl Gain {
+    const ONE: Self = Self(1 << 32);
+
+    /// The next lower one, so that nothing passes a ceiling by rounding.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it is held in the range"
+    )]
+    fn new(gain: f64) -> Self {
+        // Something that is no number becomes 0.
+        Self((gain * Self::ONE.get()) as u64).min(Self::ONE)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "it has at most 33 bits")]
+    const fn get(self) -> f64 {
+        self.0 as f64
+    }
+}
+
+/// The lowest of the latest gains.
+#[derive(Debug, Clone)]
+struct Lowest {
+    /// Those that can still become the lowest one, with their ages counted back from `now`. Each is
+    /// lower than those after it.
+    waiting: VecDeque<(u64, Gain)>,
+    now: u64,
+    samples: u64,
+}
+
+impl Lowest {
+    /// The lowest of so many gains, which all were 1 until now.
+    fn new(samples: usize) -> Self {
+        let mut waiting = VecDeque::with_capacity(samples + 1);
+        waiting.push_back((0, Gain::ONE));
+        Self {
+            waiting,
+            now: 0,
+            samples: samples as u64,
+        }
+    }
+
+    fn next(&mut self, gain: Gain) -> Gain {
+        self.now += 1;
+        while self.waiting.back().is_some_and(|(_, last)| *last >= gain) {
+            self.waiting.pop_back();
+        }
+        self.waiting.push_back((self.now, gain));
+        let oldest = self.now.saturating_sub(self.samples);
+        while self.waiting.front().is_some_and(|(at, _)| *at <= oldest) {
+            self.waiting.pop_front();
+        }
+        self.waiting.front().map_or(gain, |(_, lowest)| *lowest)
+    }
+}
+
+/// The sum of the latest numbers.
+#[derive(Debug, Clone)]
+struct Sum {
+    latest: Box<[u64]>,
+    place: usize,
+    total: u64,
+}
+
+impl Sum {
+    fn new(samples: usize, value: u64) -> Self {
+        Self {
+            latest: vec![value; samples].into(),
+            place: 0,
+            total: value * samples as u64,
+        }
+    }
+
+    fn next(&mut self, value: u64) -> u64 {
+        let oldest = std::mem::replace(&mut self.latest[self.place], value);
+        self.total = self.total - oldest + value;
+        self.place += 1;
+        if self.place == self.latest.len() {
+            self.place = 0;
+        }
+        self.total
+    }
+}
+
+/// A mean over the latest gains, which begins and ends gently: the mean of means. A single one
+/// would leave corners, which make false tones.
+#[derive(Debug, Clone)]
+struct Smooth {
+    first: Sum,
+    second: Sum,
+    /// The sum of a gain that has been 1 for long.
+    all: u64,
+}
+
+impl Smooth {
+    /// The mean over so many gains, at least two, which all were 1 until now.
+    fn new(samples: usize) -> Self {
+        let first = Sum::new(samples.div_ceil(2), Gain::ONE.0);
+        // Together they reach over one less than their lengths.
+        let second = Sum::new(samples / 2 + 1, first.total);
+        Self {
+            // 32 bits, and twice 11 for 20 ms at the highest rates.
+            all: second.total,
+            first,
+            second,
+        }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "rounded in the last bit, and exact for 1"
+    )]
+    fn next(&mut self, gain: Gain) -> f64 {
+        self.second.next(self.first.next(gain.0)) as f64 / self.all as f64
+    }
+}
+
+/// A [`Limiter`] in a graph.
+#[derive(Debug)]
+pub struct Running<S> {
+    input: Place<AudioInput>,
+    output: Place<AudioOutput>,
+    reduction: Place<CvOutput<Decibels>>,
+    ceiling: Place<Decibels>,
+    release: Place<Seconds>,
+    sound: Delayed<S>,
+    peaks: TruePeak<S>,
+    lowest: Lowest,
+    /// The lowest gain, which rises with the release.
+    released: Gain,
+    smooth: Smooth,
+    /// What came out of it last.
+    gain: f64,
+    is_silent: bool,
+    /// For each sample of a stretch: the highest point of the wave, and the ceiling, which then
+    /// becomes the gain.
+    highest: Box<[S]>,
+    gains: Box<[S]>,
+}
+
+impl<S: Sample> Node<S> for Running<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        let is_input_silent = stretch.is_silent(self.input);
+        if self.is_silent && is_input_silent {
+            return Activity::Resting;
+        }
+        let frames = stretch.frames();
+        let input = stretch.input(self.input);
+        let highest = &mut self.highest[..frames];
+        self.peaks.process(input.channels(), highest);
+
+        let Seconds(release) = stretch.parameter(self.release).now;
+        let kept = kept(release, stretch.session().rate().hz().into());
+        let gains = &mut self.gains[..frames];
+        stretch.write_line(stretch.parameter(self.ceiling), gains);
+        for (gain, highest) in gains.iter_mut().zip(highest) {
+            let needed = if *highest > *gain {
+                Gain::new((*gain).into() / (*highest).into())
+            } else {
+                Gain::ONE
+            };
+            let lowest = self.lowest.next(needed);
+            self.released = if lowest <= self.released {
+                lowest
+            } else {
+                let distance = lowest.0 - self.released.0;
+                Gain(lowest.0 - left(distance, kept))
+            };
+            self.gain = self.smooth.next(self.released);
+            *gain = S::from_f64(self.gain);
+        }
+
+        if !self.sound.is_silent() || !is_input_silent {
+            let gains = &self.gains[..frames];
+            let mut output = stretch.output(self.output);
+            self.sound.process(input, &mut output, gains);
+        }
+        if ends_step(stretch) {
+            let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
+            self.is_silent = parts.end_step();
+            // It rises to 1 only when nothing below is left in any memory of the gain.
+            self.is_silent &= self.gain >= 1.0;
+            stretch.set_cv(self.reduction, Decibels(math::gain_to_db(self.gain)));
+        }
+        if self.is_silent {
+            Activity::Resting
+        } else {
+            Activity::Sounding
+        }
+    }
+}
+
+/// What is left of the distance to a gain after a sample. It is rounded down, so nothing is left at
+/// last.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "it has at most 33 bits, and only gets smaller"
+)]
+fn left(distance: u64, kept: f64) -> u64 {
+    (distance as f64 * kept) as u64
+}

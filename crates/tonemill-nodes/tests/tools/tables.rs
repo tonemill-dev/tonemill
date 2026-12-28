@@ -3,10 +3,13 @@
 use std::any::type_name;
 use std::f64::consts::{PI, TAU};
 
+use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Line, Sample, math};
-use tonemill_nodes::tools::{Factor, Harmonic, Lowerer, Memory, Phase, Quality, TableChoice, Wave};
+use tonemill_nodes::tools::{
+    Factor, Harmonic, Lowerer, Memory, Phase, PhaseResponse, SoftSaturation, TableChoice, Wave,
+};
 
-use crate::support::{STEP, db, noise, number, rate, spectrum, step};
+use crate::support::{STEP, db, false_tones, noise, number, rate, spectrum, step};
 
 /// Samples at the raised rate, and as many cycles as a tone has in them.
 const SAMPLES: usize = 1 << 13;
@@ -15,10 +18,10 @@ const SAMPLES: usize = 1 << 13;
 /// `SAMPLES` at the rate of the session.
 fn lowered<S: Sample>(
     factor: Factor,
-    quality: Quality,
+    fidelity: Fidelity,
     mut raised_step: impl FnMut(usize, &mut [S]),
 ) -> Vec<f64> {
-    let mut lowerer = Lowerer::new(factor, quality);
+    let mut lowerer = Lowerer::new(factor, fidelity, PhaseResponse::Minimum);
     let mut raised = vec![S::ZERO; STEP * factor.get()];
     let mut result = Vec::new();
     for index in 0..2 * SAMPLES / STEP {
@@ -44,6 +47,17 @@ fn still(pitch: f64, factor: Factor) -> Line<f64> {
     Line::new(pitch, pitch, raised_step(factor))
 }
 
+/// The cycles in `SAMPLES` of the tone that is closest to this one. Their number is odd, so that what
+/// folds back lands beside the harmonics.
+fn whole_cycles(hertz: f64, hz: u32) -> usize {
+    let cycles = (3..SAMPLES / 2).step_by(2);
+    let closest = cycles.min_by_key(|cycles| {
+        let far = number(*cycles) * f64::from(hz) / number(SAMPLES) - hertz;
+        far.abs().to_bits()
+    });
+    closest.expect("a pitch")
+}
+
 /// A wave at a steady pitch, or a pulse of this width.
 fn steady<S: Sample>(wave: &Wave<S>, hz: u32, cycles: usize, width: Option<f64>) -> Vec<f64> {
     let factor = Factor::X2;
@@ -51,7 +65,7 @@ fn steady<S: Sample>(wave: &Wave<S>, hz: u32, cycles: usize, width: Option<f64>)
     let mut phase = Phase::default();
     let mut phases = [0; 2 * STEP];
     let pitch = still(pitch(cycles, factor), factor);
-    lowered(factor, Quality::Render, |_, raised| {
+    lowered(factor, Fidelity::Full, |_, raised| {
         let tables = choice.follow(pitch);
         phase.advance(pitch, 0, &mut phases);
         match width {
@@ -95,13 +109,7 @@ fn check_harmonics<S: Sample>(hz: u32, pitches: &[f64]) {
     ];
     let [saw, triangle, sine, other] = &waves;
     for hertz in pitches {
-        // Odd, so that what folds back lands beside the harmonics.
-        let cycles = (3..SAMPLES / 4).step_by(2);
-        let cycles = cycles.min_by_key(|cycles| {
-            let far = number(*cycles) * f64::from(hz) / number(SAMPLES) - hertz;
-            far.abs().to_bits()
-        });
-        let cycles = cycles.expect("a pitch");
+        let cycles = whole_cycles(*hertz, hz);
         let name = |wave: &str| format!("{wave} at {hertz} Hz, rate {hz}, {}", type_name::<S>());
 
         let sound = steady(saw, hz, cycles, None);
@@ -163,7 +171,7 @@ fn while_the_pitch_and_the_width_move_every_sample_is_right() {
     let run = |read: Read<'_>| {
         let mut phase = Phase::default();
         let mut phases = [0; 2 * STEP];
-        lowered(factor, Quality::Render, |step, raised| {
+        lowered(factor, Fidelity::Full, |step, raised| {
             phase.advance(pitches(step), 0, &mut phases);
             read(step, &phases, raised);
         })
@@ -204,6 +212,100 @@ fn while_the_pitch_and_the_width_move_every_sample_is_right() {
     }
 }
 
+/// A steady saw or square whose tables end at 43.5 kHz, bent by this drive, if any.
+fn ended(factor: Factor, hz: u32, cycles: usize, is_square: bool, drive: Option<f32>) -> Vec<f64> {
+    let wave = Wave::<f32>::saw(rate(hz));
+    let choice = TableChoice::new(factor, rate(hz), step()).with_end(43_500.0);
+    let pitch = still(pitch(cycles, factor), factor);
+    let half = Line::new(0.5, 0.5, raised_step(factor));
+    let (mut phase, mut phases) = (Phase::default(), vec![0; STEP * factor.get()]);
+    let (mut saturation, mut before) = (SoftSaturation::default(), 0.0);
+    lowered(factor, Fidelity::Full, |_, raised| {
+        phase.advance(pitch, 0, &mut phases);
+        if is_square {
+            wave.read_pulse(choice.follow(pitch), half, 0, &phases, raised);
+        } else {
+            wave.read(choice.follow(pitch), 0, &phases, raised);
+        }
+        if let Some(drive) = drive {
+            let line = |value| Line::new(value, value, raised_step(factor));
+            let straight = raised.to_vec();
+            saturation.change(raised, line(drive), line(1.0), 0);
+            // The change belongs to the sound one sample before.
+            for (sample, straight) in raised.iter_mut().zip(straight) {
+                *sample += before;
+                before = straight;
+            }
+        }
+    })
+}
+
+#[test]
+fn tables_that_end_keep_what_is_heard_whole_and_have_nothing_above() {
+    const HZ: u32 = 192_000;
+    // Room for 3 to 64 harmonics: just enough for a table, almost enough, and between two.
+    for hertz in [1_390.0, 1_340.0, 925.0, 690.0, 670.0, 14_400.0] {
+        let cycles = whole_cycles(hertz, HZ);
+        let sound = ended(Factor::X8, HZ, cycles, false, None);
+        for (bin, line) in spectrum(&sound).iter().enumerate().take(SAMPLES * 9 / 20) {
+            let frequency = number(bin) * f64::from(HZ) / number(SAMPLES);
+            let is_harmonic = bin > 0 && bin % cycles == 0;
+            if is_harmonic && frequency < 21_700.0 {
+                let change = db(line * PI * number(bin / cycles) / 2.0);
+                assert!(change.abs() < 0.01, "{hertz}: {change} dB at {frequency}");
+            } else if !is_harmonic || frequency > 43_500.0 {
+                let level = db(*line);
+                assert!(level < -120.0, "{hertz}: {level} dB at {frequency}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_curve_behind_tables_that_end_leaves_no_false_tones() {
+    // 1.4 and 1.5 MHz. The last pitches have a single harmonic or two.
+    for (factor, hz) in [
+        (Factor::X32, 44_100),
+        (Factor::X32, 48_000),
+        (Factor::X16, 96_000),
+    ] {
+        for hertz in [440.0, 3_100.0, 8_100.0, 13_700.0, 14_900.0] {
+            for is_square in [false, true] {
+                let cycles = whole_cycles(hertz, hz);
+                let sound = ended(factor, hz, cycles, is_square, Some(16.0));
+                let level = false_tones(&sound, cycles);
+                assert!(level < -100.0, "{hertz}, square {is_square}: {level} dB");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pitch_above_the_end_keeps_its_first_harmonic() {
+    let (factor, wave) = (Factor::X2, Wave::<f64>::saw(rate(48_000)));
+    let choice = TableChoice::new(factor, rate(48_000), step());
+    let phases = [0, 1, 2, 3, 4, 5, 6, 7].map(|eighth| eighth << 29);
+    let read = |choice: TableChoice| {
+        let mut sound = [0.0; 8];
+        wave.read(choice.follow(still(0.1, factor)), 0, &phases, &mut sound);
+        sound
+    };
+    let first = phases.map(|phase| exact_saw(1, phase));
+    for end in [1_000.0, 0.0, -5.0, f64::NEG_INFINITY] {
+        for (sample, first) in read(choice.with_end(end)).iter().zip(first) {
+            assert!(
+                (sample - first).abs() < 1e-6,
+                "{end}: {sample}, not {first}"
+            );
+        }
+    }
+    // An end beyond the one that a choice has by itself changes nothing, nor does one that is not a
+    // number.
+    for end in [1e9, f64::INFINITY, f64::NAN] {
+        assert_eq!(read(choice.with_end(end)), read(choice), "{end}");
+    }
+}
+
 #[test]
 fn sound_can_modulate_the_pitch_by_twice_its_frequency() {
     let (factor, hz) = (Factor::X8, 48_000);
@@ -222,7 +324,7 @@ fn sound_can_modulate_the_pitch_by_twice_its_frequency() {
         let mut phase = Phase::default();
         let samples = STEP * factor.get();
         let mut phases = vec![0; samples];
-        let sound = lowered(factor, Quality::Render, |step, raised| {
+        let sound = lowered(factor, Fidelity::Full, |step, raised| {
             let period = SAMPLES * factor.get();
             let pitches: Vec<f64> = (0..samples)
                 .map(|sample| {

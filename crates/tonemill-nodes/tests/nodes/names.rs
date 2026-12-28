@@ -1,0 +1,110 @@
+//! What a graph can say of each node. Files of users hold these names, so none of them may change,
+//! and a default that changes would change their sound.
+
+use std::fmt::Write;
+
+use tonemill_core::node::{NodeType, Session, Signal};
+use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Values};
+use tonemill_core::{Layout, SampleRate};
+use tonemill_nodes::basic::{Gain, Meter, Mix, Multiply, Pan, PureDelay, Width};
+use tonemill_nodes::compressor::Compressor;
+use tonemill_nodes::delay::Delay;
+use tonemill_nodes::equalizer::Equalizer;
+use tonemill_nodes::limiter::Limiter;
+use tonemill_nodes::reverb::Reverb;
+use tonemill_nodes::saturation::Saturation;
+
+fn value(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Number { number, .. }) => format!("{number:.4}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned(),
+        Some(Value::Whole(number)) => number.to_string(),
+        Some(Value::Choice(name)) => name.clone(),
+        Some(Value::Switch(is_on)) => if *is_on { "on" } else { "off" }.to_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn line(what: &str, one: &Description) -> String {
+    let kind = match one.kind() {
+        Kind::Number(number) => {
+            let scale = if number.scale == Scale::Logarithmic {
+                ", logarithmic"
+            } else {
+                ""
+            };
+            let (low, high) = (number.low, number.high);
+            format!("{low} to {high} {}{scale}", number.unit)
+        }
+        Kind::Whole { low, high, .. } => format!("{low} to {high}"),
+        Kind::Choice { names, .. } => names.join(" | "),
+        Kind::Switch => "off | on".to_owned(),
+        other => format!("{other:?}"),
+    };
+    let defaults = (0..one.count().unwrap_or(1)).map(|place| value(one.default_value(place)));
+    let mut defaults: Vec<_> = defaults.collect();
+    defaults.dedup();
+    let (name, text) = (one.name(), one.text());
+    format!(
+        "  {what} \"{name}\" ({text}): {kind}; {}\n",
+        defaults.join(", ")
+    )
+}
+
+fn describe<T: NodeType + Default>(list: &mut String) {
+    let node_type = T::default();
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let session = Session::new(rate, Layout::stereo());
+    let settings: Descriptions = node_type.settings().expect("settings");
+    let values = settings.complete(&Values::new()).expect("defaults");
+    let read = node_type.read(&values).expect("defaults that fit");
+    let node = node_type.describe(&read, &session).expect("a node");
+    writeln!(list, "{}, late by {}", node_type.name(), node.latency()).expect("text");
+    let signal = |signal: Signal| match signal {
+        Signal::Audio(_) => "audio".to_owned(),
+        Signal::Cv(unit) => format!("CV in {unit}"),
+        Signal::Notes => "notes".to_owned(),
+    };
+    for end in node.inputs() {
+        let many = if end.repeats { ", repeats" } else { "" };
+        writeln!(
+            list,
+            "  input \"{}\": {}{many}",
+            end.name,
+            signal(end.signal)
+        )
+        .expect("text");
+    }
+    for end in node.outputs() {
+        writeln!(list, "  output \"{}\": {}", end.name, signal(end.signal)).expect("text");
+    }
+    for one in &settings {
+        list.push_str(&line("setting", one));
+    }
+    for one in node.parameters() {
+        list.push_str(&line("parameter", one));
+    }
+}
+
+#[test]
+fn names_ranges_and_defaults_stay() {
+    let mut list = String::new();
+    describe::<Gain>(&mut list);
+    describe::<Mix>(&mut list);
+    describe::<Pan>(&mut list);
+    describe::<Width>(&mut list);
+    describe::<Multiply>(&mut list);
+    describe::<Meter>(&mut list);
+    describe::<PureDelay>(&mut list);
+    describe::<Saturation>(&mut list);
+    describe::<Equalizer>(&mut list);
+    describe::<Compressor>(&mut list);
+    describe::<Limiter>(&mut list);
+    describe::<Reverb>(&mut list);
+    describe::<Delay>(&mut list);
+    // By lines, as Git may change their ends.
+    let known = include_str!("names.txt").lines();
+    assert!(list.lines().eq(known), "not as in names.txt:\n{list}");
+}

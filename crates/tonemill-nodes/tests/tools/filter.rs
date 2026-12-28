@@ -3,7 +3,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use tonemill_core::{ControlStep, Sample, math};
-use tonemill_nodes::tools::{Band, Filter, FilterKind, Response, ResponseLine};
+use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 
 use crate::support::{STEP, bin, db, noise, number, rate, sine, spectrum, step};
 
@@ -193,6 +193,27 @@ fn no_curve_goes_beyond_its_analog_model_up_to_nyquist() {
     }
 }
 
+/// In a loop, the smallest rise would grow without end.
+#[test]
+fn a_high_cut_without_a_bump_rises_nowhere_above_1() {
+    for hz in [8_000, 44_100, 48_000, 192_000] {
+        for part in 1..40 {
+            let band = Band {
+                kind: FilterKind::HighCut,
+                hertz: 1_000.0 * math::exp2(number(part) / 7.0),
+                q: FRAC_1_SQRT_2,
+                gain: 0.0,
+            };
+            let frequencies: Vec<f64> = (0..200)
+                .map(|place| f64::from(hz) * number(place) / 400.0)
+                .collect();
+            for (level, hertz) in levels(&band, hz, &frequencies).iter().zip(&frequencies) {
+                assert!(*level < 1e-9, "{band:?}: {level} dB at {hertz} Hz of {hz}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_filter_that_changes_nothing_passes_every_bit() {
     fn check<S: Sample>() {
@@ -258,6 +279,27 @@ fn a_long_way_between_far_filters_stays_between_them() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_moving_band_goes_where_it_is_told() {
+    let bell = |gain| Band {
+        kind: FilterKind::Bell,
+        hertz: 1_000.0,
+        q: 1.0,
+        gain,
+    };
+    let line = |from: f64, to: f64| {
+        let [from, to] = [from, to].map(|gain| bell(gain).response(rate(48_000)));
+        ResponseLine::new(from, to, step())
+    };
+    let mut band = MovingBand::new(bell(3.0), rate(48_000), step());
+    assert_eq!(*band.line(), line(3.0, 3.0));
+    // On from the last value, back to an earlier one, by a leap, and still.
+    for (from, to) in [(3.0, 6.0), (6.0, 3.0), (-9.0, 12.0), (12.0, 12.0)] {
+        band.begin(bell(from), bell(to));
+        assert_eq!(*band.line(), line(from, to), "{from} to {to}");
     }
 }
 
