@@ -541,6 +541,10 @@ fn a_meter_shows_silence_from_the_start_and_again_after_sound() {
         assert_eq!(values[0], f64::NEG_INFINITY);
         assert!(values[60] > -20.0);
         assert_eq!(values[heard.awake / 32], f64::NEG_INFINITY);
+        // It falls down to where nobody hears anything, and not from somewhere above.
+        let mut shown = values.iter().rev().filter(|level| level.is_finite());
+        let last = shown.next().expect("there was sound");
+        assert!(*last < -180.0, "{last} dB");
     }
 }
 
