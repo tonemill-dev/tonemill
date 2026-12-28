@@ -2,6 +2,7 @@
 //! and right.
 
 use tonemill_core::math;
+use tonemill_core::unit::Plain;
 
 use super::moment::Oscillator;
 use crate::basic::pan::Law;
@@ -44,8 +45,9 @@ impl Unison {
             let side = spread * if is_across { -place } else { place };
             if spread > 0.0 {
                 // In the centre it is as loud as without a spread.
-                let near = |side: f64| Law::Minus4_5.gain(1.0 + side) / Law::Minus4_5.gain(1.0);
-                *sides = [gain * near(-side), gain * near(side)];
+                let gains = |side| Law::Minus4_5.gains(Plain(side), true);
+                let [centre, _] = gains(0.0);
+                *sides = gains(side).map(|near| gain * (near / centre));
             }
         }
         unison

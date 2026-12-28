@@ -16,3 +16,5 @@
 | 12 | The synthesizer works in stretches of any length | synthesizer | Nothing in it needs whole control steps, so a loop may cut them |
 | 13 | A flood of driven notes, one for each sample, takes longer than a control step | synthesizer | Each note that gives way is computed to the end of its fade at once. A limit would bring back clicks |
 | 14 | Slow to pitch reaches an octave | synthesizer | With two octaves, all vibrato lay in the lowest 2% of the control. CV reaches further |
+| 15 | Struck sounds and drums were shaped by measuring recordings under CC0, and none of those is in the repository | struck, drums | They give decay, levels of partials and noise in numbers that a test can hold. The ear decides what is left |
+| 16 | A thousand strikes within 10 ms take about 30 ms | struck, drums | Each voice that gives way is computed to its end. Nobody plays it, and a limit would click |

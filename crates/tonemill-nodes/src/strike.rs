@@ -1,0 +1,252 @@
+//! What the struck instrument and the drum kit share: what is heard of a partial, and the sounds of all
+//! strikes.
+
+use tonemill_core::node::Activity;
+use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
+
+use crate::common::activity;
+use crate::tools::{Envelope, EnvelopeRates, EnvelopeTimes, Memory, Tail, Voice, Voices};
+
+/// About how loud a frequency seems against others of the same level, for an ear at a usual level.
+pub(crate) fn heard(hertz: f64) -> f64 {
+    let highs = hertz / 14_000.0;
+    hertz / (hertz + 80.0) / (1.0 + highs * highs)
+}
+
+/// The share of a partial that is played: from 18 kHz on less and less, and nothing above 20. What
+/// nobody hears is left out, so that a note is the same at every rate.
+pub(crate) fn audible(hertz: f64) -> f64 {
+    math::clamp((20_000.0 - hertz) / 2_000.0, 0.0, 1.0)
+}
+
+/// Where the sine of a partial begins, by its place among the others: at 0, but up or down by turns
+/// that keep them from adding up to a click.
+pub(crate) const fn phase(place: usize) -> f64 {
+    if (place & (place >> 1)).count_ones() % 2 == 0 {
+        0.0
+    } else {
+        0.5
+    }
+}
+
+/// The gain of a partial so many octaves above some pitch, in a sound that is raised by `tilt` times
+/// 6 dB for each of them.
+pub(crate) fn tilted(octaves: f64, tilt: f64) -> f64 {
+    if tilt == 0.0 {
+        1.0
+    } else {
+        math::clamp(math::exp2(octaves * tilt), 0.03, 4.0)
+    }
+}
+
+/// How often 60 dB are taken away in a second when a key is pressed further down. Pressed fully, a
+/// sound is over within a tenth of a second.
+pub(crate) fn pressed(pressure: f64) -> f64 {
+    12.0 * pressure * pressure
+}
+
+/// The time in seconds in which something falls by 60 dB that would take `natural` seconds, while
+/// something else takes them away `damped` times in a second.
+pub(crate) fn seconds(natural: f64, damped: f64) -> f64 {
+    1.0 / (1.0 / natural + damped)
+}
+
+/// The sound of one strike, as [`Strikes`] sees it.
+pub(crate) trait Strike<S> {
+    /// Adds the next samples to two channels, up to a control step of them, while neither the note nor
+    /// a parameter moves it any more. `memory` is memory for them.
+    fn add_rest(&mut self, sum: [&mut [S]; 2], memory: [&mut [S]; 3]);
+
+    /// How loud it is, to find out which one gives way.
+    fn level(&self) -> f64;
+
+    /// Ends a control step, and tells whether nothing is left of it.
+    fn end_step(&mut self) -> bool;
+}
+
+/// Whether a sound still has its place.
+#[derive(Debug)]
+enum Stage {
+    Ringing,
+    /// It has given way.
+    Fading(Envelope),
+}
+
+/// The sounds of all strikes, each in the place of its voice, and the sum of them in two channels.
+#[derive(Debug)]
+pub(crate) struct Strikes<T, S> {
+    all: Box<[(T, Stage)]>,
+    fades: Fades,
+    /// The ends of sounds that lost their place in a flood.
+    tails: [Tail<S>; 2],
+    /// Memory for a control step: the sum, one sound that fades, and more for what computes them.
+    sum: [Box<[S]>; 2],
+    one: [Box<[S]>; 2],
+    memory: [Box<[S]>; 3],
+}
+
+impl<S: Sample, T: Strike<S>> Strikes<T, S> {
+    pub(crate) fn new(
+        voices: &Voices,
+        rate: SampleRate,
+        step: ControlStep,
+        make: impl Fn() -> T,
+    ) -> Self {
+        let memory = |()| vec![S::ZERO; step.samples()].into_boxed_slice();
+        let places = 0..voices.places();
+        Self {
+            all: places.map(|_| (make(), Stage::Ringing)).collect(),
+            fades: Fades::new(rate, step),
+            tails: [(); 2].map(|()| Tail::new(rate)),
+            sum: [(); 2].map(memory),
+            one: [(); 2].map(memory),
+            memory: [(); 3].map(memory),
+        }
+    }
+
+    /// The sound in a place.
+    pub(crate) fn get(&mut self, place: usize) -> &mut T {
+        &mut self.all[place].0
+    }
+
+    /// The sounds in all places, among them what is left in free ones.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.all.iter_mut().map(|(sound, _)| sound)
+    }
+
+    /// The sound in a free place, which is about to be struck.
+    pub(crate) fn begin(&mut self, place: usize) -> &mut T {
+        let (sound, stage) = &mut self.all[place];
+        *stage = Stage::Ringing;
+        sound
+    }
+
+    /// Lets the sound in a place fade in a spare one.
+    pub(crate) fn give_way(&mut self, from: usize, to: usize) {
+        self.all.swap(from, to);
+        self.all[to].1 = Stage::Fading(Envelope::fading());
+    }
+
+    /// Computes the rest of a fade at once.
+    pub(crate) fn finish(&mut self, place: usize) {
+        let (sound, stage) = &mut self.all[place];
+        let Stage::Fading(fade) = stage else { return };
+        let samples = self.fades.step.samples();
+        let mut later = 0;
+        while !fade.is_over() {
+            let mut one = parts(&mut self.one, samples);
+            silence(&mut one);
+            sound.add_rest(
+                one.each_mut().map(|one| &mut **one),
+                parts(&mut self.memory, samples),
+            );
+            let [levels, ..] = parts(&mut self.memory, samples);
+            self.fades.process(fade, one, levels);
+            for (one, tail) in self.one.iter().zip(&mut self.tails) {
+                tail.add(later, one);
+            }
+            later += samples;
+        }
+    }
+
+    /// Computes the sum of so many samples of all voices, for both channels, and gives it with memory
+    /// for as many. `add` adds those of one sound to two channels, with the same memory.
+    pub(crate) fn compute(
+        &mut self,
+        voices: &Voices,
+        samples: usize,
+        mut add: impl FnMut(&mut T, &Voice, [&mut [S]; 2], [&mut [S]; 3]),
+    ) -> ([&mut [S]; 2], [&mut [S]; 3]) {
+        let mut sum = parts(&mut self.sum, samples);
+        silence(&mut sum);
+        for (place, voice) in voices.sounding() {
+            let (sound, stage) = &mut self.all[place];
+            let memory = parts(&mut self.memory, samples);
+            let Stage::Fading(fade) = stage else {
+                add(sound, voice, sum.each_mut().map(|sum| &mut **sum), memory);
+                continue;
+            };
+            let mut one = parts(&mut self.one, samples);
+            silence(&mut one);
+            add(sound, voice, one.each_mut().map(|one| &mut **one), memory);
+            let [levels, ..] = parts(&mut self.memory, samples);
+            self.fades
+                .process(fade, one.each_mut().map(|one| &mut **one), levels);
+            for (sum, one) in sum.iter_mut().zip(one) {
+                for (sum, one) in sum.iter_mut().zip(one) {
+                    *sum += *one;
+                }
+            }
+        }
+        for (sum, tail) in sum.iter_mut().zip(&mut self.tails) {
+            tail.add_to(sum);
+        }
+        (sum, parts(&mut self.memory, samples))
+    }
+
+    /// How loud the sound in a place is, to find out which one gives way.
+    pub(crate) fn level(&self, place: usize) -> f64 {
+        let (sound, stage) = &self.all[place];
+        match stage {
+            Stage::Ringing => sound.level(),
+            Stage::Fading(fade) => fade.level() * sound.level(),
+        }
+    }
+
+    /// Ends a control step of all voices.
+    pub(crate) fn end_step(&mut self, voices: &mut Voices) -> Activity {
+        let is_silent = voices.end_step_with(|place| {
+            let (sound, stage) = &mut self.all[place];
+            let is_faded = matches!(stage, Stage::Fading(fade) if fade.is_over());
+            sound.end_step() || is_faded
+        });
+        activity(self.tails.end_step() && is_silent)
+    }
+}
+
+fn silence<S: Sample>(sound: &mut [&mut [S]]) {
+    for channel in sound {
+        channel.fill(S::ZERO);
+    }
+}
+
+/// Memory for so many samples.
+fn parts<S, const COUNT: usize>(
+    memory: &mut [Box<[S]>; COUNT],
+    samples: usize,
+) -> [&mut [S]; COUNT] {
+    memory.each_mut().map(|part| &mut part[..samples])
+}
+
+/// How sounds fade that have given way.
+#[derive(Debug)]
+struct Fades {
+    step: ControlStep,
+    rates: EnvelopeRates,
+}
+
+impl Fades {
+    fn new(rate: SampleRate, step: ControlStep) -> Self {
+        // The fade has a time of its own.
+        let times = EnvelopeTimes {
+            attack: 0.0,
+            decay: 0.0,
+            release: 0.0,
+        };
+        Self {
+            step,
+            rates: times.rates(rate),
+        }
+    }
+
+    /// Fades the next samples of both channels. `levels` is memory for them.
+    fn process<S: Sample>(&self, fade: &mut Envelope, sound: [&mut [S]; 2], levels: &mut [S]) {
+        let levels = &mut levels[..sound[0].len()];
+        fade.process(&self.rates, Line::new(0.0, 0.0, self.step), 0, levels);
+        for channel in sound {
+            for (sample, level) in channel.iter_mut().zip(&*levels) {
+                *sample *= *level;
+            }
+        }
+    }
+}

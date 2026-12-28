@@ -8,10 +8,10 @@ use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptio
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{AudioBuffer, Sample, math};
 
-use crate::common::{Delayed, Steering, activity, count, cut, samples};
+use crate::common::{Delayed, Steering, activity, count, samples};
 pub use crate::common::{IN, OUT};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
-use crate::tools::{Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
+use crate::tools::{Band, Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
 
 /// The name of the type.
 pub const NAME: &str = "compressor";
@@ -319,7 +319,11 @@ impl<S: Sample> MakeNode<S> for Compressor {
                 slow_release: start.place(SLOW_STAGE_RELEASE)?,
             },
             sound: Delayed::new(channels, latency, step),
-            low_cut: MovingBand::new(cut(FilterKind::LowCut, 5.0), session.rate(), session.step()),
+            low_cut: MovingBand::new(
+                Band::cut(FilterKind::LowCut, 5.0),
+                session.rate(),
+                session.step(),
+            ),
             filter: Filter::new(listened),
             levels: vec![S::ZERO; step * ear.levels()].into(),
             ear,
@@ -513,7 +517,7 @@ impl<S: Sample> Node<S> for Running<S> {
         };
 
         let hertz = controls.parameter(parameters.low_cut);
-        let cuts = hertz.map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
+        let cuts = hertz.map(|Hertz(hertz)| Band::cut(FilterKind::LowCut, hertz));
         self.low_cut.begin(cuts.before, cuts.now);
     }
 

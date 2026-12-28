@@ -10,7 +10,7 @@ use crate::support::{STEP, number, rate, step};
 
 fn partial(hertz: f64, seconds: f64, level: f64, phase: f64) -> Partial {
     Partial {
-        tone: Tone { hertz, seconds },
+        tone: Tone::new(hertz, seconds),
         level,
         phase,
     }
@@ -21,7 +21,8 @@ fn exact(partial: &Partial, hz: u32, samples: usize) -> f64 {
     let seconds = number(samples) / f64::from(hz);
     // Whole cycles are taken away first, as the sine of a large number is less exact.
     let cycles = partial.tone.hertz * seconds + partial.phase;
-    let level = partial.level * math::powf(10.0, -3.0 * seconds / partial.tone.seconds);
+    let level =
+        partial.level * partial.tone.gain * math::powf(10.0, -3.0 * seconds / partial.tone.seconds);
     level * math::sin(TAU * (cycles - cycles.floor()))
 }
 
@@ -77,13 +78,12 @@ fn many(ratio: f64) -> impl Iterator<Item = Partial> {
 
 #[test]
 fn tones_move_in_lines_and_nothing_jumps() {
-    // The pitch swings, and in the middle a hand damps the sound.
+    // The pitch and the gain swing, and in the middle a hand damps the sound.
     let tones = |step: usize| {
         let ratio = 1.0 + 0.3 * math::sin(TAU * number(step) / 40.0);
         let shorter = if step < 60 { 1.0 } else { 10.0 };
-        many(ratio).map(move |partial| Tone {
-            seconds: partial.tone.seconds / shorter,
-            ..partial.tone
+        many(ratio).map(move |Partial { tone, .. }| {
+            Tone::new(tone.hertz, tone.seconds / shorter).with_gain(ratio)
         })
     };
     let mut tool = Partials::<f64>::new(40, rate(48_000), step());
@@ -104,9 +104,10 @@ fn tones_move_in_lines_and_nothing_jumps() {
         for (place, (sample, single)) in sound.into_iter().zip(single_sound).enumerate() {
             let mut wanted = 0.0;
             for ((cycles, decibels), (from, to)) in passed.iter_mut().zip(&ways) {
-                wanted += 0.05 * math::db_to_gain(*decibels) * math::sin(TAU * *cycles);
                 let part = number(place + 1) / number(STEP);
                 let between = |from: f64, to: f64| from + (to - from) * part;
+                let gain = between(from.gain, to.gain);
+                wanted += 0.05 * gain * math::db_to_gain(*decibels) * math::sin(TAU * *cycles);
                 *cycles += between(from.hertz, to.hertz) / 48_000.0;
                 let fall = |tone: &Tone| -60.0 / tone.seconds / 48_000.0;
                 *decibels += between(fall(from), fall(to));
@@ -128,7 +129,7 @@ fn another_way_begins_where_the_last_one_stands() {
     let mut tool = Partials::<f64>::new(1, rate(48_000), step());
     // The tone of the strike, and those to which it goes, in hertz and seconds.
     let stands = [(1_000.0, 0.01), (3_000.0, 0.002), (500.0, 0.02)];
-    let tone = |(hertz, seconds)| Tone { hertz, seconds };
+    let tone = |(hertz, seconds)| Tone::new(hertz, seconds);
     tool.strike([partial(1_000.0, 0.01, 1.0, 0.0)]);
     let mut sound = [0.0; 100];
     // Eleven samples on the first way, and then all of the second.
@@ -208,10 +209,7 @@ fn strikes_and_changes_can_come_at_any_sample() {
 
 #[test]
 fn nothing_folds_back() {
-    let tone = |hertz| Tone {
-        hertz,
-        seconds: f64::INFINITY,
-    };
+    let tone = |hertz| Tone::new(hertz, f64::INFINITY);
     let mut tool = Partials::<f64>::new(1, rate(48_000), step());
     tool.strike([Partial {
         tone: tone(1_000.0),
@@ -260,6 +258,13 @@ fn partials_end_and_no_value_is_too_strange() {
     ]);
     let steps = steps_until_silence(&mut tool).expect("an end");
     assert_eq!(steps, 5 * 4_800 / STEP + 1);
+    // Also if it comes after others that are over.
+    tool.strike([
+        partial(700.0, 0.01, 1.0, 0.0),
+        partial(700.0, 1.0, 0.0, 0.0),
+        partial(500.0, 0.1, 1.0, 0.0),
+    ]);
+    assert_eq!(steps_until_silence(&mut tool), Some(steps));
     let mut sound = silence;
     tool.add_to(&mut sound);
     assert_eq!((sound, tool), (silence, new()));
@@ -281,11 +286,47 @@ fn partials_end_and_no_value_is_too_strange() {
         tool.strike([partial(500.0, 1_000.0, 1.0, 0.25)]);
         tool.add_to(&mut sound);
         assert!(!tool.end_step());
-        tool.go_to([Tone {
-            hertz: 500.0,
-            seconds,
-        }]);
+        tool.go_to([Tone::new(500.0, seconds)]);
         assert_eq!(steps_until_silence(&mut tool), Some(1), "{seconds}");
+    }
+}
+
+#[test]
+fn a_partial_that_is_turned_down_rings_on_and_the_level_says_how_loud_all_are() {
+    let mut tool = Partials::<f64>::new(2, rate(48_000), step());
+    let tones = |gain| {
+        [(1_000.0, 0.3), (1_700.0, 0.4)].map(|(hertz, level)| Partial {
+            tone: Tone::new(hertz, 1.0).with_gain(gain),
+            level,
+            phase: 0.0,
+        })
+    };
+    let go_to = |tool: &mut Partials<f64>, gain: f64| {
+        tool.go_to(tones(gain).map(|partial| partial.tone));
+        let mut sound = [0.0; STEP];
+        tool.add_to(&mut sound);
+        tool.add_to(&mut sound);
+        tool.end_step();
+        tool.level()
+    };
+    tool.strike(tones(1.0));
+    assert!((tool.level() - 0.5).abs() < 1e-12);
+    // It has decayed by the same time in each case.
+    let fall = |steps: usize| math::powf(10.0, -3.0 * number(2 * STEP * steps) / 48_000.0);
+    for (step, gain) in [
+        (1, 2.0),
+        (2, 0.0),
+        (3, f64::NAN),
+        (4, f64::INFINITY),
+        (5, 1.0),
+    ] {
+        let wanted = if gain.is_finite() {
+            0.5 * gain * fall(step)
+        } else {
+            0.0
+        };
+        let found = go_to(&mut tool, gain);
+        assert!((found - wanted).abs() < 1e-9, "{gain}: {found}, {wanted}");
     }
 }
 

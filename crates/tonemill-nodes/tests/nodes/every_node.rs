@@ -17,22 +17,14 @@ use tonemill_nodes::equalizer::{self, Equalizer};
 use tonemill_nodes::limiter::{self, Limiter};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::{self, Saturation};
-use tonemill_nodes::synthesizer::{self, Synthesizer};
 
 use crate::rig::{Heard, Rig, Way};
 use crate::support::{noise, sine};
 
 type Case<S> = (&'static str, fn(Session, Layout) -> Rig<S>);
 
-/// Every node, with settings that take other ways through it.
+/// Every node that hears sound, with settings that take other ways through it.
 fn nodes<S: Sample>() -> Vec<Case<S>> {
-    let mut nodes = effects();
-    nodes.extend(instruments());
-    nodes
-}
-
-/// Those that change sound.
-fn effects<S: Sample>() -> Vec<Case<S>> {
     vec![
         ("gain", Rig::in_session::<Gain>),
         ("mix", Rig::in_session::<Mix>),
@@ -136,28 +128,6 @@ fn effects<S: Sample>() -> Vec<Case<S>> {
     ]
 }
 
-/// Those that make sound of notes. What they hear beside them only moves something.
-fn instruments<S: Sample>() -> Vec<Case<S>> {
-    vec![
-        // So few voices that most notes have to take one. Long attacks would leave them unheard.
-        ("synthesizer", |session, _| {
-            Rig::in_session::<Synthesizer>(session, Layout::mono())
-                .set(synthesizer::VOICES, 2)
-                .still(synthesizer::ATTACK)
-        }),
-        // It would hide the rate at which voices are computed while something modulates them.
-        ("synthesizer without drive", |session, _| {
-            Rig::in_session::<Synthesizer>(session, Layout::mono()).still(synthesizer::DRIVE)
-        }),
-    ]
-}
-
-/// Whether a node makes sound of notes.
-fn is_instrument(name: &str) -> bool {
-    let mut instruments = instruments::<f32>().into_iter();
-    instruments.any(|(instrument, _)| instrument == name)
-}
-
 /// The layout for a node that takes nothing larger than stereo.
 fn small(layout: Layout) -> Layout {
     if layout == Layout::mono() {
@@ -168,7 +138,7 @@ fn small(layout: Layout) -> Layout {
 }
 
 /// Sessions that differ in everything that a session has, each with the layout of the sound.
-fn sessions() -> [(Session, Layout); 4] {
+pub(crate) fn sessions() -> [(Session, Layout); 4] {
     let session = |hz, layout, profile| {
         let rate = SampleRate::new(hz).expect("a valid rate");
         (Session::new(rate).with_profile(profile), layout)
@@ -197,7 +167,7 @@ fn enough(name: &str, steps: usize) -> usize {
 }
 
 /// Other noise in each channel, with silence before, in the middle and afterwards.
-fn sounds<S: Sample>(rig: &Rig<S>, steps: usize) -> Vec<Vec<Vec<S>>> {
+pub(crate) fn sounds<S: Sample>(rig: &Rig<S>, steps: usize) -> Vec<Vec<Vec<S>>> {
     let step = rig.step();
     let all = noise::<S>((steps + 200) * step);
     let inputs = rig.inputs().into_iter().enumerate();
@@ -222,11 +192,11 @@ fn sounds<S: Sample>(rig: &Rig<S>, steps: usize) -> Vec<Vec<Vec<S>>> {
     sounds.collect()
 }
 
-fn slices<S>(sounds: &[Vec<Vec<S>>]) -> Vec<&[Vec<S>]> {
+pub(crate) fn slices<S>(sounds: &[Vec<Vec<S>>]) -> Vec<&[Vec<S>]> {
     sounds.iter().map(Vec::as_slice).collect()
 }
 
-fn bits<S: Sample>(heard: &Heard<S>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
+pub(crate) fn bits<S: Sample>(heard: &Heard<S>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
     let sound = heard.sound.iter();
     let sound = sound.map(|channel| channel.iter().map(|one| (*one).into().to_bits()).collect());
     let cv = heard.cv.iter();
@@ -261,7 +231,7 @@ fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
     }
 }
 
-fn differs<T: PartialEq + Debug>(
+pub(crate) fn differs<T: PartialEq + Debug>(
     one: &(Vec<Vec<T>>, Vec<Vec<T>>),
     other: &(Vec<Vec<T>>, Vec<Vec<T>>),
 ) -> Option<(usize, usize)> {
@@ -424,11 +394,10 @@ fn every_node_supports_the_layouts_that_it_says() {
     }
 }
 
-/// Slow sound stays slow, however the parameters jump. The waves of an instrument have steps of their
-/// own.
+/// Slow sound stays slow, however the parameters jump.
 #[test]
 fn jumps_of_parameters_leave_no_step() {
-    for (name, make) in effects::<f64>() {
+    for (name, make) in nodes::<f64>() {
         for (session, layout) in &sessions()[1..3] {
             let rig = make(session.clone(), layout.clone()).moved();
             let samples = 256 * rig.step();
@@ -462,7 +431,7 @@ fn jumps_of_parameters_leave_no_step() {
 /// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
 /// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 26] = [
+const DIGESTS: [&str; 24] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: E251508D6DE726D4",
@@ -487,9 +456,18 @@ const DIGESTS: [&str; 26] = [
     "convert: 600074D4739EF0C0",
     "split: 90D29610D6373C2E",
     "combine: 425301F193BF9371",
-    "synthesizer: 75FAB545B0D42AD9",
-    "synthesizer without drive: 55516F55DA7A8FBD",
 ];
+
+/// FNV-1a of all bits.
+pub(crate) fn digest<S: Sample>(heard: &Heard<S>) -> u64 {
+    let (sound, cv) = bits(heard);
+    let bytes = sound.iter().chain(&cv).flatten();
+    bytes
+        .flat_map(|bits| bits.to_le_bytes())
+        .fold(0xCBF2_9CE4_8422_2325, |digest, byte| {
+            (digest ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        })
+}
 
 #[test]
 fn every_platform_gives_the_same_bits() {
@@ -497,14 +475,7 @@ fn every_platform_gives_the_same_bits() {
     let digests = nodes::<f32>().into_iter().map(|(name, make)| {
         let rig = make(session.clone(), layout.clone()).moved();
         let sounds = sounds(&rig, enough(name, 96));
-        let (sound, cv) = bits(&rig.run(&slices(&sounds)));
-        // FNV-1a.
-        let bytes = sound.iter().chain(&cv).flatten();
-        let digest = bytes
-            .flat_map(|bits| bits.to_le_bytes())
-            .fold(0xCBF2_9CE4_8422_2325_u64, |digest, byte| {
-                (digest ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
-            });
+        let digest = digest(&rig.run(&slices(&sounds)));
         format!("{name}: {digest:016X}")
     });
     let digests: Vec<_> = digests.collect();
@@ -589,11 +560,7 @@ fn every_node_works_at_8_khz() {
                 .map(|channels| (0..channels).map(sound).collect())
                 .collect();
             let heard = rig.run(&slices(&sounds)).sound;
-            if is_instrument(name) {
-                let loudest = heard.iter().flatten().copied().map(f32::abs);
-                let loudest = loudest.fold(0.0, math::max);
-                assert!((0.05..1.0).contains(&loudest), "{name}: {loudest}");
-            } else if ["mix", "multiply", "multiply by mono", "pan from mono"].contains(&name) {
+            if ["mix", "multiply", "multiply by mono", "pan from mono"].contains(&name) {
                 let loudest = heard.iter().flatten().copied().map(f32::abs);
                 let expected = match name {
                     "mix" => 0.03,

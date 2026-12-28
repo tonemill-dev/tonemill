@@ -1,12 +1,11 @@
 //! What nodes share: names, and the way from a session and its parameters to what a tool needs.
 
-use std::f64::consts::FRAC_1_SQRT_2;
-
 use tonemill_core::node::{
-    Activity, AudioInput, AudioKey, AudioOutput, NodeError, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioKey, AudioOutput, NodeError, NoteInput, Place, Session, Start,
+    Stretch,
 };
-use tonemill_core::parameter::Key;
-use tonemill_core::unit::{Hertz, Seconds};
+use tonemill_core::parameter::{Description, Key};
+use tonemill_core::unit::{Decibels, Hertz, Ratio, Seconds, Semitones};
 use tonemill_core::{
     Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
 };
@@ -15,6 +14,8 @@ use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
+/// The notes that an instrument plays.
+pub const NOTES: Key<NoteInput> = Key::new("notes");
 /// The sound that it gives.
 pub const OUT: Key<AudioOutput> = Key::new("out");
 
@@ -89,6 +90,42 @@ fn that_steer(channels: &[Channel]) -> Box<[usize]> {
     let places = channels.iter().enumerate();
     let places = places.filter(|(_, one)| !one.is_for_low_effects());
     places.map(|(place, _)| place).collect()
+}
+
+/// Describes a level from silence up.
+pub(crate) fn level(
+    key: Key<Decibels>,
+    text: &'static str,
+    highest: f64,
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Decibels(f64::NEG_INFINITY)..=Decibels(highest);
+    let level = Description::number(key, text, range, Decibels(default))?;
+    Ok(level.in_steps_of(Decibels(0.1))?)
+}
+
+/// Describes a share, or how much of something there is.
+pub(crate) fn ratio(
+    key: Key<Ratio>,
+    text: &'static str,
+    [low, high]: [f64; 2],
+    default: f64,
+) -> Result<Description, NodeError> {
+    let ratio = Description::number(key, text, Ratio(low)..=Ratio(high), Ratio(default))?;
+    Ok(ratio.in_steps_of(Ratio(0.01))?)
+}
+
+/// Describes an interval.
+pub(crate) fn semitones(
+    key: Key<Semitones>,
+    text: &'static str,
+    [low, high]: [f64; 2],
+    step: f64,
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Semitones(low)..=Semitones(high);
+    let interval = Description::number(key, text, range, Semitones(default))?;
+    Ok(interval.in_steps_of(Semitones(step))?)
 }
 
 /// The samples that come closest to a time.
@@ -236,16 +273,6 @@ pub(crate) fn toward_hertz(from: f64, wanted: f64, q: f64) -> f64 {
     math::clamp(wanted, from / most, from * most)
 }
 
-/// A low or a high cut without a bump.
-pub(crate) const fn cut(kind: FilterKind, hertz: f64) -> Band {
-    Band {
-        kind,
-        hertz,
-        q: FRAC_1_SQRT_2,
-        gain: 0.0,
-    }
-}
-
 /// The frequencies in hertz at which the control of a cut switches it off.
 pub(crate) const NO_LOW_CUT: f64 = 20.0;
 pub(crate) const NO_HIGH_CUT: f64 = 40_000.0;
@@ -264,7 +291,7 @@ pub(crate) struct Cut {
 impl Cut {
     /// One without a share.
     pub(crate) fn new(kind: FilterKind, channels: usize, session: &Session) -> Self {
-        let band = cut(kind, NO_LOW_CUT);
+        let band = Band::cut(kind, NO_LOW_CUT);
         Self {
             kind,
             hertz: band.hertz,
@@ -282,10 +309,10 @@ impl Cut {
             self.filter.reset();
         }
         self.share.begin(share, most);
-        let before = cut(self.kind, self.hertz);
+        let before = Band::cut(self.kind, self.hertz);
         self.hertz = toward_hertz(before.hertz, wanted, before.q);
         if !self.share.stands_at(0.0) {
-            self.band.begin(before, cut(self.kind, self.hertz));
+            self.band.begin(before, Band::cut(self.kind, self.hertz));
         }
     }
 

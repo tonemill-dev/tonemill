@@ -149,6 +149,18 @@ pub struct Envelope {
 }
 
 impl Envelope {
+    /// One at its full level that begins to [fade](Self::fade), for sound that has no envelope and has
+    /// to give way.
+    #[must_use]
+    pub const fn fading() -> Self {
+        Self {
+            part: Part::Fade,
+            level: 1.0,
+            from: 1.0,
+            value: 1.0,
+        }
+    }
+
     /// Starts a note, from the present level, which is 0 for a new envelope.
     pub fn start(&mut self) {
         self.begin(Part::Attack);

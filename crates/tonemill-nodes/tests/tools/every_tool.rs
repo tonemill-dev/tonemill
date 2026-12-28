@@ -10,11 +10,11 @@ use tonemill_core::{
     Amount, ControlStep, Line, NoteAction, NoteEvent, NoteId, Pitch, Sample, math,
 };
 use tonemill_nodes::tools::{
-    Band, Bending, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor, Filter,
-    FilterKind, Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler, Partial,
-    Partials, Pass, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side, Slope,
-    SoftSaturation, TableChoice, TableLine, Tail, Tone, TruePeak, VoiceBand, VoiceFilter,
-    VoiceFilterPart, VoiceResponseLine, Voices, Wave,
+    Band, Bending, Blow, Burst, ChangeOversampler, DelayLine, Envelope, EnvelopeTimes, Factor,
+    Filter, FilterKind, Interpolator, Lowerer, MeanLevel, Memory, Noise, NoiseColour, Oversampler,
+    Partial, Partials, Pass, PeakLevel, Phase, PhaseResponse, Playing, Raiser, ResponseLine, Side,
+    Slope, SoftSaturation, Strokes, TableChoice, TableLine, Tail, Tone, TruePeak, VoiceBand,
+    VoiceFilter, VoiceFilterPart, VoiceResponseLine, Voices, Wave,
 };
 
 use crate::support::{STEP, noise, number, rate, step};
@@ -496,6 +496,37 @@ fn check_noise<S: Sample>(colour: NoiseColour) -> (String, u64) {
     check_cuts(&format!("{colour:?} noise"), &noise, run).1
 }
 
+fn check_burst<S: Sample>() -> (String, u64) {
+    let blow = Blow {
+        band: [900.0, 7_000.0],
+        rise: 0.001,
+        fall: 0.2,
+        level: 0.3,
+        strokes: Strokes {
+            count: 2,
+            apart: 0.007,
+            fall: 0.01,
+            together: 0.5,
+        },
+    };
+    let mut burst = Burst::new(rate(44_100), step());
+    burst.strike(Chance::new(3), &blow, blow.band);
+    let run = |burst: &mut Burst, place, sound: &[S], result: &mut Vec<S>| {
+        // It moves in every other step.
+        if place % (2 * STEP) == 0 {
+            let moved = 1.0 + 0.1 * number(place / STEP % 7);
+            burst.go_to(blow.band.map(|hertz| hertz * moved), moved, 1.0);
+        }
+        let mut sound = sound.to_vec();
+        burst.add_to(&mut sound);
+        if (place + sound.len()) % STEP == 0 {
+            burst.end_step();
+        }
+        result.extend(sound);
+    };
+    check_cuts("burst", &burst, run).1
+}
+
 fn check_tail<S: Sample>() -> (String, u64) {
     let tail = Tail::<S>::new(rate(44_100));
     check("tail", &tail, |tail, _, sound, result| {
@@ -507,9 +538,9 @@ fn check_tail<S: Sample>() -> (String, u64) {
 }
 
 fn check_partials<S: Sample>() -> (String, u64) {
-    let tone = |index: usize, step: usize| Tone {
-        hertz: 523.7 * number(index + 1) * (1.0 + 0.01 * number(step / 2 % 7)),
-        seconds: 0.5 / number(index + 1),
+    let tone = |index: usize, step: usize| {
+        let hertz = 523.7 * number(index + 1) * (1.0 + 0.01 * number(step / 2 % 7));
+        Tone::new(hertz, 0.5 / number(index + 1)).with_gain(1.0 - 0.1 * number(step / 3 % 5))
     };
     let mut partials = Partials::<S>::new(50, rate(44_100), step());
     partials.strike((0..45).map(|index| Partial {
@@ -562,13 +593,14 @@ fn check_all<S: Sample>() -> Vec<(String, u64)> {
     digests.push(check_noise::<S>(NoiseColour::White));
     digests.push(check_noise::<S>(NoiseColour::Pink));
     digests.push(check_partials::<S>());
+    digests.push(check_burst::<S>());
     digests.push(check_tail::<S>());
     digests
 }
 
 /// The digests of each tool in `f32` and `f64`. CI computes them on every platform. A change that is
 /// meant to change the sound changes them too.
-const DIGESTS: [&str; 33] = [
+const DIGESTS: [&str; 34] = [
     "saturation, X2, Full: 7E8BBE6E677079A0 08A0DB8ACFAAF34D",
     "raised and lowered, X2, Full: 1F2DAD134FDEC08F 04B2DFE280182177",
     "side, X2, Full: C4E0FF5C1DCDE655 2DBC2BF6CB983C2E",
@@ -600,7 +632,8 @@ const DIGESTS: [&str; 33] = [
     "oscillator, modulated: A5FEE5E519CDD1E9 8FA2DB1F4CB0C00C",
     "White noise: 755DCC813D35D4E1 5FE015264C1A00AF",
     "Pink noise: AD1E2A6A70CCBED0 F3944545723D5B83",
-    "partials: 59BAA1F176F24647 C659F3A0990C1548",
+    "partials: C6EC971DC0B955AE A4077EED4C9E9048",
+    "burst: 111D61F0418123B5 53F4C9A8A3F969F4",
     "tail: 1BB001A8BD983D4E 42831AE52B0944B4",
 ];
 
@@ -786,10 +819,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
     let mut envelope = Envelope::default();
     let mut noise = Noise::new(Chance::new(1), NoiseColour::Pink, rate(48_000));
     let mut partials = Partials::new(20, rate(48_000), step);
-    let tone = |hertz| Tone {
-        hertz,
-        seconds: 1.0,
-    };
+    let tone = |hertz| Tone::new(hertz, 1.0);
     let mut voices = Voices::new(4, rate(48_000), step);
     let mut tail = Tail::new(rate(48_000));
     let mut filter = VoiceFilter::default();
@@ -841,7 +871,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
                 };
                 voices.hear(
                     id,
-                    &[NoteEvent::new(id, start)],
+                    [NoteEvent::new(id, start)],
                     Playing::default(),
                     &mut (),
                     |(), _| 0.0,

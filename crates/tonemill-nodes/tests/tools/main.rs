@@ -1,5 +1,6 @@
 //! What the tools promise about sound, measured from outside.
 
+mod burst;
 mod envelope;
 mod every_tool;
 mod filter;

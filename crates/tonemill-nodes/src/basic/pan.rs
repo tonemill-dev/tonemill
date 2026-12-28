@@ -64,7 +64,7 @@ impl Choice for Law {
 impl Law {
     /// The gain of one side. `near` goes from 0, where the sound is at the other one, to 2, where it
     /// is at this one.
-    pub(crate) fn gain(self, near: f64) -> f64 {
+    fn gain(self, near: f64) -> f64 {
         let sine = math::sin(near * FRAC_PI_4);
         match self {
             Self::Minus3Compensated => sine / math::sin(FRAC_PI_4),
@@ -75,7 +75,7 @@ impl Law {
     }
 
     /// The gains of left and right for mono sound, or for stereo sound, where nothing gets louder.
-    fn gains(self, Plain(pan): Plain, is_mono: bool) -> [f64; 2] {
+    pub(crate) fn gains(self, Plain(pan): Plain, is_mono: bool) -> [f64; 2] {
         let gains = [self.gain(1.0 - pan), self.gain(1.0 + pan)];
         let loudest = if is_mono {
             1.0
