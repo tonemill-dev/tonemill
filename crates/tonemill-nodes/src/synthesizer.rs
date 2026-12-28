@@ -178,8 +178,8 @@ pub const ENVELOPE_TO_PITCH: Key<Semitones> = Key::new("envelope to pitch");
 /// The parameter for how long a note takes to its full level, from 0.0001 to 10 seconds. It begins
 /// at 0.005.
 ///
-/// Below 0.001 it needs [`StartPhase::Fixed`], and neither unison nor [`FREQUENCY_MODULATION`].
-/// Otherwise a note would begin with a click, and takes 0.001.
+/// Below 0.001 it needs [`StartPhase::Fixed`], no unison, and a silent second oscillator if that
+/// modulates or rings. Otherwise a note would begin with a click, and takes 0.001.
 pub const ATTACK: Key<Seconds> = Key::new("attack");
 /// The parameter for how long it takes from there to the level of [`SUSTAIN`], from 0.001 to 20
 /// seconds. It begins at 0.6.
