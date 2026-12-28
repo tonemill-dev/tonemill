@@ -146,7 +146,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 | Place | The clock, the transport, where the stretch lies in the control step |
 
 - Inputs and several outputs can be used side by side. For tests, a stretch can be made from plain samples.
-- A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does at the beginning of the step, and remembers.
+- A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does in a method of its own, before the first stretch or after the last one. The first sees parameters, CV and the transport, but no sound. The second says whether the node rests.
 - For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. It gives one piece after the other, each with the events at its beginning, and a piece is itself a stretch. So the author writes one loop for sound without changes, and pays nothing for it.
 - A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
 - Nodes are `Send`, and are never used by two threads at once. Node types and shared data are `Send` and `Sync`. Each side of the core can be moved to a thread.
@@ -174,6 +174,7 @@ The application collects them from the control side. Each names what it concerns
 | A profile lengthened a loop | Something came too late, and by how much |
 | Latency lengthens a loop | Notes were dropped |
 | Latency is above a limit that the application chose | A node started again from silence |
+| The tempo brings a time or a rate beyond its range | |
 | An output gave a value that is not a number | A call took longer than its sound lasts |
 | | A source got too few samples |
 

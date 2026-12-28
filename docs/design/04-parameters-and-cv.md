@@ -34,7 +34,7 @@ A node has numbers that somebody turns: a cutoff in hertz, a level in decibels, 
 
 | File | Responsibility |
 |---|---|
-| `crates/tonemill-core/src/unit.rs` | Units, and which can be moved by which |
+| `crates/tonemill-core/src/unit.rs` | Units, which can be moved by which, and note values |
 | `crates/tonemill-core/src/parameter.rs` | Descriptions of parameters and settings, and how a node reads a value |
 | `crates/tonemill-core/src/data.rs` | Data that nodes share, and when it is freed |
 | `crates/tonemill-core/src/curve.rs` | Curves and their shapes |
@@ -69,10 +69,10 @@ What parameters there are, their units and how far they reach can depend on the 
 - The length is that of the present tempo. With a steady tempo it is exact. While the tempo falls from 120 by 3 beats per minute in each second, an echo after four beats comes about 60 ms after the beat, because the present tempo is slower than the one in which the sound was played.
 
 - All points of a curve have the same unit. If the base stands in the other one when a movement begins, it is converted first, at the tempo of that moment. So a movement can lead from half a second to a dotted eighth.
-- CV that replaces the base has one of the two units. CV that moves around it does so by octaves, in both.
+- CV that replaces the base has one of the two units. CV that moves around it does so by octaves, in both. The range in quarter notes holds for what is sent and for CV that replaces it. CV that moves a rate can go beyond that one, up to the range in hertz, and the length that the node reads always says the same as the hertz.
 - A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there, and a condition names the parameter. Where CV alone goes beyond the range, there is none, as that is normal.
 
-**A step for controls.** The description of a number can suggest a step, such as 0.1 dB or a semitone, so that a control moves in amounts that make sense. For lengths in quarter notes the core has one list for all: the note values from a whole note to 1/64, each also dotted and as a triplet, with their names, such as "1/8", "1/8D" and "1/16T". It turns names into lengths and back. Nothing enforces a step: curves and CV pass through everything between, and an application can send any value.
+**A step for controls.** The description of a number can suggest a step in its own unit or in one that can move it, such as 0.1 dB or a semitone, so that a control moves in amounts that make sense. For lengths in quarter notes the core has one list for all: the note values from a whole note to 1/64, each also dotted and as a triplet, with their names, such as "1/8", "1/8D" and "1/16T". It turns names into lengths and back. Nothing enforces a step: curves and CV pass through everything between, and an application can send any value.
 
 **Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help.
 
@@ -139,7 +139,7 @@ A node that joins the graph starts at the value that its base and its CV give to
 
 | Node | What it does |
 |---|---|
-| Slow oscillator | The usual waves and random steps, from -1 to 1, with a rate in hertz or in quarter notes. In quarter notes it can also follow the bars: its phase then comes from the position in the music, and is right after every jump. Notes can restart it |
+| Slow oscillator | The usual waves and random steps, from -1 to 1, with a rate in hertz or in quarter notes. In quarter notes it can also follow the bars: its phase then comes from the position in the music, and is right after every jump. While the length itself moves, the phase goes on by the rate, and returns to the bars when the length stands still. Notes can restart it |
 | Envelope | Started by notes: delay, attack, hold, decay, sustain, release, from 0 to 1 |
 | Follower | The mean level or the peaks of a sound in any layout, by its loudest channel, in decibels, with attack and release |
 | Constant, mix | In one unit, which is a setting |
