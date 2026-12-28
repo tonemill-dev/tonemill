@@ -23,7 +23,7 @@ use tonemill_nodes::synthesizer::{
 use tonemill_nodes::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 
 use crate::measure::tick;
-use crate::rig::{NODE, Rig};
+use crate::rig::{NODE, Rig, Way};
 use crate::support::{bin, db, number, rate, spectrum};
 
 const RATES: [u32; 4] = [44_100, 48_000, 96_000, 192_000];
@@ -377,6 +377,40 @@ fn without_notes_it_rests() {
     let heard = rig.run(&[&[input]]);
     assert!(heard.sound.iter().flatten().all(|one| *one == 0.0));
     assert!(heard.awake <= 64, "{}", heard.awake);
+}
+
+/// It rests only when nothing is left: not before the end of the last note has passed the filters, and
+/// not while a note is held that makes no sound for a while.
+#[test]
+fn it_does_not_rest_too_soon() {
+    let hz = 48_000;
+    for (drive, is_held) in [(0.0, false), (12.0, false), (0.0, true)] {
+        let mut melody = vec![(5, start(1, 90.0, 1.0))];
+        if !is_held {
+            melody.push((4_800, end(1)));
+        }
+        let play = |way| {
+            let rig = plain(hz)
+                .with(synth::RELEASE, Seconds(0.001))
+                .with(synth::DRIVE, Decibels(drive))
+                .play(melody.clone())
+                .way(way);
+            let input = [vec![0.0; 24_000]];
+            let heard = rig.run_with(&[&input], |step, time, control| {
+                let level = match step {
+                    200 => SILENCE,
+                    500 => Decibels(0.0),
+                    _ => return,
+                };
+                let level = control.send_value(NODE, synth::OSCILLATOR_LEVEL.at(0), time, level);
+                level.expect("room");
+            });
+            heard.sound
+        };
+        let awake = play(Way::Awake);
+        assert_eq!(awake[0][20_000] != 0.0, is_held);
+        assert!(play(Way::CutAndSkipped) == awake, "{drive}, {is_held}");
+    }
 }
 
 #[test]
