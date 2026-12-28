@@ -952,6 +952,51 @@ fn a_removed_edge_ends_with_the_lag_of_its_reader() {
     );
 }
 
+/// Where effects change places, what was there ends when its last sound has come through, which can be
+/// after the lag that its reader has from then on. An edit meanwhile that has nothing to do with that
+/// leaves it alone.
+#[test]
+fn an_exchange_of_effects_goes_on_during_another_edit() {
+    let graph = graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(By::MoreThanAFade)),
+        plain(MIX, "mix"),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, into_mix(LATE, 0)),
+        edge(12, into_mix(SOURCE, 1)),
+        edge(13, way(MIX, SINK)),
+    ]);
+    let play = |more: &[usize]| {
+        play_with(
+            &graph,
+            |_| 1.0,
+            6000,
+            |control| {
+                let lead = |id, edge| Change::ReplaceEdge {
+                    id: EdgeId::new(id),
+                    edge,
+                };
+                let id = EdgeId::new(12);
+                let swap = vec![
+                    lead(10, way(MIX, LATE)),
+                    lead(11, into_mix(SOURCE, 0)),
+                    lead(13, way(LATE, SINK)),
+                    Change::RemoveEdge { id },
+                ];
+                send(control, 2000, swap);
+                for &time in more {
+                    send(control, time, Vec::new());
+                }
+            },
+        )
+    };
+    let swapped = play(&[]);
+    assert!(swapped[5000] > 0.0 && swapped[5000] < swapped[1500]);
+    let is_same = play(&[2100]) == swapped;
+    assert!(is_same, "the other edit is heard");
+}
+
 /// Where effects change places, their edges wait until the old ones have faded out. Notes that are given
 /// meanwhile wait as well, also where the edge that brings them has only got another delay.
 #[test]
