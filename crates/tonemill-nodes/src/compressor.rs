@@ -337,6 +337,10 @@ impl<S: Sample> MakeNode<S> for Compressor {
 }
 
 /// What finds the level.
+/// The lowest tone whose mean level stands still, in hertz. With 20 Hz, a tone of 60 Hz would be heard
+/// 5 ms later.
+const LOWEST_TONE: f64 = 30.0;
+
 #[derive(Debug)]
 enum Ear<S> {
     Mean(MeanLevel),
@@ -347,7 +351,9 @@ impl<S: Sample> Ear<S> {
     fn new(detector: Detector, channels: usize, session: &Session) -> Self {
         let rate = session.rate();
         match detector {
-            Detector::MeanLevel => Self::Mean(MeanLevel::new(channels, rate, MEAN_TIME)),
+            Detector::MeanLevel => {
+                Self::Mean(MeanLevel::new(channels, rate, MEAN_TIME, LOWEST_TONE))
+            }
             Detector::Peaks => {
                 Self::Peaks(PeakLevel::new(channels, rate, session.profile().fidelity()))
             }
