@@ -82,7 +82,7 @@ impl<S> std::ops::IndexMut<Need> for Stages<S> {
 }
 
 /// The rates of the envelope for the level, of the one for notes that could click with that, and of
-/// the one for the filter and the pitch.
+/// the one for all else.
 type AllRates = [EnvelopeRates; 3];
 
 /// A synthesizer in a graph.
@@ -325,8 +325,9 @@ impl<S: Sample> Ensemble<S> {
             Need::Driven
         } else if is_used(|moment| {
             let common = &moment.common;
-            common.ring + common.by_other + common.by_input
-        }) || motions.any(|motion| is_fast(motion, 0) || is_fast(motion, 1))
+            common.ring + common.by_input
+        }) || shared.moments.iter().any(Moment::is_swung)
+            || motions.any(|motion| is_fast(motion, 0) || is_fast(motion, 1))
         {
             Need::Modulated
         } else {
@@ -469,6 +470,7 @@ impl<S: Sample> Ensemble<S> {
             slope,
             phase,
             restarts,
+            fades,
             chance,
             ..
         } = step.begins;
@@ -483,6 +485,7 @@ impl<S: Sample> Ensemble<S> {
                 || counts != [1, 1]
                 || (is_bound(&step.shared) && is_second_heard(&step.shared)),
             restarts,
+            fades,
             slow_chances: [0, 1].map(|slow: usize| {
                 let chance = if restarts[slow] {
                     own
@@ -639,7 +642,7 @@ fn is_second_heard(shared: &Shared) -> bool {
 /// Whether the second oscillator swings the first one, or is multiplied with it.
 fn is_bound(shared: &Shared) -> bool {
     let mut moments = shared.moments.iter();
-    moments.any(|moment| moment.common.by_other + moment.common.ring != 0.0)
+    moments.any(|moment| moment.is_swung() || moment.common.ring != 0.0)
 }
 
 /// Where the oscillators of a note begin.
@@ -666,7 +669,7 @@ fn phases(
         };
         let modulator = modulator();
         let [first, second] = motion.ends[1].hertz;
-        let (ratio, depth) = (second / first, step.shared.moments[1].common.by_other);
+        let (ratio, depth) = (second / first, motion.now(&step.shared).swing);
         let aim = &motion.ends[1];
         let wave = usize::from(aim.positions[1] >= 0.5);
         let peak = match motion.chosen.waves[wave] {

@@ -94,7 +94,7 @@ In `crates/tonemill-nodes/src`:
 
 ### Synthesizer
 
-Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; a position between two waves for each oscillator, which a slow oscillator can move; noise in white, pink or brown, which can differ between left and right; breath around the tone; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo.
+Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; a position between two waves for each oscillator, which a slow oscillator can move; noise in white, pink or brown, which can differ between left and right; breath around the tone; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, and one for the filter, the pitch, the depth of frequency modulation and the level of each oscillator; two slow oscillators that can follow the tempo and come in late. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo.
 
 While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose a little. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
 
@@ -118,11 +118,15 @@ Without unison, both oscillators of a note begin nearly in step, at most a sixth
 
 If the second oscillator modulates the first or rings with it, a start at any point would leave a constant part, and the note would thump. So both enter a movement that leaves little of it: the second one is at its peak while the first one is at 0. A fixed phase starts there, and chance enters the same movement anywhere, so repeated notes still differ. An uneven pulse as the first wave cannot be cured this way, and a saw as the second one leaves some of the thump. Where the second one is heard as well, the attack takes at least 1 ms.
 
+When the envelope or a knob moves the depth of modulation during a note, each change of it would leave a constant part too, by where the second oscillator is at that moment. So with each change the first one is also moved by what the second one has added up to until then. This has to follow each sample: held for a control step, it would make false tones. A depth that jumps within one control step can be heard as a small tick in a dark sound, like a jump of a level. A note that begins without modulation keeps its constant part when a knob brings some in, as its oscillators have not entered that movement.
+
 **Between two waves** an oscillator plays a mixture of their harmonics, and stays as strong as with one of them. Only harmonics that are opposite in both waves take away from each other. The slow wave *wander* goes to another level with each cycle, without a step.
 
 **Breath** is one noise that multiplies the slope of a voice, behind the filter and before the drive. So every harmonic has noise close around it, which follows pitch, level and colour, also in a tone that only the filter makes. The noise reaches half the pitch to each side, at most 100 Hz, and falls twice as fast beyond the pitch. It is bent so that it never exceeds the slope, or the edges of a saw would leap far above the note. Its level is the one on a sine, and waves with strong high harmonics get more. A note begins with more of it, most of which is gone after 0.1 seconds.
 
 A slow oscillator that follows the tempo returns to the bars within about two cycles after its rate has changed or the music has jumped, and never runs backwards. One that starts again with each note does not follow the bars.
+
+A slow oscillator can take some seconds to its full depth in each note, as vibrato does when somebody plays. All that it moves grows together. The time is fixed when a note starts, and a legato note goes on with the movement of the one before.
 
 Unison spreads voices between left and right so that the sum in mono keeps its level within 1.5 dB.
 

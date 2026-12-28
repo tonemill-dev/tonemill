@@ -96,7 +96,7 @@ synthesizer
   Muted bass (bass)
     A short and dull thump with a pitch, for tight rhythms.
   Woody bass (bass)
-    Woody and round with a strong octave, and it fades while a key is held, for walking lines.
+    Woody and round with a light knock at the start, and it fades while a key is held, for walking lines.
   Hollow bass (bass)
     Hollow and soft without an edge, for long ground notes.
   Squelching bass (bass)
@@ -104,7 +104,7 @@ synthesizer
   Growling bass (bass)
     Two saws that beat against each other and are driven hard, for dark and heavy music.
   Singing lead (lead)
-    Soft with a light vibrato, sliding between notes that overlap, for calm melodies.
+    Soft with a light vibrato that comes in late, sliding between notes that overlap, for calm melodies.
   Gliding reed (lead)
     Hollow and a little nasal, and it slides to every note, for melodies that stand apart.
   Broad saws (lead)
@@ -112,7 +112,7 @@ synthesizer
   Distorted lead (lead)
     Driven far, dense and rough, and longer steps take longer slides, for solos.
   Whistling filter (lead)
-    The pure tone of the filter itself with a light vibrato, for high and lonely melodies.
+    The pure tone of the filter itself with a little breath and a vibrato that comes in late, for high and lonely melodies.
   Warm pad (pad)
     Many saws behind a dark filter that opens slowly, for chords that carry a whole song.
   Drifting pulse (pad)
@@ -128,7 +128,7 @@ synthesizer
   Open fifth (pad)
     One key holds a ground note with its fifth, dark and slowly moving, for endless notes.
   Synth strings (strings and brass)
-    Synthetic strings, silky and wide with a gentle vibrato, for chords and long lines.
+    Synthetic strings, silky and wide with a gentle vibrato that comes in late, for chords and long lines.
   Synth brass (strings and brass)
     Synthetic brass that blares when played hard and stays dark when played softly, for chords.
   Distant horns (strings and brass)
@@ -146,7 +146,7 @@ synthesizer
   Nasal keys (keys)
     Thin, nasal and percussive, for busy rhythms that should cut through.
   Tremolo keys (keys)
-    Soft and round with a steady tremolo, for slow and sparse chords.
+    Bright at the stroke, then soft and round with a steady tremolo, for slow and sparse chords.
   Chord stab (keys)
     Wide, and gone at once, for short chords on the offbeat, also with a delay after it.
   Slow pluck (plucks and bells)

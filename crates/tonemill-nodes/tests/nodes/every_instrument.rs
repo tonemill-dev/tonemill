@@ -159,8 +159,8 @@ const DIGESTS: [&str; 6] = [
     "struck with two voices: A184B070B3CF845B",
     "drums: CC408D428E84D6EF",
     "drums with two voices: 4BC6E86BE6529BFA",
-    "synthesizer with two voices: 8A96E8BAA74EBE74",
-    "synthesizer without drive: B98326633040E991",
+    "synthesizer with two voices: 0393B527B864D036",
+    "synthesizer without drive: 6689070B7DF9726B",
 ];
 
 #[test]
