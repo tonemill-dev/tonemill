@@ -38,9 +38,12 @@ cargo test --workspace --locked
 cargo test --workspace --locked --target wasm32-wasip1
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build --workspace --locked --target wasm32-unknown-unknown
-cargo package --workspace --exclude piece --locked
+cargo package --workspace --exclude piece --exclude tonemill-reports --locked
+npm --prefix docs/reports run build
 actionlint
 ```
+
+When a change of a node moves its numbers, a test of `tonemill-reports` fails. `docs/reports/README.md` says how to renew them. Read the text beside them again: it may no longer be true.
 
 Then let the reviewers in `.claude/agents` read the change, those whose subject it touches:
 

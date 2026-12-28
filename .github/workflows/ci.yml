@@ -48,9 +48,9 @@ jobs:
       - run: cargo build --workspace --locked --target wasm32-unknown-unknown
       # An example uses what applications use.
       - run: "! grep --line-number 'tonemill[-_]' examples/*/Cargo.toml"
-      # Packs all crates and builds them from what was packed, as a user of crates.io would.
-      # Examples are not published.
-      - run: cargo package --workspace --exclude piece --locked
+      # Packs the crates and builds them from what was packed, as a user of crates.io would. Examples
+      # and the crate for the reports are not published.
+      - run: cargo package --workspace --exclude piece --exclude tonemill-reports --locked
 
   arm:
     name: Tests on ARM
@@ -62,11 +62,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
+  reports:
+    name: Reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: docs/reports/package-lock.json
+      - run: npm --prefix docs/reports run build
+
   # The one check that a pull request needs. It always runs, because a check that is skipped counts
   # as passed.
   ci:
     name: CI
-    needs: [check, arm]
+    needs: [check, arm, reports]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

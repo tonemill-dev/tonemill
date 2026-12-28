@@ -1,0 +1,16 @@
+[package]
+name = "tonemill-reports"
+description = "Measures what the nodes of Tonemill do to a sound, for the reports in docs/reports"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tonemill-core.workspace = true
+tonemill-nodes.workspace = true
+
+[lints]
+workspace = true

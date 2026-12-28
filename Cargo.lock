@@ -185,6 +185,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tonemill-reports"
+version = "0.0.1"
+dependencies = [
+ "tonemill-core",
+ "tonemill-nodes",
+]
+
+[[package]]
 name = "tracing"
 version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
