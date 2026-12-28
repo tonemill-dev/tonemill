@@ -130,19 +130,27 @@ fn memories_can_come_one_right_after_the_other() {
     assert!(there.before.is_none(), "somebody has taken what is left");
 }
 
-/// Once a value has stood still for long enough, nobody keeps it any more.
+/// Once a value has stood still for long enough, nobody keeps it any more. The memory before it goes at
+/// once then, as nothing is left in there.
 #[test]
 fn a_value_that_moves_again_has_stood_until_then() {
     let mut there = Past::new(4, || 0);
     (1..=6).for_each(|number| there.keep(number, number));
-    Past::new(3, || 0).take_place(&mut there);
-    (7..=10).for_each(|number| there.keep(number, 7));
+    let mut other = Past::new(3, || 0);
+    other.take_place(&mut there);
+    (7..=8).for_each(|number| there.keep(number, 7));
+    there.release(&mut other);
+    assert!(other.before.is_none(), "somebody can still look back to it");
+    (9..=10).for_each(|number| there.keep(number, 7));
     assert!(there.is_still());
     there.keep(20, 8);
     assert_eq!(
         [17, 18, 19, 20].map(|number| there.at(number)),
         [7, 7, 7, 8].map(Some)
     );
+    there.release(&mut other);
+    assert_eq!(other.before.map(|before| before.steps()), Some(4));
+    assert!(there.before.is_none());
 }
 
 /// Somebody who hears a signal later hears the same straight lines, seen at the ends of its own steps.

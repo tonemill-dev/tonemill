@@ -146,11 +146,13 @@ impl<T> Past<T> {
 
     /// Whether anything is kept here or in what was here before.
     fn knows_any(&self) -> bool {
-        self.kept.is_some()
-            || self
-                .before
-                .as_ref()
-                .is_some_and(|before| before.knows_any())
+        self.kept.is_some() || self.knows_more()
+    }
+
+    /// Whether anything is kept in what was here before.
+    fn knows_more(&self) -> bool {
+        let before = self.before.as_ref();
+        before.is_some_and(|before| before.knows_any())
     }
 
     /// Takes the place of another one and finds there what that has kept. If nobody can look for it any
@@ -173,15 +175,14 @@ impl<T> Past<T> {
         };
         let oldest = (last + 1).saturating_sub(self.steps.len() as u64);
         let mut own = self;
-        while own.kept.is_none_or(|[first, _]| first > oldest) {
+        while own.kept.is_none_or(|[first, _]| first > oldest) && own.knows_more() {
             let Some(before) = &mut own.before else {
                 return;
             };
             own = before;
         }
-        if own.before.as_ref().is_some_and(|before| before.knows_any()) {
-            into.before = own.before.take();
-        }
+        // Behind the first memory of all there is only an empty one.
+        into.before = own.before.take_if(|before| !before.is_empty());
     }
 
     /// Forgets everything.
