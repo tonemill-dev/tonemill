@@ -30,7 +30,7 @@ pub(super) struct Recipe {
 }
 
 /// Noises in a sound, at most.
-pub(super) const NOISES: usize = 4;
+pub(super) const NOISES: usize = 6;
 
 /// How the pitch falls after the strike, as the blow has stretched the skin.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +39,8 @@ pub(super) struct Drop {
     pub(super) ratio: f64,
     /// The seconds in which 63% of the way are gone.
     pub(super) seconds: f64,
+    /// Whether a softer strike makes it smaller, as that stretches a skin less.
+    pub(super) follows: bool,
 }
 
 /// How a sound goes up and down in level and pitch.
@@ -167,7 +169,7 @@ impl Body {
                     } else {
                         skin.others / number(place + 1).sqrt()
                     },
-                    seconds: skin.seconds / math::powf(ratio, 1.4),
+                    seconds: skin.seconds / math::powf(ratio, 0.8),
                     rise: 0.0,
                 })
                 .collect(),

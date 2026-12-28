@@ -40,7 +40,6 @@ pub struct Strokes {
 
 impl Strokes {
     /// Only the last one.
-    /// Only the last one.
     pub const NONE: Self = Self {
         count: 0,
         apart: 0.0,

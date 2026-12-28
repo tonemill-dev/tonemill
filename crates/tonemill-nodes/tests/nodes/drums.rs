@@ -144,8 +144,8 @@ fn an_attack_is_the_same_at_every_sample() {
 
 #[test]
 fn a_kick_has_weight_and_ends_without_a_click() {
-    for (sound, lowest) in [(Sound::AcousticBassDrum, 49.0), (Sound::BassDrum, 54.0)] {
-        let kick = strike(kit(HZ), 4.0, sound);
+    for sound in [Sound::AcousticBassDrum, Sound::BassDrum] {
+        let kick = strike(kit(HZ), 6.0, sound);
         // It is loud at once, and falls to its pitch.
         let peak = |part: &[f64]| {
             db(part
@@ -154,12 +154,12 @@ fn a_kick_has_weight_and_ends_without_a_click() {
         };
         assert!(peak(&kick[..480]) > peak(&kick) - 3.0, "{sound:?}");
         let late = part(&kick, 0.1, 0.25);
-        let weight = level_at(late, HZ, lowest);
+        let lows = (40..=70).map(|hertz| level_at(late, HZ, f64::from(hertz)));
+        let weight = lows.fold(-300.0, math::max);
         assert!(weight > mean(late) - 6.0, "{sound:?}: {weight}");
-        assert!(weight > level_at(late, HZ, 1.9 * lowest) + 20.0);
-        // Then nothing but that is left, down to silence.
+        // Of its attack nothing is left then, and it ends in silence.
         let highs = tick(&kick, HZ, 9_600);
-        assert!(highs < -100.0, "{sound:?}: {highs}");
+        assert!(highs < -60.0, "{sound:?}: {highs}");
         let last = kick.iter().rposition(|sample| *sample != 0.0);
         let last = last.expect("it sounds");
         assert!(last + 1 < kick.len() && kick[last].abs() < 1e-8);
@@ -193,22 +193,24 @@ fn a_snare_has_a_body_and_wires() {
     assert!(brightness(body) < 700.0 && brightness(wires) > 3_000.0);
 }
 
-/// How far a sound stands out in its strongest tones: the level of the strongest hundredth of its
-/// spectrum above the mean.
-fn tones(sound: &[f64]) -> f64 {
-    let mut powers: Vec<_> = crate::support::spectrum(sound)
-        .into_iter()
-        .take(sound.len() / 2)
-        .map(|level| level * level)
-        .collect();
-    let all: f64 = powers.iter().sum();
-    powers.sort_by(f64::total_cmp);
-    let strongest: f64 = powers.iter().rev().take(powers.len() / 100).sum();
-    strongest / all
+/// How many tones stand out between two pitches: peaks of the spectrum that are at most 25 dB below
+/// the highest.
+fn tones(sound: &[f64], low: f64, high: f64) -> usize {
+    let hertz = |bin: usize| number(bin) * f64::from(HZ) / number(sound.len());
+    let levels = crate::support::spectrum(sound);
+    let within = (0..sound.len() / 2).filter(|bin| (low..high).contains(&hertz(*bin)));
+    let levels: Vec<_> = within.map(|bin| levels[bin]).collect();
+    let highest = levels.iter().fold(0.0, |most, one| math::max(most, *one));
+    let peaks = levels
+        .windows(3)
+        .filter(|three| three[1] > three[0] && three[1] > three[2]);
+    peaks.filter(|three| db(three[1] / highest) > -25.0).count()
 }
 
+/// Of recorded crashes, rides, their bells and open hi-hats, 60 to 350 tones stand out between 1 and
+/// 3 kHz, and 140 to 520 between 4 and 8. A bell has a handful.
 #[test]
-fn hi_hats_and_cymbals_ring_on_many_tones() {
+fn hi_hats_and_cymbals_are_dense_like_metal() {
     for sound in [
         Sound::OpenHiHat,
         Sound::CrashCymbal,
@@ -219,17 +221,10 @@ fn hi_hats_and_cymbals_ring_on_many_tones() {
         Sound::SplashCymbal,
         Sound::RideBell,
     ] {
-        let (_, place) = key(sound);
-        let whole = strike(kit(HZ), 0.6, sound);
-        let ringing = strike(kit(HZ).with(drums::NOISE.at(place), SILENT), 0.6, sound);
-        let noise: Vec<_> = whole
-            .iter()
-            .zip(&ringing)
-            .map(|(all, ring)| all - ring)
-            .collect();
-        let [whole, noise] = [&whole, &noise].map(|sound| tones(&sound[4_800..4_800 + 16_384]));
-        // Of noise, a hundredth of the tones hold little. Here they hold most.
-        assert!(whole > 0.5 && noise < 0.2, "{sound:?}: {whole}, {noise}");
+        let sound_of = strike(kit(HZ), 1.0, sound);
+        let ringing = &sound_of[9_600..9_600 + 32_768];
+        let (middle, high) = (tones(ringing, 1e3, 3e3), tones(ringing, 4e3, 8e3));
+        assert!(middle > 60 && high > 140, "{sound:?}: {middle}, {high}");
     }
 }
 

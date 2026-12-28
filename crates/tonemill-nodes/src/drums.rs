@@ -351,7 +351,7 @@ struct Moment {
 }
 
 impl Moment {
-    fn new(recipe: &Recipe, age: f64, settled: f64) -> Self {
+    fn new(recipe: &Recipe, drops: f64, age: f64, settled: f64) -> Self {
         let (drop, trill) = (recipe.drop, recipe.trill);
         // Up and down by turns, from its loudest moment on.
         let wave = if trill.depth > 0.0 {
@@ -364,7 +364,7 @@ impl Moment {
             ratio: if is_settled {
                 1.0
             } else {
-                (1.0 + (drop.ratio - 1.0) * math::exp(-age / drop.seconds))
+                (1.0 + drops * (drop.ratio - 1.0) * math::exp(-age / drop.seconds))
                     * (1.0 + 0.1 * trill.depth * wave)
             },
             gain: 1.0 - trill.depth * (0.5 - 0.5 * wave),
@@ -441,6 +441,8 @@ struct Ring<S> {
     /// By how much this strike is higher and brighter, by chance and velocity.
     higher: f64,
     brighter: f64,
+    /// How much of the drop of its pitch there is.
+    drops: f64,
     step: ControlStep,
     /// The note as it was when the sound last followed it, and whether more than that has changed.
     note: Option<Note>,
@@ -464,6 +466,7 @@ impl<S: Sample> Ring<S> {
             bursts: [(); NOISES].map(|()| Burst::new(rate, step)),
             higher: 0.0,
             brighter: 0.0,
+            drops: 0.0,
             step,
             note: None,
             is_stale: false,
@@ -493,7 +496,13 @@ impl<S: Sample> Ring<S> {
         let hard = note.velocity().get();
         self.higher = varied(1, 0.25);
         self.brighter = velocity * 0.9 * (hard - 0.7) + varied(2, 0.15);
-        let level = math::powf(hard, 1.6 * velocity) * math::db_to_gain(varied(3, 1.5));
+        // The stretch of a skin goes with the energy of the strike.
+        self.drops = if recipe.drop.follows {
+            math::powf(hard, 2.0 * velocity)
+        } else {
+            1.0
+        };
+        let level = math::powf(hard, 1.6 * velocity) * math::db_to_gain(varied(3, 1.2));
         let loudness = recipe.gain() * level;
         self.age = 0;
         self.is_stopped = false;
@@ -501,7 +510,7 @@ impl<S: Sample> Ring<S> {
         self.is_stale = true;
         self.touch = self.touched(note, kit, controls, sample);
 
-        let moment = Moment::new(recipe, 0.0, self.settled);
+        let moment = Moment::new(recipe, self.drops, 0.0, self.settled);
         for (half, partials) in self.halves.iter_mut().enumerate() {
             let modes = place.modes.iter().zip(0_u8..).enumerate();
             partials.strike(
@@ -596,7 +605,7 @@ impl<S: Sample> Ring<S> {
         }
         self.touch = touch;
         let age = kit.seconds(self.age + kit.step);
-        let moment = Moment::new(&place.recipe, age, self.settled);
+        let moment = Moment::new(&place.recipe, self.drops, age, self.settled);
         for (half, partials) in self.halves.iter_mut().enumerate() {
             let modes = place.modes.iter().skip(half).step_by(2);
             partials.go_to(modes.flat_map(|mode| {
