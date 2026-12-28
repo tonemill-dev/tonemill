@@ -121,7 +121,6 @@ impl<S: Sample> MakeNode<S> for Limiter {
             released: Gain::ONE,
             smooth: Smooth::new(ahead + 1),
             gain: 1.0,
-            is_silent: true,
             highest: vec![S::ZERO; step].into(),
             gains: vec![S::ZERO; step].into(),
         })
@@ -266,7 +265,6 @@ struct Running<S> {
     smooth: Smooth,
     /// What came out of it last.
     gain: f64,
-    is_silent: bool,
     /// For each sample of a stretch: the highest point of the wave, and the ceiling, which then
     /// becomes the gain.
     highest: Box<[S]>,
@@ -275,11 +273,6 @@ struct Running<S> {
 
 impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let is_input_silent = stretch.is_silent(self.input);
-        if self.is_silent && is_input_silent {
-            return;
-        }
-        self.is_silent = false;
         let frames = stretch.frames();
         let input = stretch.input(self.input);
         let highest = &mut self.highest[..frames];
@@ -306,7 +299,7 @@ impl<S: Sample> Node<S> for Running<S> {
             *gain = S::from_f64(self.gain);
         }
 
-        if !self.sound.is_silent() || !is_input_silent {
+        if !self.sound.is_silent() || !stretch.is_silent(self.input) {
             let gains = &self.gains[..frames];
             let mut output = stretch.output(self.output);
             self.sound.process(input, &mut output, gains);
@@ -317,8 +310,7 @@ impl<S: Sample> Node<S> for Running<S> {
     fn end_step(&mut self) -> Activity {
         let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
         // The gain rises to 1 only when nothing below is left in any memory of it.
-        self.is_silent = self.is_silent || (parts.end_step() && self.gain >= 1.0);
-        activity(self.is_silent)
+        activity(parts.end_step() && self.gain >= 1.0)
     }
 }
 

@@ -75,10 +75,6 @@ struct Running {
 
 impl<S: Sample> Node<S> for Running {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let mut inputs = self.inputs.iter();
-        if inputs.all(|input| stretch.is_silent(input.place)) {
-            return;
-        }
         for Way { place, channels } in &self.inputs {
             let input = stretch.input(*place);
             let mut output = stretch.output(self.output);

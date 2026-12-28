@@ -1,8 +1,8 @@
 //! A node that tells how loud sound is.
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription,
-    NodeError, NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, CvOutput, MakeNode, Node,
+    NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Seconds};
@@ -86,7 +86,6 @@ impl<S: Sample> MakeNode<S> for Meter {
             peak: S::ZERO,
             mean: MeanLevel::new(channels, session.rate(), mean_time),
             levels: vec![S::ZERO; session.step().samples()].into(),
-            is_silent: true,
         })
     }
 }
@@ -103,20 +102,16 @@ struct Running<S> {
     mean: MeanLevel,
     /// The mean power at each sample of a stretch.
     levels: Box<[S]>,
-    is_silent: bool,
 }
 
 impl<S: Sample> Node<S> for Running<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let Seconds(fall) = controls.parameter(self.fall).now;
+        let steps = fall * steps_per_second(controls.session());
+        self.peak *= S::from_f64(math::db_to_gain(-20.0 / steps));
+    }
+
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return;
-        }
-        self.is_silent = false;
-        if stretch.offset() == 0 {
-            let Seconds(fall) = stretch.parameter(self.fall).now;
-            let steps = fall * steps_per_second(stretch.session());
-            self.peak *= S::from_f64(math::db_to_gain(-20.0 / steps));
-        }
         let input = stretch.input(self.input);
         if !stretch.is_silent(self.input) {
             let mut output = stretch.output(self.output);
@@ -142,12 +137,10 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        if !self.is_silent {
-            self.is_silent = self.mean.end_step() && self.peak.into() < QUIETEST;
-            if self.is_silent {
-                self.peak = S::ZERO;
-            }
+        let is_silent = self.mean.end_step() && self.peak.into() < QUIETEST;
+        if is_silent {
+            self.peak = S::ZERO;
         }
-        activity(self.is_silent)
+        activity(is_silent)
     }
 }

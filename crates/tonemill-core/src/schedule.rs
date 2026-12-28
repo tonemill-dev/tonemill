@@ -493,6 +493,8 @@ pub(crate) struct Running<S> {
     pub(crate) names: Arc<[Name]>,
     /// Whether it has not run yet.
     pub(crate) is_new: bool,
+    /// Whether it does nothing until something reaches it.
+    pub(crate) rests: bool,
     /// The notes that were sent to it for the present control step.
     pub(crate) sent: Range<usize>,
     /// Note events that found no room, and of which the application was not told yet.
@@ -524,6 +526,7 @@ impl<S> Default for Running<S> {
             parameters: Slots::default(),
             names: Arc::default(),
             is_new: false,
+            rests: false,
             sent: 0..0,
             dropped: 0,
             fault: None,

@@ -329,6 +329,25 @@ fn nothing_rests_before_all_is_forgotten() {
     }
 }
 
+/// In a loop, sound can begin with any stretch of a control step. A node that rests hears nothing of
+/// those before it.
+#[test]
+fn sound_can_begin_in_the_middle_of_a_step() {
+    let [_, (session, _), ..] = sessions();
+    for (name, make) in nodes::<f64>() {
+        let rig = |way| make(session.clone(), Layout::mono()).moved().way(way);
+        let step = rig(Way::Whole).step();
+        let all = noise::<f64>(300 * step);
+        let mut sound = vec![0.0; all.len()];
+        // A node forgets what came before within this time, or is not called anew.
+        for first in (3..300).step_by(33) {
+            let begin = first * step + step / 2 + first / 33;
+            sound[begin..begin + step].copy_from_slice(&all[begin..begin + step]);
+        }
+        check_rest(name, rig, &sound);
+    }
+}
+
 /// After a peak that is hardly above the ceiling, the lowest gain is soon back at 1, and the smooth
 /// one within the look ahead. The node must not rest in between, as the reduction shows it. Sound
 /// begins here at every time around it.

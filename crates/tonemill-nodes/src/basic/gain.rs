@@ -66,7 +66,7 @@ impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let gain = stretch.parameter(self.gain);
         let is_silence = gain.is_still() && gain.now == Decibels(f64::NEG_INFINITY);
-        if !stretch.is_silent(self.input) && !is_silence {
+        if !is_silence {
             stretch.write_line(gain, &mut self.gains);
             let input = stretch.input(self.input);
             let mut output = stretch.output(self.output);

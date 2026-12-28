@@ -67,9 +67,6 @@ struct Running<S> {
 
 impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if stretch.is_silent(self.input) {
-            return;
-        }
         let width = stretch.parameter(self.width);
         stretch.write_line(width, &mut self.widths);
         let is_neutral = width.is_still() && width.now == Ratio(1.0);

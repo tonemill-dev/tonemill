@@ -3,8 +3,8 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2, TAU};
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semitones, Time};
@@ -371,38 +371,6 @@ struct Scratch<S> {
     shares: Box<[S]>,
 }
 
-impl<S: Sample> Running<S> {
-    /// Works out where a control step goes.
-    fn begin(&mut self, stretch: &Stretch<'_, S>) {
-        let parameters = &self.parameters;
-        let share = |place: Place<Ratio>| stretch.parameter(place).now.0;
-        let hertz = |place: Place<Hertz>| stretch.parameter(place).now.0;
-        let seconds = |place: Place<Seconds>| stretch.parameter(place).now.0;
-        let wanted = Wanted {
-            character: Character {
-                size: share(parameters.size),
-                decay: seconds(parameters.decay),
-                low_decay: share(parameters.low_decay),
-                high_decay: share(parameters.high_decay),
-                low_crossover: hertz(parameters.low_crossover),
-                high_crossover: hertz(parameters.high_crossover),
-            },
-            pre_delay: stretch.parameter(parameters.pre_delay).now.0,
-            movement: share(parameters.movement),
-            width: share(parameters.width),
-        };
-        // Without any sound left nothing can tick. It also makes no difference then whether the
-        // core left the node out while it was silent and a parameter moved.
-        let pace = (!self.is_silent).then_some(self.pace);
-        self.mix
-            .begin(share(parameters.mix), pace.map(|pace| pace.share));
-        for cut in &mut self.cuts {
-            cut.begin(hertz(cut.frequency), pace);
-        }
-        self.room.begin(&wanted, pace);
-    }
-}
-
 /// A cut in front of the room, which can be off.
 #[derive(Debug)]
 struct Cut {
@@ -468,14 +436,36 @@ impl Cut {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let parameters = &self.parameters;
+        let share = |place: Place<Ratio>| controls.parameter(place).now.0;
+        let hertz = |place: Place<Hertz>| controls.parameter(place).now.0;
+        let seconds = |place: Place<Seconds>| controls.parameter(place).now.0;
+        let wanted = Wanted {
+            character: Character {
+                size: share(parameters.size),
+                decay: seconds(parameters.decay),
+                low_decay: share(parameters.low_decay),
+                high_decay: share(parameters.high_decay),
+                low_crossover: hertz(parameters.low_crossover),
+                high_crossover: hertz(parameters.high_crossover),
+            },
+            pre_delay: controls.parameter(parameters.pre_delay).now.0,
+            movement: share(parameters.movement),
+            width: share(parameters.width),
+        };
+        // Without any sound left nothing can tick. It also makes no difference then whether the
+        // core left the node out while it was silent and a parameter moved.
+        let pace = (!self.is_silent).then_some(self.pace);
+        self.mix
+            .begin(share(parameters.mix), pace.map(|pace| pace.share));
+        for cut in &mut self.cuts {
+            cut.begin(hertz(cut.frequency), pace);
+        }
+        self.room.begin(&wanted, pace);
+    }
+
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return;
-        }
-        if stretch.offset() == 0 {
-            self.begin(stretch);
-            self.is_silent = false;
-        }
         let (first, step) = (stretch.offset(), stretch.session().step());
         let input = stretch.input(self.input);
         let mut output = stretch.output(self.output);
@@ -492,13 +482,11 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        if !self.is_silent {
-            // The room remembers what came for half a second, and a cut has forgotten it long before.
-            for cut in &mut self.cuts {
-                cut.filter.end_step();
-            }
-            self.is_silent = self.room.end_step();
+        // The room remembers what came for half a second, and a cut has forgotten it long before.
+        for cut in &mut self.cuts {
+            cut.filter.end_step();
         }
+        self.is_silent = self.room.end_step();
         activity(self.is_silent)
     }
 }

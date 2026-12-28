@@ -64,10 +64,6 @@
 //!
 //! impl<S: Sample> Node<S> for Running<S> {
 //!     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-//!         // An output that is not asked for is silent.
-//!         if stretch.is_silent(self.input) {
-//!             return;
-//!         }
 //!         let input = stretch.input(self.input);
 //!         stretch.write_line(stretch.parameter(self.level), &mut self.gains);
 //!         for (output, input) in stretch.output(self.output).channels_mut().zip(input.channels()) {
@@ -78,7 +74,7 @@
 //!     }
 //!
 //!     fn end_step(&mut self) -> Activity {
-//!         // It remembers nothing, so without further sound it stays silent.
+//!         // It remembers nothing, so it stays silent until sound comes again, and is not called.
 //!         Activity::Resting
 //!     }
 //! }
@@ -177,6 +173,14 @@ pub trait MakeNode<S: Sample>: NodeType {
 
 /// What runs in a graph.
 pub trait Node<S: Sample>: Send + 'static {
+    /// Begins a control step, before the first of its stretches. What a node does once for each step
+    /// has its place here, such as to work out where its parameters lead.
+    ///
+    /// The core leaves out the steps in which a node [rests](Activity::Resting), so the last one that
+    /// a node has seen can be long ago.
+    #[expect(unused_variables, reason = "their names are for authors")]
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {}
+
     /// Computes the outputs for one stretch.
     ///
     /// It runs on the audio side, where nothing may allocate, free, wait or panic. The samples have
@@ -205,8 +209,8 @@ pub enum Activity {
     /// its state does not move. Its CV outputs stay where they are, so a node whose CV still moves is
     /// [`Sounding`](Self::Sounding).
     ///
-    /// A node that remembers nothing always rests, and is called in every step in which one of these
-    /// reaches it.
+    /// So the core does not call it until then. A node that remembers nothing always rests, and is
+    /// called in every step in which one of these reaches it.
     Resting,
 }
 
@@ -1065,6 +1069,102 @@ pub struct Stretch<'a, S> {
     notes: &'a mut [NoteBuffer],
 }
 
+/// What moves a node, but for sound and notes: its parameters, CV and the transport.
+///
+/// It is that of a whole control step in [`Node::begin_step`], and that of a stretch if it comes from
+/// [there](Stretch::controls).
+#[derive(Debug, Clone, Copy)]
+pub struct Controls<'a, S> {
+    heard: Heard<'a, S>,
+}
+
+impl<'a, S: Sample> Controls<'a, S> {
+    /// What holds for the whole session.
+    #[must_use]
+    pub const fn session(&self) -> &'a Session {
+        self.heard.session
+    }
+
+    /// The first sample for which this holds, on the clock: that at which the control step begins, or
+    /// the stretch.
+    #[must_use]
+    pub const fn sample(&self) -> u64 {
+        self.heard
+            .step_start
+            .saturating_add(self.heard.offset as u64)
+    }
+
+    /// The transport at that sample, and all changes from there to the end of the control step, or of
+    /// the stretch.
+    #[must_use]
+    pub const fn transports(&self) -> Transports<'a> {
+        Transports {
+            at_start: *self.heard.transport,
+            changes: self.heard.changes,
+        }
+    }
+
+    /// The value of a CV input in this control step. Without an edge it is 0.
+    #[must_use]
+    pub fn cv<Q: AnyQuantity>(&self, place: Place<CvInput<Q>>) -> Reading<Q> {
+        let edge = self.heard.inputs.cv[place.index].last();
+        let line = edge.and_then(|edge| edge.heard);
+        line.map_or(
+            Reading {
+                before: Q::from(0.0),
+                now: Q::from(0.0),
+            },
+            read,
+        )
+    }
+
+    /// The values of all inputs of one for CV that repeats, each with its number and in the order of
+    /// these.
+    pub fn cvs<Q: AnyQuantity>(
+        &self,
+        place: Place<CvInputs<Q>>,
+    ) -> impl Iterator<Item = (u32, Reading<Q>)> + use<'a, S, Q> {
+        let edges = self.heard.inputs.cv[place.index].iter();
+        edges.filter_map(|edge| Some((edge.number, read(edge.heard?))))
+    }
+
+    /// The value of a parameter in this control step. A [`Time`](crate::unit::Time) is read in
+    /// seconds and a [`Rate`] in hertz, whatever was sent.
+    #[must_use]
+    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T::Read> {
+        Reading::of(self.number_at(place.index))
+    }
+
+    /// The length of one cycle at the end of this control step, if the rate comes from a length in
+    /// quarter notes and not from hertz.
+    ///
+    /// It says the same as the rate, at the tempo of that moment: CV that moves the one moves the
+    /// other, and where the rate is kept within its range in hertz, a cycle lasts as long as that
+    /// takes. So the length can be shorter or longer than what can be sent.
+    ///
+    /// With it, what repeats can follow the bars. While the length stands still, the phase is the
+    /// [position](crate::Transport::position) divided by the length, which is right after every jump.
+    /// While the length moves, that would run through many cycles far into a piece: from 4 to 5
+    /// quarter notes at the 1000th, the quotient falls from 250 to 200. So as long as the length is not
+    /// the one of the last control step, the phase goes on from where it is, by the rate in hertz. When
+    /// it stands still again, the phase goes back to the bars, by less than a cycle.
+    #[must_use]
+    pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
+        self.heard.parameters[place.index].value.cycle()
+    }
+
+    /// The value of a parameter that is a number, but whose unit is found out while the program
+    /// runs.
+    #[must_use]
+    pub fn number(&self, place: Place<f64>) -> Reading<f64> {
+        self.number_at(place.index)
+    }
+
+    fn number_at(&self, index: usize) -> Reading<f64> {
+        self.heard.parameters[index].value.reading()
+    }
+}
+
 /// What a node only reads. All parts of a stretch share it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Heard<'a, S> {
@@ -1106,8 +1206,7 @@ impl<'a, S: Sample> Stretch<'a, S> {
         self.heard.frames
     }
 
-    /// Where the stretch begins in its control step. What a node does once for each step, it does
-    /// where this is 0.
+    /// Where the stretch begins in its control step.
     #[must_use]
     pub const fn offset(&self) -> usize {
         self.heard.offset
@@ -1116,9 +1215,7 @@ impl<'a, S: Sample> Stretch<'a, S> {
     /// The sample of the clock at which it begins.
     #[must_use]
     pub const fn sample(&self) -> u64 {
-        self.heard
-            .step_start
-            .saturating_add(self.heard.offset as u64)
+        self.controls().sample()
     }
 
     /// The time of its first sample.
@@ -1142,10 +1239,7 @@ impl<'a, S: Sample> Stretch<'a, S> {
     /// The transport at its first sample, and all changes in it.
     #[must_use]
     pub const fn transports(&self) -> Transports<'a> {
-        Transports {
-            at_start: *self.heard.transport,
-            changes: self.heard.changes,
-        }
+        self.controls().transports()
     }
 
     /// Whether the music jumps at the first sample.
@@ -1153,6 +1247,44 @@ impl<'a, S: Sample> Stretch<'a, S> {
     pub fn begins_with_jump(&self) -> bool {
         let change = self.heard.changes.first();
         change.is_some_and(|change| change.is_jump && change.sample == self.sample())
+    }
+
+    /// The part of it that is neither sound nor notes.
+    #[must_use]
+    pub const fn controls(&self) -> Controls<'a, S> {
+        self.heard.controls()
+    }
+
+    /// The value of a CV input, as [`Controls::cv`] gives it.
+    #[must_use]
+    pub fn cv<Q: AnyQuantity>(&self, place: Place<CvInput<Q>>) -> Reading<Q> {
+        self.controls().cv(place)
+    }
+
+    /// The values of a CV input that repeats, as [`Controls::cvs`] gives them.
+    pub fn cvs<Q: AnyQuantity>(
+        &self,
+        place: Place<CvInputs<Q>>,
+    ) -> impl Iterator<Item = (u32, Reading<Q>)> + use<'a, S, Q> {
+        self.controls().cvs(place)
+    }
+
+    /// The value of a parameter, as [`Controls::parameter`] gives it.
+    #[must_use]
+    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T::Read> {
+        self.controls().parameter(place)
+    }
+
+    /// The length of one cycle, as [`Controls::cycle`] gives it.
+    #[must_use]
+    pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
+        self.controls().cycle(place)
+    }
+
+    /// The value of a parameter, as [`Controls::number`] gives it.
+    #[must_use]
+    pub fn number(&self, place: Place<f64>) -> Reading<f64> {
+        self.controls().number(place)
     }
 
     /// The sound of an input. All of it is zero if the input is silent.
@@ -1186,30 +1318,6 @@ impl<'a, S: Sample> Stretch<'a, S> {
         })
     }
 
-    /// The value of a CV input in this control step. Without an edge it is 0.
-    #[must_use]
-    pub fn cv<Q: AnyQuantity>(&self, place: Place<CvInput<Q>>) -> Reading<Q> {
-        let edge = self.heard.inputs.cv[place.index].last();
-        let line = edge.and_then(|edge| edge.heard);
-        line.map_or(
-            Reading {
-                before: Q::from(0.0),
-                now: Q::from(0.0),
-            },
-            read,
-        )
-    }
-
-    /// The values of all inputs of one for CV that repeats, each with its number and in the order of
-    /// these.
-    pub fn cvs<Q: AnyQuantity>(
-        &self,
-        place: Place<CvInputs<Q>>,
-    ) -> impl Iterator<Item = (u32, Reading<Q>)> + use<'a, S, Q> {
-        let edges = self.heard.inputs.cv[place.index].iter();
-        edges.filter_map(|edge| Some((edge.number, read(edge.heard?))))
-    }
-
     /// What reaches the node of notes, in the order of time. At the same sample, what the
     /// application sent comes first, and then one input after the other.
     ///
@@ -1217,42 +1325,6 @@ impl<'a, S: Sample> Stretch<'a, S> {
     #[must_use]
     pub const fn notes(&self) -> &'a [NoteEvent] {
         self.heard.notes
-    }
-
-    /// The value of a parameter in this control step. A [`Time`](crate::unit::Time) is read in
-    /// seconds and a [`Rate`] in hertz, whatever was sent.
-    #[must_use]
-    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T::Read> {
-        Reading::of(self.number_at(place.index))
-    }
-
-    /// The length of one cycle at the end of this control step, if the rate comes from a length in
-    /// quarter notes and not from hertz.
-    ///
-    /// It says the same as the rate, at the tempo of that moment: CV that moves the one moves the
-    /// other, and where the rate is kept within its range in hertz, a cycle lasts as long as that
-    /// takes. So the length can be shorter or longer than what can be sent.
-    ///
-    /// With it, what repeats can follow the bars. While the length stands still, the phase is the
-    /// [position](crate::Transport::position) divided by the length, which is right after every jump.
-    /// While the length moves, that would run through many cycles far into a piece: from 4 to 5
-    /// quarter notes at the 1000th, the quotient falls from 250 to 200. So as long as the length is not
-    /// the one of the last control step, the phase goes on from where it is, by the rate in hertz. When
-    /// it stands still again, the phase goes back to the bars, by less than a cycle.
-    #[must_use]
-    pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
-        self.heard.parameters[place.index].value.cycle()
-    }
-
-    /// The value of a parameter that is a number, but whose unit is found out while the program
-    /// runs.
-    #[must_use]
-    pub fn number(&self, place: Place<f64>) -> Reading<f64> {
-        self.number_at(place.index)
-    }
-
-    fn number_at(&self, index: usize) -> Reading<f64> {
-        self.heard.parameters[index].value.reading()
     }
 
     /// Writes the way of a parameter or of CV through this stretch, with one value for each sample.
@@ -1356,6 +1428,16 @@ fn read<S: Sample, Q: AnyQuantity>(line: Line<S>) -> Reading<Q> {
 }
 
 impl<'a, S: Sample> Heard<'a, S> {
+    pub(crate) const fn controls(&self) -> Controls<'a, S> {
+        Controls { heard: *self }
+    }
+
+    /// Whether anything is there that ends the rest of a node.
+    pub(crate) fn wakes(&self) -> bool {
+        let mut edges = self.inputs.audio.iter().flat_map(|input| &input.edges);
+        !self.notes.is_empty() || !self.changes.is_empty() || edges.any(|edge| edge.heard.is_some())
+    }
+
     fn sound(&self, buffer: &'a AudioBuffer<S>) -> Audio<'a, S> {
         buffer.read(self.offset..self.offset + self.frames)
     }

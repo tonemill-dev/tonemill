@@ -1,8 +1,8 @@
 //! An effect that evens out levels.
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription,
-    NodeError, NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, CvOutput, MakeNode, Node,
+    NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
@@ -217,7 +217,6 @@ impl<S: Sample> MakeNode<S> for Compressor {
             ear,
             follower: Follower::default(),
             begun: Begun::default(),
-            is_silent: true,
             heard: AudioBuffer::new(listened, step),
             gains: vec![S::ZERO; step].into(),
             others: vec![S::ZERO; step].into(),
@@ -335,7 +334,6 @@ struct Running<S> {
     ear: Ear<S>,
     follower: Follower,
     begun: Begun,
-    is_silent: bool,
     /// For a stretch: what the ear gets, its levels, the gains, and a parameter for each sample.
     heard: AudioBuffer<S>,
     levels: Box<[S]>,
@@ -344,46 +342,6 @@ struct Running<S> {
 }
 
 impl<S: Sample> Running<S> {
-    /// Works out where the parameters go in a control step.
-    fn begin(&mut self, stretch: &Stretch<'_, S>) {
-        let parameters = &self.parameters;
-        let (level, knee) = (
-            stretch.parameter(parameters.threshold),
-            stretch.parameter(parameters.knee),
-        );
-        let threshold = |level: Decibels, knee: Decibels| Threshold {
-            level: level.0,
-            knee: knee.0,
-        };
-        let thresholds = [
-            threshold(level.before, knee.before),
-            threshold(level.now, knee.now),
-        ];
-        let ratio = stretch.parameter(parameters.ratio);
-        let slopes = ratio.map(|Plain(ratio)| 1.0 - 1.0 / ratio);
-        let [before, now] = thresholds.map(Threshold::quiet);
-
-        #[expect(clippy::cast_precision_loss, reason = "there are one or two")]
-        let rate = f64::from(stretch.session().rate().hz()) * self.ear.levels() as f64;
-        let pace = |place: Place<Seconds>| kept(stretch.parameter(place).now.0, rate);
-        let has_slow_stage = stretch.parameter(parameters.slow_stage).now;
-        let slow = [parameters.slow_attack, parameters.slow_release];
-        self.begun = Begun {
-            pace: Pace {
-                attack: pace(parameters.attack),
-                release: pace(parameters.release),
-                slow: has_slow_stage.then(|| slow.map(pace)),
-            },
-            thresholds,
-            slopes: [slopes.before, slopes.now],
-            quiet: math::min(before, now),
-        };
-
-        let hertz = stretch.parameter(parameters.low_cut);
-        let cuts = hertz.map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
-        self.low_cut.begin(cuts.before, cuts.now);
-    }
-
     /// Finds the reduction for each sample of a stretch, as a gain. The stretch begins at sample
     /// `first` of its control step, which has `step` samples.
     #[expect(clippy::cast_precision_loss, reason = "a control step is short")]
@@ -420,21 +378,52 @@ impl<S: Sample> Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let parameters = &self.parameters;
+        let (level, knee) = (
+            controls.parameter(parameters.threshold),
+            controls.parameter(parameters.knee),
+        );
+        let threshold = |level: Decibels, knee: Decibels| Threshold {
+            level: level.0,
+            knee: knee.0,
+        };
+        let thresholds = [
+            threshold(level.before, knee.before),
+            threshold(level.now, knee.now),
+        ];
+        let ratio = controls.parameter(parameters.ratio);
+        let slopes = ratio.map(|Plain(ratio)| 1.0 - 1.0 / ratio);
+        let [before, now] = thresholds.map(Threshold::quiet);
+
+        #[expect(clippy::cast_precision_loss, reason = "there are one or two")]
+        let rate = f64::from(controls.session().rate().hz()) * self.ear.levels() as f64;
+        let pace = |place: Place<Seconds>| kept(controls.parameter(place).now.0, rate);
+        let has_slow_stage = controls.parameter(parameters.slow_stage).now;
+        let slow = [parameters.slow_attack, parameters.slow_release];
+        self.begun = Begun {
+            pace: Pace {
+                attack: pace(parameters.attack),
+                release: pace(parameters.release),
+                slow: has_slow_stage.then(|| slow.map(pace)),
+            },
+            thresholds,
+            slopes: [slopes.before, slopes.now],
+            quiet: math::min(before, now),
+        };
+
+        let hertz = controls.parameter(parameters.low_cut);
+        let cuts = hertz.map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
+        self.low_cut.begin(cuts.before, cuts.now);
+    }
+
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let source = if stretch.parameter(self.parameters.external).now {
             self.sidechain
         } else {
             self.input
         };
-        if self.is_silent && stretch.is_silent(self.input) && stretch.is_silent(source) {
-            return;
-        }
-        self.is_silent = false;
         let (first, frames) = (stretch.offset(), stretch.frames());
-        if first == 0 {
-            self.begin(stretch);
-        }
-
         let mut heard = self.heard.write(0..frames);
         listen(&mut heard, stretch.input(source));
         self.filter
@@ -471,7 +460,6 @@ impl<S: Sample> Node<S> for Running<S> {
             &mut self.ear,
             &mut self.follower,
         ];
-        self.is_silent = self.is_silent || parts.end_step();
-        activity(self.is_silent)
+        activity(parts.end_step())
     }
 }

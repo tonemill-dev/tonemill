@@ -2,8 +2,8 @@
 
 use tonemill_core::Sample;
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{QuarterNotes, Seconds, Time};
@@ -113,9 +113,10 @@ struct Running<S> {
     shares: Box<[S]>,
 }
 
-impl<S: Sample> Running<S> {
-    /// Chooses the place at the beginning of a control step.
-    fn begin(&mut self, wanted: usize) {
+impl<S: Sample> Node<S> for Running<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let time = controls.parameter(self.time).now;
+        let wanted = samples(time, controls.session().rate());
         if self.is_silent {
             // There is nothing to fade from. It also makes no difference then whether the core left
             // the node out while it was silent and the time moved.
@@ -127,18 +128,8 @@ impl<S: Sample> Running<S> {
             self.faded = 0;
         }
     }
-}
 
-impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return;
-        }
-        if stretch.offset() == 0 {
-            let time = stretch.parameter(self.time).now;
-            self.begin(samples(time, stretch.session().rate()));
-            self.is_silent = false;
-        }
         let input = stretch.input(self.input);
         let frames = input.frames();
         let mut output = stretch.output(self.output);
@@ -168,7 +159,7 @@ impl<S: Sample> Node<S> for Running<S> {
         if self.faded >= self.fade {
             self.place = self.next;
         }
-        self.is_silent = self.is_silent || self.lines.end_step();
+        self.is_silent = self.lines.end_step();
         activity(self.is_silent)
     }
 }

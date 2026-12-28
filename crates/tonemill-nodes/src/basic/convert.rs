@@ -76,12 +76,10 @@ struct Running {
 
 impl<S: Sample> Node<S> for Running {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if !stretch.is_silent(self.input) {
-            let input = stretch.input(self.input);
-            let mut output = stretch.output(self.output);
-            self.conversion.apply(input, &mut output);
-            hold(&mut output);
-        }
+        let input = stretch.input(self.input);
+        let mut output = stretch.output(self.output);
+        self.conversion.apply(input, &mut output);
+        hold(&mut output);
     }
 
     fn end_step(&mut self) -> Activity {

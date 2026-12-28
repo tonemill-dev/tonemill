@@ -13,9 +13,9 @@ use tonemill_core::control::{ControlSide, Core};
 use tonemill_core::edit::{Edit, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
-    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvOutput, EndLayouts,
-    MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteOutput, Place, Session,
-    Signal, Start, Stretch,
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, Controls, CvInput, CvOutput,
+    EndLayouts, MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteOutput, Place,
+    Session, Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Descriptions, Key, Kind, ParameterType, Value, ValueType, Values};
@@ -50,7 +50,8 @@ pub(crate) enum Way {
     /// Once for each control step.
     #[default]
     Whole,
-    /// For parts of control steps, and not while it rests and no sound reaches it.
+    /// For parts of control steps, as in a loop: while it rests, from the part on in which sound
+    /// begins.
     CutAndSkipped,
 }
 
@@ -710,7 +711,7 @@ impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Within<T> {
             inner: self.inner.make(settings, start)?,
             way: self.way,
             rests: false,
-            is_left_out: false,
+            has_begun: false,
             end: 0,
             awake: Arc::clone(&self.awake),
         })
@@ -723,35 +724,51 @@ struct WithinNode<N> {
     repeated: Vec<Place<AudioInputs>>,
     way: Way,
     rests: bool,
-    /// In this control step.
-    is_left_out: bool,
-    /// The end of the latest control step in which it was not.
+    /// Whether it was called in this control step.
+    has_begun: bool,
+    /// The end of the latest stretch that it computed.
     end: u64,
     awake: Arc<AtomicU64>,
 }
 
+impl<N> WithinNode<N> {
+    /// Whether anything but zeros comes in.
+    fn hears<S: Sample>(&self, stretch: &Stretch<'_, S>) -> bool {
+        let single = self.inputs.iter().map(|input| stretch.input(*input));
+        let repeated = self.repeated.iter();
+        let repeated = repeated.flat_map(|inputs| stretch.sounding(*inputs));
+        let mut sounds = single.chain(repeated.map(|(_, sound)| sound));
+        sounds.any(|sound| sound.channels().flatten().any(|sample| *sample != S::ZERO))
+    }
+
+    fn call<S: Sample>(&mut self, stretch: &mut Stretch<'_, S>, step: &Controls<'_, S>)
+    where
+        N: Node<S>,
+    {
+        if !std::mem::replace(&mut self.has_begun, true) {
+            self.inner.begin_step(step);
+        }
+        self.inner.compute(stretch);
+        self.end = stretch.sample() + stretch.frames() as u64;
+    }
+}
+
 impl<S: Sample, N: Node<S>> Node<S> for WithinNode<N> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let mut repeated = self.repeated.iter();
-        let is_silent = self.inputs.iter().all(|input| stretch.is_silent(*input))
-            && repeated.all(|inputs| stretch.sounding(*inputs).next().is_none());
-        self.is_left_out = self.way == Way::CutAndSkipped && self.rests && is_silent;
-        if self.is_left_out {
-            return;
+        let step = stretch.controls();
+        if self.way != Way::CutAndSkipped {
+            return self.call(stretch, &step);
         }
-        self.end = stretch.sample() + stretch.frames() as u64;
-        if self.way == Way::CutAndSkipped {
-            let mut pieces = stretch.pieces();
-            while let Some(mut piece) = pieces.next_piece() {
-                self.inner.compute(&mut piece);
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            if self.has_begun || !self.rests || self.hears(&piece) {
+                self.call(&mut piece, &step);
             }
-        } else {
-            self.inner.compute(stretch);
         }
     }
 
     fn end_step(&mut self) -> Activity {
-        if self.is_left_out {
+        if !std::mem::take(&mut self.has_begun) {
             return Activity::Resting;
         }
         let activity = self.inner.end_step();

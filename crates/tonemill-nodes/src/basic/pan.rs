@@ -162,9 +162,6 @@ struct Running<S> {
 
 impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if stretch.is_silent(self.input) {
-            return;
-        }
         let (law, is_mono) = (self.law, self.is_mono);
         let pan = stretch.parameter(self.pan);
         let gains = pan.map(|pan| self.latest.get(pan, |pan| law.gains(pan, is_mono)));

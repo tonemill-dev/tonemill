@@ -18,8 +18,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 use std::iter;
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Semitones, Time};
@@ -472,14 +472,59 @@ struct Piece {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let session = controls.session();
+        let rate = f64::from(session.rate().hz());
+        let steps_per_second = steps_per_second(session);
+        // Without any sound left, everything is at once where it is wanted. It also makes no
+        // difference then whether the core left the node out while it was silent and a parameter or
+        // the tempo moved.
+        let most = (!self.is_silent).then_some(1.0 / (LEAP * steps_per_second));
+
+        let delay = |tap: &Tap| controls.parameter(tap.time).now.0 * rate;
+        let change = controls.parameter(self.change).now;
+        let fade_time = controls.parameter(self.fade_time).now.0;
+        let follow_time = match change {
+            Change::Fade => math::max(fade_time, SHORTEST_BEND),
+            Change::Bend => controls.parameter(self.bend_time).now.0,
+        };
+        let motion = Motion {
+            step: rate / steps_per_second,
+            change,
+            fade: 1.0 / (fade_time * steps_per_second),
+            // After so many times its time constant, 1% of the way is left.
+            follow: 6.64 / (follow_time * rate),
+            pause: LONGEST_PAUSE * rate,
+            braking: BRAKING / rate,
+            nearest: number(NEAREST_THAT_MOVES),
+            farthest: number(self.past.longest),
+        };
+
+        let last = self.taps.iter().map(delay).fold(0.0, math::max);
+        self.repeats.begin(controls, last, &motion, most);
+
+        for tap in &mut self.taps {
+            let wanted = delay(tap);
+            // What was not heard until now can be anywhere.
+            let is_free = most.is_none() || tap.loudness.value() == 0.0;
+            let level = if controls.parameter(tap.on).now {
+                math::db_to_gain(controls.parameter(tap.level).now.0)
+            } else {
+                0.0
+            };
+            tap.loudness.begin(level, most);
+            let Plain(pan) = controls.parameter(tap.pan).now;
+            tap.side.begin(pan, most.filter(|_| !is_free));
+            tap.reader.begin(wanted, &motion, is_free);
+        }
+        let is_crossing = controls.parameter(self.ping_pong).now;
+        self.crossing
+            .begin(if is_crossing { 1.0 } else { 0.0 }, most);
+        let Ratio(mix) = controls.parameter(self.mix).now;
+        self.wet.begin(mix, most);
+    }
+
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return;
-        }
-        if stretch.offset() == 0 {
-            self.begin(stretch);
-            self.is_silent = false;
-        }
         let (first, frames) = (stretch.offset(), stretch.frames());
         let step = stretch.session().step();
         let input = stretch.input(self.input);
@@ -560,68 +605,10 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        if !self.is_silent {
-            // Whatever the loop still holds soon comes into the lines, or is never heard.
-            self.repeats.end_step();
-            self.is_silent = self.past.lines.end_step();
-        }
+        // Whatever the loop still holds soon comes into the lines, or is never heard.
+        self.repeats.end_step();
+        self.is_silent = self.past.lines.end_step();
         activity(self.is_silent)
-    }
-}
-
-impl<S: Sample> Running<S> {
-    /// Works out where everything goes in a control step.
-    ///
-    /// Without any sound left, everything is at once where it is wanted. It also makes no difference
-    /// then whether the core left the node out while it was silent and a parameter or the tempo
-    /// moved.
-    fn begin(&mut self, stretch: &Stretch<'_, S>) {
-        let session = stretch.session();
-        let rate = f64::from(session.rate().hz());
-        let steps_per_second = steps_per_second(session);
-        let most = (!self.is_silent).then_some(1.0 / (LEAP * steps_per_second));
-
-        let delay = |tap: &Tap| stretch.parameter(tap.time).now.0 * rate;
-        let change = stretch.parameter(self.change).now;
-        let fade_time = stretch.parameter(self.fade_time).now.0;
-        let follow_time = match change {
-            Change::Fade => math::max(fade_time, SHORTEST_BEND),
-            Change::Bend => stretch.parameter(self.bend_time).now.0,
-        };
-        let motion = Motion {
-            step: rate / steps_per_second,
-            change,
-            fade: 1.0 / (fade_time * steps_per_second),
-            // After so many times its time constant, 1% of the way is left.
-            follow: 6.64 / (follow_time * rate),
-            pause: LONGEST_PAUSE * rate,
-            braking: BRAKING / rate,
-            nearest: number(NEAREST_THAT_MOVES),
-            farthest: number(self.past.longest),
-        };
-
-        let last = self.taps.iter().map(delay).fold(0.0, math::max);
-        self.repeats.begin(stretch, last, &motion, most);
-
-        for tap in &mut self.taps {
-            let wanted = delay(tap);
-            // What was not heard until now can be anywhere.
-            let is_free = most.is_none() || tap.loudness.value() == 0.0;
-            let level = if stretch.parameter(tap.on).now {
-                math::db_to_gain(stretch.parameter(tap.level).now.0)
-            } else {
-                0.0
-            };
-            tap.loudness.begin(level, most);
-            let Plain(pan) = stretch.parameter(tap.pan).now;
-            tap.side.begin(pan, most.filter(|_| !is_free));
-            tap.reader.begin(wanted, &motion, is_free);
-        }
-        let is_crossing = stretch.parameter(self.ping_pong).now;
-        self.crossing
-            .begin(if is_crossing { 1.0 } else { 0.0 }, most);
-        let Ratio(mix) = stretch.parameter(self.mix).now;
-        self.wet.begin(mix, most);
     }
 }
 
@@ -947,15 +934,15 @@ struct Repeats<S> {
 
 impl<S: Sample> Repeats<S> {
     /// Begins a control step. All taps repeat after `last` samples.
-    fn begin(&mut self, stretch: &Stretch<'_, S>, last: f64, motion: &Motion, most: Option<f64>) {
+    fn begin(&mut self, controls: &Controls<'_, S>, last: f64, motion: &Motion, most: Option<f64>) {
         // What nobody heard until now can be anywhere.
         let is_free = most.is_none() || self.returned.value() == 0.0;
         let saturator = &mut self.saturator;
         if is_free {
             saturator.stop();
         }
-        let Ratio(feedback) = stretch.parameter(self.feedback).now;
-        let Decibels(drive) = stretch.parameter(saturator.drive).now;
+        let Ratio(feedback) = controls.parameter(self.feedback).now;
+        let Decibels(drive) = controls.parameter(saturator.drive).now;
         let is_wanted = feedback > 1.0 || (feedback > 0.0 && drive > 0.0);
 
         // The curve needs its time, also while it goes.
@@ -990,8 +977,8 @@ impl<S: Sample> Repeats<S> {
         let most = most.filter(|_| !is_free);
         let bent = saturator.curve[2].end().into();
         self.offset.begin(LOWEST, bent, most.map(|_| 1.0));
-        let Hertz(low) = stretch.parameter(self.low_cut).now;
-        let Hertz(high) = stretch.parameter(self.high_cut).now;
+        let Hertz(low) = controls.parameter(self.low_cut).now;
+        let Hertz(high) = controls.parameter(self.high_cut).now;
         // A control with a logarithmic scale can miss its end by the last bits.
         let is_on = [low > 1.000_1 * NO_LOW_CUT, high < NO_HIGH_CUT / 1.000_1];
         for ((cut, hertz), is_on) in self.cuts.iter_mut().zip([low, high]).zip(is_on) {

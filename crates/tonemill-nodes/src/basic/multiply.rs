@@ -76,7 +76,6 @@ impl<S: Sample> MakeNode<S> for Multiply {
             ]
             .into(),
             by: vec![by; count(start, BY)?].into(),
-            is_silent: true,
         })
     }
 }
@@ -89,7 +88,6 @@ struct Running<S> {
     output: Place<AudioOutput>,
     channels: Box<[Oversampler<S>]>,
     by: Box<[Raised<S>]>,
-    is_silent: bool,
 }
 
 /// One channel of the second sound.
@@ -102,11 +100,6 @@ struct Raised<S> {
 
 impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let is_unheard = stretch.is_silent(self.input) && stretch.is_silent(self.by_input);
-        if self.is_silent && is_unheard {
-            return;
-        }
-        self.is_silent = false;
         let raised = stretch.frames() * FACTOR.get();
         for (by, sound) in self
             .by
@@ -131,12 +124,10 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        if !self.is_silent {
-            self.is_silent = self.channels.end_step();
-            for by in &mut self.by {
-                self.is_silent &= by.side.end_step();
-            }
+        let mut is_silent = self.channels.end_step();
+        for by in &mut self.by {
+            is_silent &= by.side.end_step();
         }
-        activity(self.is_silent)
+        activity(is_silent)
     }
 }
