@@ -36,6 +36,17 @@ pub struct Strokes {
     pub together: f64,
 }
 
+/// What a further blow does to a [`Burst`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reblow {
+    /// The share that stays of the present noise, as whatever strikes damps as well.
+    pub stays: f64,
+    /// The level against that of the prepared blow.
+    pub level: f64,
+    /// The share of that, from 0 to 1, that is missing at first and comes in the time of the rise.
+    pub missing: f64,
+}
+
 impl Strokes {
     /// Only the last one.
     pub const NONE: Self = Self {
@@ -154,7 +165,17 @@ impl Burst {
     /// Begins at the next sample, with a noise that follows from chance. Its band can be another one
     /// than that of the blow.
     pub fn strike(&mut self, chance: Chance, blow: &Blow, band: [f64; 2]) {
-        self.noise = Noise::new(chance, NoiseColour::White, self.rate);
+        self.prepare(blow, band);
+        let whole = Reblow {
+            stays: 0.0,
+            level: 1.0,
+            missing: 1.0,
+        };
+        self.restrike(chance, whole);
+    }
+
+    /// Gets ready for a blow without a sound, for [`restrike`](Self::restrike) to add it.
+    pub fn prepare(&mut self, blow: &Blow, band: [f64; 2]) {
         self.blow = *blow;
         self.usual = level_in(blow.band, blow.level);
         self.from = band;
@@ -163,9 +184,42 @@ impl Burst {
         self.go_to(band, 1.0, 0.0);
         self.filters.reset();
         self.rise = self.shrink(blow.rise);
-        self.faded = if blow.level > 0.0 { 1.0 } else { 0.0 };
+        self.faded = 0.0;
         self.strokes = blow.strokes.count;
         self.begin();
+        self.fallen = 0.0;
+    }
+
+    /// Adds a further blow at the next sample. Its noise, which follows from chance, takes the place
+    /// of the present one, as nobody can tell them apart, and is as loud as both of them would be
+    /// together.
+    ///
+    /// The blow has to be there from [`prepare`](Self::prepare) or [`strike`](Self::strike) before, or this
+    /// is silent. What of its [`Strokes`] comes before the last one does not come again.
+    pub fn restrike(&mut self, chance: Chance, blow: Reblow) {
+        /// What is left counts as nothing below this share of the new blow, which hides that it ends.
+        const HIDDEN: f64 = 1e-3;
+
+        let Reblow {
+            stays,
+            level,
+            missing,
+        } = blow;
+        self.noise = Noise::new(chance, NoiseColour::White, self.rate);
+        let both = |one: f64, other: f64| (one * one + other * other).sqrt();
+        let before = stays * self.fallen * self.faded;
+        // Otherwise the blow would begin with what the filters still hold of the last noise.
+        if before < HIDDEN * level {
+            self.filters.reset();
+        }
+        let present = both(before * (1.0 - self.missing), level * (1.0 - missing));
+        self.fallen = both(before, level);
+        self.faded = f64::from(self.blow.level > 0.0);
+        self.missing = if self.fallen > 0.0 {
+            1.0 - present / self.fallen
+        } else {
+            0.0
+        };
     }
 
     /// The gain for the present band. In a wide one the noise is as loud as in that of the blow. In a

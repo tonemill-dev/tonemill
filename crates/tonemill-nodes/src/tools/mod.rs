@@ -27,7 +27,7 @@ mod tail;
 mod voice_filter;
 mod voices;
 
-pub use burst::{Blow, Burst, Strokes};
+pub use burst::{Blow, Burst, Reblow, Strokes};
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
 pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 pub use level::{MeanLevel, PeakLevel, TruePeak};
@@ -37,7 +37,7 @@ pub use noise::{Noise, NoiseColour};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };
-pub use partials::{Partial, Partials, Tone};
+pub use partials::{Partial, Partials, Restrike, Tone};
 pub use saturation::{Bending, SoftSaturation};
 pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};

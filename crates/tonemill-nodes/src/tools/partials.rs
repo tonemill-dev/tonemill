@@ -11,6 +11,8 @@ use super::{TIMES, number};
 const BLOCK: usize = 16;
 /// Moving partials that are computed side by side.
 const LANES: usize = 8;
+/// Partials that stay and are computed side by side.
+const TOGETHER: usize = 4;
 
 /// The pitch, the decay and the gain of a partial, all of which can move while it sounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,6 +55,16 @@ pub struct Partial {
     pub level: f64,
     /// Where its sine begins, in cycles. At 0 it rises from 0.
     pub phase: f64,
+}
+
+/// What a further strike does to a partial.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Restrike {
+    /// The share that stays of what rings by then, as whatever strikes it damps it as well.
+    pub stays: f64,
+    /// The level of a sine that begins at 0 and is added to it. Below 0 it goes down first. Nothing is
+    /// added if this is not finite as a sample.
+    pub level: f64,
 }
 
 /// The decaying partials of one struck sound, computed at the rate of the session.
@@ -103,8 +115,10 @@ struct Decay<S> {
     /// Where it is on its circle, at the first sample of the block or at the next one. The second
     /// part is what is heard. In `f64`, as a decay of a minute is made of millions of products.
     state: Turn,
-    /// How it turns with each sample.
+    /// How it turns with each sample, and whether this is the turn of the tone, and not one on the way
+    /// to it.
     turn: Turn,
+    has_turn: bool,
     now: Motion,
 
     /// The turn with a whole block, and those from its first sample to each of them, once they are
@@ -138,6 +152,11 @@ struct Motion {
 impl Turn {
     const NOTHING: Self = Self {
         across: 0.0,
+        up: 0.0,
+    };
+    /// The one that leaves a point where it is.
+    const NONE: Self = Self {
+        across: 1.0,
         up: 0.0,
     };
 
@@ -206,6 +225,7 @@ impl<S: Sample> Decay<S> {
     const SILENT: Self = Self {
         state: Turn::NOTHING,
         turn: Turn::NOTHING,
+        has_turn: false,
         now: Motion::NOTHING,
         has_block: false,
         block: Turn::NOTHING,
@@ -230,20 +250,59 @@ impl<S: Sample> Decay<S> {
         decay
     }
 
+    /// Adds a sine that begins at the next sample.
+    fn restrike(&mut self, stroke: Restrike) {
+        let is_sample = S::from_f64(stroke.level).abs() < S::from_f64(f64::INFINITY);
+        let level = if is_sample { stroke.level } else { 0.0 };
+        if self.is_sounding() {
+            self.state.across *= stroke.stays;
+            self.state.up *= stroke.stays;
+        } else if level != 0.0 {
+            // It may have fallen silent on the way.
+            if !self.has_turn || self.now != self.target {
+                self.stay();
+            }
+            self.change = Turn::NONE;
+        }
+        self.state.across += level;
+    }
+
+    /// Moves on by so many samples without a sound.
+    fn pass(&mut self, samples: usize) {
+        for _ in 0..samples {
+            self.state = self.state.by(self.turn);
+        }
+    }
+
     /// Arrives at the target, and stays there.
     fn stay(&mut self) {
         self.now = self.target;
-        self.turn = self.now.turn();
+        // It takes time, and stays the same if only the gain has moved.
+        if !self.has_turn {
+            self.turn = self.now.turn();
+            self.has_turn = true;
+        }
         self.has_block = false;
+    }
+
+    /// Sets off to the target, where it arrives after so many samples.
+    fn leave(&mut self, step: f64) {
+        let (decay, angle) = (
+            self.target.decay - self.now.decay,
+            self.target.angle - self.now.angle,
+        );
+        self.change = if decay == 0.0 && angle == 0.0 {
+            Turn::NONE
+        } else {
+            self.has_turn = false;
+            Turn::new(math::exp(decay / step), angle / step)
+        };
     }
 
     /// Computes the turns of a block.
     fn prepare(&mut self) {
         self.has_block = true;
-        self.block = Turn {
-            across: 1.0,
-            up: 0.0,
-        };
+        self.block = Turn::NONE;
         let gain = self.now.gain;
         for (across, up) in self.across.iter_mut().zip(&mut self.up) {
             *across = S::from_f64(self.block.across * gain);
@@ -266,6 +325,38 @@ impl<S: Sample> Decay<S> {
         }
         if end == BLOCK {
             self.state = self.state.by(self.block);
+        }
+    }
+
+    /// Adds whole blocks of some partials side by side, which takes less time than one after the other.
+    /// The sum is the same.
+    fn add_blocks(mut lines: [&mut Self; TOGETHER], sound: &mut [S]) {
+        for line in &mut lines {
+            if !line.has_block {
+                line.prepare();
+            }
+        }
+        for sound in sound.chunks_exact_mut(BLOCK) {
+            // One loop over the samples with all partials in it, on memory of its own.
+            let [one, two, three, four] = &lines;
+            let level = |line: &Self| (S::from_f64(line.state.across), S::from_f64(line.state.up));
+            let levels = [level(one), level(two), level(three), level(four)];
+            let mut sum = [S::ZERO; BLOCK];
+            sum.copy_from_slice(sound);
+            for (place, sample) in sum.iter_mut().enumerate() {
+                let part = |line: &Self, (across, up): (S, S)| {
+                    up * line.across[place] + across * line.up[place]
+                };
+                let mut sum = *sample + part(one, levels[0]);
+                sum += part(two, levels[1]);
+                sum += part(three, levels[2]);
+                sum += part(four, levels[3]);
+                *sample = sum;
+            }
+            sound.copy_from_slice(&sum);
+            for line in &mut lines {
+                line.state = line.state.by(line.block);
+            }
         }
     }
 
@@ -365,8 +456,50 @@ impl<S: Sample> Partials<S> {
         assert!(partials.next().is_none(), "room for each partial");
     }
 
+    /// Strikes what may still ring once more at the next sample, with a stroke for each partial in their
+    /// order. They keep their tones, also those that are silent by now, so what is added to a partial
+    /// is one sine with what rings of it. Partials beyond the last stroke go on as they are.
+    ///
+    /// It costs much less than [`strike`](Self::strike), and any number of strikes ring at the cost of one.
+    ///
+    /// # Panics
+    ///
+    /// If there are more of them than there is room for.
+    pub fn restrike(&mut self, strokes: impl IntoIterator<Item = Restrike>) {
+        if self.left == 0 {
+            let passed = self.passed;
+            self.sounding().for_each(|line| line.pass(passed));
+            self.passed = 0;
+        }
+        let mut strokes = strokes.into_iter();
+        let mut used = self.used;
+        for ((line, number), stroke) in self.lines.iter_mut().zip(1..).zip(strokes.by_ref()) {
+            line.restrike(stroke);
+            if line.is_sounding() {
+                used = used.max(number);
+            }
+        }
+        self.used = used;
+        assert!(strokes.next().is_none(), "room for each stroke");
+    }
+
+    /// Computes ahead what silent partials need to sound with the tones they have, as [`go_to`](Self::go_to)
+    /// gives them. Otherwise the first [`restrike`](Self::restrike) does so, which takes much longer than a
+    /// further one. It is for where a node is made.
+    pub fn prepare(&mut self) {
+        for line in self.lines.iter_mut().filter(|line| !line.is_sounding()) {
+            if !line.has_turn {
+                line.stay();
+            }
+            if !line.has_block {
+                line.prepare();
+            }
+        }
+    }
+
     /// Moves to other tones, in the order of the partials, in as many samples as a control step has.
-    /// Partials beyond the last tone stay as they are.
+    /// Partials beyond the last tone stay as they are, and those that are silent have the new one at
+    /// once.
     ///
     /// Tones that have not changed cost little, so it can be called in every step.
     ///
@@ -382,8 +515,11 @@ impl<S: Sample> Partials<S> {
         }
         let mut tones = tones.into_iter();
         for (line, tone) in self.lines.iter_mut().zip(tones.by_ref()) {
-            if line.is_sounding() {
-                line.target = Motion::new::<S>(tone, self.rate);
+            line.target = Motion::new::<S>(tone, self.rate);
+            if !line.is_sounding() && line.now != line.target {
+                line.now = line.target;
+                line.has_turn = false;
+                line.has_block = false;
             }
         }
         assert!(tones.next().is_none(), "room for each tone");
@@ -392,13 +528,8 @@ impl<S: Sample> Partials<S> {
         }
         let (passed, step) = (self.passed, number(self.step));
         for line in self.sounding() {
-            for _ in 0..passed {
-                line.state = line.state.by(line.turn);
-            }
-            line.change = Turn::new(
-                math::exp((line.target.decay - line.now.decay) / step),
-                (line.target.angle - line.now.angle) / step,
-            );
+            line.pass(passed);
+            line.leave(step);
         }
         self.passed = 0;
         self.left = self.step;
@@ -411,6 +542,8 @@ impl<S: Sample> Partials<S> {
             let is_moving = self.left > 0;
             let most = if is_moving {
                 self.left
+            } else if self.passed == 0 && rest.len() >= BLOCK {
+                rest.len() - rest.len() % BLOCK
             } else {
                 BLOCK - self.passed
             };
@@ -434,9 +567,30 @@ impl<S: Sample> Partials<S> {
                 }
             } else {
                 let passed = self.passed;
-                for line in self.sounding() {
-                    line.add_still(passed, sound);
+                let mut lines = self.sounding();
+                if sound.len() >= BLOCK {
+                    loop {
+                        let some: [_; TOGETHER] = std::array::from_fn(|_| lines.next());
+                        match some {
+                            [Some(one), Some(two), Some(three), Some(four)] => {
+                                Decay::add_blocks([one, two, three, four], sound);
+                            }
+                            rest => {
+                                for line in rest.into_iter().flatten() {
+                                    for sound in sound.chunks_mut(BLOCK) {
+                                        line.add_still(0, sound);
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for line in lines.by_ref() {
+                        line.add_still(passed, sound);
+                    }
                 }
+                drop(lines);
                 self.passed = (passed + sound.len()) % BLOCK;
             }
         }
@@ -461,8 +615,11 @@ impl<S: Sample> Partials<S> {
 }
 
 impl<S: Sample> Memory for Partials<S> {
+    /// The partials keep their tones.
     fn reset(&mut self) {
-        self.lines[..self.used].fill(Decay::SILENT);
+        for line in &mut self.lines[..self.used] {
+            line.state = Turn::NOTHING;
+        }
         self.used = 0;
         self.passed = 0;
         self.left = 0;
@@ -473,7 +630,7 @@ impl<S: Sample> Memory for Partials<S> {
         let mut used = 0;
         for (line, number) in self.lines[..self.used].iter_mut().zip(1..) {
             if line.state.is_silent() {
-                *line = Decay::SILENT;
+                line.state = Turn::NOTHING;
             } else {
                 used = number;
             }
