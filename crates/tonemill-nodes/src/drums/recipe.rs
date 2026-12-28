@@ -7,7 +7,7 @@ use crate::strike::heard;
 use crate::tools::{Blow, number};
 
 /// The mean level of what rings at full velocity, before the level of the sound itself.
-const LOUD: f64 = 0.11;
+const LOUD: f64 = 0.078;
 
 /// How a sound is made: something that rings, noises, and what moves them.
 #[derive(Debug, Clone, Copy)]

@@ -77,7 +77,7 @@ fn every_key_of_general_midi_has_a_sound_and_no_other_has() {
         let level = loudest(&sound);
         if (35..=81).contains(&pitch) {
             // None is lost beside the others.
-            assert!((-36.0..-5.0).contains(&level), "{pitch}: {level}");
+            assert!((-39.0..-8.0).contains(&level), "{pitch}: {level}");
             assert!(known.iter().all(|other| *other != sound), "{pitch}");
             known.push(sound);
         } else {
@@ -420,6 +420,41 @@ fn the_kit_is_balanced() {
             "{sound:?}: {level}, {levels:?}"
         );
     }
+}
+
+/// A beat with many drums at once, at a usual velocity, has room without turning anything down.
+#[test]
+fn a_dense_beat_stays_below_full_scale() {
+    // An eighth at 120 beats in a minute.
+    let eighth = 375;
+    let beat = [
+        (0, Sound::CrashCymbal),
+        (0, Sound::BassDrum),
+        (2, Sound::AcousticSnare),
+        (3, Sound::BassDrum),
+        (4, Sound::BassDrum),
+        (4, Sound::RideCymbal),
+        (5, Sound::HighTom),
+        (6, Sound::AcousticSnare),
+        (6, Sound::LowFloorTom),
+        (7, Sound::OpenHiHat),
+        (7, Sound::BassDrum),
+    ];
+    let closed = (0..8).map(|at| (at, Sound::ClosedHiHat));
+    let hits = (0..2).flat_map(|bar| {
+        let bars = beat.into_iter().chain(closed.clone());
+        bars.map(move |(at, sound)| ((8 * bar + at) * eighth, sound))
+    });
+    let hits: Vec<_> = (1..)
+        .zip(hits)
+        .map(|(id, (step, sound))| (step, 0, start(id, key(sound).0, 0.8)))
+        .collect();
+    let rig = Rig::new::<Drums>(HZ, Layout::stereo());
+    let peak = sides(rig, 4.5, &hits).concat();
+    let peak = db(peak
+        .iter()
+        .fold(0.0, |most, one| math::max(most, one.abs())));
+    assert!((-6.0..0.0).contains(&peak), "{peak}");
 }
 
 /// The energy of a blow goes from the low tones of a cymbal to the high ones.
