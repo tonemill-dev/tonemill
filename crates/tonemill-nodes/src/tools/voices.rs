@@ -482,7 +482,11 @@ impl Voices {
             let Some(voice) = voice else { continue };
             let untold = std::mem::replace(&mut voice.untold, Untold::Nothing);
             if untold != Untold::Nothing {
-                let voice = *voice;
+                // If the note ends at this sample too, the release follows.
+                let voice = Voice {
+                    is_held: true,
+                    ..*voice
+                };
                 instrument.act(VoiceAction::Start { place, voice });
             }
             if let Untold::StartAndRelease(velocity) = untold {

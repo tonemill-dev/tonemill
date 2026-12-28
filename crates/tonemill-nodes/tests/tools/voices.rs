@@ -85,6 +85,7 @@ impl Instrument {
                 let line = match action {
                     VoiceAction::Start { place, voice } => {
                         assert!(place < most && places[place].is_none(), "{action:?}");
+                        assert!(voice.is_held(), "a start of a voice that is not held");
                         places[place] = Some(Sounding {
                             note: *voice.note(),
                             is_held: true,
