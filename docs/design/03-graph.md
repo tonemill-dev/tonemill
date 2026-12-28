@@ -84,7 +84,7 @@ An edit has one moment, the beginning of the control step in which its time lies
 - When an edge for notes goes, or the node that sends through it is replaced or cleared, its reader ends the notes of that input at that moment. Notes that sound in a replaced node end with its fade.
 - The application learns when an edit took effect and when its fade is over.
 
-**Withdrawing** takes back waiting edits from one of them on. The edits that are taken back are freed with their nodes. The audio side answers with the last edit that has applied, and until then the control side refuses to prepare or send edits. At most 16 withdrawals can be under way. So the application has to keep calling the audio side, or say that no device is running.
+**Withdrawing** takes back waiting edits from one of them on. The edits that are taken back are freed with their nodes. The audio side answers with the last edit that has applied, and until then the control side refuses to prepare or send edits. At most 16 withdrawals can be on their way to the audio side, and one call to it takes them all in. So the application has to keep calling the audio side, or say that no device is running.
 
 ### Loops
 
