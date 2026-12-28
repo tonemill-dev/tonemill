@@ -33,9 +33,6 @@ pub const PLACES: Key<u32> = Key::new("places");
 pub const PITCH: Key<u32> = Key::new("pitch");
 /// The setting for the sound of each place. They begin in the order of General MIDI.
 pub const SOUND: Key<Sound> = Key::new("sound");
-/// The setting for the choke group of each place, from 1 to 16, or 0 for none. Those of General MIDI
-/// have one where they are one instrument: the hi-hats, whistles, guiros, cuicas and triangles.
-pub const CHOKE_GROUP: Key<u32> = Key::new("choke group");
 /// The parameter for the tuning of each place, from -24 to 24 semitones. It begins at 0.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how long each place rings, from 0.1 to 4 times as long as its sound does by
@@ -50,6 +47,9 @@ pub const LEVEL: Key<Decibels> = Key::new("level");
 /// The parameter for where each place is, from -1 at the left to 1 at the right. It begins where the
 /// sound usually is, as heard by the drummer.
 pub const PAN: Key<Plain> = Key::new("pan");
+/// The parameter for the choke group of each place, from 1 to 16, or 0 for none. It begins with that
+/// of its sound: the hi-hats, whistles, guiros, cuicas and triangles have one each.
+pub const CHOKE_GROUP: Key<u32> = Key::new("choke group");
 /// The parameter for how much each strike differs by chance, from 0 to 1. It begins at 0.5.
 pub const VARIATION: Key<Ratio> = Key::new("variation");
 /// The parameter for how much velocity changes level and tone, from 0 to 1. It begins at 1.
@@ -63,8 +63,59 @@ pub const TIMBRE: Key<Ratio> = Key::new("timbre");
 const MOST: usize = 128;
 /// The mean level of the partials of a sound at full velocity, before that of its own.
 const LOUD: f64 = 0.11;
-/// The first pitch of a kit in General MIDI.
-const FIRST_PITCH: u32 = 35;
+/// The kit of General MIDI, with the MIDI pitch and the sound of each place. It stays as it is when
+/// there are more sounds.
+const STANDARD_KIT: [(u32, Sound); PLACE_COUNT] = [
+    (35, Sound::AcousticBassDrum),
+    (36, Sound::BassDrum),
+    (37, Sound::SideStick),
+    (38, Sound::AcousticSnare),
+    (39, Sound::HandClap),
+    (40, Sound::ElectricSnare),
+    (41, Sound::LowFloorTom),
+    (42, Sound::ClosedHiHat),
+    (43, Sound::HighFloorTom),
+    (44, Sound::PedalHiHat),
+    (45, Sound::LowTom),
+    (46, Sound::OpenHiHat),
+    (47, Sound::LowMidTom),
+    (48, Sound::HighMidTom),
+    (49, Sound::CrashCymbal),
+    (50, Sound::HighTom),
+    (51, Sound::RideCymbal),
+    (52, Sound::ChineseCymbal),
+    (53, Sound::RideBell),
+    (54, Sound::Tambourine),
+    (55, Sound::SplashCymbal),
+    (56, Sound::Cowbell),
+    (57, Sound::SecondCrashCymbal),
+    (58, Sound::Vibraslap),
+    (59, Sound::SecondRideCymbal),
+    (60, Sound::HighBongo),
+    (61, Sound::LowBongo),
+    (62, Sound::MuteHighConga),
+    (63, Sound::OpenHighConga),
+    (64, Sound::LowConga),
+    (65, Sound::HighTimbale),
+    (66, Sound::LowTimbale),
+    (67, Sound::HighAgogo),
+    (68, Sound::LowAgogo),
+    (69, Sound::Cabasa),
+    (70, Sound::Maracas),
+    (71, Sound::ShortWhistle),
+    (72, Sound::LongWhistle),
+    (73, Sound::ShortGuiro),
+    (74, Sound::LongGuiro),
+    (75, Sound::Claves),
+    (76, Sound::HighWoodBlock),
+    (77, Sound::LowWoodBlock),
+    (78, Sound::MuteCuica),
+    (79, Sound::OpenCuica),
+    (80, Sound::MuteTriangle),
+    (81, Sound::OpenTriangle),
+];
+/// Places in a kit, at most.
+const PLACE_COUNT: usize = 47;
 
 macro_rules! sounds {
     ($($sound:ident, $name:literal, $text:literal, $recipe:expr;)*) => {
@@ -610,7 +661,6 @@ pub struct Settings {
 struct Assigned {
     pitch: u32,
     sound: Sound,
-    choke_group: u32,
 }
 
 impl NodeType for Drums {
@@ -625,8 +675,8 @@ impl NodeType for Drums {
     }
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
-        let most = number_of_places();
-        let sounds = Sound::ALL.iter().copied();
+        let most = u32::try_from(PLACE_COUNT).unwrap_or(u32::MAX);
+        let [(first_pitch, first_sound), ..] = STANDARD_KIT;
         Ok(Descriptions::settings([
             Description::whole(
                 VOICES,
@@ -644,19 +694,11 @@ impl NodeType for Drums {
                 PITCH,
                 "The key that plays this sound, by its number in MIDI.",
                 0..=127,
-                FIRST_PITCH,
+                first_pitch,
             )?
-            .repeated_with(FIRST_PITCH..FIRST_PITCH + most)?,
-            Description::choice(SOUND, "Which drum this is.", Sound::BassDrum)?
-                .repeated_with(sounds.clone())?,
-            Description::whole(
-                CHOKE_GROUP,
-                "Sounds with the same number stop each other, as an open and a closed hi-hat do, \
-                 and 0 is for none.",
-                0..=16,
-                0,
-            )?
-            .repeated_with(sounds.map(|sound| sound.recipe().choke_group))?,
+            .repeated_with(STANDARD_KIT.map(|(pitch, _)| pitch))?,
+            Description::choice(SOUND, "Which drum this is.", first_sound)?
+                .repeated_with(STANDARD_KIT.map(|(_, sound)| sound))?,
         ])?)
     }
 
@@ -665,7 +707,6 @@ impl NodeType for Drums {
             Ok(Assigned {
                 pitch: settings.get(PITCH.at(place))?,
                 sound: settings.get(SOUND.at(place))?,
-                choke_group: settings.get(CHOKE_GROUP.at(place))?,
             })
         };
         let places = (0..settings.get(PLACES)?).map(place);
@@ -687,13 +728,8 @@ impl NodeType for Drums {
     }
 }
 
-/// Places in the kit, at most.
-fn number_of_places() -> u32 {
-    u32::try_from(Sound::ALL.len()).unwrap_or(u32::MAX)
-}
-
 /// The descriptions of all parameters.
-fn parameters(settings: &Settings) -> Result<[Description; 10], NodeError> {
+fn parameters(settings: &Settings) -> Result<[Description; 11], NodeError> {
     let places = u32::try_from(settings.places.len()).unwrap_or(u32::MAX);
     let share = |key, text, default| {
         Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
@@ -704,10 +740,9 @@ fn parameters(settings: &Settings) -> Result<[Description; 10], NodeError> {
         let level = Description::number(key, text, levels, Decibels(0.0))?;
         Ok::<_, NodeError>(level.in_steps_of(Decibels(0.1))?.repeated(places))
     };
-    let pans = settings
-        .places
-        .iter()
-        .map(|place| Plain(place.sound.recipe().pan));
+    let recipes = settings.places.iter().map(|place| place.sound.recipe());
+    let pans = recipes.clone().map(|recipe| Plain(recipe.pan));
+    let groups = recipes.map(|recipe| recipe.choke_group);
     let ends = Plain(-1.0)..=Plain(1.0);
     Ok([
         Description::number(
@@ -748,6 +783,14 @@ fn parameters(settings: &Settings) -> Result<[Description; 10], NodeError> {
         )?
         .in_steps_of(Plain(0.01))?
         .repeated_with(pans)?,
+        Description::whole(
+            CHOKE_GROUP,
+            "Sounds with the same number stop each other, as an open and a closed hi-hat do, and 0 is \
+             for none.",
+            0..=16,
+            0,
+        )?
+        .repeated_with(groups)?,
         share(
             VARIATION,
             "How much each strike differs from the one before, as with a hand that holds the stick.",
@@ -781,7 +824,7 @@ impl<S: Sample> MakeNode<S> for Drums {
             let recipe = assigned.sound.recipe();
             Ok(KitPlace {
                 pitch: f64::from(assigned.pitch),
-                choke_group: assigned.choke_group,
+                choke_group: start.place(CHOKE_GROUP.at(place))?,
                 key: scatter(u64::from(place)),
                 modes: recipe.modes(),
                 middle: recipe.body.middle(),
@@ -836,7 +879,7 @@ struct Kit {
 #[derive(Debug)]
 struct KitPlace {
     pitch: f64,
-    choke_group: u32,
+    choke_group: Place<u32>,
     /// Tells its chance from that of the others.
     key: u64,
     recipe: Recipe,
@@ -1406,9 +1449,9 @@ struct Rings<S> {
 
 impl<S: Sample> Rings<S> {
     /// Does what a strike at this sample leads to.
-    fn act(&mut self, action: VoiceAction, kit: &Kit, sample: u64) {
+    fn act(&mut self, action: VoiceAction, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
         match action {
-            VoiceAction::Start { place, voice } => self.start(place, &voice, kit, sample),
+            VoiceAction::Start { place, voice } => self.start(place, &voice, kit, controls, sample),
             VoiceAction::Drop { place } => self.all[place].waits = false,
             VoiceAction::Move { from, to } => {
                 self.all.swap(from, to);
@@ -1420,14 +1463,22 @@ impl<S: Sample> Rings<S> {
         }
     }
 
-    fn start(&mut self, place: usize, voice: &Voice, kit: &Kit, sample: u64) {
+    fn start(
+        &mut self,
+        place: usize,
+        voice: &Voice,
+        kit: &Kit,
+        controls: &Controls<'_, S>,
+        sample: u64,
+    ) {
         let Some(sound) = kit.find(voice.note(), sample) else {
             return;
         };
-        let group = kit.places[sound].choke_group;
+        let group = |place: usize| controls.parameter(kit.places[place].choke_group).now;
+        let own = group(sound);
         for ring in &mut self.all {
             // Sounds that begin together do not stop each other.
-            if group != 0 && kit.places[ring.place].choke_group == group && !ring.waits {
+            if own != 0 && group(ring.place) == own && !ring.waits {
                 ring.is_stopped = true;
                 // So that it follows.
                 ring.note = None;
@@ -1494,7 +1545,7 @@ impl<S: Sample> Running<S> {
                 playing,
                 &mut self.rings,
                 |rings, place| rings.all[place].level(),
-                |rings, action| rings.act(action, kit, sample),
+                |rings, action| rings.act(action, kit, controls, sample),
             );
         }
         // Strikes wait until all events are heard. So sounds that give way at the very sample at

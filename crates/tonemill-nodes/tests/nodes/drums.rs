@@ -261,11 +261,32 @@ fn sounds_of_a_group_stop_each_other() {
     // An own group, and none.
     let (_, stick) = key(Sound::SideStick);
     let (_, closed) = key(Sound::ClosedHiHat);
-    let group = |place, group: u32| kit(HZ).set(drums::CHOKE_GROUP.at(place), group);
+    let group = |place, group: u32| kit(HZ).with(drums::CHOKE_GROUP.at(place), group);
     let events = [open, hit(300, 2, Sound::SideStick)];
     assert!(late(group(stick, 1), &events) < rings - 40.0);
     let events = [open, hit(300, 2, Sound::ClosedHiHat)];
     assert!((late(group(closed, 0), &events) - rings).abs() < 1.0);
+
+    // In a kit of one's own they go with the sound, and not with its place.
+    let own = || {
+        let sounds = [
+            Sound::BassDrum,
+            Sound::Cowbell,
+            Sound::OpenHiHat,
+            Sound::ClosedHiHat,
+        ];
+        let own = kit(HZ).set(drums::PLACES, 4);
+        (0..).zip(sounds).fold(own, |own, (place, sound)| {
+            own.set(drums::SOUND.at(place), sound)
+        })
+    };
+    let hit_own = |step, id, pitch| (step, 7, start(id, pitch, 0.8));
+    let open = hit_own(0, 1, 37.0);
+    let rings = late(own(), &[open]);
+    assert!(late(own(), &[open, hit_own(300, 2, 38.0)]) < rings - 40.0);
+    assert!(late(own(), &[open, hit_own(300, 2, 36.0)]) > rings - 6.0);
+    let open = hit(0, 1, Sound::OpenHiHat);
+    let rings = late(kit(HZ), &[open]);
 
     // What begins at the same sample rings together, in whatever order it comes.
     for order in [
