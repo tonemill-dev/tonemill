@@ -5,6 +5,7 @@ use std::f64::consts::{PI, TAU};
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
 use super::memory::{Memory, QUIETEST};
+use super::point::Point;
 use super::{TIMES, number};
 
 /// Samples that are computed from one state of a partial.
@@ -114,30 +115,23 @@ pub struct Partials<S> {
 struct Decay<S> {
     /// Where it is on its circle, at the first sample of the block or at the next one. The second
     /// part is what is heard. In `f64`, as a decay of a minute is made of millions of products.
-    state: Turn,
+    state: Point,
     /// How it turns with each sample, and whether this is the turn of the tone, and not one on the way
     /// to it.
-    turn: Turn,
+    turn: Point,
     has_turn: bool,
     now: Motion,
 
     /// The turn with a whole block, and those from its first sample to each of them, once they are
     /// needed. A tone that goes on moving never needs them.
     has_block: bool,
-    block: Turn,
+    block: Point,
     across: [S; BLOCK],
     up: [S; BLOCK],
 
     /// Where `now` goes to, and what this changes of the turn with each sample.
     target: Motion,
-    change: Turn,
-}
-
-/// A point, or how to turn and shrink one.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Turn {
-    across: f64,
-    up: f64,
+    change: Point,
 }
 
 /// The numbers of a tone that move in lines while it changes.
@@ -147,37 +141,6 @@ struct Motion {
     angle: f64,
     decay: f64,
     gain: f64,
-}
-
-impl Turn {
-    const NOTHING: Self = Self {
-        across: 0.0,
-        up: 0.0,
-    };
-    /// The one that leaves a point where it is.
-    const NONE: Self = Self {
-        across: 1.0,
-        up: 0.0,
-    };
-
-    fn new(size: f64, angle: f64) -> Self {
-        Self {
-            across: size * math::cos(angle),
-            up: size * math::sin(angle),
-        }
-    }
-
-    #[inline]
-    fn by(self, other: Self) -> Self {
-        Self {
-            across: self.across * other.across - self.up * other.up,
-            up: self.across * other.up + self.up * other.across,
-        }
-    }
-
-    fn is_silent(self) -> bool {
-        self.across * self.across + self.up * self.up < QUIETEST * QUIETEST
-    }
 }
 
 impl Motion {
@@ -206,8 +169,8 @@ impl Motion {
         }
     }
 
-    fn turn(self) -> Turn {
-        Turn::new(math::exp(self.decay), self.angle)
+    fn turn(self) -> Point {
+        Point::at(math::exp(self.decay), self.angle)
     }
 
     /// A part of the way to another one.
@@ -223,20 +186,20 @@ impl Motion {
 
 impl<S: Sample> Decay<S> {
     const SILENT: Self = Self {
-        state: Turn::NOTHING,
-        turn: Turn::NOTHING,
+        state: Point::ZERO,
+        turn: Point::ZERO,
         has_turn: false,
         now: Motion::NOTHING,
         has_block: false,
-        block: Turn::NOTHING,
+        block: Point::ZERO,
         across: [S::ZERO; BLOCK],
         up: [S::ZERO; BLOCK],
         target: Motion::NOTHING,
-        change: Turn::NOTHING,
+        change: Point::ZERO,
     };
 
     fn new(partial: Partial, rate: SampleRate) -> Self {
-        let state = Turn::new(partial.level, TAU * partial.phase);
+        let state = Point::at(partial.level, TAU * partial.phase);
         let is_sample = S::from_f64(partial.level).abs() < S::from_f64(f64::INFINITY);
         if !is_sample || !(state.across + state.up).is_finite() {
             return Self::SILENT;
@@ -262,7 +225,7 @@ impl<S: Sample> Decay<S> {
             if !self.has_turn || self.now != self.target {
                 self.stay();
             }
-            self.change = Turn::NONE;
+            self.change = Point::ONE;
         }
         self.state.across += level;
     }
@@ -292,17 +255,17 @@ impl<S: Sample> Decay<S> {
             self.target.angle - self.now.angle,
         );
         self.change = if decay == 0.0 && angle == 0.0 {
-            Turn::NONE
+            Point::ONE
         } else {
             self.has_turn = false;
-            Turn::new(math::exp(decay / step), angle / step)
+            Point::at(math::exp(decay / step), angle / step)
         };
     }
 
     /// Computes the turns of a block.
     fn prepare(&mut self) {
         self.has_block = true;
-        self.block = Turn::NONE;
+        self.block = Point::ONE;
         let gain = self.now.gain;
         for (across, up) in self.across.iter_mut().zip(&mut self.up) {
             *across = S::from_f64(self.block.across * gain);
@@ -398,7 +361,7 @@ impl<S: Sample> Decay<S> {
             }
         }
         for (lane, line) in lines.iter_mut().flatten().enumerate() {
-            let get = |[across, up]: [[f64; LANES]; 2]| Turn {
+            let get = |[across, up]: [[f64; LANES]; 2]| Point {
                 across: across[lane],
                 up: up[lane],
             };
@@ -407,11 +370,11 @@ impl<S: Sample> Decay<S> {
     }
 
     fn is_sounding(&self) -> bool {
-        self.state != Turn::NOTHING
+        self.state != Point::ZERO
     }
 }
 
-/// The same as [`Turn::by`] for all lanes, with the parts across and up in arrays of their own.
+/// The same as [`Point::by`] for all lanes, with the parts across and up in arrays of their own.
 #[inline]
 fn turn_all(one: [[f64; LANES]; 2], other: [[f64; LANES]; 2]) -> [[f64; LANES]; 2] {
     let ([across, up], [other_across, other_up]) = (one, other);
@@ -602,7 +565,7 @@ impl<S: Sample> Partials<S> {
     pub fn level(&self) -> f64 {
         let lines = self.lines[..self.used].iter();
         let squares = lines.map(|line| {
-            let Turn { across, up } = line.state;
+            let Point { across, up } = line.state;
             (across * across + up * up) * line.now.gain * line.now.gain
         });
         squares.sum::<f64>().sqrt()
@@ -618,7 +581,7 @@ impl<S: Sample> Memory for Partials<S> {
     /// The partials keep their tones.
     fn reset(&mut self) {
         for line in &mut self.lines[..self.used] {
-            line.state = Turn::NOTHING;
+            line.state = Point::ZERO;
         }
         self.used = 0;
         self.passed = 0;
@@ -629,8 +592,8 @@ impl<S: Sample> Memory for Partials<S> {
     fn end_step(&mut self) -> bool {
         let mut used = 0;
         for (line, number) in self.lines[..self.used].iter_mut().zip(1..) {
-            if line.state.is_silent() {
-                line.state = Turn::NOTHING;
+            if line.state.power() < QUIETEST * QUIETEST {
+                line.state = Point::ZERO;
             } else {
                 used = number;
             }

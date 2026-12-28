@@ -476,8 +476,12 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
 /// Something for a sample rate, in one sample type or the other.
 type Known = (SampleRate, Weak<dyn Any + Send + Sync>);
 
-/// What nodes of a type share that takes long to compute, for all rates and sample types in use. It is
-/// freed with the last node that has it.
+/// What nodes of a type share that takes long to compute, for all rates and sample types in use.
+///
+/// It is only for what follows from the rate and the sample type, as it finds it by nothing else. The
+/// value of a node type owns it together with its clones, and what is in it is freed with the last node
+/// that has it, so the next one computes it again. It is locked while something is computed: a node with
+/// another rate waits for that, and `make` must not ask the same library for anything.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Library {
     #[expect(

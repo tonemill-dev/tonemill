@@ -21,6 +21,7 @@ mod noise;
 mod oversampler;
 mod partials;
 mod past;
+mod point;
 mod saturation;
 mod tables;
 mod tail;
@@ -38,6 +39,7 @@ pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };
 pub use partials::{Partial, Partials, Restrike, Tone};
+pub(crate) use point::Point;
 pub use saturation::{Bending, SoftSaturation};
 pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};

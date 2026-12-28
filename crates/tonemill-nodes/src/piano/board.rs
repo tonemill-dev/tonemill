@@ -1,24 +1,21 @@
-//! The soundboard, through which every note is heard, and the strings that ring along.
+//! The soundboard, through which every note is heard, and banks of tones as it is one.
 
 use std::f64::consts::{PI, TAU};
-use std::ops::Add;
 
-use tonemill_core::chance::Chance;
 use tonemill_core::{Sample, SampleRate, math};
 
-use super::four::{Four, Points};
-use super::grand;
-use super::point::Point;
-use crate::tools::number;
+use super::four::{BLOCK, FOURS, Four, LANES, Lanes, Points};
+use super::{grand, uneven};
+use crate::tools::{Memory, Point, number};
 
-/// Tones that are computed side by side, in fours. With fewer the processor waits for the last sample of
-/// each.
-const LANES: usize = 4 * FOURS;
-const FOURS: usize = 4;
-/// Samples that they compute at a time.
-const BLOCK: usize = 32;
-/// The square of the level at which nobody hears tones any more: -120 dB.
-const OVER: f64 = 1e-12;
+/// The level at which nobody hears tones any more: -120 dB.
+const OVER: f64 = 1e-6;
+
+/// The highest pitch in hertz that the piano has. Above it, neither strings nor hammers have anything to
+/// give.
+pub(super) fn highest(rate: SampleRate) -> f64 {
+    math::min(9_500.0, 0.45 * f64::from(rate.hz()))
+}
 
 /// Many tones that sounds set in motion, and that fade by themselves.
 ///
@@ -35,8 +32,8 @@ pub(super) struct Bank<S, const INPUTS: usize> {
 #[derive(Debug, Clone, Copy)]
 struct Group<S, const INPUTS: usize> {
     /// Where each one is on its circle, for each sound, and how it turns with each sample.
-    places: [[Points<S>; FOURS]; INPUTS],
-    turns: [Points<S>; FOURS],
+    places: [Lanes<S>; INPUTS],
+    turns: Lanes<S>,
     /// How it is heard in the middle and at the sides.
     gains: [[Four<S>; FOURS]; 2],
     /// The square of the highest of these gains.
@@ -55,14 +52,14 @@ pub(super) struct Tone {
 /// How something turns with each sample that has a pitch in hertz and a loss.
 pub(super) fn turn(hertz: f64, loss: f64, rate: SampleRate) -> Point {
     let rate = f64::from(rate.hz());
-    Point::at(math::exp(-loss / rate), hertz / rate)
+    Point::at(math::exp(-loss / rate), TAU * (hertz / rate))
 }
 
 impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
     pub(super) fn new(tones: &[Tone]) -> Self {
         let empty = Group {
-            places: [[Points::ZERO; FOURS]; INPUTS],
-            turns: [Points::ZERO; FOURS],
+            places: [Lanes::ZERO; INPUTS],
+            turns: Lanes::ZERO,
             gains: [[Four::ZERO; FOURS]; 2],
             loudest: 0.0,
         };
@@ -88,7 +85,7 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         let mut turns = turns.into_iter();
         for group in &mut self.groups {
             for (lane, turn) in (0..LANES).zip(turns.by_ref()) {
-                group.turns[lane / 4].set(lane % 4, turn);
+                group.turns.set(lane, turn);
             }
         }
     }
@@ -119,21 +116,23 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
             }
         }
     }
+}
 
-    /// Ends a control step, and tells whether all tones are over.
-    pub(super) fn end_step(&mut self) -> bool {
-        if !self.is_silent {
-            let is_over = |group: &Group<S, INPUTS>| {
-                let powers = group.places.iter().flatten().map(|place| place.power());
-                let power: f64 = powers.fold(Four::ZERO, Four::add).sum().into();
-                group.loudest * power < OVER
-            };
-            self.is_silent = self.groups.iter().all(is_over);
-            if self.is_silent {
-                for group in &mut self.groups {
-                    group.places = [[Points::ZERO; FOURS]; INPUTS];
-                }
-            }
+impl<S: Sample, const INPUTS: usize> Memory for Bank<S, INPUTS> {
+    fn reset(&mut self) {
+        for group in &mut self.groups {
+            group.places = [Lanes::ZERO; INPUTS];
+        }
+        self.is_silent = true;
+    }
+
+    fn end_step(&mut self) -> bool {
+        let is_over = |group: &Group<S, INPUTS>| {
+            let power: f64 = group.places.iter().map(Lanes::power).sum();
+            group.loudest * power < OVER * OVER
+        };
+        if !self.is_silent && self.groups.iter().all(is_over) {
+            self.reset();
         }
         self.is_silent
     }
@@ -143,20 +142,20 @@ impl<S: Sample, const INPUTS: usize> Group<S, INPUTS> {
     #[inline]
     fn add(&mut self, inputs: [&[S]; INPUTS], kept: S, sums: &mut [[Four<S>; BLOCK]; 2]) {
         let kept = Four::all(kept);
-        let turns = self.turns.map(|turn| Points {
+        let turns = Lanes(self.turns.0.map(|turn| Points {
             across: turn.across * kept,
             up: turn.up * kept,
-        });
+        }));
         let [middle_gains, side_gains] = &self.gains;
         let [middle, side] = sums;
         for (which, (input, places)) in inputs.into_iter().zip(&mut self.places).enumerate() {
             let mut now = *places;
             for ((input, middle), side) in input.iter().zip(&mut *middle).zip(&mut *side) {
                 let input = Four::all(*input);
+                now = now.by(&turns);
                 for four in 0..FOURS {
-                    now[four] = now[four].by(turns[four]);
-                    now[four].across += input;
-                    let up = now[four].up;
+                    now.0[four].across += input;
+                    let up = now.0[four].up;
                     if which == 0 {
                         *middle += up * middle_gains[four];
                         *side += up * side_gains[four];
@@ -259,19 +258,9 @@ struct BoardTone {
     gains: [f64; 2],
 }
 
-/// Something of this piano that is by chance, but always the same, as from 0 to 1.
-///
-/// It follows from no seed of the session: one gets to know a piano, and it does not change with the
-/// piece.
-pub(super) fn share(of: u64, what: u64) -> f64 {
-    Chance::new(grand::SEED).of(of).of(what).share()
-}
-
 impl Board {
     pub(super) fn new(rate: SampleRate) -> Self {
-        /// Above this in hertz partials and knock have nothing to give.
-        const HIGHEST: f64 = 9_500.0;
-        let highest = math::min(HIGHEST, 0.45 * f64::from(rate.hz()));
+        let highest = highest(rate);
         let mut tones = Vec::new();
         let mut place = grand::LOWEST;
         for index in 0_u32.. {
@@ -279,21 +268,24 @@ impl Board {
             if place > highest {
                 break;
             }
-            let of = |what| share(u64::from(index), what);
-            let hertz = place + grand::SCATTER * apart * (of(0) - 0.5);
+            let of = |what| uneven::by_chance(u64::from(index), what);
+            let hertz = place + 0.5 * grand::SCATTER * apart * of(uneven::BOARD_PITCH);
             let loss = grand::BOARD_LOSS + grand::BOARD_LOSS_RISES * hertz;
             // So that all pitches are as loud on the average. All swing the same way at first, as at the
             // bridge of a real board. If some went the other way, there would be pitches at which they
             // cancel, and a note there would fade and come back before it rings steadily.
-            let level = (0.6 + 0.8 * of(1)) * (loss * apart).sqrt();
+            let level = (1.0 + 0.4 * of(uneven::BOARD_LEVEL)) * (loss * apart).sqrt();
             // By turns on one side and on the other, so that no region leans.
             let side = if index % 2 == 0 { -1.0 } else { 1.0 };
             tones.push(BoardTone {
                 hertz,
                 loss,
-                strength: 0.3 + 1.4 * of(2),
+                strength: 1.0 + 0.7 * of(uneven::BOARD_STRENGTH),
                 turn: turn(hertz, loss, rate),
-                gains: [level, level * side * (0.5 + of(3)) * 2.0 * grand::SPREAD],
+                gains: [
+                    level,
+                    level * side * (2.0 + of(uneven::BOARD_SIDE)) * grand::SPREAD,
+                ],
             });
             place += apart;
         }
@@ -319,18 +311,18 @@ impl Board {
 
     /// What it gives in the middle and at the sides for a tone at a pitch in hertz.
     pub(super) fn gives(&self, hertz: f64) -> [Point; 2] {
-        let back = Point::at(1.0, -hertz / f64::from(self.rate.hz()));
+        let back = Point::at(1.0, -TAU * hertz / f64::from(self.rate.hz()));
         let mut sum = [Point::default(); 2];
         for tone in &self.tones {
             // A tone that turns either way, as the part that is up is heard.
-            let one = Point::ONE.over(Point::ONE.minus(tone.turn.by(back)));
-            let other = Point::ONE.over(Point::ONE.minus(tone.turn.mirrored().by(back)));
-            let gives = one.minus(other).by(Point {
+            let one = Point::ONE.over(Point::ONE - tone.turn.by(back));
+            let other = Point::ONE.over(Point::ONE - tone.turn.mirrored().by(back));
+            let gives = (one - other).by(Point {
                 across: 0.0,
                 up: -0.5,
             });
             for (sum, gain) in sum.iter_mut().zip(tone.gains) {
-                *sum = sum.plus(gives.times(gain));
+                *sum = *sum + gives * gain;
             }
         }
         sum
@@ -349,11 +341,7 @@ impl Board {
                 across: 1.0,
                 up: (hertz - tone.hertz) / wide,
             };
-            sum = sum.plus(
-                Point::ONE
-                    .over(away)
-                    .times(tone.strength * apart / (PI * wide)),
-            );
+            sum = sum + Point::ONE.over(away) * (tone.strength * apart / (PI * wide));
         }
         sum
     }

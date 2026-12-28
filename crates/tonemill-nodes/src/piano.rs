@@ -11,18 +11,18 @@ use tonemill_core::{ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
 mod board;
 mod four;
 mod grand;
-mod point;
 mod sound;
 mod strings;
+mod uneven;
 
 use self::board::{Bank, Crossing};
 use self::sound::Sound;
-use self::strings::{Along, Grand};
+use self::strings::{Along, Grand, Tuned};
 use crate::choices::names;
 use crate::common::{Library, activity, level, ratio, semitones};
 pub use crate::common::{NOTES, OUT};
 use crate::strike::{Strike, Strikes, spread};
-use crate::tools::{Playing, VoiceAction, Voices};
+use crate::tools::{Memory, Playing, VoiceAction, Voices};
 
 /// The name of the type.
 pub const NAME: &str = "piano";
@@ -30,29 +30,35 @@ pub const NAME: &str = "piano";
 pub const VOICES: Key<u32> = Key::new("voices");
 /// The parameter for the pedal that lifts all dampers, from 0 to 1. It begins at 0. In between, the
 /// dampers only touch the strings.
-pub const PEDAL: Key<Ratio> = Key::new("pedal");
-/// The parameter for how hard the felt of the hammers is, from 0 to 1. It begins at 0.5.
+pub const SUSTAIN_PEDAL: Key<Ratio> = Key::new("sustain pedal");
+/// The parameter for how hard the felt of the hammers is, from 0 to 1, for the notes that start from then
+/// on. It begins at 0.5.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
-/// The parameter for the knock of the hammers, from silence to 12 dB. It begins at 0.
+/// The parameter for the knock of the hammers, from silence to 12 dB, for the notes that start from then
+/// on. It begins at 0.
 pub const NOISE: Key<Decibels> = Key::new("noise");
-/// The parameter for how long notes ring, from 0.1 to 4 times as long as is natural. It begins at 1.
+/// The parameter for how long all strings ring, from 0.1 to 4 times as long as is natural. It begins at
+/// 1.
 pub const DECAY: Key<Plain> = Key::new("decay");
-/// The parameter for how firmly the dampers stop a note when it ends, from 0 to 1. It begins at 0.5.
+/// The parameter for how firmly the dampers stop a note when it ends, and all that rings along when the
+/// pedal goes up, from 0 to 1. It begins at 0.5.
 pub const DAMPING: Key<Ratio> = Key::new("damping");
 /// The parameter for the tuning, from -24 to 24 semitones. It begins at 0.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how much wider each octave is than a tuner makes it on this piano, from -0.5 to 0.5
 /// semitones, counted from the A at 440 Hz. It begins at 0.
 pub const STRETCH: Key<Semitones> = Key::new("stretch");
-/// The parameter for how much velocity changes level and brightness, from 0 to 1. It begins at 1.
+/// The parameter for how much velocity changes level and brightness, from 0 to 1, for the notes that
+/// start from then on. It begins at 1.
 pub const VELOCITY: Key<Ratio> = Key::new("velocity");
 /// The parameter for how much pressure damps a note, from 0 to 1. It begins at 0, as a key of a
 /// piano does nothing more once it is down.
 pub const PRESSURE: Key<Ratio> = Key::new("pressure");
 /// The parameter for how much timbre changes the brightness, from 0 to 1. It begins at 1.
 pub const TIMBRE: Key<Ratio> = Key::new("timbre");
-/// The parameter for from where one hears the piano, for the notes that start from now on. It begins at
-/// the [`Player`](Seat::Player).
+/// The parameter for from where one hears the piano. It begins at the [`Player`](Seat::Player). A note
+/// keeps the place that it has at its start, and how far all of them spread around their places follows
+/// at once.
 pub const SEAT: Key<Seat> = Key::new("seat");
 /// The parameter for how far away the microphones are, from 0, right over the strings, to 1, in the room.
 /// It begins at 0.25. Closer has more hammer and edge, and further away one hears more of the soundboard,
@@ -107,7 +113,7 @@ impl Seat {
 /// sound fast, drift apart, and sing on. All of it is heard through one soundboard, which makes no two
 /// keys alike. All this belongs to the piano: it is the same for each note of a key, and in each session.
 ///
-/// A note rings while it is held, and with the [`PEDAL`] after its end as well. Then the other strings
+/// A note rings while it is held, and with the [`SUSTAIN_PEDAL`] after its end as well. Then the other strings
 /// ring along. The highest keys have no dampers.
 ///
 /// The C in the middle is in the middle. In mono everything is there as without any [`WIDTH`].
@@ -169,18 +175,19 @@ fn parameters() -> Result<[Description; 14], NodeError> {
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         share(
-            PEDAL,
+            SUSTAIN_PEDAL,
             "Lifts the dampers, so that notes ring on after their end.",
             0.0,
         )?,
         share(
             HARDNESS,
-            "More strikes with harder felt, which sounds brighter, and half is usual.",
+            "How hard the felt of the hammers is, where more is brighter and half is usual, for notes \
+             that start from then on.",
             0.5,
         )?,
         level(
             NOISE,
-            "How loud the knock of the hammers is, where 0 is usual.",
+            "How loud the knock of the hammers is, where 0 is usual, for notes that start from then on.",
             12.0,
             0.0,
         )?,
@@ -213,7 +220,8 @@ fn parameters() -> Result<[Description; 14], NodeError> {
         )?,
         share(
             VELOCITY,
-            "More makes soft notes quieter and darker than hard ones, and at 0 all are the same.",
+            "How much quieter and darker soft notes are than hard ones, where 0 makes all the same, for \
+             notes that start from then on.",
             1.0,
         )?,
         share(
@@ -228,7 +236,7 @@ fn parameters() -> Result<[Description; 14], NodeError> {
         )?,
         Description::choice(
             SEAT,
-            "From where one hears the piano, for the notes that start from now on.",
+            "From where one hears the piano, while each note keeps the place it had at its start.",
             Seat::default(),
         )?,
         share(
@@ -256,7 +264,7 @@ impl<S: Sample> MakeNode<S> for Piano {
         Ok(Running {
             output: start.place(OUT)?,
             places: Places {
-                pedal: start.place(PEDAL)?,
+                pedal: start.place(SUSTAIN_PEDAL)?,
                 hardness: start.place(HARDNESS)?,
                 noise: start.place(NOISE)?,
                 decay: start.place(DECAY)?,
@@ -276,14 +284,15 @@ impl<S: Sample> MakeNode<S> for Piano {
             }),
             crossing: Crossing::new(rate),
             board: grand.bank.clone(),
-            along_banks: along.banks(rate),
+            along_banks: along.banks(Tuned::USUAL, rate),
             along,
-            tuned: [Semitones(0.0); 2],
+            tuned: Tuned::USUAL,
             air: Air::new(rate),
             heard: [(); 2].map(memory),
             input: memory(()),
             rate,
             step,
+            left: 0,
             now: Now::default(),
             voices,
         })
@@ -341,6 +350,28 @@ impl Places {
             timbre: share(self.timbre),
             seat: controls.parameter(self.seat).now,
         }
+    }
+}
+
+impl Now {
+    fn tuned(&self) -> Tuned {
+        Tuned {
+            tuning: self.tuning,
+            stretch: self.stretch,
+            decay: self.decay,
+        }
+    }
+
+    /// How much the dampers do, against what is usual without the pedal.
+    fn damps(&self) -> f64 {
+        let twice = 2.0 * self.damping;
+        let firm = if twice <= 1.0 {
+            twice * twice * twice
+        } else {
+            math::powf(grand::RELEASE_FIRMEST, twice - 1.0)
+        };
+        let lifted = 1.0 - self.pedal;
+        firm * lifted * lifted
     }
 }
 
@@ -411,17 +442,18 @@ struct Running<S> {
     now: Now,
     rate: SampleRate,
     step: ControlStep,
+    /// How many samples are left of this one.
+    left: usize,
     voices: Voices,
     /// The forces of all notes on the soundboard, and what of them belongs to the sides.
     sounds: Strikes<Sound<S>, S>,
     /// The way across the soundboard, and the board itself, which both of them move.
     crossing: Crossing<S>,
     board: Bank<S, 2>,
-    /// The strings that ring along, with dampers and without, and the tuning and the stretch that they
-    /// have.
+    /// The strings that ring along, with dampers and without, and how they are tuned.
     along: Along,
     along_banks: [Bank<S, 1>; 2],
-    tuned: [Semitones; 2],
+    tuned: Tuned,
     air: Air<S>,
     /// Memory for a control step: what is heard in the middle and at the sides, and what comes in.
     heard: [Box<[S]>; 2],
@@ -456,18 +488,16 @@ impl<S: Sample> Running<S> {
                 VoiceAction::Continue { .. } => {}
             },
         );
-        let samples = self.step.samples() as u64;
-        let end = (sample / samples + 1) * samples;
-        self.follow(sample, end, false);
+        self.follow(sample, false);
     }
 
-    /// Lets the notes go from a sample to where they are at a later one.
-    fn follow(&mut self, sample: u64, end: u64, is_all: bool) {
-        let ahead = usize::try_from(end - sample).unwrap_or(1);
+    /// Lets the notes go from a sample to where they are at the end of the control step.
+    fn follow(&mut self, sample: u64, is_all: bool) {
+        let end = sample + self.left as u64;
         for (place, voice) in self.voices.sounding() {
             let sound = self.sounds.get(place);
             if is_all || sound.is_behind(voice.note()) {
-                sound.follow(voice.note(), &self.now, end, ahead);
+                sound.follow(voice.note(), &self.now, end, self.left);
             }
         }
     }
@@ -476,18 +506,16 @@ impl<S: Sample> Running<S> {
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls);
-        let tuned = [self.now.tuning, self.now.stretch].map(Semitones);
+        self.left = self.step.samples();
+        let tuned = self.now.tuned();
         if tuned != self.tuned {
             self.tuned = tuned;
-            let [Semitones(tuning), Semitones(stretch)] = tuned;
             for (index, bank) in self.along_banks.iter_mut().enumerate() {
-                bank.turn_by(self.along.turns(index, tuning, stretch, self.rate));
+                bank.turn_by(self.along.turns(index, tuned, self.rate));
             }
         }
-        let lifted = 1.0 - self.now.pedal;
-        self.along_banks[0].damp(lifted * lifted * grand::ALONG_DAMPED, self.rate);
-        let sample = controls.sample();
-        self.follow(sample, sample + self.step.samples() as u64, true);
+        self.along_banks[0].damp(self.now.damps() * grand::ALONG_DAMPED, self.rate);
+        self.follow(controls.sample(), true);
     }
 
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
@@ -497,6 +525,7 @@ impl<S: Sample> Node<S> for Running<S> {
                 self.hear(piece.sample(), piece.notes());
             }
             let frames = piece.frames();
+            self.left -= frames;
             let ([force, aside], [first, second, _]) =
                 self.sounds
                     .compute(&self.voices, frames, |sound, _, sum, memory| {
@@ -532,15 +561,37 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        let _ = self.sounds.end_step(&mut self.voices);
-        let is_silent = self.voices.sounding().next().is_none();
-        let banks = self.along_banks.iter_mut();
-        let is_silent = banks.fold(is_silent, |is_silent, bank| bank.end_step() & is_silent);
-        let is_silent = self.board.end_step() & is_silent;
+        let sounds = self.sounds.end_step(&mut self.voices);
+        let [damped, open] = &mut self.along_banks;
+        let banks: &mut [&mut dyn Memory] = &mut [damped, open, &mut self.board];
+        let is_silent = banks.end_step() && (sounds == Activity::Resting);
         if is_silent {
             self.crossing.rest();
         }
         self.air.end_step(self.now.seat, is_silent);
         activity(is_silent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tonemill_core::control::Core;
+    use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+    use tonemill_core::registry::Registry;
+
+    use super::*;
+
+    /// It takes a while and some megabytes to compute one, so it is there once for all of them.
+    #[test]
+    fn pianos_share_what_is_computed_of_their_keys() {
+        let piano = Piano::default();
+        let mut types = Registry::<f32>::new();
+        types.insert(piano.clone()).expect("a new name");
+        let mut graph = Graph::default();
+        graph.nodes.insert(NodeId::new(1), NodeSpec::new(NAME));
+        let rate = SampleRate::new(48_000).expect("a valid rate");
+        let _sides = Core::new(Session::new(rate), types).start(&graph);
+        let is_there = || -> Grand<f32> { unreachable!("the piano in the graph has made it") };
+        let _grand = piano.grands.get(rate, is_there);
     }
 }

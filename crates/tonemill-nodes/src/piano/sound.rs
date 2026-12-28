@@ -1,32 +1,26 @@
 //! The sound of one note of a piano, as the force with which its strings move the soundboard.
 
-use std::array::from_fn;
 use std::f64::consts::LN_10;
-use std::ops::Add;
 
 use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
 
 use super::Now;
-use super::board::turn;
-use super::four::{Four, Points};
+use super::board::{highest, turn};
+use super::four::{BLOCK, Four, LANES, Lanes};
 use super::grand;
-use super::strings::{Grand, Key, PARTIALS, Shared, Stroke, TONES, hertz, wider};
+use super::strings::{Grand, Key, PARTIALS, Part, QUIET, Shared, Stroke, TONES, hertz, wider};
 use crate::strike::{Loudness, Strike, pressed};
-use crate::tools::{TIMES, number};
+use crate::tools::{Point, TIMES, number, whole};
 
-/// Tones that are computed side by side, in fours. With fewer the processor waits for the last sample of
-/// each.
-const LANES: usize = 4 * FOURS;
-const FOURS: usize = 4;
 /// Samples that are computed from one place of a tone on its circle.
 const TOGETHER: usize = 4;
 /// Tones that are as quiet as this together are over: -100 dB. With more, soft high notes break off.
 const OVER: f64 = 1e-5;
-/// A tone that is so much weaker than the strongest one is left out.
-const QUIET: f64 = 2e-3;
-
 /// How many control steps pass between two looks at which tones are over, as each look costs time.
 const CHECKS: u32 = 8;
+
+/// The seconds in which the partials get to another gain. With less it cracks.
+const GLIDES: f64 = 0.003;
 
 /// The seconds in which a note gets to where its end is.
 const LEANS: f64 = 0.06;
@@ -54,20 +48,33 @@ struct Motion {
     loudness: Loudness,
 }
 
+impl Motion {
+    /// How a tone turns with each sample, if its level grows by so many times *e* in a second beside
+    /// its loss.
+    fn turn(&self, part: &Part, grows: f64, rate: SampleRate) -> Point {
+        /// How fast something ends that is bent beyond what the piano has.
+        const GONE: f64 = 2_000.0;
+        let hertz = part.ratio * self.hertz;
+        let gone = if hertz > highest(rate) { GONE } else { 0.0 };
+        let damped = self.damped * (1.0 + hertz / grand::RELEASE_DARKENS);
+        turn(hertz, part.loss / self.decay + damped + gone - grows, rate)
+    }
+}
+
 /// Tones that ring side by side.
 #[derive(Debug, Clone, Copy)]
 struct Group<S> {
     /// Where each one is on its circle, and how it turns with each sample.
-    places: [Points<S>; FOURS],
-    turns: [Points<S>; FOURS],
+    places: Lanes<S>,
+    turns: Lanes<S>,
     is_silent: bool,
 }
 
 impl<S: Sample> Group<S> {
     const SILENT: Self = Self {
         is_silent: true,
-        places: [Points::ZERO; FOURS],
-        turns: [Points::ZERO; FOURS],
+        places: Lanes::ZERO,
+        turns: Lanes::ZERO,
     };
 
     /// Adds the next samples, each in four parts, of which the first is so many samples behind where the
@@ -77,21 +84,18 @@ impl<S: Sample> Group<S> {
     /// each one. The sum is the same however a stretch of sound is cut.
     #[inline]
     fn add(&mut self, behind: usize, sums: &mut [Four<S>]) {
-        let by = |one: &[Points<S>; FOURS], turn: &[Points<S>; FOURS]| {
-            from_fn(|four| one[four].by(turn[four]))
-        };
         let by_one = self.turns;
-        let by_two = by(&by_one, &by_one);
-        let by_three = by(&by_two, &by_one);
-        let next = by(&by_two, &by_two);
+        let by_two = by_one.by(&by_one);
+        let by_three = by_two.by(&by_one);
+        let next = by_two.by(&by_two);
         let mut places = self.places;
-        let at_once = |places: &[Points<S>; FOURS], sum: &mut Four<S>| {
-            for place in places {
+        let at_once = |places: &Lanes<S>, sum: &mut Four<S>| {
+            for place in &places.0 {
                 *sum += place.up;
             }
         };
-        let up = |places: &[Points<S>; FOURS], turns: &[Points<S>; FOURS], sum: &mut Four<S>| {
-            for (place, turn) in places.iter().zip(turns) {
+        let up = |places: &Lanes<S>, turns: &Lanes<S>, sum: &mut Four<S>| {
+            for (place, turn) in places.0.iter().zip(&turns.0) {
                 *sum += place.up_after(*turn);
             }
         };
@@ -99,7 +103,7 @@ impl<S: Sample> Group<S> {
         let head = ((TOGETHER - behind) % TOGETHER).min(sums.len());
         let (first, rest) = sums.split_at_mut(head);
         let mut parts = rest.chunks_exact_mut(TOGETHER);
-        let one_by_one = |places: &mut [Points<S>; FOURS], from: usize, sums: &mut [Four<S>]| {
+        let one_by_one = |places: &mut Lanes<S>, from: usize, sums: &mut [Four<S>]| {
             for (behind, sum) in (from..).zip(sums) {
                 match behind {
                     0 => at_once(places, sum),
@@ -108,7 +112,7 @@ impl<S: Sample> Group<S> {
                     _ => up(places, &by_three, sum),
                 }
                 if behind + 1 == TOGETHER {
-                    *places = by(places, &next);
+                    *places = places.by(&next);
                 }
             }
         };
@@ -121,7 +125,7 @@ impl<S: Sample> Group<S> {
             up(&places, &by_one, two);
             up(&places, &by_two, three);
             up(&places, &by_three, four);
-            places = by(&places, &next);
+            places = places.by(&next);
         }
         one_by_one(&mut places, 0, parts.into_remainder());
         self.places = places;
@@ -129,16 +133,9 @@ impl<S: Sample> Group<S> {
 
     /// Moves the tones by so many samples.
     fn settle(&mut self, behind: usize) {
-        for (place, turn) in self.places.iter_mut().zip(&self.turns) {
-            for _ in 0..behind {
-                *place = place.by(*turn);
-            }
+        for _ in 0..behind {
+            self.places = self.places.by(&self.turns);
         }
-    }
-
-    fn power(&self) -> f64 {
-        let powers = self.places.iter().map(|place| place.power());
-        powers.fold(Four::ZERO, Four::add).sum().into()
     }
 }
 
@@ -146,6 +143,8 @@ impl<S: Sample> Group<S> {
 #[derive(Debug)]
 pub(super) struct Sound<S> {
     rate: SampleRate,
+    /// The samples in a control step.
+    step: usize,
     grand: Shared<S>,
     /// Its key, and how the hammer struck it.
     key: usize,
@@ -156,15 +155,20 @@ pub(super) struct Sound<S> {
     passed: usize,
     /// The tones, each with the number of its part.
     groups: [Group<S>; TONES / LANES],
-    parts: [u8; TONES],
+    parts: [u16; TONES],
     count: usize,
     /// From this one on, all groups are silent.
     used: usize,
     /// By how many samples the tones are behind what was heard.
     behind: usize,
-    /// The gains that the tones have reached, and whether they are on the way to others.
+    /// The gains that the partials have or are on the way to, as logarithms, by how much they grow in a
+    /// second until they are there, and how many samples this takes. The tones wait for the end of the
+    /// onset, and so does this. Those after the highest partial that sounds have none.
     gains: [f64; PARTIALS],
+    grows: [f64; PARTIALS],
+    left: usize,
     is_moving: bool,
+    partials: usize,
     /// How many control steps it has sounded.
     steps: u32,
     /// How far the note as a whole is to the right, where its end is, how much it moves there with each
@@ -190,6 +194,7 @@ impl<S: Sample> Sound<S> {
     pub(super) fn new(rate: SampleRate, step: ControlStep, grand: Shared<S>) -> Self {
         Self {
             rate,
+            step: step.samples(),
             grand,
             key: 0,
             stroke: None,
@@ -200,8 +205,11 @@ impl<S: Sample> Sound<S> {
             count: 0,
             used: 0,
             behind: 0,
-            gains: [1.0; PARTIALS],
+            gains: [0.0; PARTIALS],
+            grows: [0.0; PARTIALS],
+            left: 0,
             is_moving: false,
+            partials: 0,
             steps: 0,
             lean: S::ZERO,
             lean_at_end: S::ZERO,
@@ -232,12 +240,7 @@ impl<S: Sample> Sound<S> {
 
     /// The hammer strikes its strings at a sample, for another note.
     pub(super) fn strike_again(&mut self, sample: u64) {
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a small number of samples"
-        )]
-        let touch = (grand::TOUCH * f64::from(self.rate.hz())) as u64;
+        let touch = whole(grand::TOUCH * f64::from(self.rate.hz())) as u64;
         self.touched_until = sample + touch;
         self.is_stale = true;
     }
@@ -251,8 +254,14 @@ impl<S: Sample> Sound<S> {
         self.passed = 0;
         self.knock = now.noise;
         self.struck = math::clamp(self.hertz(self.pitch, now), 16.0, 16_000.0);
+        // The onset knows of no timbre, so the tones begin without it and go there from its end on.
         self.causes = None;
-        self.motion = self.motion_of(&self.causes(note, now, sample));
+        self.motion = Motion {
+            loudness: Loudness::new([self.struck; 2], 0.0),
+            ..self.motion_of(&self.causes(note, now, sample))
+        };
+        self.gains = [0.0; PARTIALS];
+        (self.left, self.is_moving, self.partials) = (0, false, 0);
         self.is_stale = true;
 
         let velocity = 1.0 - now.velocity * (1.0 - note.velocity().get());
@@ -262,8 +271,7 @@ impl<S: Sample> Sound<S> {
             self.stroke = None;
             return;
         }
-        let grand = Shared::clone(&self.grand);
-        let key = grand.key(self.key);
+        let key = self.key();
         let stroke = key.stroke(velocity, now.hardness);
         // What is left of the lean of the soundboard is taken away, so that each key is in its place.
         let place = math::tanh(key.place() * now.seat.span() * LN_10 / 40.0);
@@ -271,55 +279,32 @@ impl<S: Sample> Sound<S> {
         [self.lean, self.lean_at_end] = stroke.leans.map(|lean| S::from_f64(place - lean));
         self.lean_on();
         self.stroke = Some(stroke);
-        self.start_tones(key, &stroke);
+        self.start_tones(&stroke);
     }
 
     /// Lets the tones begin, unheard until the onset is over.
-    fn start_tones(&mut self, key: &Key<S>, stroke: &Stroke) {
-        let mut strongest = 0.0;
-        for part in &key.parts {
-            strongest = math::max(strongest, key.start(stroke, part).level());
-        }
-        let motion = self.motion;
-        self.gains = from_fn(|partial| motion.loudness.of(math::log2(number(partial + 1))));
-        for (index, part) in (0_u8..).zip(&key.parts) {
+    fn start_tones(&mut self, stroke: &Stroke) {
+        let key = self.grand.key(self.key);
+        let levels = key.parts.iter().map(|part| key.start(stroke, part).level());
+        let strongest = levels.fold(0.0, math::max);
+        for (index, part) in (0..).zip(&key.parts) {
             let start = key.start(stroke, part);
-            let here = part.ratio * motion.hertz;
-            if start.level() <= QUIET * strongest || here > self.highest() {
+            let is_too_high = part.ratio * self.motion.hertz > highest(self.rate);
+            if start.level() <= QUIET * strongest || is_too_high {
                 continue;
             }
-            let start = start.times(self.gains[part.partial]);
-            let turn = self.turn(part.ratio, part.loss, 0.0);
-            let (group, lane) = (self.count / LANES, self.count % LANES);
-            let group = &mut self.groups[group];
+            let group = &mut self.groups[self.count / LANES];
+            let lane = self.count % LANES;
             group.is_silent = false;
-            group.places[lane / 4].set(lane % 4, start);
-            group.turns[lane / 4].set(lane % 4, turn);
+            group.places.set(lane, start);
+            group
+                .turns
+                .set(lane, self.motion.turn(part, 0.0, self.rate));
             self.parts[self.count] = index;
+            self.partials = self.partials.max(part.partial + 1);
             self.count += 1;
         }
         self.used = self.count.div_ceil(LANES);
-    }
-
-    /// The highest pitch in hertz that is played.
-    fn highest(&self) -> f64 {
-        math::min(18_000.0, 0.45 * f64::from(self.rate.hz()))
-    }
-
-    /// How a tone turns with each sample, if its level grows by so many times *e* in a second beside
-    /// its loss.
-    fn turn(&self, ratio: f64, loss: f64, grows: f64) -> super::point::Point {
-        /// How fast something ends that is bent beyond what is heard.
-        const GONE: f64 = 2_000.0;
-        let motion = &self.motion;
-        let hertz = ratio * motion.hertz;
-        let gone = if hertz > self.highest() { GONE } else { 0.0 };
-        let damped = motion.damped * (1.0 + hertz / grand::RELEASE_DARKENS);
-        turn(
-            hertz,
-            loss / motion.decay + damped + gone - grows,
-            self.rate,
-        )
     }
 
     fn causes(&self, note: &Note, now: &Now, sample: u64) -> Causes {
@@ -338,8 +323,7 @@ impl<S: Sample> Sound<S> {
         let now = &causes.now;
         let hertz = self.hertz(causes.pitch, now);
         let released = if causes.is_released {
-            let lifted = 1.0 - now.pedal;
-            firmness(now.damping) * self.key().damper() * lifted * lifted
+            now.damps() * self.key().damper()
         } else {
             0.0
         };
@@ -364,7 +348,7 @@ impl<S: Sample> Sound<S> {
         hertz(pitch + now.tuning + stretched)
     }
 
-    /// Lets the tones go where the note and the parameters are at a sample that is so many samples
+    /// Lets the tones go to where the note and the parameters are at a sample, which is so many samples
     /// ahead.
     pub(super) fn follow(&mut self, note: &Note, now: &Now, sample: u64, ahead: usize) {
         self.is_stale = false;
@@ -378,28 +362,40 @@ impl<S: Sample> Sound<S> {
         if motion == self.motion && !self.is_moving {
             return;
         }
-        let is_louder = motion.loudness != self.motion.loudness;
-        self.motion = motion;
-        self.is_moving = is_louder;
-        let mut grows = [0.0; PARTIALS];
-        if is_louder {
-            let each_second = f64::from(self.rate.hz()) / number(ahead);
-            for (partial, (grows, gain)) in grows.iter_mut().zip(&mut self.gains).enumerate() {
-                let wanted = motion.loudness.of(math::log2(number(partial + 1)));
-                *grows = math::ln(wanted / *gain) * each_second;
-                *gain = wanted;
+        let is_other = motion.loudness != self.motion.loudness;
+        let each_second = f64::from(self.rate.hz());
+        let behind = number(self.left) / each_second;
+        self.left = match (is_other, self.left) {
+            (false, 0) => 0,
+            // The turns only change when the note follows again, so this ends with a control step.
+            (false, left) => ahead + left.saturating_sub(ahead).next_multiple_of(self.step),
+            (true, _) => ahead + whole(GLIDES * each_second).next_multiple_of(self.step),
+        };
+        self.is_moving = self.left > 0;
+        let gains = self.gains[..self.partials].iter_mut();
+        let gains = gains.zip(&mut self.grows);
+        for (partial, (gain, grows)) in gains.enumerate() {
+            // Where it is by now, which is not where it was to go if something else came between.
+            let here = *gain - *grows * behind;
+            if is_other {
+                *gain = math::ln(motion.loudness.of(math::log2(number(partial + 1))));
             }
+            *grows = if self.is_moving {
+                (*gain - here) * each_second / number(self.left)
+            } else {
+                0.0
+            };
         }
+        self.motion = motion;
         self.settle();
-        let grand = Shared::clone(&self.grand);
-        let parts = &grand.key(self.key).parts;
-        for tone in 0..self.count.min(self.used * LANES) {
-            if self.groups[tone / LANES].is_silent {
-                continue;
+        let parts = &self.grand.key(self.key).parts;
+        for (tone, part) in self.parts[..self.count].iter().enumerate() {
+            let group = &mut self.groups[tone / LANES];
+            if !group.is_silent {
+                let part = &parts[usize::from(*part)];
+                let turn = motion.turn(part, self.grows[part.partial], self.rate);
+                group.turns.set(tone % LANES, turn);
             }
-            let part = &parts[usize::from(self.parts[tone])];
-            let turn = self.turn(part.ratio, part.loss, grows[part.partial]);
-            self.groups[tone / LANES].turns[tone % LANES / 4].set(tone % 4, turn);
         }
     }
 
@@ -432,21 +428,10 @@ impl<S: Sample> Sound<S> {
     }
 }
 
-/// How many times as fast as usual dampers of some firmness are, from 0 to 1.
-fn firmness(damping: f64) -> f64 {
-    let twice = 2.0 * damping;
-    if twice <= 1.0 {
-        twice * twice * twice
-    } else {
-        math::powf(grand::RELEASE_FIRMEST, twice - 1.0)
-    }
-}
-
 impl<S: Sample> Strike<S> for Sound<S> {
     /// Adds the next samples of the force to the first channel, and what of it belongs to the sides to
     /// the second one.
     fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], [force, ..]: [&mut [S]; 3]) {
-        const BLOCK: usize = 32;
         let force = &mut force[..middle.len()];
         force.fill(S::ZERO);
         let mut rings_from = 0;
@@ -460,7 +445,9 @@ impl<S: Sample> Strike<S> for Sound<S> {
                 self.stroke = None;
             }
         }
-        for force in force[rings_from..].chunks_mut(BLOCK) {
+        let ringing = &mut force[rings_from..];
+        self.left = self.left.saturating_sub(ringing.len());
+        for force in ringing.chunks_mut(BLOCK) {
             let mut sums = [Four::ZERO; BLOCK];
             let sums = &mut sums[..force.len()];
             let groups = self.groups[..self.used].iter_mut();
@@ -495,7 +482,7 @@ impl<S: Sample> Strike<S> for Sound<S> {
         }
         let mut used = 0;
         for (group, number) in self.groups[..self.used].iter_mut().zip(1..) {
-            if group.is_silent || group.power() < OVER * OVER {
+            if group.is_silent || group.places.power() < OVER * OVER {
                 *group = Group::SILENT;
             } else {
                 used = number;
@@ -506,7 +493,8 @@ impl<S: Sample> Strike<S> for Sound<S> {
     }
 
     fn level(&self) -> f64 {
-        let power: f64 = self.groups[..self.used].iter().map(Group::power).sum();
+        let groups = self.groups[..self.used].iter();
+        let power: f64 = groups.map(|group| group.places.power()).sum();
         power.sqrt()
     }
 }

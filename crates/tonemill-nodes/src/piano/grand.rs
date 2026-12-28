@@ -57,6 +57,13 @@ pub(super) const SPEED_BENDS: f64 = 1.9;
 /// How much softer the outside of its felt is, which is all that a soft stroke meets. More mutes the attack
 /// of soft notes, and leaves the others as they are.
 pub(super) const MUTED: f64 = 1.5;
+/// How soft a stroke is from which on softer ones get darker by less and less, as the natural logarithm of
+/// how stiff the felt is, where 0 is the hardest one. Lower makes soft notes darker, and leaves less
+/// between the softest ones.
+pub(super) const SOFT: f64 = -3.4;
+/// How much softer than that the softest one is. More makes the softest notes darker, until the high ones
+/// are a thump that a tone follows late.
+pub(super) const SOFTER: f64 = 1.7;
 /// Its mass in kilograms. A heavier one stays longer, which is darker.
 pub(super) const MASS: f64 = 0.008_6;
 /// By how many octaves this falls. More makes the treble brighter and the bass darker.
@@ -104,6 +111,11 @@ pub(super) const LOSS_KEYS: f64 = 0.76;
 /// How much more it is for a partial at a kilohertz, which goes with the square of the pitch. More makes
 /// the end of a note darker.
 pub(super) const LOSS_RISES: f64 = 0.07;
+/// How much of that the wound strings of the lowest C add, as the wire around them rubs. More takes the
+/// buzz out of the end of the lowest notes.
+pub(super) const WOUND_LOSS: f64 = 0.27;
+/// By how many octaves this falls. More leaves it to the lowest keys.
+pub(super) const WOUND_LOSS_FALLS: f64 = 2.3;
 /// Their loss to the bridge. More makes notes start with a clearer stroke, and shorter.
 pub(super) const PULL: f64 = 0.73;
 /// By how many octaves this goes up. More dries the treble.
@@ -221,8 +233,6 @@ pub(super) const LOUD: f64 = 0.0715;
 /// How many times 6 dB a note is quieter at half the velocity. More makes the piano livelier, and harder
 /// to play evenly.
 pub(super) const DYNAMICS: f64 = 1.1;
-/// How many decibels the bass is louder with each octave down. More gives the left hand more weight.
-pub(super) const BASS_RISES: f64 = 0.0;
 /// How many decibels the treble is quieter with each octave up. More makes it milder.
 pub(super) const TREBLE_FALLS: f64 = 1.5;
 /// By how many times 6 dB for each octave the partials move when timbre goes from one end to the other.

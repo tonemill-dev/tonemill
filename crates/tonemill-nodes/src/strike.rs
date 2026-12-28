@@ -1,5 +1,5 @@
-//! What the struck instrument and the drum kit share: what is heard of a partial, and the sounds of all
-//! strikes.
+//! What the struck instrument, the piano and the drum kit share: what is heard of a partial, and the
+//! sounds of all strikes.
 
 use tonemill_core::node::Activity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};

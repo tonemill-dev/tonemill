@@ -1,32 +1,32 @@
 //! The keys: their strings, the hammer, and what the soundboard makes of them.
 
 use std::f64::consts::{PI, TAU};
+use std::ops::Add;
 use std::sync::Arc;
 
 use tonemill_core::{Sample, SampleRate, math};
 
-use super::board::{Bank, Board, Crossing, Tone, share, turn};
+use super::board::{Bank, Board, Crossing, Tone, highest, turn};
 use super::four::Four;
-use super::grand;
-use super::point::Point;
-use crate::tools::{TIMES, number};
+use super::{grand, uneven};
+use crate::tools::{Point, TIMES, number, whole};
 
 /// Cents in a factor of e.
 const CENTS: f64 = 1_731.234;
 /// The lowest and the highest key. Notes beyond them are played as if on strings of these.
 const KEYS: [f64; 2] = [21.0, 108.0];
 /// The most partials of a note, and the most tones that they are made of. The string has as many ways
-/// to move under the hammer.
-pub(super) const PARTIALS: usize = 64;
+/// to move under the hammer. With fewer the lowest notes end at a wall, which sounds muffled.
+pub(super) const PARTIALS: usize = 96;
 pub(super) const TONES: usize = 3 * PARTIALS;
+/// A tone of a note that is so much weaker than the strongest one is left out.
+pub(super) const QUIET: f64 = 2e-3;
 /// Ways to move that are computed side by side.
-const LANES: usize = 8;
-/// How hard a stroke can be: the lowest and the highest of the logarithm, and how many between them are
-/// computed for each key. A hammer that is slower than the lowest falls back before it gets to the
-/// string, so softer notes are quieter only. If it went lower, the softest high notes would be a thump
-/// without a tone.
-const STROKES: [f64; 2] = [-4.6, 2.6];
-const ROWS: usize = 7;
+const WAYS: usize = 8;
+/// How hard a stroke can be, as the logarithm of how stiff the felt is against that of the hardest one with
+/// usual felt: the least and the most, and how many between them are computed for each key.
+const STROKES: [f64; 2] = [-5.8, 2.6];
+const ROWS: usize = 8;
 
 /// How stiff the strings of a key are, so many octaves above the C in the middle: the plain part and the
 /// wound one.
@@ -88,7 +88,7 @@ pub(super) struct Part {
     share: Point,
 }
 
-/// What one stroke of the hammer does.
+/// What a stroke of one strength does.
 #[derive(Debug)]
 struct Row<S> {
     /// The force at the bridge until the hammer has left the string for good.
@@ -134,9 +134,6 @@ pub(super) struct Grand<S> {
 impl<S: Sample> Grand<S> {
     pub(super) fn new(rate: SampleRate) -> Self {
         let board = Board::new(rate);
-        let [lowest, highest] = KEYS;
-        let count = std::iter::successors(Some(lowest), |key| Some(key + 1.0));
-        let keys = count.take_while(|key| *key <= highest);
         let bank = board.bank();
         let key = |key| {
             let mut key = Key::new(key, &board, rate);
@@ -144,26 +141,36 @@ impl<S: Sample> Grand<S> {
             key
         };
         Self {
-            keys: keys.map(key).collect(),
+            keys: (0..=Self::nearest(KEYS[1])).map(key).collect(),
             bank,
         }
     }
 
-    /// The number of the key that is nearest to a pitch in semitones.
+    /// The key that is nearest to a pitch in semitones, counted from the lowest one.
     pub(super) fn nearest(pitch: f64) -> usize {
         let [lowest, highest] = KEYS;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "it is the number of a key"
-        )]
-        let place = (math::clamp(pitch, lowest, highest) - lowest).round() as usize;
-        place
+        whole((math::clamp(pitch, lowest, highest) - lowest).round())
     }
 
     pub(super) fn key(&self, place: usize) -> &Key<S> {
         &self.keys[place]
     }
+}
+
+/// How all strings are tuned, in semitones, and how long they ring against what is natural.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Tuned {
+    pub(super) tuning: f64,
+    pub(super) stretch: f64,
+    pub(super) decay: f64,
+}
+
+impl Tuned {
+    pub(super) const USUAL: Self = Self {
+        tuning: 0.0,
+        stretch: 0.0,
+        decay: 1.0,
+    };
 }
 
 /// The strings that ring along, those with dampers and those without.
@@ -201,24 +208,27 @@ impl Along {
     pub(super) fn turns(
         &self,
         which: usize,
-        tuning: f64,
-        stretch: f64,
+        tuned: Tuned,
         rate: SampleRate,
     ) -> impl Iterator<Item = Point> {
         let (damped, open) = self.strings.split_at(self.damped);
         [damped, open][which].iter().map(move |(pitch, loss)| {
-            turn(hertz(pitch + tuning + wider(*pitch, stretch)), *loss, rate)
+            let here = pitch + tuned.tuning + wider(*pitch, tuned.stretch);
+            turn(hertz(here), loss / tuned.decay, rate)
         })
     }
 
-    pub(super) fn banks<S: Sample>(&self, rate: SampleRate) -> [Bank<S, 1>; 2] {
+    pub(super) fn banks<S: Sample>(&self, tuned: Tuned, rate: SampleRate) -> [Bank<S, 1>; 2] {
         // The same at each rate, as a sound moves them with each of its samples.
         let gain = math::db_to_gain(grand::ALONG) / f64::from(rate.hz());
         [0, 1].map(|which| {
-            let turns = self.turns(which, 0.0, 0.0, rate);
-            let tones = (0_u32..).zip(turns).map(|(index, turn)| Tone {
+            let turns = self.turns(which, tuned, rate);
+            let tones = (0..).zip(turns).map(|(name, turn)| Tone {
                 turn,
-                gains: [gain, gain * (share(u64::from(index), 20) - 0.5)],
+                gains: [
+                    gain,
+                    0.5 * gain * uneven::by_chance(name, uneven::ALONG_SIDE),
+                ],
             });
             Bank::new(&tones.collect::<Vec<_>>())
         })
@@ -241,14 +251,26 @@ fn stroke(octaves: f64, velocity: f64, hardness: f64) -> f64 {
     let soft = (1.0 - velocity) * (1.0 - velocity);
     let hard = (felt_bends(octaves) - 1.0) * slower - grand::MUTED * soft * soft
         + grand::HARDNESS * (hardness - 0.5);
+    let below = math::max(grand::SOFT - hard, 0.0);
+    let hard = math::max(hard, grand::SOFT) - grand::SOFTER * below / (grand::SOFTER + below);
     math::clamp(hard, least, most)
+}
+
+/// The strings of a key, before a hammer strikes them.
+struct Strings<'a> {
+    /// The key, counted from the lowest one, and how many octaves it is above the C in the middle.
+    key: usize,
+    octaves: f64,
+    /// Their pitch in hertz, and how stiff they are.
+    first: f64,
+    stiffness: f64,
+    /// Where the hammer hits them, in parts of their length.
+    place: f64,
+    board: &'a Board,
 }
 
 /// A partial of a key.
 struct Partial {
-    hertz: f64,
-    /// How much of it the place of the hammer lets through.
-    struck: f64,
     /// How strong the force is with which it pulls at the bridge, against the string.
     force: f64,
     /// Its level in the middle against that force, at first and when the attack is over, and for an ear
@@ -260,41 +282,38 @@ struct Partial {
 }
 
 impl<S: Sample> Key<S> {
-    fn new(key: f64, board: &Board, rate: SampleRate) -> Self {
-        let octaves = (key - 60.0) / 12.0;
+    fn new(key: usize, board: &Board, rate: SampleRate) -> Self {
+        let octaves = (KEYS[0] + number(key) - 60.0) / 12.0;
         let stretch = stretch(octaves);
-        let first = hertz(key + stretch);
-        let stiffness: f64 = stiffness(octaves).into_iter().sum();
-        let ratio = |partial: usize| {
-            let number = number(partial + 1);
-            number * ((1.0 + stiffness * number * number) / (1.0 + stiffness)).sqrt()
-        };
         let past = math::max(octaves - grand::PLACE_FALLS_FROM, 0.0);
-        let place = grand::PLACE - grand::PLACE_FALLS * past;
+        let strings = Strings {
+            key,
+            octaves,
+            first: hertz(60.0 + 12.0 * octaves + stretch),
+            stiffness: stiffness(octaves).into_iter().sum(),
+            place: grand::PLACE - grand::PLACE_FALLS * past,
+            board,
+        };
+        let highest = highest(rate);
         let mut partials: Vec<_> = (0..PARTIALS)
-            .map(|partial| {
-                let hertz = ratio(partial) * first;
-                Partial::new(partial, hertz, first, place, board, rate)
-            })
+            .take_while(|partial| strings.hertz(*partial) <= highest)
+            .map(|partial| strings.partial(partial))
             .collect();
         let mut all = Vec::new();
-        let sounding = partials
-            .iter_mut()
-            .take_while(|partial| partial.force != 0.0);
-        for (index, partial) in sounding.enumerate() {
-            let parts = parts(key, index, partial.hertz, first, board);
-            partial.heard *= kept(&parts, first, [0.0, JUDGED]);
-            partial.levels[1] *= kept(&parts, first, [0.1, 0.8]);
+        for (index, partial) in partials.iter_mut().enumerate() {
+            let parts = strings.parts(index);
+            partial.heard *= kept(&parts, strings.first, [0.0, JUDGED]);
+            partial.levels[1] *= kept(&parts, strings.first, [0.1, 0.8]);
             all.extend(parts);
         }
-        let rows = strike::<S>(octaves, first, &partials, rate);
+        let rows = strings.strike::<S>(&partials, rate);
         // Those that are computed side by side should be over at about the same time.
         let level = |part: &Part| {
             let [across, up]: [f64; 2] = rows[ROWS / 2].partials[part.partial].map(S::into);
-            part.share.level() * (across * across + up * up).sqrt()
+            part.share.level() * (Point { across, up }).level()
         };
         let strongest = all.iter().map(level).fold(0.0, math::max);
-        let lasts = |part: &Part| math::ln(HEARD * level(part) / strongest) / part.loss;
+        let lasts = |part: &Part| math::ln(level(part) / (QUIET * strongest)) / part.loss;
         all.sort_by(|one, other| lasts(other).total_cmp(&lasts(one)));
         Self {
             octaves,
@@ -307,16 +326,17 @@ impl<S: Sample> Key<S> {
     /// Finds out how far its attack leans. The soundboard has to build up first, and until then a note
     /// is somewhere else than where it rings, by another way for each key. So this listens to it.
     fn lean_at_first(&mut self, bank: &Bank<S, 2>, rate: SampleRate) {
-        // Soft strikes have few partials, so they lean in their own way. From the middle on, more of them
-        // changes little.
+        // Soft strikes have few partials, so they lean in their own way, and the softest all alike. From
+        // the middle on, more partials change little.
+        const SOFT: usize = 1;
         const MIDDLE: usize = ROWS / 2;
-        let [soft, usual] = [0, MIDDLE].map(|row| {
+        let [soft, usual] = [SOFT, MIDDLE].map(|row| {
             let row = &self.rows[row];
             self.leans_at_first(row, bank, rate) - row.leans[0]
         });
         for (index, row) in self.rows.iter_mut().enumerate() {
-            let share = math::min(number(index) / number(MIDDLE), 1.0);
-            row.leans[0] += soft + share * (usual - soft);
+            let share = number(index.saturating_sub(SOFT)) / number(MIDDLE - SOFT);
+            row.leans[0] += soft + math::min(share, 1.0) * (usual - soft);
         }
     }
 
@@ -373,10 +393,8 @@ impl<S: Sample> Key<S> {
         let power = one * one * this.power[0]
             + 2.0 * one * next * this.power[1]
             + next * next * other.power[0];
-        let low = grand::BASS_RISES * math::min(self.octaves, 0.0);
-        let high = grand::TREBLE_FALLS * math::max(self.octaves, 0.0);
-        let loud =
-            grand::LOUD * math::db_to_gain(-low - high) * math::powf(velocity, grand::DYNAMICS);
+        let falls = grand::TREBLE_FALLS * math::max(self.octaves, 0.0);
+        let loud = grand::LOUD * math::db_to_gain(-falls) * math::powf(velocity, grand::DYNAMICS);
         let gain = loud * (2.0 / power).sqrt();
         Stroke {
             row,
@@ -408,15 +426,11 @@ impl<S: Sample> Key<S> {
     /// The level and phase with which one of its parts goes on after the onset.
     pub(super) fn start(&self, stroke: &Stroke, part: &Part) -> Point {
         let [one, next] = [&self.rows[stroke.row], &self.rows[stroke.row + 1]];
-        let point = |row: &Row<S>, share: f64| {
-            let [across, up] = row.partials[part.partial];
-            Point {
-                across: across.into(),
-                up: up.into(),
-            }
-            .times(share)
+        let point = |row: &Row<S>| {
+            let [across, up] = row.partials[part.partial].map(S::into);
+            Point { across, up }
         };
-        let whole = point(one, stroke.shares[0]).plus(point(next, stroke.shares[1]));
+        let whole = point(one) * stroke.shares[0] + point(next) * stroke.shares[1];
         whole.by(part.share)
     }
 
@@ -436,113 +450,189 @@ impl<S: Sample> Key<S> {
     }
 }
 
-impl Partial {
-    fn new(
-        partial: usize,
-        hertz: f64,
-        first: f64,
-        place: f64,
-        board: &Board,
-        rate: SampleRate,
-    ) -> Self {
-        /// Above this in hertz nothing is left of the force of a hammer.
-        const HIGHEST: f64 = 10_000.0;
-        let struck = math::sin(PI * number(partial + 1) * place);
-        if hertz > math::min(HIGHEST, 0.45 * f64::from(rate.hz())) {
-            return Self {
-                hertz,
-                struck,
-                force: 0.0,
-                levels: [0.0; 2],
-                heard: 0.0,
-                lean: 0.0,
-            };
-        }
-        let [middle, side] = board.gives(hertz);
+impl Strings<'_> {
+    /// The name of a partial for what chance decides: one that no other key has, and no tone of the
+    /// soundboard.
+    fn name(&self, partial: usize) -> u64 {
+        (1_000 + 100 * self.key + partial) as u64
+    }
+
+    /// The pitch of a partial in hertz, counted from 0. It is too high, as the strings are stiff.
+    fn hertz(&self, partial: usize) -> f64 {
+        let number = number(partial + 1);
+        let stiff = |square: f64| 1.0 + self.stiffness * square;
+        self.first * number * (stiff(number * number) / stiff(1.0)).sqrt()
+    }
+
+    /// How much of a partial the place of the hammer lets through.
+    fn struck(&self, partial: usize) -> f64 {
+        math::sin(PI * number(partial + 1) * self.place)
+    }
+
+    fn partial(&self, partial: usize) -> Partial {
+        let hertz = self.hertz(partial);
+        let [middle, side] = self.board.gives(hertz);
         let dull = hertz / grand::DULL_FROM;
-        let level = math::powf(hertz / first, -grand::TILT)
+        let level = math::powf(hertz / self.first, -grand::TILT)
             / math::powf(1.0 + dull * dull, grand::DULL / 2.0)
-            * math::powf(board.yields(hertz).across, grand::UNEVEN);
+            * math::powf(self.board.yields(hertz).across, grand::UNEVEN);
         let force = level / math::max(middle.level(), grand::LEFT);
         // The wave comes from the other end of the string, where each second partial is upside down.
         let way = if partial % 2 == 0 { -1.0 } else { 1.0 };
-        Self {
-            hertz,
-            struck,
+        Partial {
             force: way * force,
             levels: [force * middle.level(); 2],
             heard: force * middle.level() * crate::strike::heard(hertz),
             lean: side.over(middle).across,
         }
     }
-}
 
-/// The tones that a partial is made of: those of strings that swing together and drift apart, and one
-/// that swings along the soundboard.
-fn parts(key: f64, partial: usize, hertz: f64, first: f64, board: &Board) -> Vec<Part> {
-    let octaves = (key - 60.0) / 12.0;
-    let name = Grand::<f64>::nearest(key) as u64;
-    let of = |what: u64| 2.0 * share(1_000 + name * 100 + partial as u64, what) - 1.0;
-    let kilohertz = hertz / 1_000.0;
-    let loss = grand::LOSS * math::exp2(grand::LOSS_KEYS * octaves)
-        + grand::LOSS_RISES * kilohertz * kilohertz;
-    let pull = |partial: usize, hertz: f64| {
-        let yields = board.yields(hertz);
-        let rises =
-            grand::PULL_RISES * octaves + grand::PULL_PARTIALS * math::log2(number(partial + 1));
+    /// How strongly the bridge pulls at a partial, and how far that moves its pitch.
+    fn pull(&self, partial: usize) -> Point {
+        let yields = self.board.yields(self.hertz(partial));
+        let rises = grand::PULL_RISES * self.octaves
+            + grand::PULL_PARTIALS * math::log2(number(partial + 1));
         let size = grand::PULL * math::exp2(rises) * math::powf(yields.across, grand::UNEVEN);
         Point {
             across: size,
             up: size * grand::SHIFT * math::clamp(yields.up / yields.across, -1.0, 1.0),
         }
-    };
-    let pulls = pull(partial, hertz);
-    let part = |share: Point, own: Point| Part {
-        partial,
-        ratio: (hertz + own.up / TAU) / first,
-        loss: loss - own.across,
-        share,
-    };
-
-    let lasting = math::db_to_gain(grand::LASTING + 4.0 * of(3));
-    let along = part(
-        Point::ONE.times(lasting),
-        Point {
-            across: -2.0 * grand::LASTING_PULL * pulls.across,
-            up: TAU * hertz * grand::LASTING_APART * (1.0 + 0.5 * of(4)) / CENTS,
-        },
-    );
-    let rest = 1.0 - lasting;
-    if key < grand::MORE_STRINGS_FROM[0] {
-        // One string cannot drift apart from another one.
-        return vec![part(Point::ONE.times(rest), pulls.times(-2.0)), along];
     }
-    // Two strings that pull at one bridge. The sum of their swings falls with the pull, and turns into
-    // their difference and back as they are out of tune with each other.
-    let key_apart = 1.0 + 0.3 * (2.0 * share(1_000 + name * 100, 5) - 1.0);
-    let apart = grand::APART * key_apart * pull(0, first).across * number(partial + 1);
-    let apart = math::min(apart, 0.8 * pulls.across);
-    let root = pulls
-        .by(pulls)
-        .minus(Point::ONE.times(apart * apart))
-        .root();
-    let [quick, slow] = [pulls.times(-1.0).minus(root), pulls.times(-1.0).plus(root)];
-    let unequal = grand::UNEQUAL * (1.0 + 0.5 * of(5));
-    let falls = pulls.times(-2.0).plus(Point {
-        across: 0.0,
-        up: apart * unequal,
-    });
-    let first_share = falls.minus(slow).over(quick.minus(slow));
-    let shares = [first_share, Point::ONE.minus(first_share)];
-    vec![
-        part(shares[0].times(rest), quick),
-        part(shares[1].times(rest), slow),
-        along,
-    ]
-}
 
-/// How many times as strong as the weakest tone that is heard the strongest one is.
-const HEARD: f64 = 500.0;
+    /// How many the hammer strikes.
+    fn count(&self) -> usize {
+        let key = 60.0 + 12.0 * self.octaves;
+        let more = grand::MORE_STRINGS_FROM.iter();
+        1 + more.filter(|from| key >= **from).count()
+    }
+
+    /// The tones that a partial is made of: those of strings that swing together and drift apart, and
+    /// one that swings along the soundboard.
+    fn parts(&self, partial: usize) -> Vec<Part> {
+        let hertz = self.hertz(partial);
+        let of = |what| uneven::by_chance(self.name(partial), what);
+        let kilohertz = hertz / 1_000.0;
+        let wound = math::exp2(-grand::WOUND_LOSS_FALLS * (self.octaves + 3.0));
+        let loss = grand::LOSS * math::exp2(grand::LOSS_KEYS * self.octaves)
+            + (grand::LOSS_RISES + grand::WOUND_LOSS * wound) * kilohertz * kilohertz;
+        let pull = self.pull(partial);
+        let part = |share: Point, own: Point| Part {
+            partial,
+            ratio: (hertz + own.up / TAU) / self.first,
+            loss: loss - own.across,
+            share,
+        };
+
+        let lasting = math::db_to_gain(grand::LASTING + 4.0 * of(uneven::LASTING));
+        let apart = grand::LASTING_APART * (1.0 + 0.5 * of(uneven::LASTING_PITCH));
+        let along = part(
+            Point::ONE * lasting,
+            Point {
+                across: -2.0 * grand::LASTING_PULL * pull.across,
+                up: TAU * hertz * apart / CENTS,
+            },
+        );
+        let rest = 1.0 - lasting;
+        if self.count() == 1 {
+            // One string cannot drift apart from another one.
+            return vec![part(Point::ONE * rest, pull * -2.0), along];
+        }
+        // Two strings that pull at one bridge. The sum of their swings falls with the pull, and turns
+        // into their difference and back as they are out of tune with each other.
+        let apart = grand::APART * (1.0 + 0.3 * uneven::by_chance(self.name(0), uneven::APART));
+        let apart = apart * self.pull(0).across * number(partial + 1);
+        let apart = math::min(apart, 0.8 * pull.across);
+        let root = (pull.by(pull) - Point::ONE * (apart * apart)).root();
+        let [quick, slow] = [pull * -1.0 - root, pull * -1.0 + root];
+        let unequal = grand::UNEQUAL * (1.0 + 0.5 * of(uneven::UNEQUAL));
+        let falls = pull * -2.0
+            + Point {
+                across: 0.0,
+                up: apart * unequal,
+            };
+        let share = (falls - slow).over(quick - slow);
+        vec![
+            part(share * rest, quick),
+            part((Point::ONE - share) * rest, slow),
+            along,
+        ]
+    }
+
+    /// Lets the hammer strike them as hard as each row says.
+    ///
+    /// The hammer is a mass behind a spring of felt that gets stiffer the more it is pressed. It meets a
+    /// string that swings in many ways at once, and is thrown back by the waves that return from its
+    /// ends.
+    fn strike<S: Sample>(&self, partials: &[Partial], rate: SampleRate) -> Box<[Row<S>]> {
+        /// Below so many steps in a second the felt cannot be followed. A hammer that is much lighter
+        /// than this one, or felt that is much harder, needs more, or the highest keys never end.
+        const FINE: u32 = 176_400;
+        /// The seconds after which the push through the frame is over.
+        const SETTLED: f64 = 0.004;
+
+        let each = FINE.div_ceil(rate.hz()) as usize;
+        let steps = f64::from(rate.hz()) * number(each);
+
+        let strings = number(self.count());
+        let mass = grand::MASS * math::exp2(-grand::MASS_FALLS * self.octaves) / strings;
+        let free = grand::LENGTH * math::exp2(-grand::LENGTH_FALLS * self.octaves);
+        let length = free / math::powf(1.0 + math::powf(free / grand::LONGEST, 4.0), 0.25);
+        let string = grand::TENSION / (4.0 * length * self.first * self.first);
+        let rises = if self.octaves < 0.0 {
+            grand::FELT_RISES
+        } else {
+            grand::FELT_RISES_HIGH
+        };
+        let bends = felt_bends(self.octaves);
+        let felt = grand::FELT + rises * self.octaves + (bends - 1.0) * math::ln(grand::SPEED);
+
+        let still = Ways::new(self, partials, string, steps);
+        let mut blows: Vec<_> = (0..ROWS)
+            .map(|row| {
+                let [least, most] = STROKES;
+                let hard = least + (most - least) * number(row) / number(ROWS - 1);
+                let hammer = Hammer {
+                    mass,
+                    felt: math::exp(felt + hard) / strings,
+                    bends,
+                };
+                hammer.hit(still.clone(), each, rate)
+            })
+            .collect();
+
+        // All rows get as long as the longest, so that strokes between them are sums of two.
+        let longest = blows.iter().map(|blow| blow.onset.len()).max();
+        let longest = longest.unwrap_or_default();
+        for blow in &mut blows {
+            while blow.onset.len() < longest {
+                blow.onset.push(blow.ways.at_bridge());
+                (0..each).for_each(|_| blow.ways.go_on(0.0));
+            }
+        }
+        let gain = math::db_to_gain(grand::KNOCK + grand::KNOCK_RISES * self.octaves);
+        let settled = longest + samples(SETTLED, rate);
+        let knocks: Vec<_> = blows
+            .iter()
+            .map(|blow| knock(&blow.pushes, gain, settled, rate))
+            .collect();
+        // The knock counts as well, or it would be too loud where strings hardly sound: at the top, and
+        // most of all when it is struck softly.
+        let judged = JUDGED * f64::from(rate.hz()) / 2.0;
+        let power = |one: usize, other: usize| {
+            let both = knocks[one].iter().zip(&knocks[other]);
+            let knocks: f64 = both.map(|(one, other)| one * other).sum();
+            blows[one].ways.power(&blows[other].ways, partials) + knocks / judged
+        };
+        let row = |(row, blow): (usize, &Blow)| Row {
+            onset: blow.onset.iter().copied().map(S::from_f64).collect(),
+            knock: knocks[row].iter().copied().map(S::from_f64).collect(),
+            partials: blow.ways.ends().map(|end| end.map(S::from_f64)).collect(),
+            power: [row, (row + 1).min(ROWS - 1)].map(|next| power(row, next)),
+            leans: [0, 1].map(|when| blow.ways.lean(partials, when)),
+        };
+        blows.iter().enumerate().map(row).collect()
+    }
+}
 
 /// The seconds in which an ear judges how loud a note is.
 const JUDGED: f64 = 0.3;
@@ -555,119 +645,28 @@ fn kept(parts: &[Part], first: f64, [from, to]: [f64; 2]) -> f64 {
         let left = |part: &Part| {
             let turned = Point::at(
                 math::exp(-part.loss * seconds),
-                (part.ratio - parts[0].ratio) * first * seconds,
+                TAU * (part.ratio - parts[0].ratio) * first * seconds,
             );
             part.share.by(turned)
         };
-        let whole = parts.iter().map(left).fold(Point::default(), Point::plus);
-        whole.level() * whole.level()
+        parts.iter().map(left).fold(Point::ZERO, Point::add).power()
     };
     ((0..LOOKS).map(level).sum::<f64>() / number(LOOKS)).sqrt()
 }
 
-/// Lets the hammer strike a key as hard as each row says.
-///
-/// The hammer is a mass behind a spring of felt that gets stiffer the more it is pressed. It meets a
-/// string that swings in many ways at once, and is thrown back by the waves that return from its ends.
-fn strike<S: Sample>(
-    octaves: f64,
-    first: f64,
-    partials: &[Partial],
-    rate: SampleRate,
-) -> Box<[Row<S>]> {
-    /// Below so many steps in a second the felt cannot be followed.
-    const FINE: u32 = 176_400;
-    /// The seconds after which the push through the frame is over.
-    const SETTLED: f64 = 0.004;
-
-    let each = FINE.div_ceil(rate.hz()) as usize;
-    let steps = f64::from(rate.hz()) * number(each);
-
-    let key = 60.0 + 12.0 * octaves;
-    let strings = 1.0
-        + number(
-            grand::MORE_STRINGS_FROM
-                .iter()
-                .filter(|from| key >= **from)
-                .count(),
-        );
-    let mass = grand::MASS * math::exp2(-grand::MASS_FALLS * octaves) / strings;
-    let free = grand::LENGTH * math::exp2(-grand::LENGTH_FALLS * octaves);
-    let length = free / math::powf(1.0 + math::powf(free / grand::LONGEST, 4.0), 0.25);
-    let string = grand::TENSION / (4.0 * length * first * first);
-    let rises = if octaves < 0.0 {
-        grand::FELT_RISES
-    } else {
-        grand::FELT_RISES_HIGH
-    };
-    let bends = felt_bends(octaves);
-    let felt = grand::FELT + rises * octaves + (bends - 1.0) * math::ln(grand::SPEED);
-
-    let mut string_ways = Ways::new(partials, string, steps);
-    let mut found: Vec<(Vec<f64>, Vec<f64>, Ways)> = (0..ROWS)
-        .map(|row| {
-            string_ways.rest();
-            let [least, most] = STROKES;
-            let hard = least + (most - least) * number(row) / number(ROWS - 1);
-            let hammer = Hammer {
-                mass,
-                felt: math::exp(felt + hard) / strings,
-                bends,
-            };
-            let (onset, pushes) = hammer.hit(&mut string_ways, each, rate);
-            (onset, pushes, string_ways.clone())
-        })
-        .collect();
-
-    // All rows get as long as the longest, so that strokes between them are sums of two.
-    let longest = found.iter().map(|(onset, ..)| onset.len()).max();
-    let longest = longest.unwrap_or_default();
-    for (onset, pushes, ways) in &mut found {
-        while onset.len() < longest {
-            onset.push(ways.at_bridge());
-            (0..each).for_each(|_| ways.go_on(0.0));
-        }
-        *pushes = knock(pushes, longest + samples(SETTLED, rate), rate);
-    }
-    let gain = math::db_to_gain(grand::KNOCK + grand::KNOCK_RISES * octaves);
-    // The knock counts as well, or it would be too loud where strings hardly sound: at the top, and most
-    // of all when it is struck softly.
-    let judged = JUDGED * f64::from(rate.hz()) / 2.0;
-    let power = |(_, knock, ways): &(Vec<f64>, Vec<f64>, Ways),
-                 (_, next_knock, next): &(Vec<f64>, Vec<f64>, Ways)| {
-        let knocks = knock.iter().zip(next_knock);
-        let knocks: f64 = knocks.map(|(knock, next)| knock * next).sum();
-        ways.power(next, partials) + gain * gain * knocks / judged
-    };
-    let powers: Vec<_> = found
-        .iter()
-        .enumerate()
-        .map(|(row, this)| [this, found.get(row + 1).unwrap_or(this)].map(|next| power(this, next)))
-        .collect();
-    found
-        .into_iter()
-        .zip(powers)
-        .map(|((onset, pushes, ways), power)| Row {
-            onset: onset.into_iter().map(S::from_f64).collect(),
-            knock: pushes
-                .into_iter()
-                .map(|push| S::from_f64(gain * push))
-                .collect(),
-            partials: ways.ends().map(|point| point.map(S::from_f64)).collect(),
-            power,
-            leans: [0, 1].map(|when| ways.lean(partials, when)),
-        })
-        .collect()
+/// The samples in some seconds, and a part of one more.
+fn samples(seconds: f64, rate: SampleRate) -> usize {
+    whole((seconds * f64::from(rate.hz())).ceil())
 }
 
-/// The samples in some seconds, and a part of one more.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a small number of samples"
-)]
-fn samples(seconds: f64, rate: SampleRate) -> usize {
-    (seconds * f64::from(rate.hz())).ceil() as usize
+/// What a stroke of the hammer did.
+struct Blow {
+    /// How the string pulled at the bridge with each sample until the hammer had left, and how the
+    /// string pushed the hammer back.
+    onset: Vec<f64>,
+    pushes: Vec<f64>,
+    /// How the string swings after that.
+    ways: Ways,
 }
 
 /// A hammer that flies at a speed of 1, as the level follows in proportion.
@@ -679,12 +678,13 @@ struct Hammer {
 }
 
 impl Hammer {
-    /// Hits a string, and tells how that pulls at the bridge and how it pushes the hammer back, for each
-    /// sample until the hammer has left. The string is computed `each` times for a sample.
-    fn hit(&self, string: &mut Ways, each: usize, rate: SampleRate) -> (Vec<f64>, Vec<f64>) {
+    /// Hits a string at rest, which is computed `each` times for a sample.
+    fn hit(&self, mut string: Ways, each: usize, rate: SampleRate) -> Blow {
         /// No hammer stays longer, in seconds, and it has left for good when it has been away this long.
         const LONGEST: f64 = 0.015;
         const AWAY: f64 = 0.000_6;
+        /// The sample rate at which the knock is as loud as [`grand::KNOCK`] says.
+        const USUAL: f64 = 48_000.0;
 
         let steps = f64::from(rate.hz()) * number(each);
         let (mut place, mut speed) = (0.0, 1.0);
@@ -706,15 +706,20 @@ impl Hammer {
                 string.go_on(force);
                 push += force;
             }
-            pushes.push(push);
+            // The more steps there are in a second, the further they move the string.
+            pushes.push(push * f64::from(rate.hz()) / USUAL);
         }
-        (onset, pushes)
+        Blow {
+            onset,
+            pushes,
+            ways: string,
+        }
     }
 }
 
 /// The push of a hammer as it gets through key and frame, which hold back what is very slow and very
 /// fast.
-fn knock(pushes: &[f64], samples: usize, rate: SampleRate) -> Vec<f64> {
+fn knock(pushes: &[f64], gain: f64, samples: usize, rate: SampleRate) -> Vec<f64> {
     let [low, high] = [grand::KNOCK_FROM, grand::KNOCK_TO]
         .map(|hertz| 1.0 - math::exp(-TAU * hertz / f64::from(rate.hz())));
     let mut held = [0.0; 4];
@@ -730,7 +735,7 @@ fn knock(pushes: &[f64], samples: usize, rate: SampleRate) -> Vec<f64> {
                 *held += low * (last - *held);
                 last -= *held;
             }
-            last
+            gain * last
         })
         .collect()
 }
@@ -738,6 +743,8 @@ fn knock(pushes: &[f64], samples: usize, rate: SampleRate) -> Vec<f64> {
 /// The ways in which a string swings under the hammer, one for each partial.
 #[derive(Debug, Clone)]
 struct Ways {
+    /// How many there are, or some more, as they are computed side by side.
+    used: usize,
     across: [f64; PARTIALS],
     up: [f64; PARTIALS],
     turn_across: [f64; PARTIALS],
@@ -750,8 +757,16 @@ struct Ways {
 }
 
 impl Ways {
-    fn new(partials: &[Partial], mass: f64, steps: f64) -> Self {
+    fn new(strings: &Strings, partials: &[Partial], mass: f64, steps: f64) -> Self {
+        /// What moves faster than this in hertz is too fast for the steps, and stands still. It is the
+        /// same at each sample rate, as the string would be softer at some of them otherwise.
+        const FASTEST: f64 = 38_400.0;
+
+        // Those that are too high to be heard give way under the hammer as well.
+        let count = (0..PARTIALS).take_while(|way| strings.hertz(*way) <= FASTEST);
+        let count = count.count();
         let mut ways = Self {
+            used: count.next_multiple_of(WAYS),
             across: [0.0; PARTIALS],
             up: [0.0; PARTIALS],
             turn_across: [0.0; PARTIALS],
@@ -760,29 +775,24 @@ impl Ways {
             gives: [0.0; PARTIALS],
             force: [0.0; PARTIALS],
         };
-        for (way, partial) in partials.iter().enumerate() {
-            // What moves faster than the steps can follow stands still.
-            if partial.hertz > 0.2 * steps {
-                break;
-            }
-            let turn = Point::at(1.0, partial.hertz / steps);
+        for way in 0..count {
+            let (hertz, struck) = (strings.hertz(way), strings.struck(way));
+            let turn = Point::at(1.0, TAU * hertz / steps);
             (ways.turn_across[way], ways.turn_up[way]) = (turn.across, turn.up);
-            ways.struck[way] = partial.struck;
-            ways.gives[way] = 2.0 * partial.struck / (mass * TAU * partial.hertz * steps);
-            ways.force[way] = partial.force;
+            ways.struck[way] = struck;
+            ways.gives[way] = 2.0 * struck / (mass * TAU * hertz * steps);
+        }
+        for (force, partial) in ways.force.iter_mut().zip(partials) {
+            *force = partial.force;
         }
         ways
     }
 
-    fn rest(&mut self) {
-        self.across = [0.0; PARTIALS];
-        self.up = [0.0; PARTIALS];
-    }
-
     #[inline]
-    fn sum(one: &[f64; PARTIALS], other: &[f64; PARTIALS]) -> f64 {
-        let mut sums = [Four::ZERO; LANES / 4];
-        for (one, other) in one.chunks_exact(LANES).zip(other.chunks_exact(LANES)) {
+    fn sum(&self, one: &[f64; PARTIALS], other: &[f64; PARTIALS]) -> f64 {
+        let [one, other] = [one, other].map(|all| &all[..self.used]);
+        let mut sums = [Four::ZERO; WAYS / 4];
+        for (one, other) in one.chunks_exact(WAYS).zip(other.chunks_exact(WAYS)) {
             for (four, sum) in sums.iter_mut().enumerate() {
                 let get = |all: &[f64]| Four(std::array::from_fn(|lane| all[4 * four + lane]));
                 *sum += get(one) * get(other);
@@ -793,27 +803,31 @@ impl Ways {
     }
 
     fn under_hammer(&self) -> f64 {
-        Self::sum(&self.up, &self.gives)
+        self.sum(&self.up, &self.gives)
     }
 
     fn at_bridge(&self) -> f64 {
-        Self::sum(&self.up, &self.force)
+        self.sum(&self.up, &self.force)
     }
 
     /// Goes on by a step in which the hammer pushes.
     #[inline]
     fn go_on(&mut self, push: f64) {
-        for way in 0..PARTIALS {
-            let across = self.across[way] + push * self.struck[way];
-            let up = self.up[way];
-            self.across[way] = across * self.turn_across[way] - up * self.turn_up[way];
-            self.up[way] = across * self.turn_up[way] + up * self.turn_across[way];
+        let used = self.used;
+        let [across, up] = [&mut self.across[..used], &mut self.up[..used]];
+        let [turn_across, turn_up] = [&self.turn_across[..used], &self.turn_up[..used]];
+        let struck = &self.struck[..used];
+        for way in 0..used {
+            let pushed = across[way] + push * struck[way];
+            let before = up[way];
+            across[way] = pushed * turn_across[way] - before * turn_up[way];
+            up[way] = pushed * turn_up[way] + before * turn_across[way];
         }
     }
 
     /// The force of each partial at the bridge, across and up.
     fn ends(&self) -> impl Iterator<Item = [f64; 2]> {
-        (0..PARTIALS).map(|way| [self.across[way], self.up[way]].map(|end| end * self.force[way]))
+        (0..self.used).map(|way| [self.across[way], self.up[way]].map(|end| end * self.force[way]))
     }
 
     /// The power that is common to this stroke and another one, for an ear.
@@ -838,5 +852,28 @@ impl Ways {
     }
 }
 
-/// What all pianos of a session share.
+/// It is shared by all pianos of one [`Piano`](super::Piano) and its clones.
 pub(super) type Shared<S> = Arc<Grand<S>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hammer is computed in steps. If one of its numbers asks for shorter ones, the push grows without
+    /// end, and what one hears of that is silence or a crack in the highest keys only.
+    #[test]
+    fn every_stroke_of_every_key_comes_to_an_end() {
+        for hz in [8_000, 44_100, 48_000] {
+            let grand = Grand::<f64>::new(SampleRate::new(hz).expect("a valid rate"));
+            for (key, strings) in grand.keys.iter().enumerate() {
+                for (index, row) in strings.rows.iter().enumerate() {
+                    let waves = row.onset.iter().chain(&row.knock);
+                    let all = waves.chain(row.partials.iter().flatten());
+                    let highest = all.fold(0.0, |most, one| math::max(most, one.abs()));
+                    let is_right = row.power[0] > 0.0 && highest < 1e6 * row.power[0].sqrt();
+                    assert!(is_right, "key {key}, row {index} at {hz}: {highest}");
+                }
+            }
+        }
+    }
+}

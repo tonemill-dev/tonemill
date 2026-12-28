@@ -50,10 +50,14 @@ pub(crate) fn sides(rig: Rig<f64>, seconds: f64, events: &[(usize, NoteAction)])
 
 /// What is heard in mono.
 pub(crate) fn play(rig: Rig<f64>, seconds: f64, events: &[(usize, NoteAction)]) -> Vec<f64> {
-    let [left, right] = sides(rig, seconds, events);
-    let pairs = left.into_iter().zip(right);
+    mono(&sides(rig, seconds, events))
+}
+
+/// The middle of the two sides of a sound.
+pub(crate) fn mono(sides: &[Vec<f64>]) -> Vec<f64> {
+    let pairs = sides[0].iter().zip(&sides[1]);
     pairs
-        .map(|(left, right)| f64::midpoint(left, right))
+        .map(|(left, right)| f64::midpoint(*left, *right))
         .collect()
 }
 
@@ -94,6 +98,18 @@ pub(crate) fn part(sound: &[f64], from: f64, seconds: f64) -> &[f64] {
             .unwrap_or(sound.len())
     };
     &sound[place(from)..place(from + seconds)]
+}
+
+/// Takes away what lies on one side of a frequency.
+pub(crate) fn cut(sound: &mut [f64], kind: FilterKind, hertz: f64) {
+    let band = Band {
+        kind,
+        hertz,
+        q: FRAC_1_SQRT_2,
+        gain: 0.0,
+    };
+    let band = MovingBand::new(band, rate(HZ), ControlStep::for_rate(rate(HZ)));
+    Filter::new(1).process(band.line(), 0, [sound]);
 }
 
 /// The middle of the power above 0 Hz, which is about how bright a sound is.
@@ -876,14 +892,7 @@ fn a_clapper_starts_all_partials_at_once() {
         (FilterKind::LowCut, 1_000.0),
         (FilterKind::HighCut, 4_000.0),
     ] {
-        let band = Band {
-            kind,
-            hertz,
-            q: FRAC_1_SQRT_2,
-            gain: 0.0,
-        };
-        let band = MovingBand::new(band, rate(HZ), ControlStep::for_rate(rate(HZ)));
-        Filter::new(1).process(band.line(), 0, [&mut bell[..]]);
+        cut(&mut bell, kind, hertz);
     }
     let first = part(&bell, 0.0, 0.0015).iter().map(|one| one.abs());
     let hit = db(first.fold(0.0, math::max));

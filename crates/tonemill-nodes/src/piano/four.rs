@@ -5,6 +5,15 @@ use std::ops::{Add, AddAssign, Mul, Sub};
 
 use tonemill_core::Sample;
 
+use crate::tools::Point;
+
+/// Tones that are computed side by side, in fours. With fewer the processor waits for the last sample of
+/// each.
+pub(super) const LANES: usize = 4 * FOURS;
+pub(super) const FOURS: usize = 4;
+/// Samples that they compute at a time.
+pub(super) const BLOCK: usize = 32;
+
 /// Four numbers side by side.
 ///
 /// Loops over tones are written with these, as a compiler finds its way from loops over single numbers
@@ -89,15 +98,34 @@ impl<S: Sample> Points<S> {
     pub(super) fn up_after(self, turn: Self) -> Four<S> {
         self.across * turn.up + self.up * turn.across
     }
+}
 
-    #[inline]
-    pub(super) fn power(self) -> Four<S> {
-        self.across * self.across + self.up * self.up
-    }
+/// As many places or turns as are computed side by side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Lanes<S>(pub(super) [Points<S>; FOURS]);
+
+impl<S: Sample> Lanes<S> {
+    pub(super) const ZERO: Self = Self([Points::ZERO; FOURS]);
 
     /// Sets one of them.
-    pub(super) fn set(&mut self, lane: usize, point: super::point::Point) {
-        self.across.0[lane] = S::from_f64(point.across);
-        self.up.0[lane] = S::from_f64(point.up);
+    pub(super) fn set(&mut self, lane: usize, point: Point) {
+        let four = &mut self.0[lane / 4];
+        four.across.0[lane % 4] = S::from_f64(point.across);
+        four.up.0[lane % 4] = S::from_f64(point.up);
+    }
+
+    /// These after a turn.
+    #[inline]
+    pub(super) fn by(&self, turns: &Self) -> Self {
+        Self(from_fn(|four| self.0[four].by(turns.0[four])))
+    }
+
+    /// The sum of the squares of all levels.
+    pub(super) fn power(&self) -> f64 {
+        let powers = self
+            .0
+            .iter()
+            .map(|place| place.across * place.across + place.up * place.up);
+        powers.fold(Four::ZERO, Four::add).sum().into()
     }
 }

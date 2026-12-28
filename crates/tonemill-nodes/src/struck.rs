@@ -34,14 +34,14 @@ pub const VOICES: Key<u32> = Key::new("voices");
 pub const PARTIALS: Key<DataId> = Key::new("partials");
 /// The parameter for what is struck, for the notes that start from then on.
 pub const MATERIAL: Key<Material> = Key::new("material");
-/// The parameter for how hard the mallet is, from something like felt at 0 to metal at 1. It begins at
-/// 0.5, as is usual for the material.
+/// The parameter for how hard the mallet is, from something like felt at 0 to metal at 1, for the notes
+/// that start from then on. It begins at 0.5, as is usual for the material.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
 /// The parameter for the place that is struck, from 0 at the edge to 1 in the middle. It begins at
 /// 0.5, as is usual for the material.
 pub const PLACE: Key<Ratio> = Key::new("place");
-/// The parameter for the noise of the strike, from silence to 12 dB. It begins at 0, as is usual for
-/// the material.
+/// The parameter for the noise of the strike, from silence to 12 dB, for the notes that start from then
+/// on. It begins at 0, as is usual for the material.
 pub const NOISE: Key<Decibels> = Key::new("noise");
 /// The parameter for how long notes ring, from 0.1 to 4 times as long as is natural. It begins at 1.
 pub const DECAY: Key<Plain> = Key::new("decay");
@@ -53,7 +53,8 @@ pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how much wider than pure an octave is, from -0.5 to 0.5 semitones, counted from
 /// the A at 440 Hz. It begins at 0.
 pub const STRETCH: Key<Semitones> = Key::new("stretch");
-/// The parameter for how much velocity changes level and brightness, from 0 to 1. It begins at 1.
+/// The parameter for how much velocity changes level and brightness, from 0 to 1, for the notes that
+/// start from then on. It begins at 1.
 pub const VELOCITY: Key<Ratio> = Key::new("velocity");
 /// The parameter for how much pressure damps a note, from 0 to 1. It begins at 1.
 pub const PRESSURE: Key<Ratio> = Key::new("pressure");
@@ -213,7 +214,8 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         share(
             HARDNESS,
-            "How hard the strike is, from dull felt to metal that clicks, where half is usual for the material.",
+            "How hard the strike is, from dull felt to metal that clicks, where half is usual for the \
+             material, for notes that start from then on.",
             0.5,
         )?,
         share(
@@ -224,7 +226,8 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         level(
             NOISE,
-            "How loud the knock of the strike is, where 0 is usual for the material.",
+            "How loud the knock of the strike is, where 0 is usual for the material, for notes that start \
+             from then on.",
             12.0,
             0.0,
         )?,
@@ -258,7 +261,8 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         share(
             VELOCITY,
-            "More makes soft notes quieter and darker than hard ones, and at 0 all are the same.",
+            "How much quieter and darker soft notes are than hard ones, where 0 makes all the same, for \
+             notes that start from then on.",
             1.0,
         )?,
         share(
