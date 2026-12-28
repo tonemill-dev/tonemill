@@ -469,7 +469,13 @@ mod tests {
                 assert_eq!(one.name, other.name);
                 assert_eq!(one.settings, other.settings, "{}", preset.name);
                 assert_eq!(one.values, other.values, "{}", preset.name);
-                assert_eq!(one.data, other.data, "{}", preset.name);
+                // Their order says nothing, as each is named by its id.
+                let sorted = |preset: &Preset| {
+                    let mut data = preset.data.clone();
+                    data.sort_by_key(|(id, _)| *id);
+                    data
+                };
+                assert_eq!(sorted(one), sorted(other), "{}", preset.name);
             }
         }
     }

@@ -16,7 +16,8 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
         let presets = types.presets(instrument.name).unwrap_or_default();
         let presets = presets.iter().map(|preset| {
             let mut suggestions = instrument.suggestions.iter();
-            let suggested = suggestions.find(|(category, _)| *category == preset.category);
+            let suggested =
+                suggestions.find(|(about, _)| *about == preset.name || *about == preset.category);
             Json::Object(vec![
                 ("name", Json::text(&*preset.name)),
                 ("category", Json::text(&*preset.category)),

@@ -163,7 +163,7 @@ async function test(browser, name) {
   for (const _ of [1, 2, 3]) await page.keyboard.press("ArrowLeft");
   await page.waitForFunction(() => document.activeElement.type === "range" && document.activeElement.value === "43");
   await page.locator("#find").fill("tuning");
-  assert.equal(await page.getByRole("textbox", { name: "Tuning" }).count(), 0);
+  await page.getByRole("textbox", { name: "Tuning" }).waitFor({ state: "hidden" });
   await page.locator("#settings > summary").click();
   await page.locator('#instruments label:has(input[value="synthesizer"])').click();
 

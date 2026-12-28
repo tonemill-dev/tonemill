@@ -52,6 +52,24 @@ pub(crate) const TUNES: &[Melody] = &[
         },
     },
     Melody {
+        name: "Low line",
+        text: "Long, low notes with room between them.",
+        bars: 8,
+        notes: || {
+            written(&[
+                (0, 14, 45, 0.7),
+                (16, 12, 48, 0.6),
+                (32, 14, 43, 0.7),
+                (48, 6, 45, 0.55),
+                (56, 7, 47, 0.6),
+                (64, 14, 48, 0.75),
+                (80, 12, 52, 0.7),
+                (96, 14, 50, 0.65),
+                (112, 13, 45, 0.6),
+            ])
+        },
+    },
+    Melody {
         name: "Chords",
         text: "Four notes at a time, each chord a bar long.",
         bars: 8,

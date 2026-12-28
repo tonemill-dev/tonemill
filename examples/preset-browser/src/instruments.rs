@@ -20,7 +20,8 @@ pub(crate) struct Instrument {
     pub(crate) melodies: &'static [Melody],
     /// Whether each strike has a sound of its own, which has no pitch that a picture could follow.
     pub(crate) is_struck: bool,
-    /// For a category of its presets the melody that suits it best.
+    /// The melody that suits a preset best, by its name or its category. The first that fits counts,
+    /// and a preset does without if there is none.
     pub(crate) suggestions: &'static [(&'static str, &'static str)],
     /// Headings for its controls: each begins with the setting or the parameter of this name, in the
     /// order of the engine. What is added there later falls under the heading before it.
@@ -38,6 +39,8 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_struck: false,
         suggestions: &[
+            ("Blown bottle", "Low line"),
+            ("winds", "Slow line"),
             ("bass", "Bass line"),
             ("lead", "Slow line"),
             ("pad", "Chords"),
@@ -138,12 +141,12 @@ mod tests {
             );
 
             let presets = types.presets(instrument.name).expect("the type itself");
-            for preset in &presets {
-                let known = &instrument.suggestions;
-                let suggested = known
-                    .iter()
-                    .find(|(category, _)| *category == preset.category);
-                let (_, melody) = suggested.expect("a melody for every category");
+            for (about, melody) in instrument.suggestions {
+                let mut presets = presets.iter();
+                assert!(
+                    presets.any(|one| one.name == *about || one.category == *about),
+                    "{about}"
+                );
                 assert!(instrument.melody(melody).is_some(), "{melody}");
             }
         }
