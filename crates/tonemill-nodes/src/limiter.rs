@@ -8,7 +8,7 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Seconds};
-use tonemill_core::{Sample, math};
+use tonemill_core::{Sample, SampleRate, math};
 
 use crate::common::{Delayed, activity, count, samples};
 pub use crate::common::{IN, OUT};
@@ -27,10 +27,29 @@ pub const CEILING: Key<Decibels> = Key::new("ceiling");
 /// The parameter for the time in which 63% of a reduction is gone, from 10 ms to 3 s. It begins at
 /// 100 ms.
 pub const RELEASE: Key<Seconds> = Key::new("release");
+/// The parameter that adds a slow stage, which keeps the gain down between dense peaks. It begins
+/// switched off, where the gain comes back after every peak.
+///
+/// It is what other limiters call an automatic release. The [release](RELEASE) still brings the gain
+/// nearly back after a short single peak. The longer or denser the loud parts are, the more of the
+/// reduction stays with the slow stage. So a short release goes well with it.
+pub const SLOW_STAGE: Key<bool> = Key::new("slow stage");
 
 /// How long after a peak the gain waits before it rises again. The peaks of a bass from 33 Hz on
 /// come faster than this, so the gain stands still for it and does not bend it.
 const HOLD: Seconds = Seconds(0.015);
+
+/// The time in which the slow stage takes over 63% of a reduction, and lets go of as much once a loud
+/// passage is over. With less, a few peaks are enough to keep the sound down. With more, the sound
+/// dips at more peaks before it gets steady, and comes back later.
+const SETTLING: Seconds = Seconds(0.3);
+/// The time in which the slow stage lets go of 63% between the peaks of a passage. With more, the
+/// sound moves less from peak to peak and is quieter. With less, it dips more and is louder.
+const RISE: Seconds = Seconds(1.5);
+/// How long nothing has to ask for the reduction of the slow stage until a loud passage counts as
+/// over. Where beats are further apart than this, the sound begins to swell before each. With more,
+/// slower beats are held together too, and what follows a loud passage stays quiet for longer.
+const PAUSE: Seconds = Seconds(0.9);
 
 /// Keeps peaks below a ceiling, also those between the samples.
 ///
@@ -40,6 +59,12 @@ const HOLD: Seconds = Seconds(0.015);
 /// stays below it passes bit for bit, only later by the latency.
 ///
 /// A ceiling that moves holds for the sound that comes in from then on.
+///
+/// Where a mix is dense and the sound dips at every stroke, the [slow stage](SLOW_STAGE) with a short
+/// release makes it steadier, and somewhat quieter. Sound that has only single peaks does not need
+/// it. Going into the limiter less loud helps more than any release. An
+/// [`equalizer`](crate::equalizer) before it, with a low shelf that reacts, lets a kick turn down the
+/// lows alone.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Limiter;
 
@@ -116,6 +141,12 @@ impl NodeType for Limiter {
             )?
             .logarithmic()?
             .in_steps_of(Seconds(0.001))?,
+            Description::switch(
+                SLOW_STAGE,
+                "When on, the sound stays down between dense peaks instead of coming back after \
+                 each, so that it moves less.",
+                false,
+            ),
         ];
         Ok(NodeDescription::new()
             .with_audio_input(
@@ -150,9 +181,11 @@ impl<S: Sample> MakeNode<S> for Limiter {
             reduction: start.place(REDUCTION)?,
             ceiling: start.place(CEILING)?,
             release: start.place(RELEASE)?,
+            has_slow_stage: start.place(SLOW_STAGE)?,
             sound: Delayed::new(channels, latency, step),
             peaks: TruePeak::new(channels, session.profile().fidelity()),
             lowest: Lowest::new(ahead + 2 + samples(HOLD, session.rate())),
+            slow_stage: SlowStage::new(session.rate()),
             released: Gain::ONE,
             smooth: Smooth::new(ahead + 1),
             gain: 1.0,
@@ -220,6 +253,50 @@ impl Lowest {
             self.waiting.pop_front();
         }
         self.waiting.front().map_or(gain, |(_, lowest)| *lowest)
+    }
+}
+
+/// Follows the lowest gain slowly, and holds on to it as long as a passage is loud.
+#[derive(Debug, Clone)]
+struct SlowStage {
+    gain: Gain,
+    /// For so many samples has nothing asked for as low a gain.
+    unasked: usize,
+    pause: usize,
+    /// What is left of a distance after a sample.
+    settling: f64,
+    rise: f64,
+}
+
+impl SlowStage {
+    fn new(rate: SampleRate) -> Self {
+        let kept = |Seconds(time)| kept(time, rate.hz().into());
+        Self {
+            gain: Gain::ONE,
+            unasked: 0,
+            pause: samples(PAUSE, rate),
+            settling: kept(SETTLING),
+            rise: kept(RISE),
+        }
+    }
+
+    /// The gain up to which the release may rise.
+    fn next(&mut self, lowest: Gain) -> Gain {
+        // A held tone comes to stand at the gain itself, and still asks for it.
+        self.gain = if lowest <= self.gain && lowest < Gain::ONE {
+            self.unasked = 0;
+            Gain(lowest.0 + left(self.gain.0 - lowest.0, self.settling))
+        } else {
+            self.unasked = self.unasked.saturating_add(1);
+            let is_over = self.unasked > self.pause;
+            let kept = if is_over { self.settling } else { self.rise };
+            Gain(lowest.0 - left(lowest.0 - self.gain.0, kept))
+        };
+        lowest.min(self.gain)
+    }
+
+    const fn forget(&mut self) {
+        self.gain = Gain::ONE;
     }
 }
 
@@ -292,9 +369,11 @@ struct Running<S> {
     reduction: Place<CvOutput<Decibels>>,
     ceiling: Place<Decibels>,
     release: Place<Seconds>,
+    has_slow_stage: Place<bool>,
     sound: Delayed<S>,
     peaks: TruePeak<S>,
     lowest: Lowest,
+    slow_stage: SlowStage,
     /// The lowest gain, which rises with the release.
     released: Gain,
     smooth: Smooth,
@@ -315,6 +394,10 @@ impl<S: Sample> Node<S> for Running<S> {
 
         let Seconds(release) = stretch.parameter(self.release).now;
         let kept = kept(release, stretch.session().rate().hz().into());
+        let has_slow_stage = stretch.parameter(self.has_slow_stage).now;
+        if !has_slow_stage {
+            self.slow_stage.forget();
+        }
         let gains = &mut self.gains[..frames];
         stretch.write_line(stretch.parameter(self.ceiling), gains);
         for (gain, highest) in gains.iter_mut().zip(highest) {
@@ -323,7 +406,10 @@ impl<S: Sample> Node<S> for Running<S> {
             } else {
                 Gain::ONE
             };
-            let lowest = self.lowest.next(needed);
+            let mut lowest = self.lowest.next(needed);
+            if has_slow_stage {
+                lowest = self.slow_stage.next(lowest);
+            }
             self.released = if lowest <= self.released {
                 lowest
             } else {

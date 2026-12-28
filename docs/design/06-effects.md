@@ -157,7 +157,7 @@ Drive, a choice of curves, a bias for even harmonics, a tilt of the tone before 
 
 ### Limiter
 
-Ceiling, release, and the look ahead as a setting. It gives out its gain as CV like the compressor. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain. Sound above 0.9 of Nyquist can pass the ceiling: noise clipped up to Nyquist by 1.5 dB. In *draft* the promise is 0.1 dB.
+Ceiling, release, and the look ahead as a setting. A slow stage can be added, as in the compressor. It keeps the gain down between dense peaks, so that the sound does not dip at each of them, and lets go once a loud passage is over. A short single peak still goes with the release. It gives out its gain as CV like the compressor. It finds peaks between the samples in the oversampler, but the sound itself only gets a smooth gain. Sound above 0.9 of Nyquist can pass the ceiling: noise clipped up to Nyquist by 1.5 dB. In *draft* the promise is 0.1 dB.
 
 ## Critical procedures
 

@@ -264,6 +264,8 @@ limiter, late by 285
     The highest level that comes out, so less holds more peaks down.
   parameter "release": 0.01 to 3 seconds, logarithmic, by 0.001 seconds; 0.1
     More brings the level back more smoothly after a peak, and less keeps the sound louder.
+  parameter "slow stage": off | on; off
+    When on, the sound stays down between dense peaks instead of coming back after each, so that it moves less.
 reverb, late by 0
     Puts sound into a room, from a small chamber to a cathedral.
   input "in": audio
