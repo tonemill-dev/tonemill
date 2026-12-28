@@ -1,6 +1,4 @@
 //! Every preset can be used as it is, does what its category says, and has a name that stays.
-//!
-//! The core refuses nodes with latency so far, so the rig keeps that of a node to itself.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;

@@ -20,8 +20,6 @@ let quieter = NodeSpec::new(gain::NAME).with_value(gain::GAIN, Decibels(-6.0));
 
 Each instrument and effect but the drum kit and the struck instrument has presets, which are good places to start from: `Registry::presets` lists them, each with a name, a category and a sentence. An application copies the values into a node, so saved work keeps its sound when a preset changes. Names stay, and values may change with any version. They are there by default, and `default-features = false` leaves them out, with all their texts.
 
-The core refuses a node with latency so far. So a graph cannot have a limiter, a saturation or a multiply yet, nor a compressor that looks ahead or goes by peaks, and this includes their presets.
-
 Beside them it has the tools of which nodes are made: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise and short bursts of it, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
 
 This bends one channel without false tones. The rate is raised 32 times, and only what the curve changes goes through the filters. The rest of the sound is just delayed:
