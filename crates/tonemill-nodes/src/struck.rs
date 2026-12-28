@@ -17,9 +17,12 @@ use self::modes::{Mode, Modes};
 use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
-use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
+use crate::strike::{
+    Strike, Strikes, USUAL, audible, heard, phase, pressed, seconds, strength, tilted,
+};
 use crate::tools::{
-    Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, VoiceAction, Voices,
+    Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, VoiceAction, Voices, number,
+    whole,
 };
 
 /// The name of the type.
@@ -31,8 +34,8 @@ pub const VOICES: Key<u32> = Key::new("voices");
 pub const PARTIALS: Key<DataId> = Key::new("partials");
 /// The parameter for what is struck, for the notes that start from then on.
 pub const MATERIAL: Key<Material> = Key::new("material");
-/// The parameter for how hard the mallet is, from 0 to 1. It begins at 0.5, as is usual for the
-/// material.
+/// The parameter for how hard the mallet is, from something like felt at 0 to metal at 1. It begins at
+/// 0.5, as is usual for the material.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
 /// The parameter for the place that is struck, from 0 at the edge to 1 in the middle. It begins at
 /// 0.5, as is usual for the material.
@@ -88,13 +91,14 @@ impl OwnPartial {
 const MOST: usize = 80;
 /// The seconds for which a note without a damper rings after its end.
 const UNDAMPED: f64 = 20.0;
-/// The mean level of a note at full velocity.
+/// The mean level of a note at full velocity. It moves the whole instrument, so that chords have room
+/// below full scale.
 const LOUD: f64 = 0.08;
 
 /// What is struck, with the mallet, hammer or pick that is usual for it.
 ///
-/// The pitches of partials are those of measured instruments, and so is how they change from low
-/// notes to high ones. How long they ring follows what is known of the losses in each material.
+/// The pitches of partials are those of real instruments, and so is how they change from low notes to
+/// high ones. How long they ring follows what is known of the losses in each material.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Material {
@@ -214,8 +218,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         share(
             HARDNESS,
-            "More strikes with something harder, which sounds brighter, and half is usual for the \
-             material.",
+            "How hard the strike is, from dull felt to metal that clicks, where half is usual for the material.",
             0.5,
         )?,
         share(
@@ -275,7 +278,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         )?,
         share(
             WIDTH,
-            "More spreads low and high notes further to the left and to the right, and 0 is mono.",
+            "How wide each note is, and how far low notes lie to the left and high ones to the right, where 0 is mono.",
             0.5,
         )?,
         level(LEVEL, "How loud the instrument is.", 12.0, 0.0)?,
@@ -421,23 +424,54 @@ struct Motion {
 
 impl Motion {
     fn tone(&self, mode: &Mode) -> Tone {
+        /// Soft dampers take away the highs first, and at this pitch in hertz twice as fast as the lows. A
+        /// lower number makes them softer.
+        const FELT: f64 = 4_000.0;
+
         let hertz = mode.ratio * self.hertz;
-        // Soft dampers take away the highs first.
-        let damped = self.damped * (1.0 + hertz / 4_000.0);
+        let damped = self.damped * (1.0 + hertz / FELT);
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
             .with_gain(self.gain * tilted(mode.octaves, self.tilt) * audible(hertz))
+    }
+}
+
+/// The start of a strike whose partials begin in step. Whatever strikes pushes for a moment, and the sound
+/// is there in full when it has let go.
+#[derive(Debug, Default, Clone, Copy)]
+struct Push {
+    samples: usize,
+    passed: usize,
+}
+
+impl Push {
+    fn new(seconds: f64, rate: SampleRate) -> Self {
+        Self {
+            samples: whole((seconds * f64::from(rate.hz())).round()),
+            passed: 0,
+        }
+    }
+
+    /// Lets the next samples of a sound begin softly.
+    fn process<S: Sample>(self, sound: &mut [S]) {
+        let left = self.samples.saturating_sub(self.passed);
+        for (sample, place) in sound.iter_mut().take(left).zip(self.passed + 1..) {
+            let part = number(place) / number(self.samples + 1);
+            *sample *= S::from_f64(part * part * (3.0 - 2.0 * part));
+        }
     }
 }
 
 /// The sound of one note.
 #[derive(Debug)]
 struct Sound<S> {
+    rate: SampleRate,
     modes: Modes,
     /// Every other partial, so that they can spread between left and right.
     halves: [Partials<S>; 2],
     /// Where these are, from -1 at the left to 1 at the right.
     sides: [f64; 2],
     burst: Burst,
+    push: Push,
     /// The note as it was when the partials last followed it, and whether more than that has changed.
     note: Option<Note>,
     is_stale: bool,
@@ -454,10 +488,12 @@ struct Sound<S> {
 impl<S: Sample> Sound<S> {
     fn new(rate: SampleRate, step: ControlStep) -> Self {
         Self {
+            rate,
             modes: Modes::new(),
             halves: [(); 2].map(|()| Partials::new(MOST / 2, rate, step)),
             sides: [0.0; 2],
             burst: Burst::new(rate, step),
+            push: Push::default(),
             note: None,
             is_stale: false,
             motion: Motion::default(),
@@ -470,6 +506,10 @@ impl<S: Sample> Sound<S> {
 
     /// Starts a note at a sample.
     fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, chance: Chance, sample: u64) {
+        /// How many octaves of highs lie between the softest strike and the hardest one, which leaves
+        /// sooner. More makes soft strikes darker and hard ones brighter.
+        const HARDER: f64 = 3.0;
+
         let recipe = now.material.recipe();
         let key = note.pitch(sample).semitones();
         self.stretched = (recipe.stretch + now.stretch) * (key - 69.0) / 12.0;
@@ -497,9 +537,11 @@ impl<S: Sample> Sound<S> {
         };
         self.modes.set(recipe, own, hertz, place);
 
-        // A harder mallet, and a harder strike, leave sooner, and so excite more highs.
         let velocity = note.velocity().get();
-        let harder = 5.0 * (now.hardness - 0.5) + 3.0 * now.velocity * (velocity - 0.7);
+        let [felt, metal] = recipe.mallet.reach;
+        let mallet = 2.0 * now.hardness - 1.0;
+        let mallet = mallet * if mallet < 0.0 { felt } else { metal };
+        let harder = mallet + HARDER * now.velocity * (velocity - USUAL);
         let usual = recipe.mallet.contact.at(hertz);
         let contact = usual * math::exp2(harder);
         let excited = |hertz: f64, contact: f64| {
@@ -529,39 +571,71 @@ impl<S: Sample> Sound<S> {
         }
         power += latest.1 * latest.1;
         // Whatever is struck, and wherever, a note is about as loud.
-        let level =
-            LOUD * math::db_to_gain(recipe.level) * math::powf(velocity, 1.6 * now.velocity);
+        let level = LOUD * math::db_to_gain(recipe.level) * strength(velocity, now.velocity);
         let gain = if power > 0.0 {
             level * (2.0 / power).sqrt()
         } else {
             0.0
         };
         self.motion = motion;
+        self.push = if recipe.knock.clicks {
+            Push::new(0.5 / contact, self.rate)
+        } else {
+            Push::default()
+        };
         for (half, partials) in self.halves.iter_mut().enumerate() {
             let modes = self.modes.get().iter().skip(half).step_by(2);
             partials.strike(modes.map(|mode| Partial {
                 tone: motion.tone(mode),
                 level: gain * mode.level,
-                phase: phase(mode.partial),
+                phase: if recipe.knock.clicks {
+                    0.0
+                } else {
+                    phase(mode.partial)
+                },
             }));
         }
         let [low, high] = recipe.knock.band;
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
         let band = [low, high * brighter];
+        let mut knock = level * now.noise * recipe.knock.level.at(hertz);
+        if recipe.knock.clicks {
+            let middle = (low * high).sqrt();
+            knock *= excited(middle, contact) / excited(middle, usual);
+        }
         self.burst.strike(
             chance,
             &Blow {
                 band,
                 rise: 0.000_1,
                 fall: recipe.knock.seconds,
-                level: level * now.noise * recipe.knock.level.at(hertz),
+                level: knock,
                 strokes: Strokes::NONE,
             },
             band,
         );
-        let place = math::clamp((key - 60.0) / 40.0, -1.0, 1.0);
-        self.sides = [0.65 * place - 0.35, 0.65 * place + 0.35];
+        self.sides = self.placed(key - recipe.middle, recipe.wide);
         self.is_stale = true;
+    }
+
+    /// Where the two halves of a note lie that is so many semitones above the middle of the keys, which are
+    /// so `wide`.
+    ///
+    /// The half that sounds more is closer to the middle, so that a note leans to neither side by them.
+    fn placed(&self, semitones: f64, wide: f64) -> [f64; 2] {
+        /// How far the half that sounds less lies from the note. More makes each note wider.
+        const HALVES: f64 = 0.5;
+        /// Notes are seldom held for more seconds than this, so what rings longer counts no more.
+        const LONG: f64 = 2.0;
+
+        let place = wide * math::clamp(semitones / 36.0, -1.0, 1.0);
+        let mut energies = [0.0; 2];
+        for (mode, half) in self.modes.get().iter().zip([0, 1].into_iter().cycle()) {
+            energies[half] += mode.level * mode.level * math::min(mode.seconds, LONG);
+        }
+        let most = math::max(energies[0], energies[1]);
+        let [left, right] = energies.map(|energy| if most > 0.0 { energy / most } else { 0.0 });
+        [place - HALVES * right, place + HALVES * left]
     }
 
     /// What moves the partials at a sample.
@@ -618,6 +692,7 @@ impl<S: Sample> Strike<S> for Sound<S> {
         for (half, (partials, place)) in halves.enumerate() {
             part.fill(S::ZERO);
             partials.add_to(part);
+            self.push.process(part);
             if half == 0 {
                 self.burst.add_to(part);
             }
@@ -627,6 +702,7 @@ impl<S: Sample> Strike<S> for Sound<S> {
                 *side += *sample * place;
             }
         }
+        self.push.passed = self.push.samples.min(self.push.passed + middle.len());
     }
 
     fn end_step(&mut self) -> bool {

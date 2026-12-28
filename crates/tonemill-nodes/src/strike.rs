@@ -9,8 +9,24 @@ use crate::tools::{Envelope, EnvelopeRates, EnvelopeTimes, Memory, Tail, Voice, 
 
 /// About how loud a frequency seems against others of the same level, for an ear at a usual level.
 pub(crate) fn heard(hertz: f64) -> f64 {
-    let highs = hertz / 14_000.0;
-    hertz / (hertz + 80.0) / (1.0 + highs * highs)
+    /// Where half of it is lost on the way down and on the way up. All sounds are made equally loud
+    /// with this, so a higher first number lets low notes play louder.
+    const ENDS: [f64; 2] = [80.0, 14_000.0];
+
+    let [low, high] = ENDS;
+    let highs = hertz / high;
+    hertz / (hertz + low) / (1.0 + highs * highs)
+}
+
+/// The velocity at which a strike has the usual tone. Harder ones are brighter, softer ones darker.
+pub(crate) const USUAL: f64 = 0.7;
+
+/// The level of a strike against that of the hardest one, as far as `depth` lets the velocity count.
+pub(crate) fn strength(velocity: f64, depth: f64) -> f64 {
+    /// More makes soft strikes quieter, and the instrument harder to play evenly.
+    const RANGE: f64 = 1.6;
+
+    math::powf(velocity, RANGE * depth)
 }
 
 /// The share of a partial that is played: from 18 kHz on less and less, and nothing above 20. What
@@ -32,17 +48,22 @@ pub(crate) const fn phase(place: usize) -> f64 {
 /// The gain of a partial so many octaves above some pitch, in a sound that is raised by `tilt` times
 /// 6 dB for each of them.
 pub(crate) fn tilted(octaves: f64, tilt: f64) -> f64 {
+    /// No partial gets quieter or louder than this, so that a high one does not drown the others.
+    const WITHIN: [f64; 2] = [0.03, 4.0];
+
     if tilt == 0.0 {
         1.0
     } else {
-        math::clamp(math::exp2(octaves * tilt), 0.03, 4.0)
+        math::clamp(math::exp2(octaves * tilt), WITHIN[0], WITHIN[1])
     }
 }
 
-/// How often 60 dB are taken away in a second when a key is pressed further down. Pressed fully, a
-/// sound is over within a tenth of a second.
+/// How often 60 dB are taken away in a second when a key is pressed further down.
 pub(crate) fn pressed(pressure: f64) -> f64 {
-    12.0 * pressure * pressure
+    /// For a key that is pressed fully. More chokes faster, down to a click.
+    const GRIP: f64 = 12.0;
+
+    GRIP * pressure * pressure
 }
 
 /// The time in seconds in which something falls by 60 dB that would take `natural` seconds, while
@@ -107,6 +128,11 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
     /// The sound in a place.
     pub(crate) fn get(&mut self, place: usize) -> &mut T {
         &mut self.all[place].0
+    }
+
+    /// The same to look at it.
+    pub(crate) fn peek(&self, place: usize) -> &T {
+        &self.all[place].0
     }
 
     /// The sounds in all places, among them what is left in free ones.

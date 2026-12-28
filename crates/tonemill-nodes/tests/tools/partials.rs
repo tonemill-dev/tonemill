@@ -4,7 +4,7 @@ use std::any::type_name;
 use std::f64::consts::TAU;
 
 use tonemill_core::{Sample, math};
-use tonemill_nodes::tools::{Memory, Partial, Partials, Tone};
+use tonemill_nodes::tools::{Memory, Partial, Partials, Restrike, Tone};
 
 use crate::support::{STEP, number, rate, step};
 
@@ -267,7 +267,15 @@ fn partials_end_and_no_value_is_too_strange() {
     assert_eq!(steps_until_silence(&mut tool), Some(steps));
     let mut sound = silence;
     tool.add_to(&mut sound);
-    assert_eq!((sound, tool), (silence, new()));
+    assert_eq!(sound, silence);
+    // The next strike finds nothing of the last one.
+    let strike = |mut tool: Partials<f32>| {
+        let mut sound = silence;
+        tool.strike([partial(300.0, 0.1, 1.0, 0.1)]);
+        tool.add_to(&mut sound);
+        sound
+    };
+    assert_eq!(strike(tool), strike(new()));
 
     for bad in [f64::NAN, f64::INFINITY, -f64::INFINITY] {
         let mut tool = new();
@@ -288,6 +296,36 @@ fn partials_end_and_no_value_is_too_strange() {
         assert!(!tool.end_step());
         tool.go_to([Tone::new(500.0, seconds)]);
         assert_eq!(steps_until_silence(&mut tool), Some(1), "{seconds}");
+    }
+}
+
+/// Each stroke takes a share of what rings and adds a sine of its own, also to a partial that is silent
+/// by then.
+#[test]
+fn further_strokes_add_to_what_rings() {
+    const LATER: usize = 1_000;
+    let partials = [
+        partial(700.0, 0.5, 0.4, 0.0),
+        partial(1_900.0, 0.001, 0.4, 0.0),
+    ];
+    let strokes = [(0.5, 0.3), (1.0, -0.2)];
+    let mut tool = Partials::<f64>::new(2, rate(48_000), step());
+    tool.strike(partials);
+    let mut sound = [0.0; 2 * LATER];
+    let (before, after) = sound.split_at_mut(LATER);
+    for part in before.chunks_mut(STEP) {
+        tool.add_to(part);
+        tool.end_step();
+    }
+    tool.restrike(strokes.map(|(stays, level)| Restrike { stays, level }));
+    tool.add_to(after);
+    for (sample, found) in after.iter().enumerate() {
+        let sines = partials.iter().zip(strokes).map(|(first, (stays, level))| {
+            let next = Partial { level, ..*first };
+            stays * exact(first, 48_000, LATER + sample) + exact(&next, 48_000, sample)
+        });
+        let wanted: f64 = sines.sum();
+        assert!((found - wanted).abs() < 1e-9, "{sample}: {found}, {wanted}");
     }
 }
 

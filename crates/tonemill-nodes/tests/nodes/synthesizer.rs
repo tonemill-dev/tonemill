@@ -1258,7 +1258,7 @@ fn every_bass_note_has_the_same_weight() {
                 )]);
             let sound = listen(&rig, at + SAMPLES);
             // Within the first 0.7 seconds, below 60 Hz.
-            let spectrum = tones(&sound[0][at..]);
+            let spectrum = tones(&sound[0][at..][..SAMPLES]);
             db(spectrum[5..41].iter().copied().fold(0.0, math::max))
         });
         let weights: Vec<_> = weights.collect();

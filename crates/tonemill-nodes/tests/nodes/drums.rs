@@ -1,14 +1,12 @@
 //! The drum kit: what each sound is made of, how sounds stop each other, and each parameter.
 
-use std::f64::consts::TAU;
-
 use tonemill_core::parameter::Choice;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, math};
 use tonemill_nodes::drums::{self, Drums, Sound};
 
 use crate::every_instrument::{amount, at, change, end, start};
-use crate::measure::tick;
+use crate::measure::{lines, tick};
 use crate::rig::{NODE, Rig};
 use crate::struck::{brightness, level_at, mean, part};
 use crate::support::{db, number, rate};
@@ -195,45 +193,17 @@ fn a_snare_has_a_body_and_wires() {
     assert!(brightness(body) < 700.0 && brightness(wires) > 3_000.0);
 }
 
-/// The energy from 1 to 4 kHz in the ten strongest lines of a sound, as a share of all in that band,
-/// the share that the same lines have in a later part, and that of the strongest one alone.
-fn lines(sound: &[f64], later: &[f64]) -> [f64; 3] {
-    let power = |sound: &[f64]| {
-        let samples = number(sound.len());
-        let windowed = sound.iter().enumerate().map(|(place, sample)| {
-            let window = 0.5 - 0.5 * math::cos(TAU * (number(place) + 0.5) / samples);
-            sample * window
-        });
-        let levels = crate::support::spectrum(&windowed.collect::<Vec<_>>());
-        let bin = |hertz: usize| hertz * sound.len() / 48_000;
-        let band = levels[bin(1_000)..bin(4_000)].iter();
-        band.map(|level| level * level).collect::<Vec<_>>()
-    };
-    let (mut left, later) = (power(sound), power(later));
-    let all = [&left, &later].map(|power| power.iter().sum::<f64>());
-    let (mut held, mut alone) = ([0.0; 2], 0.0);
-    for _ in 0..10 {
-        let strongest = (0..left.len()).max_by(|a, b| left[*a].total_cmp(&left[*b]));
-        let strongest = strongest.expect("a bin");
-        for bin in strongest.saturating_sub(2)..(strongest + 3).min(left.len()) {
-            held[0] += std::mem::take(&mut left[bin]);
-            held[1] += later[bin];
-        }
-        if alone == 0.0 {
-            alone = held[0];
-        }
-    }
-    [held[0] / all[0], held[1] / all[1], alone / all[0]]
+/// About how many lines share the power, as if all of them were equally strong.
+fn crowd(lines: &[f64]) -> f64 {
+    let all: f64 = lines.iter().sum();
+    all * all / lines.iter().map(|power| power * power).sum::<f64>()
 }
 
-/// Metal rings on many tones that stay. In recorded crashes, rides, their bells and open hi-hats, the
-/// ten strongest lines hold 22 to 74% of the energy, and seldom less than 15% a while later. Of noise
-/// they hold about a tenth, and later next to nothing. Of a bell they hold nearly all. No line whines
-/// alone: the strongest one has 3 to 29%.
+/// The ear hears one sound in bands about an eighth of their pitch wide. With few tones in each, every
+/// band beats at a rhythm of its own that never changes, which is a buzz and no cymbal. Noise has
+/// several times as many as there may be here, and hisses. The bell of a ride has tones of its own.
 #[test]
-fn hi_hats_and_cymbals_ring_on_many_tones_that_stay() {
-    const PART: usize = 32_768;
-
+fn hi_hats_and_cymbals_neither_buzz_nor_hiss() {
     for sound in [
         Sound::OpenHiHat,
         Sound::CrashCymbal,
@@ -242,14 +212,14 @@ fn hi_hats_and_cymbals_ring_on_many_tones_that_stay() {
         Sound::SecondRideCymbal,
         Sound::ChineseCymbal,
         Sound::SplashCymbal,
-        Sound::RideBell,
     ] {
-        let ringing = strike(kit(HZ), 1.6, sound);
-        let ringing = &ringing[9_600..];
-        let [now, later, alone] = lines(&ringing[..PART], &ringing[PART..2 * PART]);
-        assert!((0.22..0.74).contains(&now), "{sound:?}: {now}");
-        assert!(later > 0.3, "{sound:?}: {later}");
-        assert!(alone < 0.2, "{sound:?}: {alone}");
+        let ringing = strike(kit(HZ), 1.8, sound);
+        let ringing = part(&ringing, 0.3, 1.4);
+        let crowds = [800.0, 1_100.0, 1_500.0, 2_000.0, 2_700.0, 3_600.0]
+            .map(|hertz| crowd(&lines(ringing, HZ, [0.935 * hertz, 1.065 * hertz])));
+        // One partial takes several lines.
+        let usual = math::exp2(crowds.iter().map(|crowd| math::log2(*crowd)).sum::<f64>() / 6.0);
+        assert!((15.0..60.0).contains(&usual), "{sound:?}: {crowds:?}");
     }
 }
 
@@ -409,7 +379,7 @@ fn a_ride_has_a_bell() {
     };
     for hertz in [1_810.0, 2_670.0, 3_620.0] {
         let more = tone(Sound::RideBell, 0.8, hertz) - tone(Sound::RideCymbal, 0.8, hertz);
-        assert!(more > 6.0, "{hertz}: {more}");
+        assert!(more > 12.0, "{hertz}: {more}");
     }
     let darker = |velocity| {
         tone(Sound::RideBell, velocity, 690.0) - tone(Sound::RideBell, velocity, 6_300.0)
@@ -435,7 +405,12 @@ fn the_kit_is_balanced() {
         (math::min(low, *level), math::max(high, *level))
     });
     assert!(high - low < 8.0, "{levels:?}");
-    for sound in [Sound::ClosedHiHat, Sound::OpenHiHat, Sound::RideCymbal] {
+    for sound in [
+        Sound::ClosedHiHat,
+        Sound::PedalHiHat,
+        Sound::OpenHiHat,
+        Sound::RideCymbal,
+    ] {
         let level = loud(sound);
         assert!(
             (low - 12.0..high).contains(&level),
@@ -479,16 +454,32 @@ fn a_dense_beat_stays_below_full_scale() {
     assert!((-6.0..0.0).contains(&peak), "{peak}");
 }
 
-/// The energy of a blow goes from the low tones of a cymbal to the high ones.
+/// The energy of a hard blow goes from the low tones of a cymbal to the high ones. After a soft one
+/// they have only what the stick gives them. The noise between the tones does the same.
 #[test]
-fn the_highs_of_a_crash_build_up() {
-    let (_, place) = key(Sound::CrashCymbal);
-    let rig = kit(HZ).with(drums::NOISE.at(place), SILENT);
-    let crash = strike(rig, 0.3, Sound::CrashCymbal);
-    let bright = |from| brightness(part(&crash, from, 0.01));
-    let level = |from| tick(part(&crash, from, 0.01), HZ, 0);
-    assert!(level(0.05) > level(0.0) + 3.0);
-    assert!(bright(0.05) > 1.3 * bright(0.002));
+fn the_highs_of_a_crash_build_up_after_a_hard_strike() {
+    let (pitch, place) = key(Sound::CrashCymbal);
+    let grow = |velocity| {
+        let hit = [(0, 0, start(1, pitch, velocity))];
+        let tones = play(kit(HZ).with(drums::NOISE.at(place), SILENT), 0.3, &hit);
+        let all = play(kit(HZ), 0.3, &hit);
+        let noise: Vec<_> = all
+            .iter()
+            .zip(&tones)
+            .map(|(all, tones)| all - tones)
+            .collect();
+        [tones, noise].map(|sound| {
+            let highs = |from| {
+                let lines = lines(part(&sound, from, 0.02), HZ, [4_000.0, 8_000.0]);
+                0.5 * db(lines.iter().sum())
+            };
+            highs(0.15) - highs(0.0)
+        })
+    };
+    let (soft, hard) = (grow(0.2), grow(1.0));
+    for (soft, hard) in soft.into_iter().zip(hard) {
+        assert!(hard > 3.0 && hard > soft + 3.0, "{soft}, {hard}");
+    }
 }
 
 #[test]
@@ -497,7 +488,11 @@ fn sounds_of_a_group_stop_each_other() {
     let open = hit(0, 1, Sound::OpenHiHat);
     let late = |rig, events: &[_]| mean(part(&play(rig, 0.6, events), 0.45, 0.1));
     let rings = late(kit(HZ), &[open]);
-    let after = |sound| late(kit(HZ), &[open, hit(300, 2, sound)]);
+    // What stops it is not heard itself.
+    let after = |sound| {
+        let level = drums::LEVEL.at(key(sound).1);
+        late(kit(HZ).with(level, SILENT), &[open, hit(300, 2, sound)])
+    };
     assert!(rings > -60.0, "{rings}");
     assert!(after(Sound::ClosedHiHat) < rings - 40.0);
     assert!(after(Sound::PedalHiHat) < rings - 40.0);
@@ -521,7 +516,9 @@ fn sounds_of_a_group_stop_each_other() {
             Sound::OpenHiHat,
             Sound::ClosedHiHat,
         ];
+        // The closed one, which stops the open one, is not heard itself.
         let own = kit(HZ).set(drums::PLACES, 4);
+        let own = own.with(drums::LEVEL.at(3), SILENT);
         (0..).zip(sounds).fold(own, |own, (place, sound)| {
             own.set(drums::SOUND.at(place), sound)
         })
@@ -805,7 +802,8 @@ fn velocity_changes_level_and_tone_evenly() {
 
 #[test]
 fn pressure_chokes_and_timbre_moves_the_tone() {
-    let crash = (0, 0, start(1, key(Sound::CrashCymbal).0, 0.8));
+    let (pitch, place) = key(Sound::CrashCymbal);
+    let crash = (0, 0, start(1, pitch, 0.8));
     let press = (300, 9, change(1, NoteChange::Pressure(amount(1.0))));
     let late = |depth: f64, events: &[_]| {
         let sound = play(kit(HZ).with(drums::PRESSURE, Ratio(depth)), 0.6, events);
@@ -818,7 +816,9 @@ fn pressure_chokes_and_timbre_moves_the_tone() {
     let bright = |timbre, depth: f64| {
         let timbre = (0, 0, change(1, NoteChange::Timbre(amount(timbre))));
         brightness(&play(
-            kit(HZ).with(drums::TIMBRE, Ratio(depth)),
+            kit(HZ)
+                .with(drums::TIMBRE, Ratio(depth))
+                .with(drums::NOISE.at(place), SILENT),
             0.3,
             &[crash, timbre],
         ))
@@ -865,6 +865,197 @@ fn the_quietest_sound_gives_way() {
             .zip(crash)
             .all(|(one, other)| (one - other).abs() < 1e-9)
     );
+}
+
+/// A cymbal is one plate, whatever becomes of the voices that have struck it.
+#[test]
+fn a_cymbal_is_one_plate() {
+    let hit = |step, id, sound: Sound| (step, 3, start(id, key(sound).0, 0.8));
+    let late = |rig, events: &[_]| mean(part(&play(rig, 1.0, events), 0.8, 0.1));
+    let crash = |step, id| hit(step, id, Sound::CrashCymbal);
+    let rings = late(kit(HZ), &[crash(0, 1)]);
+
+    // It rings on when its voice has given way.
+    let one = kit(HZ).set(drums::VOICES, 1);
+    let level = late(one, &[crash(0, 1), hit(150, 2, Sound::Claves)]);
+    assert!((level - rings).abs() < 1.0, "{level}, {rings}");
+
+    // The hand of the last strike chokes all of it, and that of an earlier one nothing.
+    let choked = |by| {
+        let press = (600, 9, change(by, NoteChange::Pressure(amount(1.0))));
+        late(kit(HZ), &[crash(0, 1), crash(300, 2), press])
+    };
+    assert!(choked(1) > rings - 3.0 && choked(2) < rings - 50.0);
+
+    // It can still be closed when its voice has given way.
+    let two = || kit(HZ).set(drums::VOICES, 1);
+    let stolen = [hit(0, 1, Sound::OpenHiHat), hit(100, 2, Sound::Claves)];
+    let closed = [&stolen[..], &[hit(200, 3, Sound::ClosedHiHat)]].concat();
+    let (rings, closed) = (late(two(), &stolen), late(two(), &closed));
+    assert!(closed < rings - 40.0, "{closed}, {rings}");
+
+    // A cymbal that was stopped rings again.
+    let open = |step, id| hit(step, id, Sound::OpenHiHat);
+    let closed = hit(300, 2, Sound::ClosedHiHat);
+    let again = late(kit(HZ), &[open(0, 1), closed, open(330, 3)]);
+    assert!(again > late(kit(HZ), &[open(0, 1), closed]) + 30.0);
+    assert!(again > late(kit(HZ), &[open(0, 1)]) - 3.0);
+}
+
+/// The stick damps a little of what rings, and what is left makes the next strike brighter. So a roll
+/// swells, and does so only up to a point.
+#[test]
+fn a_cymbal_that_rings_answers_to_the_next_strike() {
+    let (pitch, place) = key(Sound::CrashCymbal);
+    let rig = || {
+        let even = kit(HZ).with(drums::VARIATION, Ratio(0.0));
+        even.with(drums::NOISE.at(place), SILENT)
+    };
+    let crash = (0, 0, start(1, pitch, 0.8));
+
+    // Touches that nobody hears change nothing.
+    let highs = |events: &[_]| {
+        let lines = lines(
+            part(&play(rig(), 1.0, events), 0.8, 0.2),
+            HZ,
+            [8_000.0, 12_000.0],
+        );
+        db(lines.iter().sum::<f64>().sqrt())
+    };
+    let mut touched = vec![crash];
+    touched
+        .extend((0..30).map(|touch| (150 + 20 * touch, 0, start(2 + touch as u64, pitch, 0.01))));
+    let damped = highs(&[crash]) - highs(&touched);
+    assert!(damped.abs() < 0.5, "{damped}");
+
+    let strikes = (0..96).map(|strike| (strike * 94, 0, start(strike as u64, pitch, 0.6)));
+    let roll = play(rig(), 6.2, &strikes.collect::<Vec<_>>());
+    let bright = |from| brightness(part(&roll, from, 0.05));
+    assert!(
+        bright(1.0) > 1.15 * bright(0.0),
+        "{}, {}",
+        bright(1.0),
+        bright(0.0)
+    );
+    let level = |from| mean(part(&roll, from, 1.0));
+    assert!(
+        (level(5.0) - level(2.0)).abs() < 2.0,
+        "{}, {}",
+        level(5.0),
+        level(2.0)
+    );
+}
+
+/// A strike on a cymbal that rings has all that it has alone: the stick, the wash, its own tone, and highs
+/// that build up.
+#[test]
+fn a_further_strike_is_as_full_as_the_first() {
+    for sound in [Sound::CrashCymbal, Sound::RideCymbal] {
+        let (pitch, _) = key(sound);
+        for (before, velocity) in [(0.5, 0.9), (0.2, 1.0), (0.1, 0.35)] {
+            let last = (750, 0, start(2, pitch, velocity));
+            let alone = play(kit(HZ), 0.8, &[last]);
+            let both = play(kit(HZ), 0.8, &[(0, 0, start(1, pitch, before)), last]);
+            for (from, long) in [(0.0, 0.01), (0.1, 0.1)] {
+                for band in [[300.0, 1_500.0], [1_500.0, 5_000.0], [5_000.0, 12_000.0]] {
+                    let level = |sound: &[f64]| {
+                        let lines = lines(part(sound, 0.5 + from, long), HZ, band);
+                        db(lines.iter().sum::<f64>().sqrt())
+                    };
+                    let more = level(&both) - level(&alone);
+                    assert!(
+                        more.abs() < 1.0,
+                        "{sound:?}, {before}, {velocity}, {from}, {band:?}: {more}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The bend and the timbre of a note move the whole plate. A soft one that comes after another takes a
+/// moment to do so, or what still rings would leap.
+#[test]
+fn a_cymbal_glides_to_its_next_note() {
+    let (pitch, place) = key(Sound::CrashCymbal);
+    let rig = || kit(HZ).with(drums::NOISE.at(place), SILENT);
+    let with = |to| (0, 0, change(1, to));
+    let soft = (300, 0, start(2, pitch, 0.02));
+    let crash = (0, 0, start(1, pitch, 0.8));
+
+    let highs = |sound: &[f64], from| {
+        let lines = lines(part(sound, from, 0.01), HZ, [4_000.0, 12_000.0]);
+        db(lines.iter().sum::<f64>().sqrt())
+    };
+    let bright = [crash, with(NoteChange::Timbre(amount(0.8)))];
+    let stays = play(rig(), 0.4, &bright);
+    let goes = play(rig(), 0.4, &[&bright[..], &[soft]].concat());
+    let less = |from| highs(&stays, from) - highs(&goes, from);
+    assert!(less(0.2) < 3.0 && less(0.3) > 4.5);
+
+    // The tone of a triangle shows the pitch.
+    let (pitch, place) = key(Sound::RideBell);
+    let rig = || kit(HZ).with(drums::NOISE.at(place), SILENT);
+    let up = NoteChange::Pitch(Pitch::new(pitch + 7.0).expect("in range"));
+    let bell = [
+        (0, 0, start(1, pitch, 0.8)),
+        with(up),
+        (300, 0, start(2, pitch, 0.02)),
+    ];
+    let bell = play(rig(), 0.5, &bell);
+    let (low, high) = (1_810.0, 1_810.0 * math::semitones_to_ratio(7.0));
+    let higher = |from, long| {
+        let part = part(&bell, from, long);
+        level_at(part, HZ, high) - level_at(part, HZ, low)
+    };
+    assert!(higher(0.1, 0.1) > 20.0 && higher(0.2, 0.006) > 3.0 && higher(0.3, 0.1) < -20.0);
+}
+
+/// A crash is wide, and as loud in the middle as at the sides at most.
+#[test]
+fn a_crash_is_wide() {
+    let (pitch, place) = key(Sound::CrashCymbal);
+    let rig = kit(HZ).with(drums::PAN.at(place), Plain(0.0));
+    let [left, right] = sides(rig, 1.0, &[(0, 0, start(1, pitch, 0.8))]);
+    let half = |sign: f64| {
+        let both = left.iter().zip(&right);
+        mean(
+            &both
+                .map(|(left, right)| 0.5 * (left + sign * right))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let side = half(-1.0) - half(1.0);
+    assert!((-9.0..-1.0).contains(&side), "{side}");
+}
+
+/// Two strikes on metal have the same pitches, but never the same wave, or fast ones sound like a loop.
+#[test]
+fn no_two_strikes_on_a_cymbal_have_the_same_wave() {
+    let (pitch, place) = key(Sound::RideBell);
+    let strikes = |variation| {
+        [1, 2].map(|id| {
+            let rig = kit(HZ).with(drums::VARIATION, Ratio(variation));
+            let rig = rig.with(drums::NOISE.at(place), SILENT);
+            play(rig, 0.5, &[(0, 0, start(id, pitch, 0.8))])
+        })
+    };
+    let [one, other] = strikes(0.0);
+    assert_eq!(differ(&one, &other), None);
+
+    let [one, other] = strikes(0.5);
+    let common = |one: &[f64], other: &[f64]| {
+        one.iter()
+            .zip(other)
+            .map(|(one, other)| one * other)
+            .sum::<f64>()
+    };
+    let alike = common(&one, &other) / (common(&one, &one) * common(&other, &other)).sqrt();
+    assert!(alike.abs() < 0.6, "{alike}");
+    for hertz in [1_810.0, 2_670.0, 3_620.0] {
+        let [one, other] = [&one, &other].map(|strike| level_at(strike, HZ, hertz));
+        assert!((one - other).abs() < 4.0, "{hertz}: {one}, {other}");
+    }
 }
 
 /// Nothing ticks when a sound gives way, or when a parameter leaps.

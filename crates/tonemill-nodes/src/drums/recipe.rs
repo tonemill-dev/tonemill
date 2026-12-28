@@ -3,17 +3,19 @@
 use tonemill_core::chance::Chance;
 use tonemill_core::math;
 
-use crate::strike::heard;
-use crate::tools::{Blow, number};
+use crate::strike::{heard, seconds};
+use crate::tools::{Blow, Strokes, TIMES, number};
 
-/// The mean level of what rings at full velocity, before the level of the sound itself.
+/// The mean level of what rings at full velocity, before the level of the sound itself. It moves the
+/// whole kit, so that a dense beat has room below full scale.
 const LOUD: f64 = 0.078;
 
 /// How a sound is made: something that rings, noises, and what moves them.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Recipe {
     pub(super) body: Body,
-    /// Up to [`NOISES`] of them. Their levels are against that of what rings.
+    /// Those that each strike has for itself, up to [`NOISES`]. Their levels are against that of what
+    /// rings.
     pub(super) noises: &'static [Blow],
     pub(super) drop: Drop,
     pub(super) trill: Trill,
@@ -33,7 +35,8 @@ pub(super) struct Recipe {
 /// Noises in a sound, at most.
 pub(super) const NOISES: usize = 4;
 
-/// How the pitch falls after the strike, as the blow has stretched the skin.
+/// How the pitch falls after the strike, as the blow has stretched the skin. A deep and short fall is
+/// heard as a click with weight, and a long one as an electric drum.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Drop {
     /// The pitch at the strike, as a multiple of that at which it stays.
@@ -44,7 +47,7 @@ pub(super) struct Drop {
     pub(super) follows: bool,
 }
 
-/// How a sound goes up and down in level and pitch.
+/// How a sound goes up and down in level and pitch, as the ball in a whistle makes it do.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Trill {
     /// How often in a second.
@@ -79,37 +82,130 @@ pub(super) struct Skin {
     pub(super) hertz: f64,
     /// The seconds in which that falls by 60 dB.
     pub(super) seconds: f64,
-    /// The level of the others, which fall by 3 dB with each doubling of their number.
+    /// The level of the others, which get weaker with their number. More sounds like a drum with an open
+    /// skin, and less like a round and muffled one.
     pub(super) others: f64,
 }
 
-/// A plate of metal, with so many partials that none is heard alone.
+/// A plate of metal. Its partials lie so close that the ear hears one sound and no tones: with only a
+/// few of them in reach of each other, each group of them beats in a pattern of its own.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Plate {
-    /// From where to where they lie, in hertz.
+    /// The lowest partial and the highest one, in hertz. Partials get weaker towards the highest one, so
+    /// a higher end makes the whole sound brighter. Whatever is changed, a cymbal stays about as loud,
+    /// so more highs also mean quieter lows.
     pub(super) band: [f64; 2],
-    pub(super) count: u8,
-    /// The seconds in which the lowest and the highest one fall by 60 dB.
-    pub(super) seconds: [f64; 2],
-    /// The seconds in which 63% of the highest one have built up. The energy of a blow goes from the
-    /// low ones to the high ones.
+    /// The hertz from one of the low partials to the next. A small number makes a smooth cymbal, as a
+    /// large and thin one is, and a large number one that rings like a bell, as a small and thick one.
+    /// Higher up, where more partials than enough would lie together, they are further apart than this.
+    pub(super) apart: f64,
+    /// The seconds in which the lowest partials fall by 60 dB. The wash follows it.
+    pub(super) seconds: f64,
+    /// The pitch in hertz at which they ring half as long. Higher, the sound stays bright while it
+    /// rings.
+    pub(super) shorter: f64,
+    /// The pitch in hertz above which they get weaker. Higher, the sound is brighter, but only as far as
+    /// the end of `band` lets it. Where that is close, as in hats and rides, turn `band` first.
+    pub(super) bright: f64,
+    /// How much weaker the low partials are than those in the middle. More takes away rumble, and too much
+    /// leaves a thin sound. Below 0 the cymbal has more body.
+    pub(super) slope: f64,
+    /// The seconds in which 63% of what is at 10 kHz have built up after the hardest strike, whose
+    /// energy goes from low partials to high ones. Longer, a crash swells more. The wash follows it.
     pub(super) rise: f64,
+    pub(super) wash: Wash,
     /// Tones that stand out of them, as those of the dome in the middle.
     pub(super) dome: &'static [Single],
-    /// Tells it from other plates.
+    /// The chance from which the pitches of its partials follow. Another number gives another cymbal of
+    /// the same kind.
     pub(super) key: u64,
+}
+
+/// The noise of partials that lie too close to tell and push each other about. The levels are against
+/// that of the partials that stay.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wash {
+    /// Those above the middle. More makes it airy, and too much makes it hiss.
+    pub(super) highs: f64,
+    /// Below that. More makes it rough and dense, as after a hard strike, and less makes its tones
+    /// clearer.
+    pub(super) middle: f64,
+    /// The time in which the highs fall, as a multiple of that of the lowest partials.
+    pub(super) fall: f64,
+}
+
+impl Wash {
+    pub(super) const NONE: Self = Self {
+        highs: 0.0,
+        middle: 0.0,
+        fall: 0.0,
+    };
+
+    /// Its noises on a plate, each for both halves.
+    fn blows(&self, plate: &Plate) -> [Blow; NOISES] {
+        /// The time in which the highs come, against that of the partials around them.
+        const RISE: f64 = 0.6;
+
+        let (rise, fall) = (RISE * plate.rise, self.fall * plate.seconds);
+        // Where they meet, and how far they go. A higher end of the middle makes the tail sound like air.
+        let highs = Blow {
+            band: [5_500.0, 11_000.0],
+            rise,
+            fall,
+            level: self.highs,
+            strokes: Strokes::NONE,
+        };
+        let middle = Blow {
+            band: [300.0, 3_000.0],
+            rise: 0.5 * rise,
+            fall: 2.0 * fall,
+            level: self.middle,
+            strokes: Strokes::NONE,
+        };
+        [highs, highs, middle, middle]
+    }
+}
+
+/// How much a stick that touches a plate damps what rings at a pitch in hertz, against what it takes from
+/// 10 kHz up.
+pub(super) fn yields(hertz: f64) -> f64 {
+    math::min(hertz / 10_000.0, 1.0)
+}
+
+/// What sounds, with its levels at full velocity.
+#[derive(Debug, Default)]
+pub(super) struct Parts {
+    /// The sines of every other mode, so that they can spread between left and right.
+    pub(super) halves: [Box<[Sine]>; 2],
+    /// Every other one belongs to the other half.
+    pub(super) noises: Box<[Blow]>,
 }
 
 /// A partial of a sound.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Mode {
-    pub(super) hertz: f64,
+struct Mode {
+    hertz: f64,
     /// How many octaves it is above the middle of the sound, around which the tone tilts.
+    octaves: f64,
+    level: f64,
+    seconds: f64,
+    /// The time in seconds in which 63% of it have built up, as far as the strike makes it do so.
+    rise: f64,
+}
+
+/// A decaying sine of a mode.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Sine {
+    /// The place of its mode among the others.
+    pub(super) mode: usize,
+    pub(super) hertz: f64,
     pub(super) octaves: f64,
     pub(super) level: f64,
     pub(super) seconds: f64,
-    /// The time in seconds in which 63% of it have built up.
-    pub(super) rise: f64,
+    /// How much a further strike damps it, against what it takes from the highest ones.
+    pub(super) yields: f64,
+    /// A mode that builds up is two that begin as opposites, of which this one falls faster.
+    pub(super) is_opposite: bool,
 }
 
 /// The ratios of a round skin: the zeros of the Bessel functions, against the first one.
@@ -117,9 +213,21 @@ const SKIN: [f64; 12] = [
     1.0, 1.593, 2.136, 2.295, 2.653, 2.917, 3.155, 3.5, 3.598, 3.647, 4.059, 4.132,
 ];
 
+impl Parts {
+    /// The sines of its larger half.
+    pub(super) fn most(&self) -> usize {
+        self.halves
+            .each_ref()
+            .map(|sines| sines.len())
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 impl Recipe {
     /// Its partials, with their levels at full velocity. Whatever rings, it is about as loud.
-    pub(super) fn modes(&self) -> Box<[Mode]> {
+    fn modes(&self) -> Box<[Mode]> {
         let mut modes = self.body.modes();
         let loud = modes.iter().map(|mode| mode.level * heard(mode.hertz));
         let power: f64 = loud.map(|loud| loud * loud).sum();
@@ -129,8 +237,73 @@ impl Recipe {
         modes.into()
     }
 
+    /// What each strike has for itself. If a plate rings, that is only the noise of the stick.
+    pub(super) fn parts(&self) -> Parts {
+        Parts {
+            halves: if self.plate().is_some() {
+                Default::default()
+            } else {
+                self.halves()
+            },
+            noises: self.loud(self.noises),
+        }
+    }
+
+    /// The plate that rings, if it is one.
+    pub(super) fn plate(&self) -> Option<&Plate> {
+        match &self.body {
+            Body::Plate(plate) => Some(plate),
+            _ => None,
+        }
+    }
+
+    /// What all strikes on its plate share.
+    pub(super) fn shared(&self, plate: &Plate) -> Parts {
+        Parts {
+            halves: self.halves(),
+            noises: self.loud(&plate.wash.blows(plate)),
+        }
+    }
+
+    /// Noises with their levels at full velocity.
+    fn loud(&self, noises: &[Blow]) -> Box<[Blow]> {
+        let noises = noises.iter().map(|blow| Blow {
+            level: self.gain() * blow.level,
+            ..*blow
+        });
+        noises.collect()
+    }
+
+    /// The sines of both halves, to which its modes belong by turns. Opposites come last, as the end
+    /// of a list costs nothing once it is silent.
+    fn halves(&self) -> [Box<[Sine]>; 2] {
+        let modes = self.modes();
+        let sine = |(place, mode): (usize, &Mode), is_opposite| Sine {
+            mode: place,
+            hertz: mode.hertz,
+            octaves: mode.octaves,
+            level: mode.level,
+            seconds: if is_opposite {
+                seconds(mode.seconds, 1.0 / (TIMES * mode.rise))
+            } else {
+                mode.seconds
+            },
+            yields: yields(mode.hertz),
+            is_opposite,
+        };
+        [0, 1].map(|half| {
+            let modes = || modes.iter().enumerate().skip(half).step_by(2);
+            let rising = modes().filter(|(_, mode)| mode.rise > 0.0);
+            let opposites = rising.map(|mode| sine(mode, true));
+            modes()
+                .map(|mode| sine(mode, false))
+                .chain(opposites)
+                .collect()
+        })
+    }
+
     /// The mean level at full velocity, of what rings and of a noise with a level of 1.
-    pub(super) fn gain(&self) -> f64 {
+    fn gain(&self) -> f64 {
         LOUD * math::db_to_gain(self.level)
     }
 
@@ -180,6 +353,7 @@ impl Body {
                     } else {
                         skin.others / number(place + 1).sqrt()
                     },
+                    // Higher ones are over sooner. With less it rings like metal, and with more it is dull.
                     seconds: skin.seconds / math::powf(ratio, 0.8),
                     rise: 0.0,
                 })
@@ -189,34 +363,61 @@ impl Body {
     }
 }
 
+/// The width in hertz of the band around a pitch in which the ear does not tell tones apart, after
+/// Glasberg and Moore.
+fn reach(hertz: f64) -> f64 {
+    24.7 + 0.107_939 * hertz
+}
+
 impl Plate {
+    /// How many octaves a pitch is above the middle, around which the tone tilts.
+    pub(super) fn octaves(&self, hertz: f64) -> f64 {
+        let [lowest, highest] = self.band;
+        math::log2(hertz) - 0.5 * math::log2(lowest * highest)
+    }
+
     fn modes(&self) -> Vec<Mode> {
-        let [low, high] = self.band;
-        let octaves = |hertz| math::log2(hertz) - 0.5 * math::log2(low * high);
-        let mode = |place: u8| {
-            let chance = Chance::new(self.key).of(u64::from(place));
+        /// So many partials within the reach of each other sound like any larger number. A plate has as
+        /// many in each hertz everywhere, but higher up more would only cost time.
+        const CROWD: f64 = 16.0;
+
+        let [lowest, highest] = self.band;
+        let mut modes = Vec::new();
+        let mut hertz = lowest;
+        for place in 0.. {
+            let chance = Chance::new(self.key).of(place);
             let share = |what: u64| chance.of(what).share();
-            // Each somewhere in a part of the band of its own.
-            let part = (f64::from(place) + share(0)) / f64::from(self.count);
-            let [first, last] = self.seconds;
-            // A plate has about as many modes in each hertz. Here there are somewhat more of the low
-            // ones, which are heard one by one.
-            let hertz = low + (high - low) * part * part.sqrt();
-            Mode {
-                hertz,
-                octaves: octaves(hertz),
-                level: (0.3 + 0.7 * share(1)) * (1.0 - 0.5 * part),
-                seconds: first * math::powf(last / first, part) * (0.7 + 0.6 * share(2)),
-                rise: self.rise * part * part,
+            // Some lie close and others far apart, as steps of the same size would be heard as a buzz.
+            let apart = math::max(self.apart, reach(hertz) / CROWD);
+            hertz -= apart * math::ln(1.0 - share(0));
+            if hertz > highest {
+                break;
             }
-        };
-        let dome = self.dome.iter().map(|tone| Mode {
+            let [above, dull] = [hertz / self.bright, hertz / self.shorter];
+            let top = hertz / highest;
+            // No two are as strong or as long. But one far stronger than those around it would be heard
+            // alone.
+            let chosen = 0.5 + share(1);
+            modes.push(Mode {
+                hertz,
+                octaves: self.octaves(hertz),
+                // Fewer of them are as loud together.
+                level: chosen
+                    * (apart / self.apart).sqrt()
+                    * math::powf(hertz / 1_000.0, self.slope)
+                    / (1.0 + above * above)
+                    * (1.0 - top * top),
+                seconds: self.seconds / (1.0 + dull * dull) * (0.7 + 0.6 * share(2)),
+                rise: self.rise * hertz / 10_000.0,
+            });
+        }
+        modes.extend(self.dome.iter().map(|tone| Mode {
             hertz: tone.hertz,
-            octaves: octaves(tone.hertz),
+            octaves: self.octaves(tone.hertz),
             level: tone.level,
             seconds: tone.seconds,
             rise: 0.0,
-        });
-        (0..self.count).map(mode).chain(dome).collect()
+        }));
+        modes
     }
 }

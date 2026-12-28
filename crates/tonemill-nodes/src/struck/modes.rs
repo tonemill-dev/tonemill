@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use tonemill_core::math;
 
 use super::MOST;
-use super::materials::{Bar, Bell, Body, Recipe, Ring, Stiffness, Strings, Tube, Tuning};
+use super::materials::{Above, Bar, Bell, Body, Recipe, Ring, Stiffness, Strings, Tube, Tuning};
 use crate::strike::seconds;
 use crate::tools::number;
 
@@ -93,26 +93,58 @@ impl Modes {
     }
 
     fn set_tube(&mut self, tube: &Tube, hertz: f64, place: f64) {
+        // The tube of which this one is a copy, and how much smaller and faster the copy is.
+        let model = math::min(hertz, tube.copied_from);
+        let faster = hertz / model;
         for mode in 1..=tube.partials {
             // Those of a thin bar go up as the squares of 3, 5, 7 and so on. The ear finds the pitch an
             // octave below the fourth of them, as the next two are nearly 3 and 4 times as high.
             let odd = f64::from(2 * mode + 1);
             let ratio = odd * odd / 40.5;
-            let here = ratio * hertz;
+            let here = ratio * model;
             let radiated = here * here / (here * here + tube.radiates * tube.radiates);
             let level = radiated * of_bar(usize::from(mode), place);
-            self.push([(ratio, level, tube.ring.seconds(ratio, hertz))]);
+            self.push([(ratio, level, tube.ring.seconds(ratio, model) / faster)]);
         }
     }
 
     fn set_bell(&mut self, bell: &Bell, hertz: f64, place: f64) {
-        for partial in bell.partials {
-            let level = partial.level * of_bell(partial.half_waves, place);
-            let halves = partial.pitches.into_iter().zip([1.0, bell.other_half]);
-            self.push(halves.map(|(pitch, share)| {
-                let ratio = pitch / bell.pitch;
-                (ratio, share * level, bell.ring.seconds(ratio, hertz))
-            }));
+        for (place_among, partial) in bell.partials.iter().enumerate() {
+            let level = partial.level.at(hertz) * of_bell(partial.half_waves, place);
+            let ring = |ratio| partial.rings * bell.ring.seconds(ratio, hertz);
+            let higher = partial.pitch * (1.0 + partial.apart);
+            let one = (partial.pitch, level, ring(partial.pitch));
+            let other = (higher, bell.weaker * level, ring(higher));
+            // Every other partial goes to the other side.
+            self.push(if place_among % 2 == 0 {
+                [one, other]
+            } else {
+                [other, one]
+            });
+        }
+        self.set_above(&bell.above, |ratio| bell.ring.seconds(ratio, hertz), hertz);
+    }
+
+    fn set_above(&mut self, above: &Above, ring: impl Fn(f64) -> f64, hertz: f64) {
+        /// The least distance between two of them, as a part of their pitch. Small bells have fewer
+        /// partials below the end of what can be heard.
+        const APART: f64 = 0.035;
+        /// The golden section, whose multiples never settle into a pattern.
+        const GOLDEN: f64 = 0.618_033_988_749_894_9;
+        /// How far each one lies from an even row, in parts of the distance to the next. More makes the
+        /// ring rougher, and at 0 it sounds like a comb.
+        const UNEVEN: f64 = 0.8;
+
+        let wide = math::ln(above.to / (above.from * hertz));
+        let apart = math::max(wide / f64::from(above.partials), APART);
+        for place in (0..above.partials).map(f64::from) {
+            let aside = UNEVEN * (place * GOLDEN).fract();
+            let ratio = above.from * math::exp(apart * (place + aside));
+            if ratio * hertz > above.to {
+                break;
+            }
+            let level = above.level * math::powf(above.from / ratio, above.falls);
+            self.push([(ratio, level, above.rings * ring(ratio))]);
         }
     }
 
@@ -180,6 +212,7 @@ fn ratios<const N: usize>(bars: &[Tuning<N>], hertz: f64) -> [f64; N] {
 
 /// How far a mode of a bar that is free at both ends moves at a place, against its end.
 fn of_bar(mode: usize, place: f64) -> f64 {
+    // The solutions of cos x cosh x = 1, of which all but the first lie next to these numbers.
     let angle = if mode == 1 {
         4.730
     } else {
