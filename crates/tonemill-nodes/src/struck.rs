@@ -12,10 +12,11 @@ use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, math};
 
 pub use crate::common::{NOTES, OUT};
-use crate::common::{activity, key_of};
-use crate::strike::{Blow, Burst, Fades, Strokes, audible, heard, phase, pressed, seconds, tilted};
+use crate::common::{key_of, level, ratio, semitones};
+use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
 use crate::tools::{
-    Envelope, Memory, Partial, Partials, Playing, Tail, Tone, VoiceAction, Voices, number,
+    Blow, Burst, Memory, Partial, Partials, Playing, Strokes, Tone, Voice, VoiceAction, Voices,
+    number,
 };
 
 /// The name of the type.
@@ -580,18 +581,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
     } else {
         Material::default()
     };
-    let share = |key, text, default| {
-        Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
-            .in_steps_of(Ratio(0.01))
-    };
-    let level = |key, text| {
-        let levels = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
-        Description::number(key, text, levels, Decibels(0.0))?.in_steps_of(Decibels(0.1))
-    };
-    let interval = |key, text, most: f64| {
-        let intervals = Semitones(-most)..=Semitones(most);
-        Description::number(key, text, intervals, Semitones(0.0))?.in_steps_of(Semitones(0.01))
-    };
+    let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         Description::choice(
             MATERIAL,
@@ -613,6 +603,8 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         level(
             NOISE,
             "How loud the knock of the strike is, where 0 is usual for the material.",
+            12.0,
+            0.0,
         )?,
         Description::number(
             DECAY,
@@ -628,11 +620,19 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
              the material.",
             0.5,
         )?,
-        interval(TUNING, "Moves all notes up or down.", 24.0)?,
-        interval(
+        semitones(
+            TUNING,
+            "Moves all notes up or down.",
+            [-24.0, 24.0],
+            0.01,
+            0.0,
+        )?,
+        semitones(
             STRETCH,
             "How much wider than pure each octave is, where 0.03 is about that of a piano.",
-            0.5,
+            [-0.5, 0.5],
+            0.01,
+            0.0,
         )?,
         share(
             VELOCITY,
@@ -654,7 +654,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
             "More spreads low and high notes further to the left and to the right, and 0 is mono.",
             0.5,
         )?,
-        level(LEVEL, "How loud the instrument is.")?,
+        level(LEVEL, "How loud the instrument is.", 12.0, 0.0)?,
     ])
 }
 
@@ -667,7 +667,6 @@ impl<S: Sample> MakeNode<S> for Struck {
             None => Box::default(),
         };
         let voices = Voices::new(settings.voices as usize, rate, step);
-        let memory = vec![S::ZERO; step.samples()].into_boxed_slice();
         Ok(Running {
             output: start.place(OUT)?,
             places: Places {
@@ -685,16 +684,9 @@ impl<S: Sample> MakeNode<S> for Struck {
                 width: start.place(WIDTH)?,
                 level: start.place(LEVEL)?,
             },
-            sounds: Sounds {
-                step,
-                own,
-                fades: Fades::new(rate, step),
-                all: (0..voices.places())
-                    .map(|_| Sound::new(rate, step))
-                    .collect(),
-                tails: [Tail::new(rate), Tail::new(rate)],
-                memory: [(); 4].map(|()| memory.clone()),
-            },
+            sounds: Strikes::new(&voices, rate, step, || Sound::new(rate, step)),
+            own,
+            step,
             now: Now::default(),
             voices,
         })
@@ -824,8 +816,9 @@ struct Sound<S> {
     /// Where these are, from -1 at the left to 1 at the right.
     sides: [f64; 2],
     burst: Burst,
-    /// The note as it was when the partials last followed it.
+    /// The note as it was when the partials last followed it, and whether more than that has changed.
     note: Option<Note>,
+    is_stale: bool,
     motion: Motion,
     /// Its pitch at the strike in hertz.
     struck: f64,
@@ -834,8 +827,6 @@ struct Sound<S> {
     /// How long it rings after its end if damping is as usual, and whether it has ended.
     release: f64,
     is_released: bool,
-    /// Fades once the note has given way.
-    fade: Option<Envelope>,
 }
 
 impl<S: Sample> Sound<S> {
@@ -846,21 +837,21 @@ impl<S: Sample> Sound<S> {
             sides: [0.0; 2],
             burst: Burst::new(rate, step),
             note: None,
+            is_stale: false,
             motion: Motion::default(),
             struck: 0.0,
             stretched: 0.0,
             release: 0.0,
             is_released: false,
-            fade: None,
         }
     }
 
     /// Starts a note at a sample.
-    fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, sample: u64) {
+    fn strike(&mut self, voice: &Voice, own: &[Mode], now: &Now, sample: u64) {
+        let note = voice.note();
         let key = note.pitch(sample).semitones();
         self.stretched = now.stretch * (key - 69.0) / 12.0;
         self.is_released = false;
-        self.fade = None;
         let hertz = self.hertz(note, now, sample);
         // Far below and above what can be heard, a note is made like the last one that can.
         self.struck = math::clamp(hertz, 16.0, 16_000.0);
@@ -926,7 +917,7 @@ impl<S: Sample> Sound<S> {
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
         let band = [low, high * brighter];
         self.burst.strike(
-            key_of(note, sample),
+            key_of(voice),
             &Blow {
                 band,
                 rise: 0.000_1,
@@ -938,8 +929,7 @@ impl<S: Sample> Sound<S> {
         );
         let place = math::clamp((key - 60.0) / 40.0, -1.0, 1.0);
         self.sides = [0.65 * place - 0.35, 0.65 * place + 0.35];
-        // So that it follows.
-        self.note = None;
+        self.is_stale = true;
     }
 
     /// What moves the partials at a sample.
@@ -969,6 +959,7 @@ impl<S: Sample> Sound<S> {
     /// Lets the partials go where the note and the parameters are at a sample, a control step from
     /// the next one.
     fn follow(&mut self, note: &Note, now: &Now, sample: u64) {
+        self.is_stale = false;
         let motion = self.motion_of(note, now, sample);
         self.note = Some(*note);
         if motion == self.motion {
@@ -981,23 +972,22 @@ impl<S: Sample> Sound<S> {
         }
     }
 
+    /// Whether it has to follow a note.
+    fn is_behind(&self, note: &Note) -> bool {
+        self.is_stale || self.note.as_ref() != Some(note)
+    }
+}
+
+impl<S: Sample> Strike<S> for Sound<S> {
     /// Adds the next samples to the middle, and to what the sides differ from it by.
-    fn add_to(&mut self, fades: &Fades, memory: [&mut [S]; 4]) {
-        let [middle, side, part, other] = memory;
+    fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], memory: [&mut [S]; 3]) {
+        let [part, ..] = memory;
         let halves = self.halves.iter_mut().zip(self.sides);
         for (half, (partials, place)) in halves.enumerate() {
             part.fill(S::ZERO);
             partials.add_to(part);
             if half == 0 {
-                self.burst.add_to(part, other);
-            }
-            if let Some(fade) = &self.fade {
-                // Both halves fade alike, and the state goes on after the last one.
-                let mut fade = *fade;
-                fades.process(&mut fade, part, other);
-                if half == 1 {
-                    self.fade = Some(fade);
-                }
+                self.burst.add_to(part);
             }
             let place = S::from_f64(place);
             for ((middle, side), sample) in middle.iter_mut().zip(&mut *side).zip(&*part) {
@@ -1007,22 +997,15 @@ impl<S: Sample> Sound<S> {
         }
     }
 
-    fn is_faded(&self) -> bool {
-        self.fade.is_some_and(|fade| fade.is_over())
-    }
-
-    /// Ends a control step, and tells whether nothing is left of the note.
     fn end_step(&mut self) -> bool {
         let [one, other] = &mut self.halves;
         let parts: &mut [&mut dyn Memory] = &mut [one, other, &mut self.burst];
-        parts.end_step() || self.is_faded()
+        parts.end_step()
     }
 
-    /// How loud it is, to find out which note gives way.
     fn level(&self) -> f64 {
         let [one, other] = self.halves.each_ref().map(Partials::level);
-        let faded = self.fade.map_or(1.0, |fade| fade.level());
-        faded * (one * one + other * other).sqrt()
+        (one * one + other * other).sqrt()
     }
 }
 
@@ -1039,84 +1022,48 @@ fn damped(damping: f64, usual: f64) -> f64 {
     }
 }
 
-/// The sound of all notes, and what is needed to compute it.
-#[derive(Debug)]
-struct Sounds<S> {
-    step: ControlStep,
-    own: Box<[Mode]>,
-    all: Box<[Sound<S>]>,
-    fades: Fades,
-    /// The ends of notes that lost their place in a flood, for the middle and the side.
-    tails: [Tail<S>; 2],
-    /// Memory for a control step: the middle, the side, and two more.
-    memory: [Box<[S]>; 4],
-}
-
-impl<S: Sample> Sounds<S> {
-    /// Does what an event at this sample leads to.
-    fn act(&mut self, action: VoiceAction, now: &Now, sample: u64) {
-        match action {
-            VoiceAction::Start { place, voice } => {
-                self.all[place].strike(voice.note(), &self.own, now, sample);
-            }
-            VoiceAction::Release { place, .. } => {
-                self.all[place].is_released = true;
-                // So that it follows.
-                self.all[place].note = None;
-            }
-            VoiceAction::Move { from, to } => {
-                self.all.swap(from, to);
-                self.all[to].fade = Some(self.fades.begin());
-            }
-            VoiceAction::Finish { place, .. } => self.finish(place),
-            // There is no legato.
-            VoiceAction::Continue { .. } => {}
-        }
-    }
-
-    /// Computes the rest of a fade.
-    fn finish(&mut self, place: usize) {
-        let sound = &mut self.all[place];
-        let mut later = 0;
-        while sound.fade.is_some_and(|fade| !fade.is_over()) {
-            let [middle, side, part, other] = &mut self.memory;
-            middle.fill(S::ZERO);
-            side.fill(S::ZERO);
-            sound.add_to(&self.fades, [&mut *middle, &mut *side, part, other]);
-            for (tail, sum) in self.tails.iter_mut().zip([middle, side]) {
-                tail.add(later, sum);
-            }
-            later += self.step.samples();
-        }
-    }
-}
-
 /// A [`Struck`] in a graph.
 #[derive(Debug)]
 struct Running<S> {
     output: Place<AudioOutput>,
     places: Places,
     now: Now,
+    own: Box<[Mode]>,
+    step: ControlStep,
     voices: Voices,
-    sounds: Sounds<S>,
+    /// The sounds of all notes, with the middle and the side as channels.
+    sounds: Strikes<Sound<S>, S>,
 }
 
 impl<S: Sample> Running<S> {
     /// Does what the events of a sample lead to.
     fn hear(&mut self, sample: u64, events: &[NoteEvent]) {
-        let now = &self.now;
+        let (now, own) = (&self.now, &self.own);
         self.voices.hear(
             sample,
             events,
             Playing::default(),
             &mut self.sounds,
-            |sounds, place| sounds.all[place].level(),
-            |sounds, action| sounds.act(action, now, sample),
+            Strikes::level,
+            |sounds, action| match action {
+                VoiceAction::Start { place, voice } => {
+                    sounds.begin(place).strike(&voice, own, now, sample);
+                }
+                VoiceAction::Release { place, .. } => {
+                    let sound = sounds.get(place);
+                    sound.is_released = true;
+                    sound.is_stale = true;
+                }
+                VoiceAction::Move { from, to } => sounds.give_way(from, to),
+                VoiceAction::Finish { place, .. } => sounds.finish(place),
+                // There is no legato.
+                VoiceAction::Continue { .. } => {}
+            },
         );
-        let end = sample + self.sounds.step.samples() as u64;
+        let end = sample + self.step.samples() as u64;
         for (place, voice) in self.voices.sounding() {
-            let sound = &mut self.sounds.all[place];
-            if sound.note.as_ref() != Some(voice.note()) {
+            let sound = self.sounds.get(place);
+            if sound.is_behind(voice.note()) {
                 sound.follow(voice.note(), now, end);
             }
         }
@@ -1126,9 +1073,9 @@ impl<S: Sample> Running<S> {
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls);
-        let end = controls.sample() + self.sounds.step.samples() as u64;
+        let end = controls.sample() + self.step.samples() as u64;
         for (place, voice) in self.voices.sounding() {
-            self.sounds.all[place].follow(voice.note(), &self.now, end);
+            self.sounds.get(place).follow(voice.note(), &self.now, end);
         }
     }
 
@@ -1138,26 +1085,11 @@ impl<S: Sample> Node<S> for Running<S> {
             if !piece.notes().is_empty() {
                 self.hear(piece.sample(), piece.notes());
             }
-            let frames = piece.frames();
-            let sounds = &mut self.sounds;
-            let [middle, side, part, other] = &mut sounds.memory;
-            let [middle, side] = [middle, side].map(|sum| &mut sum[..frames]);
-            middle.fill(S::ZERO);
-            side.fill(S::ZERO);
-            for (place, _) in self.voices.sounding() {
-                let memory = [
-                    &mut *middle,
-                    &mut *side,
-                    &mut part[..frames],
-                    &mut other[..frames],
-                ];
-                sounds.all[place].add_to(&sounds.fades, memory);
-            }
-            let [tail, side_tail] = &mut sounds.tails;
-            tail.add_to(middle);
-            side_tail.add_to(side);
-
-            let [widths, levels] = [part, other].map(|line| &mut line[..frames]);
+            let ([middle, side], [widths, levels, ..]) =
+                self.sounds
+                    .compute(&self.voices, piece.frames(), |sound, _, sum, memory| {
+                        sound.add_rest(sum, memory);
+                    });
             piece.write_line(piece.parameter(self.places.width), widths);
             piece.write_line(piece.parameter(self.places.level), levels);
             for (side, (width, level)) in side.iter_mut().zip(widths.iter().zip(&*levels)) {
@@ -1178,17 +1110,6 @@ impl<S: Sample> Node<S> for Running<S> {
     }
 
     fn end_step(&mut self) -> Activity {
-        let mut is_silent = true;
-        for place in 0..self.voices.places() {
-            if self.voices.voice(place).is_none() {
-                continue;
-            }
-            if self.sounds.all[place].end_step() {
-                self.voices.free(place);
-            } else {
-                is_silent = false;
-            }
-        }
-        activity(self.sounds.tails.end_step() && is_silent)
+        self.sounds.end_step(&mut self.voices)
     }
 }

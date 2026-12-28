@@ -18,7 +18,7 @@ let quieter = NodeSpec::new(gain::NAME).with_value(gain::GAIN, Decibels(-6.0));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Beside them it has the tools of which nodes are made: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
+Beside them it has the tools of which nodes are made: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise and short bursts of it, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
 
 This bends one channel without false tones. The rate is raised 32 times, and only what the curve changes goes through the filters. The rest of the sound is just delayed:
 

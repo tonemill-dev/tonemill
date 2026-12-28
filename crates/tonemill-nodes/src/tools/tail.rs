@@ -71,6 +71,29 @@ impl<S: Sample> Tail<S> {
         }
     }
 
+    /// Adds the rest of a fade to the tails of all its channels.
+    ///
+    /// `compute` writes the next samples of it into the given memory, as many as there is room for,
+    /// and tells whether more follow. It is asked again until none do, or until any fade is over.
+    pub fn add_rest<const CHANNELS: usize>(
+        tails: &mut [Self; CHANNELS],
+        mut memory: [&mut [S]; CHANNELS],
+        mut compute: impl FnMut([&mut [S]; CHANNELS]) -> bool,
+    ) {
+        let most = tails.iter().map(|tail| tail.sound.len()).max();
+        let samples = memory.iter().map(|sound| sound.len()).min();
+        let (most, samples) = (most.unwrap_or(0), samples.unwrap_or(0));
+        let mut later = 0;
+        let mut goes_on = samples > 0;
+        while goes_on && later < most {
+            goes_on = compute(memory.each_mut().map(|sound| &mut sound[..samples]));
+            for (tail, sound) in tails.iter_mut().zip(&memory) {
+                tail.add(later, &sound[..samples]);
+            }
+            later += samples;
+        }
+    }
+
     /// Adds the next samples to what is there, and moves on.
     pub fn add_to(&mut self, sound: &mut [S]) {
         let samples = self.left.min(sound.len());

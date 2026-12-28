@@ -382,6 +382,18 @@ impl Voices {
         }
     }
 
+    /// Ends a control step of all voices, and tells whether none sounds any more. `end_step` does so
+    /// for the sound in a place, and tells whether nothing is left of it, so that the place is
+    /// [free](Self::free) again.
+    pub fn end_step_with(&mut self, mut end_step: impl FnMut(usize) -> bool) -> bool {
+        for place in 0..self.places() {
+            if self.places[place].is_some() && end_step(place) {
+                self.free(place);
+            }
+        }
+        self.sounding().next().is_none()
+    }
+
     /// Finds out what the events of one sample lead to, and lets `act` do it with an instrument, or
     /// whatever part of it keeps the sound of each place.
     ///

@@ -14,13 +14,11 @@ use tonemill_core::{
 
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
-use crate::common::{activity, key_of, line};
-use crate::strike::{
-    Blow, Burst, Fades, Strokes, TIMES, audible, heard, phase, pressed, seconds, tilted,
-};
+use crate::common::{key_of, level, line, ratio, semitones};
+use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
 use crate::tools::{
-    Envelope, GivingWay, Memory, Partial, Partials, Playing, Tail, Tone, Voice, VoiceAction,
-    Voices, number, scatter,
+    Blow, Burst, GivingWay, Memory, Partial, Partials, Playing, Strokes, TIMES, Tone, Voice,
+    VoiceAction, Voices, chance, number, scatter,
 };
 
 /// The name of the type.
@@ -733,27 +731,19 @@ impl NodeType for Drums {
 /// The descriptions of all parameters.
 fn parameters(settings: &Settings) -> Result<[Description; 11], NodeError> {
     let places = u32::try_from(settings.places.len()).unwrap_or(u32::MAX);
-    let share = |key, text, default| {
-        Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
-            .in_steps_of(Ratio(0.01))
-    };
-    let level = |key, text| {
-        let levels = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
-        let level = Description::number(key, text, levels, Decibels(0.0))?;
-        Ok::<_, NodeError>(level.in_steps_of(Decibels(0.1))?.repeated(places))
-    };
+    let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     let recipes = settings.places.iter().map(|place| place.sound.recipe());
     let pans = recipes.clone().map(|recipe| Plain(recipe.pan));
     let groups = recipes.map(|recipe| recipe.choke_group);
     let ends = Plain(-1.0)..=Plain(1.0);
     Ok([
-        Description::number(
+        semitones(
             TUNING,
             "Tightens the skin or loosens it, which moves this sound up or down.",
-            Semitones(-24.0)..=Semitones(24.0),
-            Semitones(0.0),
+            [-24.0, 24.0],
+            0.01,
+            0.0,
         )?
-        .in_steps_of(Semitones(0.01))?
         .repeated(places),
         Description::number(
             DECAY,
@@ -775,8 +765,11 @@ fn parameters(settings: &Settings) -> Result<[Description; 11], NodeError> {
         level(
             NOISE,
             "How loud the wires, the beads or the stick of this sound are, against what rings.",
-        )?,
-        level(LEVEL, "How loud this sound is.")?,
+            12.0,
+            0.0,
+        )?
+        .repeated(places),
+        level(LEVEL, "How loud this sound is.", 12.0, 0.0)?.repeated(places),
         Description::number(
             PAN,
             "Below 0 this sound moves to the left, and above 0 to the right.",
@@ -821,7 +814,6 @@ impl<S: Sample> MakeNode<S> for Drums {
         let session = start.session();
         let (rate, step) = (session.rate(), session.step());
         let voices = Voices::new(settings.voices as usize, rate, step);
-        let memory = vec![S::ZERO; step.samples()].into_boxed_slice();
         let place = |(place, assigned): (u32, &Assigned)| {
             let recipe = assigned.sound.recipe();
             Ok(KitPlace {
@@ -851,14 +843,7 @@ impl<S: Sample> MakeNode<S> for Drums {
                 pressure: start.place(PRESSURE)?,
                 timbre: start.place(TIMBRE)?,
             },
-            rings: Rings {
-                all: (0..voices.places())
-                    .map(|_| Ring::new(rate, step))
-                    .collect(),
-                fades: Fades::new(rate, step),
-                tails: [Tail::new(rate), Tail::new(rate)],
-                memory: [(); 6].map(|()| memory.clone()),
-            },
+            rings: Strikes::new(&voices, rate, step, || Ring::new(rate, step)),
             voices,
         })
     }
@@ -1006,9 +991,8 @@ impl Body {
 
 impl Plate {
     fn modes(&self) -> Vec<Mode> {
-        let chance = Chance(self.key);
         let mode = |place: u8| {
-            let share = |what: u64| 0.5 + 0.5 * chance.get(3 * u64::from(place) + what);
+            let share = |what: u64| 0.5 + 0.5 * varied(self.key, 3 * u64::from(place) + what);
             // Each somewhere in a part of the band of its own.
             let part = (f64::from(place) + share(0)) / f64::from(self.count);
             let [first, last] = self.seconds;
@@ -1026,15 +1010,9 @@ impl Plate {
     }
 }
 
-/// Numbers from -1 to 1 that follow from a key.
-#[derive(Debug, Clone, Copy)]
-struct Chance(u64);
-
-impl Chance {
-    fn get(self, what: u64) -> f64 {
-        let [a, b, c, d, ..] = scatter(scatter(what) ^ self.0).to_be_bytes();
-        f64::from(i32::from_be_bytes([a, b, c, d])) / 2_147_483_648.0
-    }
+/// A number from -1 to 1 for each thing that varies, which follows from a key.
+fn varied(key: u64, what: u64) -> f64 {
+    chance(scatter(what) ^ key)
 }
 
 /// What the note and the parameters do to a sound.
@@ -1160,8 +1138,10 @@ struct Ring<S> {
     /// By how much this strike is higher and brighter, by chance and velocity.
     higher: f64,
     brighter: f64,
-    /// The note as it was when the sound last followed it.
+    step: ControlStep,
+    /// The note as it was when the sound last followed it, and whether more than that has changed.
     note: Option<Note>,
+    is_stale: bool,
     touch: Touch,
     /// The values from which the mix follows, and that at both ends of the control step.
     values: Loudness,
@@ -1171,8 +1151,6 @@ struct Ring<S> {
     settled: f64,
     /// Whether something has choked it, or its time is over.
     is_stopped: bool,
-    /// Fades once it has given way.
-    fade: Option<Envelope>,
 }
 
 impl<S: Sample> Ring<S> {
@@ -1183,31 +1161,32 @@ impl<S: Sample> Ring<S> {
             bursts: [(); 2].map(|()| Burst::new(rate, step)),
             higher: 0.0,
             brighter: 0.0,
+            step,
             note: None,
+            is_stale: false,
             touch: Touch::default(),
             values: Loudness::default(),
             mix: [Mix::default(); 2],
             age: 0,
             settled: 0.0,
             is_stopped: false,
-            fade: None,
         }
     }
 
     /// Starts at a sample.
-    fn strike(&mut self, note: &Note, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
+    fn strike(&mut self, voice: &Voice, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
+        let note = voice.note();
         let place = &kit.places[self.place];
         let recipe = &place.recipe;
         let Ratio(variation) = controls.parameter(kit.variation).now;
         let Ratio(velocity) = controls.parameter(kit.velocity).now;
         // Without variation, every strike is the same.
         let key = if variation > 0.0 {
-            key_of(note, sample) ^ place.key
+            key_of(voice) ^ place.key
         } else {
             place.key
         };
-        let chance = Chance(key);
-        let varied = |what: u64, most: f64| variation * most * chance.get(what);
+        let varied = |what: u64, most: f64| variation * most * varied(key, what);
         let hard = note.velocity().get();
         self.higher = varied(1, 0.25);
         self.brighter = velocity * 0.9 * (hard - 0.7) + varied(2, 0.15);
@@ -1215,10 +1194,8 @@ impl<S: Sample> Ring<S> {
         let loudness = recipe.gain() * level;
         self.age = 0;
         self.is_stopped = false;
-        self.fade = None;
         self.settled = recipe.settled(kit.seconds(kit.step));
-        // So that it follows.
-        self.note = None;
+        self.is_stale = true;
         self.touch = self.touched(note, kit, controls, sample);
 
         let moment = Moment::new(recipe, 0.0, self.settled);
@@ -1254,7 +1231,7 @@ impl<S: Sample> Ring<S> {
             };
             let band = self.touch.band(blow.band);
             burst.strike(scatter(key ^ other), &blow, band);
-            burst.follow(band, self.touch.decay, self.touch.damped);
+            burst.go_to(band, self.touch.decay, self.touch.damped);
         }
 
         let level = controls.parameter(place.level);
@@ -1300,6 +1277,7 @@ impl<S: Sample> Ring<S> {
         let place = &kit.places[self.place];
         let touch = self.touched(note, kit, controls, sample);
         self.note = Some(*note);
+        self.is_stale = false;
         let is_touched = touch != self.touch;
         if !is_touched && !is_due {
             return;
@@ -1316,7 +1294,7 @@ impl<S: Sample> Ring<S> {
         }
         if is_touched {
             for (burst, blow) in self.bursts.iter_mut().zip(place.recipe.noises) {
-                burst.follow(touch.band(blow.band), touch.decay, touch.damped);
+                burst.go_to(touch.band(blow.band), touch.decay, touch.damped);
             }
         }
     }
@@ -1343,8 +1321,8 @@ impl<S: Sample> Ring<S> {
         note: &Note,
         kit: &Kit,
         piece: &Stretch<'_, S>,
-        fades: &Fades,
-        [left, right, mut memory @ ..]: [&mut [S]; 6],
+        [left, right]: [&mut [S]; 2],
+        mut memory: [&mut [S]; 3],
     ) {
         let controls = piece.controls();
         let mut passed = 0;
@@ -1365,7 +1343,6 @@ impl<S: Sample> Ring<S> {
             let part = passed..passed + samples;
             let sides = [&mut left[part.clone()], &mut right[part]];
             self.add_to(
-                fades,
                 piece.offset() + passed,
                 sides,
                 memory.each_mut().map(|one| &mut **one),
@@ -1376,132 +1353,59 @@ impl<S: Sample> Ring<S> {
     }
 
     /// Adds the next samples to both sides. The first one has this place in the control step.
-    fn add_to(
-        &mut self,
-        fades: &Fades,
-        first: usize,
-        mut sides: [&mut [S]; 2],
-        memory: [&mut [S]; 4],
-    ) {
+    fn add_to(&mut self, first: usize, mut sides: [&mut [S]; 2], memory: [&mut [S]; 3]) {
         let samples = sides[0].len();
-        let [part, noise, gains, other] = memory.map(|memory| &mut memory[..samples]);
+        let [part, noise, gains] = memory.map(|memory| &mut memory[..samples]);
         let [before, now] = self.mix;
-        let fade = self.fade;
         for (half, (partials, burst)) in self.halves.iter_mut().zip(&mut self.bursts).enumerate() {
             part.fill(S::ZERO);
             partials.add_to(part);
             if !burst.is_over() {
                 noise.fill(S::ZERO);
-                burst.add_to(noise, other);
-                line([before.noise, now.noise], fades.step).write(first, gains);
+                burst.add_to(noise);
+                line([before.noise, now.noise], self.step).write(first, gains);
                 add(part, noise, gains);
-            }
-            if let Some(mut fade) = fade {
-                // Both halves fade alike.
-                fades.process(&mut fade, part, other);
-                self.fade = Some(fade);
             }
             let ways = before.halves[half].into_iter().zip(now.halves[half]);
             for (side, (before, now)) in sides.iter_mut().zip(ways) {
-                line([before, now], fades.step).write(first, gains);
+                line([before, now], self.step).write(first, gains);
                 add(side, part, gains);
             }
         }
     }
 
-    fn is_faded(&self) -> bool {
-        self.fade.is_some_and(|fade| fade.is_over())
+    /// Whether it has to follow a note.
+    fn is_behind(&self, note: &Note) -> bool {
+        self.is_stale || self.note.as_ref() != Some(note)
     }
 
-    /// Ends a control step, and tells whether nothing is left of it.
-    fn end_step(&mut self) -> bool {
-        let [one, other] = &mut self.halves;
-        let [first, second] = &mut self.bursts;
-        let parts: &mut [&mut dyn Memory] = &mut [one, other, first, second];
-        parts.end_step() || self.is_faded()
+    /// Stops it, as two hi-hats do that close.
+    fn stop(&mut self) {
+        self.is_stopped = true;
+        self.is_stale = true;
+    }
+}
+
+impl<S: Sample> Strike<S> for Ring<S> {
+    fn add_rest(&mut self, sum: [&mut [S]; 2], memory: [&mut [S]; 3]) {
+        // From the end of the control step on, the mix stands still.
+        self.add_to(self.step.samples(), sum, memory);
     }
 
-    /// How loud it is, to find out which one gives way.
     fn level(&self) -> f64 {
         let [one, other] = self.halves.each_ref().map(Partials::level);
         let [first, second] = self
             .bursts
             .each_ref()
             .map(|burst| self.mix[1].noise * burst.level());
-        let level = (one * one + other * other + first * first + second * second).sqrt();
-        let faded = self.fade.map_or(1.0, |fade| fade.level());
-        faded * self.mix[1].level * level
-    }
-}
-
-/// The sound of all strikes, and what is needed to compute it.
-#[derive(Debug)]
-struct Rings<S> {
-    all: Box<[Ring<S>]>,
-    fades: Fades,
-    /// The ends of sounds that lost their place in a flood, for the left and the right.
-    tails: [Tail<S>; 2],
-    /// Memory for a control step: the left, the right, and four more.
-    memory: [Box<[S]>; 6],
-}
-
-impl<S: Sample> Rings<S> {
-    /// Does what a strike at this sample leads to.
-    fn act(&mut self, action: VoiceAction, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
-        match action {
-            VoiceAction::Start { place, voice } => self.start(place, &voice, kit, controls, sample),
-            VoiceAction::Move { from, to } => {
-                self.all.swap(from, to);
-                self.all[to].fade = Some(self.fades.begin());
-            }
-            VoiceAction::Finish { place, .. } => self.finish(place),
-            // A drum rings until it has decayed, and there is no legato.
-            VoiceAction::Release { .. } | VoiceAction::Continue { .. } => {}
-        }
+        self.mix[1].level * (one * one + other * other + first * first + second * second).sqrt()
     }
 
-    fn start(
-        &mut self,
-        place: usize,
-        voice: &Voice,
-        kit: &Kit,
-        controls: &Controls<'_, S>,
-        sample: u64,
-    ) {
-        let Some(sound) = kit.find(voice.first_pitch()) else {
-            return;
-        };
-        let group = |place: usize| controls.parameter(kit.places[place].choke_group).now;
-        let own = group(sound);
-        for ring in &mut self.all {
-            // Sounds that begin together do not stop each other.
-            if own != 0 && group(ring.place) == own && ring.age > 0 {
-                ring.is_stopped = true;
-                // So that it follows.
-                ring.note = None;
-            }
-        }
-        let ring = &mut self.all[place];
-        ring.place = sound;
-        ring.strike(voice.note(), kit, controls, sample);
-    }
-
-    /// Computes the rest of a fade.
-    fn finish(&mut self, place: usize) {
-        let ring = &mut self.all[place];
-        let mut later = 0;
-        while ring.fade.is_some_and(|fade| !fade.is_over()) {
-            let [left, right, memory @ ..] = &mut self.memory;
-            left.fill(S::ZERO);
-            right.fill(S::ZERO);
-            let memory = memory.each_mut().map(|memory| &mut **memory);
-            // From the end of the control step on, the mix stands still.
-            ring.add_to(&self.fades, left.len(), [&mut *left, &mut *right], memory);
-            for (tail, sum) in self.tails.iter_mut().zip([left, right]) {
-                tail.add(later, sum);
-            }
-            later += self.fades.step.samples();
-        }
+    fn end_step(&mut self) -> bool {
+        let [one, other] = &mut self.halves;
+        let [first, second] = &mut self.bursts;
+        let parts: &mut [&mut dyn Memory] = &mut [one, other, first, second];
+        parts.end_step()
     }
 }
 
@@ -1511,7 +1415,34 @@ struct Running<S> {
     output: Place<AudioOutput>,
     kit: Kit,
     voices: Voices,
-    rings: Rings<S>,
+    /// The sounds of all strikes, with the left and the right as channels.
+    rings: Strikes<Ring<S>, S>,
+}
+
+/// Starts the sound of a voice, and stops those of the same choke group.
+fn start<S: Sample>(
+    rings: &mut Strikes<Ring<S>, S>,
+    place: usize,
+    voice: &Voice,
+    kit: &Kit,
+    controls: &Controls<'_, S>,
+    sample: u64,
+) {
+    let Some(sound) = kit.find(voice.first_pitch()) else {
+        return;
+    };
+    let group = |place: usize| controls.parameter(kit.places[place].choke_group).now;
+    let own = group(sound);
+    if own != 0 {
+        // Sounds that begin together do not stop each other.
+        let others = rings.iter_mut().filter(|ring| ring.age > 0);
+        others
+            .filter(|ring| group(ring.place) == own)
+            .for_each(Ring::stop);
+    }
+    let ring = rings.begin(place);
+    ring.place = sound;
+    ring.strike(voice, kit, controls, sample);
 }
 
 impl<S: Sample> Running<S> {
@@ -1543,13 +1474,21 @@ impl<S: Sample> Running<S> {
             events,
             playing,
             &mut self.rings,
-            |rings, place| rings.all[place].level(),
-            |rings, action| rings.act(action, kit, controls, sample),
+            Strikes::level,
+            |rings, action| match action {
+                VoiceAction::Start { place, voice } => {
+                    start(rings, place, &voice, kit, controls, sample);
+                }
+                VoiceAction::Move { from, to } => rings.give_way(from, to),
+                VoiceAction::Finish { place, .. } => rings.finish(place),
+                // A drum rings until it has decayed, and there is no legato.
+                VoiceAction::Release { .. } | VoiceAction::Continue { .. } => {}
+            },
         );
         let end = sample + kit.step as u64;
         for (place, voice) in self.voices.sounding() {
-            let ring = &mut self.rings.all[place];
-            if ring.note.as_ref() != Some(voice.note()) {
+            let ring = self.rings.get(place);
+            if ring.is_behind(voice.note()) {
                 ring.follow(voice.note(), kit, controls, end, false);
             }
         }
@@ -1560,7 +1499,9 @@ impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         let end = controls.sample() + self.kit.step as u64;
         for (place, voice) in self.voices.sounding() {
-            self.rings.all[place].begin_step(voice.note(), &self.kit, controls, end);
+            self.rings
+                .get(place)
+                .begin_step(voice.note(), &self.kit, controls, end);
         }
     }
 
@@ -1570,36 +1511,19 @@ impl<S: Sample> Node<S> for Running<S> {
             if !piece.notes().is_empty() {
                 self.hear(&piece.controls(), piece.sample(), piece.notes());
             }
-            let frames = piece.frames();
-            let rings = &mut self.rings;
-            let mut memory = rings.memory.each_mut().map(|memory| &mut memory[..frames]);
-            memory[0].fill(S::ZERO);
-            memory[1].fill(S::ZERO);
-            for (place, voice) in self.voices.sounding() {
-                let memory = memory.each_mut().map(|memory| &mut **memory);
-                rings.all[place].play(voice.note(), &self.kit, &piece, &rings.fades, memory);
-            }
+            let (sum, _) =
+                self.rings
+                    .compute(&self.voices, piece.frames(), |ring, voice, sum, memory| {
+                        ring.play(voice.note(), &self.kit, &piece, sum, memory);
+                    });
             let mut output = piece.output(self.output);
-            let outputs = output.channels_mut().zip(memory).zip(&mut rings.tails);
-            for ((output, sum), tail) in outputs {
-                tail.add_to(sum);
+            for (output, sum) in output.channels_mut().zip(sum) {
                 output.copy_from_slice(sum);
             }
         }
     }
 
     fn end_step(&mut self) -> Activity {
-        let mut is_silent = true;
-        for place in 0..self.voices.places() {
-            if self.voices.voice(place).is_none() {
-                continue;
-            }
-            if self.rings.all[place].end_step() {
-                self.voices.free(place);
-            } else {
-                is_silent = false;
-            }
-        }
-        activity(self.rings.tails.end_step() && is_silent)
+        self.rings.end_step(&mut self.voices)
     }
 }

@@ -577,27 +577,14 @@ fn run<S: Sample, const LANES: usize>(
         second: std::array::from_fn(|lane| states[lane][1]),
     };
     let samples = sound.first().map_or(0, |sound| sound.len());
-    let step = line.step.samples();
-    let on_way = if line.from == line.to {
-        0
-    } else {
-        samples.min((step - 1).saturating_sub(first))
-    };
-    let is_neutral = line.from.is_neutral() && line.to.is_neutral();
-    let end = Gains::of(&line.to);
+    let way = Way::new(line, first, samples);
     for place in 0..samples {
-        let moving;
-        let gains = if place < on_way {
-            let share = number(first + place + 1) / number(step);
-            moving = Gains::of(&line.from.toward(&line.to, share));
-            &moving
-        } else {
-            &end
-        };
+        let mut moving = None;
+        let gains = way.gains(place, &mut moving);
         let input: [f64; LANES] = std::array::from_fn(|lane| sound[lane][place].into());
         let result = lanes.next(gains, input);
         // The states go on listening, so that nothing clicks once the band changes something.
-        if !is_neutral {
+        if !way.is_neutral {
             for (sound, result) in sound.iter_mut().zip(result) {
                 sound[place] = S::from_f64(result);
             }
@@ -605,6 +592,73 @@ fn run<S: Sample, const LANES: usize>(
     }
     for (lane, state) in states.into_iter().enumerate() {
         *state = [lanes.first[lane], lanes.second[lane]];
+    }
+}
+
+/// Filters one channel with two filters, one after the other. That gives the same bits as if each had
+/// the stretch for itself, but a processor computes much of both at once.
+pub(crate) fn process_both<S: Sample>(
+    filters: [&mut Filter; 2],
+    responses: [&ResponseLine; 2],
+    first: usize,
+    sound: &mut [S],
+) {
+    let ways = responses.map(|line| Way::new(line, first, sound.len()));
+    let mut lanes = filters.each_ref().map(|filter| {
+        let [first, second] = filter.channels[0];
+        Lanes::<1> {
+            first: [first],
+            second: [second],
+        }
+    });
+    for (place, sample) in sound.iter_mut().enumerate() {
+        for (way, lanes) in ways.iter().zip(&mut lanes) {
+            let mut moving = None;
+            let [result] = lanes.next(way.gains(place, &mut moving), [(*sample).into()]);
+            if !way.is_neutral {
+                *sample = S::from_f64(result);
+            }
+        }
+    }
+    for (filter, lanes) in filters.into_iter().zip(lanes) {
+        filter.channels[0] = [lanes.first[0], lanes.second[0]];
+    }
+}
+
+/// The gains of a filter in a stretch of a control step.
+struct Way<'l> {
+    line: &'l ResponseLine,
+    first: usize,
+    /// How many samples of the stretch come before its end.
+    before_end: usize,
+    end: Gains,
+    is_neutral: bool,
+}
+
+impl<'l> Way<'l> {
+    fn new(line: &'l ResponseLine, first: usize, samples: usize) -> Self {
+        let before_end = if line.from == line.to {
+            0
+        } else {
+            samples.min((line.step.samples() - 1).saturating_sub(first))
+        };
+        Self {
+            line,
+            first,
+            before_end,
+            end: Gains::of(&line.to),
+            is_neutral: line.from.is_neutral() && line.to.is_neutral(),
+        }
+    }
+
+    /// Those at a place in the stretch. `moving` is memory for them.
+    #[inline]
+    fn gains<'g>(&'g self, place: usize, moving: &'g mut Option<Gains>) -> &'g Gains {
+        if place >= self.before_end {
+            return &self.end;
+        }
+        let share = number(self.first + place + 1) / number(self.line.step.samples());
+        moving.insert(Gains::of(&self.line.from.toward(&self.line.to, share)))
     }
 }
 

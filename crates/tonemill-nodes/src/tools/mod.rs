@@ -9,6 +9,7 @@
 //! No sound and no value of a parameter makes them panic.
 
 mod allpass;
+mod burst;
 mod channels;
 mod envelope;
 mod filter;
@@ -25,13 +26,14 @@ mod tables;
 mod tail;
 mod voices;
 
+pub use burst::{Blow, Burst, Strokes};
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
 pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 pub use level::{MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
 pub use memory::{Memory, QUIETEST, settle};
-pub(crate) use noise::scatter;
 pub use noise::{Noise, NoiseColour};
+pub(crate) use noise::{chance, scatter};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };
@@ -42,6 +44,9 @@ pub use tail::Tail;
 pub use voices::{
     GivingWay, Glide, GlideNotes, GlideTime, Playing, Voice, VoiceAction, VoiceMode, Voices,
 };
+
+/// In which something falls by 60 dB that falls to 37% in 1.
+pub(crate) const TIMES: f64 = 6.907_755_278_982_137;
 
 /// A count as a number, exact up to 2^53.
 #[expect(clippy::cast_precision_loss, reason = "no sound is that long")]

@@ -1,15 +1,11 @@
-//! What the struck instrument and the drum kit share: what is heard of a partial, a short burst of
-//! noise, and the fade of what gives way.
+//! What the struck instrument and the drum kit share: what is heard of a partial, and the sounds of all
+//! strikes.
 
-use tonemill_core::chance::Chance;
-use tonemill_core::unit::Seconds;
+use tonemill_core::node::Activity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 
-use crate::common::{cut, samples};
-use crate::tools::{
-    Envelope, EnvelopeRates, EnvelopeTimes, Filter, FilterKind, Memory, MovingBand, Noise,
-    NoiseColour, number,
-};
+use crate::common::activity;
+use crate::tools::{Envelope, EnvelopeRates, EnvelopeTimes, Memory, Tail, Voice, Voices};
 
 /// About how loud a frequency seems against others of the same level, for an ear at a usual level.
 pub(crate) fn heard(hertz: f64) -> f64 {
@@ -55,296 +51,197 @@ pub(crate) fn seconds(natural: f64, damped: f64) -> f64 {
     1.0 / (1.0 / natural + damped)
 }
 
-/// The fades of sounds that have given way.
+/// The sound of one strike, as [`Strikes`] sees it.
+pub(crate) trait Strike<S> {
+    /// Adds the next samples to two channels, up to a control step of them, while neither the note nor
+    /// a parameter moves it any more. `memory` is memory for them.
+    fn add_rest(&mut self, sum: [&mut [S]; 2], memory: [&mut [S]; 3]);
+
+    /// How loud it is, to find out which one gives way.
+    fn level(&self) -> f64;
+
+    /// Ends a control step, and tells whether nothing is left of it.
+    fn end_step(&mut self) -> bool;
+}
+
+/// Whether a sound still has its place.
 #[derive(Debug)]
-pub(crate) struct Fades {
-    pub(crate) step: ControlStep,
-    /// An envelope at its full level, and how fast it fades from there.
-    whole: Envelope,
+enum Stage {
+    Ringing,
+    /// It has given way.
+    Fading(Envelope),
+}
+
+/// The sounds of all strikes, each in the place of its voice, and the sum of them in two channels.
+#[derive(Debug)]
+pub(crate) struct Strikes<T, S> {
+    all: Box<[(T, Stage)]>,
+    fades: Fades,
+    /// The ends of sounds that lost their place in a flood.
+    tails: [Tail<S>; 2],
+    /// Memory for a control step: the sum, one sound that fades, and more for what computes them.
+    sum: [Box<[S]>; 2],
+    one: [Box<[S]>; 2],
+    memory: [Box<[S]>; 3],
+}
+
+impl<S: Sample, T: Strike<S>> Strikes<T, S> {
+    pub(crate) fn new(
+        voices: &Voices,
+        rate: SampleRate,
+        step: ControlStep,
+        make: impl Fn() -> T,
+    ) -> Self {
+        let memory = |()| vec![S::ZERO; step.samples()].into_boxed_slice();
+        let places = 0..voices.places();
+        Self {
+            all: places.map(|_| (make(), Stage::Ringing)).collect(),
+            fades: Fades::new(rate, step),
+            tails: [(); 2].map(|()| Tail::new(rate)),
+            sum: [(); 2].map(memory),
+            one: [(); 2].map(memory),
+            memory: [(); 3].map(memory),
+        }
+    }
+
+    /// The sound in a place.
+    pub(crate) fn get(&mut self, place: usize) -> &mut T {
+        &mut self.all[place].0
+    }
+
+    /// The sounds in all places, among them what is left in free ones.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.all.iter_mut().map(|(sound, _)| sound)
+    }
+
+    /// The sound in a free place, which is about to be struck.
+    pub(crate) fn begin(&mut self, place: usize) -> &mut T {
+        let (sound, stage) = &mut self.all[place];
+        *stage = Stage::Ringing;
+        sound
+    }
+
+    /// Lets the sound in a place fade in a spare one.
+    pub(crate) fn give_way(&mut self, from: usize, to: usize) {
+        self.all.swap(from, to);
+        self.all[to].1 = Stage::Fading(Envelope::fading());
+    }
+
+    /// Computes the rest of a fade at once.
+    pub(crate) fn finish(&mut self, place: usize) {
+        let (sound, stage) = &mut self.all[place];
+        let Stage::Fading(fade) = stage else { return };
+        let one = parts(&mut self.one, self.fades.step.samples());
+        Tail::add_rest(&mut self.tails, one, |mut one| {
+            silence(&mut one);
+            sound.add_rest(
+                one.each_mut().map(|one| &mut **one),
+                parts(&mut self.memory, self.fades.step.samples()),
+            );
+            let [levels, ..] = parts(&mut self.memory, self.fades.step.samples());
+            self.fades.process(fade, one, levels);
+            !fade.is_over()
+        });
+    }
+
+    /// Computes the sum of so many samples of all voices, for both channels, and gives it with memory
+    /// for as many. `add` adds those of one sound to two channels, with the same memory.
+    pub(crate) fn compute(
+        &mut self,
+        voices: &Voices,
+        samples: usize,
+        mut add: impl FnMut(&mut T, &Voice, [&mut [S]; 2], [&mut [S]; 3]),
+    ) -> ([&mut [S]; 2], [&mut [S]; 3]) {
+        let mut sum = parts(&mut self.sum, samples);
+        silence(&mut sum);
+        for (place, voice) in voices.sounding() {
+            let (sound, stage) = &mut self.all[place];
+            let memory = parts(&mut self.memory, samples);
+            let Stage::Fading(fade) = stage else {
+                add(sound, voice, sum.each_mut().map(|sum| &mut **sum), memory);
+                continue;
+            };
+            let mut one = parts(&mut self.one, samples);
+            silence(&mut one);
+            add(sound, voice, one.each_mut().map(|one| &mut **one), memory);
+            let [levels, ..] = parts(&mut self.memory, samples);
+            self.fades
+                .process(fade, one.each_mut().map(|one| &mut **one), levels);
+            for (sum, one) in sum.iter_mut().zip(one) {
+                for (sum, one) in sum.iter_mut().zip(one) {
+                    *sum += *one;
+                }
+            }
+        }
+        for (sum, tail) in sum.iter_mut().zip(&mut self.tails) {
+            tail.add_to(sum);
+        }
+        (sum, parts(&mut self.memory, samples))
+    }
+
+    /// How loud the sound in a place is, to find out which one gives way.
+    pub(crate) fn level(&self, place: usize) -> f64 {
+        let (sound, stage) = &self.all[place];
+        match stage {
+            Stage::Ringing => sound.level(),
+            Stage::Fading(fade) => fade.level() * sound.level(),
+        }
+    }
+
+    /// Ends a control step of all voices.
+    pub(crate) fn end_step(&mut self, voices: &mut Voices) -> Activity {
+        let is_silent = voices.end_step_with(|place| {
+            let (sound, stage) = &mut self.all[place];
+            let is_faded = matches!(stage, Stage::Fading(fade) if fade.is_over());
+            sound.end_step() || is_faded
+        });
+        activity(self.tails.end_step() && is_silent)
+    }
+}
+
+fn silence<S: Sample>(sound: &mut [&mut [S]]) {
+    for channel in sound {
+        channel.fill(S::ZERO);
+    }
+}
+
+/// Memory for so many samples.
+fn parts<S, const COUNT: usize>(
+    memory: &mut [Box<[S]>; COUNT],
+    samples: usize,
+) -> [&mut [S]; COUNT] {
+    memory.each_mut().map(|part| &mut part[..samples])
+}
+
+/// How sounds fade that have given way.
+#[derive(Debug)]
+struct Fades {
+    step: ControlStep,
     rates: EnvelopeRates,
 }
 
 impl Fades {
-    pub(crate) fn new(rate: SampleRate, step: ControlStep) -> Self {
-        let rates = EnvelopeTimes {
+    fn new(rate: SampleRate, step: ControlStep) -> Self {
+        // The fade has a time of its own.
+        let times = EnvelopeTimes {
             attack: 0.0,
             decay: 0.0,
             release: 0.0,
-        }
-        .rates(rate);
-        let mut whole = Envelope::default();
-        whole.start();
-        whole.process(&rates, Line::new(1.0, 1.0, step), 0, &mut [0.0_f64]);
-        Self { step, whole, rates }
-    }
-
-    /// One that begins at the next sample.
-    pub(crate) fn begin(&self) -> Envelope {
-        let mut fade = self.whole;
-        fade.fade();
-        fade
-    }
-
-    /// Fades the next samples. `memory` is memory for them.
-    pub(crate) fn process<S: Sample>(
-        &self,
-        fade: &mut Envelope,
-        sound: &mut [S],
-        memory: &mut [S],
-    ) {
-        let levels = &mut memory[..sound.len()];
-        fade.process(&self.rates, Line::new(0.0, 0.0, self.step), 0, levels);
-        for (sample, level) in sound.iter_mut().zip(levels) {
-            *sample *= *level;
-        }
-    }
-}
-
-/// In which something falls by 60 dB that falls to 37% in 1.
-pub(crate) const TIMES: f64 = 6.907_755_278_982_137;
-
-/// Noise at the moment of a strike.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Blow {
-    /// Its lowest and its highest pitch in hertz, where it is 3 dB down.
-    pub(crate) band: [f64; 2],
-    /// The time in seconds in which it rises by 63%.
-    pub(crate) rise: f64,
-    /// The time in seconds in which it falls by 60 dB, after the last of its strokes.
-    pub(crate) fall: f64,
-    /// About its mean level where it is loudest, if it rises at once.
-    pub(crate) level: f64,
-    pub(crate) strokes: Strokes,
-}
-
-/// Quick strokes before the last one, as hands make that clap, or teeth under a stick.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Strokes {
-    pub(crate) count: u16,
-    /// The seconds from one to the next.
-    pub(crate) apart: f64,
-    /// The time in seconds in which each of them falls by 60 dB.
-    pub(crate) fall: f64,
-    /// The same for all of them together, so that each is quieter than the one before.
-    pub(crate) together: f64,
-}
-
-impl Strokes {
-    /// Only the last one.
-    pub(crate) const NONE: Self = Self {
-        count: 0,
-        apart: 0.0,
-        fall: 0.0,
-        together: f64::INFINITY,
-    };
-}
-
-/// The gain that gives white noise this mean level in a band.
-fn level_in([low, high]: [f64; 2], level: f64) -> f64 {
-    /// The mean level of white noise at 48 kHz, whose pitches go up to 24 kHz.
-    const WHITE: f64 = 0.577_350_269_189_625_8;
-    /// A cut lets as much noise pass as a wall that is so much higher.
-    const WIDER: f64 = 1.11;
-
-    let width = math::max(WIDER * high - low / WIDER, 1.0);
-    level / (WHITE * (width / 24_000.0).sqrt())
-}
-
-/// White noise in a band, which rises and falls. It is as loud at every rate.
-#[derive(Debug, Clone)]
-pub(crate) struct Burst {
-    rate: SampleRate,
-    noise: Noise,
-    blow: Blow,
-    /// The band from which it goes to another one, that one, and how many samples of the way have
-    /// passed.
-    from: [f64; 2],
-    band: [f64; 2],
-    passed: usize,
-    step: ControlStep,
-    cuts: [MovingBand; 2],
-    filters: [Filter; 2],
-    /// Strokes that are left, and the samples until the next one.
-    strokes: u16,
-    until: usize,
-    /// How far the present stroke has fallen, what is missing of its rise, and how far all of them
-    /// have fallen. They shrink with each sample by the factors.
-    fallen: f64,
-    missing: f64,
-    faded: f64,
-    fall: f64,
-    rise: f64,
-    fade: f64,
-    /// The multiple of its natural times by which it falls.
-    decay: f64,
-    /// That for the band of the blow, and the ends of its way to that for the present one.
-    usual: f64,
-    gain: [f64; 2],
-}
-
-impl Burst {
-    const CUTS: [FilterKind; 2] = [FilterKind::LowCut, FilterKind::HighCut];
-
-    /// One that is over.
-    pub(crate) fn new(rate: SampleRate, step: ControlStep) -> Self {
-        let blow = Blow {
-            band: [1_000.0; 2],
-            rise: 0.0,
-            fall: 0.0,
-            level: 0.0,
-            strokes: Strokes::NONE,
         };
         Self {
-            rate,
-            noise: Noise::new(Chance::new(0), NoiseColour::White, rate),
-            blow,
-            from: blow.band,
-            band: blow.band,
-            passed: 0,
             step,
-            cuts: Self::CUTS.map(|kind| MovingBand::new(cut(kind, 1_000.0), rate, step)),
-            filters: [Filter::new(1), Filter::new(1)],
-            strokes: 0,
-            until: 0,
-            fallen: 0.0,
-            missing: 0.0,
-            faded: 0.0,
-            fall: 0.0,
-            rise: 0.0,
-            fade: 0.0,
-            decay: 1.0,
-            usual: 0.0,
-            gain: [0.0; 2],
+            rates: times.rates(rate),
         }
     }
 
-    /// Begins at the next sample, with a noise that follows from a key. Its band can be another one
-    /// than that of the blow.
-    pub(crate) fn strike(&mut self, key: u64, blow: &Blow, band: [f64; 2]) {
-        self.noise = Noise::new(Chance::new(key), NoiseColour::White, self.rate);
-        self.blow = *blow;
-        self.usual = level_in(blow.band, blow.level);
-        self.from = band;
-        self.band = band;
-        self.gain = [self.level_in_band(); 2];
-        self.follow(band, 1.0, 0.0);
-        self.filters.reset();
-        self.rise = self.shrink(blow.rise);
-        self.faded = if blow.level > 0.0 { 1.0 } else { 0.0 };
-        self.strokes = blow.strokes.count;
-        self.begin();
-    }
-
-    /// The gain for the present band. In a wide one the noise is as loud as in that of the blow. In a
-    /// narrow one it is quieter, as it can be wide again a moment later.
-    fn level_in_band(&self) -> f64 {
-        math::min(level_in(self.band, self.blow.level), self.usual)
-    }
-
-    /// Begins a stroke.
-    fn begin(&mut self) {
-        self.fallen = 1.0;
-        self.missing = 1.0;
-        self.until = if self.strokes > 0 {
-            samples(Seconds(self.blow.strokes.apart), self.rate).max(1)
-        } else {
-            usize::MAX
-        };
-        self.pace();
-    }
-
-    /// Sets how fast the present stroke falls.
-    fn pace(&mut self) {
-        let natural = if self.strokes > 0 {
-            self.blow.strokes.fall
-        } else {
-            self.blow.fall
-        };
-        self.fall = self.shrink(natural * self.decay / TIMES);
-    }
-
-    /// Goes to another band in as many samples as a control step has, and falls at another pace: by a
-    /// multiple of the natural times, and by 60 dB so often in a second beside that.
-    pub(crate) fn follow(&mut self, band: [f64; 2], decay: f64, damped: f64) {
-        let part = math::min(number(self.passed) / number(self.step.samples()), 1.0);
-        for (from, to) in self.from.iter_mut().zip(self.band) {
-            *from += (to - *from) * part;
-        }
-        self.band = band;
-        self.gain[0] += (self.gain[1] - self.gain[0]) * part;
-        self.gain[1] = self.level_in_band();
-        self.passed = 0;
-        let ways = self.from.into_iter().zip(band);
-        for ((cuts, kind), (before, now)) in self.cuts.iter_mut().zip(Self::CUTS).zip(ways) {
-            cuts.begin(cut(kind, before), cut(kind, now));
-        }
-        self.decay = decay;
-        self.pace();
-        let together = seconds(self.blow.strokes.together * decay, damped);
-        self.fade = self.shrink(together / TIMES);
-    }
-
-    /// What is left after each sample of something that falls to 37% in this time. Without any time,
-    /// nothing is left.
-    fn shrink(&self, seconds: f64) -> f64 {
-        math::exp(-1.0 / math::max(seconds * f64::from(self.rate.hz()), 1e-3))
-    }
-
-    pub(crate) fn is_over(&self) -> bool {
-        self.faded == 0.0
-    }
-
-    /// How loud it is by now, as a mean level.
-    pub(crate) fn level(&self) -> f64 {
-        self.blow.level * self.fallen * self.faded
-    }
-
-    /// Adds the next samples to what is there. `memory` is memory for them.
-    pub(crate) fn add_to<S: Sample>(&mut self, sound: &mut [S], memory: &mut [S]) {
-        if self.is_over() {
-            return;
-        }
-        let noise = &mut memory[..sound.len()];
-        self.noise.process(noise);
-        for (filter, cuts) in self.filters.iter_mut().zip(&self.cuts) {
-            filter.process(cuts.line(), self.passed, [&mut *noise]);
-        }
-        let ([from, to], step) = (self.gain, number(self.step.samples()));
-        for (sample, noise) in sound.iter_mut().zip(noise) {
-            self.passed += 1;
-            let gain = from + (to - from) * math::min(number(self.passed) / step, 1.0);
-            self.missing *= self.rise;
-            let level = gain * self.faded * self.fallen * (1.0 - self.missing);
-            *sample += *noise * S::from_f64(level);
-            self.fallen *= self.fall;
-            self.faded *= self.fade;
-            self.until -= 1;
-            if self.until == 0 {
-                self.strokes -= 1;
-                self.begin();
+    /// Fades the next samples of both channels. `levels` is memory for them.
+    fn process<S: Sample>(&self, fade: &mut Envelope, sound: [&mut [S]; 2], levels: &mut [S]) {
+        let levels = &mut levels[..sound[0].len()];
+        fade.process(&self.rates, Line::new(0.0, 0.0, self.step), 0, levels);
+        for channel in sound {
+            for (sample, level) in channel.iter_mut().zip(&*levels) {
+                *sample *= *level;
             }
         }
-    }
-}
-
-impl Memory for Burst {
-    fn reset(&mut self) {
-        self.filters.reset();
-        self.faded = 0.0;
-    }
-
-    fn end_step(&mut self) -> bool {
-        /// -180 dB is below the last digit of an `f32` at full scale. Further down, noise would only
-        /// cost time.
-        const GONE: f64 = 1e-9;
-
-        // Together with 1 it is nothing, and numbers next to 0 are slow on some processors.
-        if self.missing < 1e-17 {
-            self.missing = 0.0;
-        }
-        if self.faded < GONE || (self.strokes == 0 && self.faded * self.fallen < GONE) {
-            self.reset();
-        }
-        self.is_over()
     }
 }

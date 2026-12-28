@@ -6,13 +6,13 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioKey, AudioOutput, NodeError, NoteInput, Place, Session, Start,
     Stretch,
 };
-use tonemill_core::parameter::Key;
-use tonemill_core::unit::{Hertz, Seconds};
+use tonemill_core::parameter::{Description, Key};
+use tonemill_core::unit::{Decibels, Hertz, Ratio, Seconds, Semitones};
 use tonemill_core::{
-    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Note, Sample, SampleRate, math,
+    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
 };
 
-use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand, scatter};
+use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand, Voice, scatter};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
@@ -94,11 +94,47 @@ fn that_steer(channels: &[Channel]) -> Box<[usize]> {
     places.map(|(place, _)| place).collect()
 }
 
-/// What the chance of a note follows from: its id and the sample at which it starts, scattered so that
-/// ids and times that are close to each other have nothing in common. Two instruments that play the
-/// same notes get the same.
-pub(crate) const fn key_of(note: &Note, sample: u64) -> u64 {
-    scatter(scatter(note.id().0) ^ sample)
+/// What the chance of a voice follows from: the id of its note and the sample at which it began to
+/// sound, scattered so that ids and times that are close to each other have nothing in common. Two
+/// instruments that play the same notes get the same.
+pub(crate) const fn key_of(voice: &Voice) -> u64 {
+    scatter(scatter(voice.note().id().0) ^ voice.start())
+}
+
+/// Describes a level from silence up.
+pub(crate) fn level(
+    key: Key<Decibels>,
+    text: &'static str,
+    highest: f64,
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Decibels(f64::NEG_INFINITY)..=Decibels(highest);
+    let level = Description::number(key, text, range, Decibels(default))?;
+    Ok(level.in_steps_of(Decibels(0.1))?)
+}
+
+/// Describes a share, or how much of something there is.
+pub(crate) fn ratio(
+    key: Key<Ratio>,
+    text: &'static str,
+    [low, high]: [f64; 2],
+    default: f64,
+) -> Result<Description, NodeError> {
+    let ratio = Description::number(key, text, Ratio(low)..=Ratio(high), Ratio(default))?;
+    Ok(ratio.in_steps_of(Ratio(0.01))?)
+}
+
+/// Describes an interval.
+pub(crate) fn semitones(
+    key: Key<Semitones>,
+    text: &'static str,
+    [low, high]: [f64; 2],
+    step: f64,
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Semitones(low)..=Semitones(high);
+    let interval = Description::number(key, text, range, Semitones(default))?;
+    Ok(interval.in_steps_of(Semitones(step))?)
 }
 
 /// The samples that come closest to a time.

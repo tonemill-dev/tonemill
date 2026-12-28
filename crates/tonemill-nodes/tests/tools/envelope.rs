@@ -128,6 +128,13 @@ fn a_fade_begins_and_ends_softly() {
         let soft = left * left * (3.0 - 2.0 * left);
         assert!((level - soft).abs() < 0.003, "{sample}: {level}, {soft}");
     }
+
+    // Sound without an envelope fades in the same way.
+    let mut fading = Envelope::fading();
+    assert_eq!(fading.level().to_bits(), 1.0_f64.to_bits());
+    let (other, _) = levels(&mut fading, EnvelopeTimes::default(), 1.0, 8);
+    assert_eq!(other, fade);
+    assert!(fading.is_over());
 }
 
 #[test]
