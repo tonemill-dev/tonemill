@@ -22,13 +22,13 @@ Everything in the core happens at a time and passes along edges as one of three 
 ![Time](diagrams/02-time-and-signals-time.svg)
 (source: diagrams/02-time-and-signals-time.mmd)
 
-**Two kinds of time.** The *clock* starts at zero with the session and only moves forward, whether music plays or not. The *transport* says where the music is: it runs or stands still, and it can jump. Reverb rings out while the transport stands still, because the clock goes on.
+**Two kinds of time.** The *clock* starts at zero with the session and only moves forward (it is monotonic), whether music plays, stops or loops. The *transport* says where the music is: it runs or stands still, and it can jump. Reverb rings out while the transport stands still, because the clock goes on.
 
 **What is sent has clock time.** An application that thinks in bars converts them with the same code as the core. So the core needs no map of the whole piece, and nothing that waits in the queue changes its meaning when somebody turns the tempo.
 
 **What was sent can be taken back.** An application sends notes, curves and jumps ahead, so that they are in time. When somebody presses stop or turns the tempo, it withdraws what still waits and sends it anew.
 
-**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump that the application sends in time.
+**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump back that the application sends in time for each round, with the notes and values of that round. A note that is held over the end of the loop needs its end sent there. Whatever rings goes on ringing, as the clock does not jump.
 
 **Control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. A change of the transport within a step reaches nodes with its sample, like a note, and a node that makes sound can stop there.
 
@@ -60,7 +60,7 @@ In `crates/tonemill-core/src`:
 
 **Positions** are whole numbers and may be negative, for a count-in. A position says how many quarter notes the music has moved, and the meter says which bar and beat that is. No rounding adds up, also not while the tempo moves.
 
-**The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. A value holds from one change to the next, and an application that plans several changes keeps their values in order. The answer to the second question is "never" when the transport stands still or begins after that position. For planning there is one more question: which beats are heard in these samples, and at which. Applications and nodes ask it alike, so both leave out the same ones. For this the value knows the rate of the session.
+**The transport as an application sees it** is a value that it can keep, copy and ask: which position has this time, at which time does the music reach this position, which bar and beat is it. A value holds from one change to the next, and an application that plans several changes keeps their values in order. In a loop, each round has a value of its own. So a position has at most one time in each value, and another one in each round. The answer to the second question is "never" when the transport stands still or begins after that position. For planning there is one more question: which beats are heard in these samples, and at which. Applications and nodes ask it alike, so both leave out the same ones. For this the value knows the rate of the session.
 
 **The transport as a node sees it.** For each stretch a node gets the same value and can ask it the same questions. If the transport changes within the stretch, the node also gets the new values, each with the sample from which it holds, and learns which of them are jumps. Tempo and meter stay known while the transport stands still, so that an echo in time with the music keeps its length.
 
