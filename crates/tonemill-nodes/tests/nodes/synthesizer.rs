@@ -546,13 +546,14 @@ fn a_thousand_notes_at_once_are_no_more_than_the_voices() {
     };
     for apart in [0, 1] {
         let (all, left) = (play(0..1_000, apart), play(984..1_000, apart));
-        // Those that had to give way have faded within 5 ms.
-        let from = 100 + apart * 1_000 + if apart == 0 { 0 } else { 240 };
+        // Those that had to give way have faded within 5 ms, and the filters of the way down ring a
+        // little longer.
+        let from = 100 + apart * 1_000 + if apart == 0 { 0 } else { 480 };
         for (all, left) in all.sound.iter().zip(&left.sound) {
             let away = all[from..].iter().zip(&left[from..]);
             let away = away.map(|(all, left)| (all - left).abs());
             let away = away.fold(0.0, math::max);
-            assert!(away < 1e-5, "{apart} apart: {away}");
+            assert!(away < 1e-9, "{apart} apart: {away}");
             assert!(level(&left[from..6_000]) > -30.0);
         }
         assert!(all.awake < 6_000 + 24_000, "it does not rest");
@@ -1209,15 +1210,16 @@ fn a_spread_that_closes_does_not_click() {
     assert!(level(&away.collect::<Vec<_>>()) < -90.0);
 }
 
-/// The lowest tone of a bass is as strong with each note, though both oscillators beat, and begin
-/// anywhere.
+/// The lowest tone of a bass is about as strong with each note, though both oscillators beat, and
+/// begin anywhere.
 #[test]
 fn every_bass_note_has_the_same_weight() {
-    for tuning in [0.0, -12.0] {
+    for (tuning, fine) in [(0.0, 0.08), (0.0, -0.08), (-12.0, 0.08)] {
         let weights = (0..12_usize).map(|note| {
             let at = 100 + 977 * note;
             let rig = synthesizer::<f64>(48_000)
                 .with(synth::TUNING.at(1), Semitones(tuning))
+                .with(synth::FINE_TUNING.at(1), Semitones(fine))
                 .play([(
                     at,
                     start(u64::try_from(note).expect("a small number"), 28.0, 0.8),
@@ -1230,8 +1232,27 @@ fn every_bass_note_has_the_same_weight() {
         let weights: Vec<_> = weights.collect();
         let most = weights.iter().copied().fold(f64::MIN, math::max);
         let least = weights.iter().copied().fold(f64::MAX, math::min);
-        assert!(most - least < 0.5, "{tuning}: {weights:?}");
+        assert!(most - least < 2.5, "{tuning}, {fine}: {weights:?}");
     }
+}
+
+/// A note that is played again and again has another colour each time, however short it is.
+#[test]
+fn repeated_notes_differ() {
+    const SHORT: usize = 4_096;
+
+    let notes = (0..12_u32).map(|note| (100 + 4_800 * note as usize, u64::from(note)));
+    let melody = notes.clone().flat_map(|(at, id)| {
+        let start = start(id, 57.0, 0.8);
+        [(at, start), (at + SHORT, end(id))]
+    });
+    let rig = synthesizer::<f64>(48_000).with(synth::RELEASE, Seconds(0.005));
+    let sound = listen(&rig.play(melody.collect::<Vec<_>>()), 12 * 4_800 + 200);
+    let colours = notes.map(|(at, _)| harmonic(&sound[0][at..at + SHORT], 880.0, 48_000));
+    let colours: Vec<_> = colours.collect();
+    let most = colours.iter().copied().fold(f64::MIN, math::max);
+    let least = colours.iter().copied().fold(f64::MAX, math::min);
+    assert!(most - least > 6.0, "{colours:?}");
 }
 
 /// If the music jumps, a slow oscillator comes back to the bars at no more than twice its speed. One

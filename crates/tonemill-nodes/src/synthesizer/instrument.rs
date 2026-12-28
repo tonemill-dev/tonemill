@@ -644,11 +644,16 @@ fn phases(motion: &Motion, begins: &Begins) -> [[Phase; UNISON]; 2] {
         }
     }
     if begins.phase == StartPhase::Chance && begins.counts == [1, 1] {
-        // As if both had begun together, a part of a cycle of the first one ago. If each had a chance
-        // of its own, a bass would now and then begin without its lowest tone.
+        // As if both had begun together, a part of a cycle of the first one ago. If they could be
+        // anywhere, a bass would now and then begin without its lowest tone. But if they were exactly
+        // together, all notes would sound alike, so the second one is up to a sixth of a cycle of the
+        // faster one ahead or behind.
         let ago = chance.of(0).share();
+        let ahead = (chance.of(1).share() - 0.5) / 3.0;
         let [first, second] = motion.ends[1].hertz;
-        phases[1][0] = Phase::new(Phase::offset(ago * second / first));
+        let ratio = second / first;
+        let cycles = ago * ratio + ahead * math::min(ratio, 1.0);
+        phases[1][0] = Phase::new(Phase::offset(cycles));
     }
     phases
 }

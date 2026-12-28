@@ -12,7 +12,8 @@ use crate::common::is;
 use crate::tools::{Envelope, EnvelopeRates, Memory, Pass, Slope, Voice, VoiceBand, number};
 
 /// A voice alone, against full scale. Four of the hardest notes that start at once then stay below
-/// it, but for one chord in a hundred or so, though the oscillators of each begin in step.
+/// it, but for one chord in a hundred or so, though the oscillators of each begin nearly in step. Eight
+/// at full velocity can pass it by up to 5 dB.
 const VOICE_LEVEL: f64 = 0.177;
 
 /// What holds for all voices in a control step.
