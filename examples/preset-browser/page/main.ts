@@ -38,7 +38,10 @@ let isPlaying = false;
 let missingAt = Number.NEGATIVE_INFINITY;
 
 const player = new Player({
-  interrupted: () => void stop(),
+  interrupted: (reason) => {
+    void stop();
+    if (reason) say("error", `The sound did not start. Try again. (${reason})`);
+  },
   missing: () => {
     missingAt = performance.now();
     say("missing", "Sound was missing: this device was too busy to compute it in time.");
@@ -84,6 +87,7 @@ async function run(command: string) {
 
 async function play() {
   isPlaying = true;
+  say("error", "");
   part("play").textContent = "Stop";
   await player.play();
 }
@@ -136,7 +140,8 @@ async function begin() {
   part("instruments").append(...instruments.map(({ name }) => choice("instrument", name, capital(name), async () => {
     await change("sound", `select ${name}\n`);
     const chosen = melodies.get(name);
-    if (chosen && chosen !== state.melody) await change("melody", `melody ${chosen}`);
+    // Somebody may have gone on to another one meanwhile.
+    if (state.instrument === name && chosen && chosen !== state.melody) await change("melody", `melody ${chosen}`);
   })));
 
   let listed = "";

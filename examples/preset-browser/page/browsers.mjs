@@ -129,17 +129,43 @@ async function test(browser, name) {
 
   // A steady note stands still.
   await page.locator('#instruments label:has(input[value="synthesizer"])').click();
-  for (const preset of ["", "Sub bass", "Round bass"]) {
+  // The defaults have two oscillators that beat, so their waveform changes all the time, and seems to
+  // move a little.
+  for (const [preset, limit] of [["Sub bass", 1], ["Round bass", 1], ["", 9]]) {
     await choose(preset);
     // The long note begins again for each, and lasts longer than the pictures take.
     await page.locator("#melody").selectOption("Chords");
     await page.locator("#melody").selectOption("Long note");
-    await page.waitForTimeout(1500);
+    // The picture needs a while to look closer after the loud drums.
+    await page.waitForTimeout(3000);
     const all = await pictures(page, 60);
+    assert(all.every((one) => Math.max(...one) - Math.min(...one) > 20), `${preset || "defaults"}: there is no picture`);
     const most = Math.max(...all.slice(1).map((one, index) => moved(all[index], one)));
     console.log(`${name}: ${preset || "defaults"}: moved by ${((100 * most) / all[0].length).toFixed(2)}% of the width`);
-    assert(most <= 2, `${preset} moved by ${most} points`);
+    assert(most <= limit, `${preset || "defaults"} moved by ${most} points`);
   }
+
+  // A sound that moves changes the picture.
+  await choose("Warm pad");
+  await page.waitForTimeout(500);
+  assert(new Set((await pictures(page, 30)).map(String)).size > 5, "the picture stands still for everything");
+
+  // The number of drums can be changed with the keys, one step after the other, and the values of
+  // those that are gone go with them.
+  await page.locator('#instruments label:has(input[value="drums"])').click();
+  await page.locator("#settings > summary").click();
+  await page.locator("#find").fill("tuning");
+  await page.locator(".which select").selectOption({ index: 46 });
+  await page.getByRole("textbox", { name: "Tuning" }).waitFor();
+  await page.locator("#find").fill("places");
+  const drums = page.getByRole("slider", { name: "Places" });
+  await drums.focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(() => document.activeElement.type === "range" && document.activeElement.value === "43");
+  await page.locator("#find").fill("tuning");
+  assert.equal(await page.getByRole("textbox", { name: "Tuning" }).count(), 0);
+  await page.locator("#settings > summary").click();
+  await page.locator('#instruments label:has(input[value="synthesizer"])').click();
 
   // A value goes into the text and comes back, and a stranger's text stays a text.
   await choose("Round bass");
@@ -170,6 +196,13 @@ async function test(browser, name) {
   await other.locator("#chosen").filter({ hasText: "changed" }).waitFor();
   assert.equal(new URL(other.url()).hash, "");
   await other.close();
+
+  // A link that is no such text says so.
+  const broken = await browser.newPage();
+  await broken.addInitScript(silence);
+  await broken.goto(`${address}#settings=nonsense`);
+  await broken.locator("#shared").filter({ hasText: "no settings" }).waitFor();
+  await broken.close();
 
   // After a stop it rings out, and the output rests.
   await page.getByRole("button", { name: "Stop" }).click();

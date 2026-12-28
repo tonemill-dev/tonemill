@@ -749,19 +749,20 @@ mod tests {
     /// Whatever somebody sets, or takes from a stranger, it must not hurt.
     #[test]
     fn the_guard_holds_the_loudest_sound_down() {
-        let mut engine = engine("Distorted lead", "Chords");
+        let mut engine = engine("Broad saws", "Chords");
         for (key, value) in [
-            ("level", "24"),
+            ("level", "12"),
+            ("drive", "24"),
+            ("sustain", "1"),
             ("oscillator level 1", "0"),
-            ("drive", "48"),
-            ("sustain", "0"),
+            ("oscillator level 2", "0"),
         ] {
-            // What the engine does not allow is no danger.
-            let _ = engine.set(key, value);
+            engine.set(key, value).expect("a valid value");
         }
         engine.play().expect("a valid melody");
         run(&mut engine, 200);
         let sound = run(&mut engine, 2_000);
+        assert!(sound.is_held_down);
         for channel in &sound.channels {
             let power: f64 = channel.iter().map(|&x| f64::from(x).powi(2)).sum();
             let level = 10.0 * (2.0 * power / f64::from(2 * RATE)).log10();

@@ -73,7 +73,9 @@ export class Settings {
 
   /// Shows a state, and says how many values differ from the preset.
   show(state: State): number {
-    const controls = state.instrument + JSON.stringify(state.controls);
+    // How many there are of something may change while its number is dragged. That needs no other rows.
+    const kinds = state.controls.map((control) => ({ ...control, count: control.count !== null }));
+    const controls = state.instrument + JSON.stringify(kinds);
     const isOther = controls !== this.#built;
     const isOtherPreset = state.preset !== this.#state?.preset;
     this.#state = state;
@@ -99,17 +101,17 @@ export class Settings {
     this.#groups = headings.map((heading) => {
       const rows = [...state.controls.entries()].filter(([, control]) => control.heading === heading)
         .map(([index, control]) => this.#row(index, control));
-      const several = Math.max(0, ...rows.map(({ control }) => control.count ?? 0));
       const id = `place-${headings.indexOf(heading)}`;
-      const place = several > 1 ? element("select", { id }) : undefined;
+      const place = rows.some(({ control }) => control.count !== null) ? element("select", { id }) : undefined;
       const count = element("span", { class: "count" });
       const controls = element("div", { class: "rows" }, ...rows.map(({ part }) => part));
       const part = element("details", { class: "group", "data-heading": heading },
         element("summary", {}, element("span", {}, heading), " ", count));
       if (place) {
-        // Named after what they are: the first of the choices, such as the wave of an oscillator.
-        place.append(...Array.from({ length: several }, () => element("option")));
-        place.selectedIndex = Math.min(places.get(heading) ?? 0, several - 1);
+        // The rest of the choices come with the values.
+        const last = places.get(heading) ?? 0;
+        place.append(...Array.from({ length: last + 1 }, () => element("option")));
+        place.selectedIndex = last;
         place.addEventListener("change", () => this.#fill());
         part.append(element("div", { class: "which" }, element("label", { for: id }, "Which one"), place));
       }
@@ -131,14 +133,23 @@ export class Settings {
       const all = rows.flatMap(({ index }) => values[index] ?? []);
       const differing = all.filter(([present, preset]) => !isSame(present, preset)).length;
       count.textContent = differing > 0 ? `${differing} changed` : "";
+      if (place) {
+        const several = Math.max(...rows.map(({ index }) => values[index]?.length ?? 0));
+        if (place.selectedIndex >= several) place.selectedIndex = several - 1;
+        while (place.options.length > several) place.options[several]?.remove();
+        while (place.options.length < several) place.append(element("option"));
+      }
+      // Named after what they are: the first of the choices, such as the wave of an oscillator.
       const naming = rows.find(({ control }) => control.count !== null && control.choices);
       for (const [at, option] of [...(place?.options ?? [])].entries()) {
         const name = naming ? `: ${values[naming.index]?.[at]?.[0]}` : "";
         const isChanged = rows.some(({ control, index }) => control.count !== null && this.#differs(index, at));
         option.textContent = `${at + 1}${name}${isChanged ? ", changed" : ""}`;
       }
-      for (const { control, index, show } of rows) {
+      for (const { part, control, index, show } of rows) {
         const pair = values[index]?.[control.count === null ? 0 : (place?.selectedIndex ?? 0)];
+        // There can be fewer of some things than of others in the same group.
+        part.classList.toggle("absent", pair === undefined);
         if (pair) show(...pair);
       }
     }
@@ -172,7 +183,8 @@ export class Settings {
     const { parts, show } = editor(id, control, notes, (value) => this.#change(key(), value));
     const back = button("Back", () => {
       // The button vanishes, and the keyboard would start again at the top of the page.
-      document.getElementById(id)?.focus();
+      const fields = [...part.querySelectorAll<HTMLElement>("input, select")];
+      fields.find((field) => getComputedStyle(field).visibility === "visible")?.focus();
       this.#change(key());
     });
     back.className = "back";

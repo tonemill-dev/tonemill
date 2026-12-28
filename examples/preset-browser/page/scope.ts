@@ -201,20 +201,23 @@ export class Scope {
 export class Height {
   /// The highest sample that still fits.
   full = 0.25;
-  #softSince: number | undefined;
+  /// Since when the sound is soft, and its highest sample since then.
+  #soft: { since: number; peak: number } | undefined;
 
   /// `peak` is the highest sample of the picture, `time` is in seconds.
   fit(peak: number, time: number): number {
     const LOWEST = 2 ** -8;
     while (peak > this.full && this.full < 1) this.full *= 2;
-    if (peak > 0.45 * this.full || peak < LOWEST / 4 || this.full <= LOWEST) {
-      this.#softSince = undefined;
-    } else {
-      this.#softSince ??= time;
-      if (time - this.#softSince > 2.5) {
-        this.full /= 2;
-        this.#softSince = undefined;
-      }
+    if (peak > 0.45 * this.full) {
+      this.#soft = undefined;
+      return this.full;
+    }
+    this.#soft ??= { since: time, peak };
+    this.#soft.peak = Math.max(this.#soft.peak, peak);
+    // Silence is no reason to look closer.
+    if (time - this.#soft.since > 2.5) {
+      while (this.#soft.peak > LOWEST / 4 && this.#soft.peak < 0.45 * this.full && this.full > LOWEST) this.full /= 2;
+      this.#soft = undefined;
     }
     return this.full;
   }

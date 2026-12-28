@@ -65,7 +65,11 @@ function change(pictures) {
 const sine = (frequency) => (time) => Math.sin(2 * Math.PI * frequency * time);
 const saw = (frequency) => (time) => [1, 2, 3, 4, 5, 6, 7, 8].reduce((sum, n) => sum + sine(n * frequency)(time) / n, 0);
 /// Where the first cycle begins, as a share of the width.
-const zero = (picture) => (picture.findIndex((value, at) => at > 100 && value <= 0 && picture[at + 1] > 0) / 599) % (1 / 3);
+function zero(picture) {
+  const at = picture.findIndex((value, at) => at > 100 && value <= 0 && picture[at + 1] > 0);
+  assert(at > 0, "there is no cycle");
+  return (at / 599) % (1 / 3);
+}
 
 test("a steady note stands still", () => {
   assert(change(seen(saw(110.3), [110.3])) < 0.01);
@@ -85,6 +89,7 @@ test("the picture follows a sound that is out of tune, and the lowest note of a 
   // The others move, and the lowest one, picked out of the picture, does not.
   const chord = (time) => saw(130.8)(time) + saw(164.8)(time) + saw(196)(time);
   const phases = seen(chord, [130.8, 164.8, 196]).map((picture) => {
+    assert(Math.max(...picture) > 1);
     const [x, y] = picture.reduce(([x, y], value, at) =>
       [x + value * Math.cos((6 * Math.PI * at) / 599), y + value * Math.sin((6 * Math.PI * at) / 599)], [0, 0]);
     return Math.atan2(y, x);
@@ -104,7 +109,11 @@ test("the height does not jump about", () => {
   const height = new Height();
   const seen = Array.from({ length: 600 }, (_, frame) => height.fit(0.2 + 0.1 * Math.sin(frame / 7), frame / 60));
   assert.equal(new Set(seen.slice(60)).size, 1);
+  // It follows a loud sound at once, and a soft one after a while, in one step.
   assert(height.fit(0.9, 11) >= 0.9);
+  assert.equal(height.fit(0.05, 11.1), 1);
+  assert.equal(height.fit(0.05, 14), 1 / 16);
+  assert.equal(height.fit(0, 18), 1 / 16);
 });
 
 test("sound that is late counts as missing, and comes when it is there", () => {

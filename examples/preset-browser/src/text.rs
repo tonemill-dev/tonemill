@@ -276,7 +276,10 @@ fn read_value(
     let whole = || text.parse().map_err(|_| "it has to be a whole number");
     let value = match one.kind() {
         Kind::Whole { .. } => Value::Whole(whole()?),
-        Kind::Choice { .. } => Value::Choice(text.to_owned()),
+        Kind::Choice { names, .. } if names.iter().any(|name| name == text) => {
+            Value::Choice(text.to_owned())
+        }
+        Kind::Choice { .. } => return Err(format!("there is no choice “{}”", short(text))),
         Kind::Switch => match text {
             "on" => Value::Switch(true),
             "off" => Value::Switch(false),
@@ -503,7 +506,7 @@ mod tests {
             "99999 is not between 20 and 20000",
             "resonance",
             "wave 3",
-            "no choice \"cube\"",
+            "no choice “cube”",
             "magic",
             "has to be in seconds",
             "voices",

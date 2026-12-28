@@ -9,7 +9,7 @@
 //! |---|---|
 //! | `catalog` | All instruments with their presets and melodies |
 //! | `select <instrument>`, with a preset on the next line | The state |
-//! | `load`, with a [text](text) from the next line on | The state, and what of the text does not count |
+//! | `load`, with a [`text`] from the next line on | The state, and what of the text does not count |
 //! | `set <name> = <value>`, as in a text | The state |
 //! | `reset <name>` | The state |
 //! | `text` | The sound as a text |

@@ -20,7 +20,6 @@ export function linkTo(text: string, page: string): string | undefined {
 
 /// The text in the address of the page, if there is one.
 export function textOf(hash: string): string | undefined {
-  if (hash.length > 4 * LONGEST) return undefined;
   return new URLSearchParams(hash.replace(/^#/, "")).get(NAME) ?? undefined;
 }
 
@@ -41,6 +40,9 @@ export class Share {
   readonly #use = part<HTMLButtonElement>("use");
   readonly #panel = part<HTMLDetailsElement>("share");
   readonly #sound: Sound;
+  /// The text of the sound. A browser lets a page copy only at once after a click, without asking the
+  /// engine first.
+  #latest = "";
   /// Whether somebody wrote into the text and has not used it yet.
   #isEdited = false;
 
@@ -50,9 +52,9 @@ export class Share {
     this.#area.addEventListener("input", () => this.#edited(true));
     this.#use.addEventListener("click", () => this.use(this.#area.value));
     part("copy").addEventListener("click", () => this.#copy(this.#area.value, "The text is copied."));
-    part("link").addEventListener("click", async () => {
-      const link = linkTo(await sound.text(), location.href);
-      if (link) await this.#copy(link, "The link is copied.");
+    part("link").addEventListener("click", () => {
+      const link = linkTo(this.#latest, location.href);
+      if (link) void this.#copy(link, "The link is copied.");
       else this.#say("This sound is too long for a link. Send the text or the file.");
     });
     part("save").addEventListener("click", () => {
@@ -73,7 +75,9 @@ export class Share {
 
   /// Shows the text of the sound, unless somebody is writing there.
   async show() {
-    if (this.#panel.open && !this.#isEdited) this.#area.value = await this.#sound.text();
+    if (!this.#panel.open) return;
+    this.#latest = await this.#sound.text();
+    if (!this.#isEdited) this.#area.value = this.#latest;
   }
 
   async use(text: string) {
@@ -89,6 +93,7 @@ export class Share {
       this.#say(error instanceof Error ? error.message : String(error));
       this.#area.value = text.slice(0, LONGEST);
       this.#edited(true);
+      this.#panel.open = true;
     }
     if (problems.childElementCount > 0) this.#panel.open = true;
   }
@@ -112,7 +117,7 @@ export class Share {
       const isDone = document.execCommand("copy");
       area.remove();
       before?.focus();
-      this.#say(isDone ? done : "The browser did not allow to copy. Select the text and copy it yourself.");
+      this.#say(isDone ? done : "The browser did not allow to copy. Select the text above and copy it yourself.");
     }
   }
 
