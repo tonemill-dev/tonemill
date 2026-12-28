@@ -563,6 +563,9 @@ pub(crate) struct Checked {
     pub(crate) edges: Vec<CheckedEdge>,
     /// The places of the nodes in the order in which they run.
     pub(crate) order: Vec<usize>,
+    /// By how many samples each node hears the music [later](schedule::lags), in the order of their
+    /// ids.
+    pub(crate) lags: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -658,11 +661,13 @@ impl Checked {
                 Vec::new()
             }
         };
+        let lags = lags(&nodes, &edges, &order);
         let checked = Self {
             nodes,
             layouts,
             edges,
             order,
+            lags,
         };
         Ok((checked, makes))
     }
@@ -807,6 +812,20 @@ fn find_layouts<S: Sample>(
         refused.collect()
     })?;
     Ok(of_nodes(&found))
+}
+
+/// By how many samples each node hears the music later.
+fn lags(nodes: &[CheckedNode], edges: &[CheckedEdge], order: &[usize]) -> Vec<u64> {
+    // That of a source is not lined up.
+    let latency = |node: &CheckedNode| match node.kind {
+        PartKind::Source => 0,
+        _ => node.description.latency() as u64,
+    };
+    let latencies: Vec<_> = nodes.iter().map(latency).collect();
+    let edges = edges.iter().map(|edge| (edge.from, edge.to));
+    let sinks = nodes.iter().enumerate();
+    let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
+    schedule::lags(order, &latencies, edges, sinks.map(|(place, _)| place))
 }
 
 /// Refuses latency, as paths are not lined up. That of a source stays: it comes from how the

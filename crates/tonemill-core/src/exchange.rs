@@ -1,6 +1,9 @@
 //! What the audio side exchanges for an edit, and which plans follow each other until its fades are
 //! over.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -13,10 +16,10 @@ use crate::graph::NodeId;
 use crate::live::LiveValue;
 use crate::node::{Node, Session};
 use crate::parameter::Kind;
-use crate::parts::{Coming, Layer, LinkPlace, Part, PartKind, Parts, Rooms};
+use crate::parts::{Coming, LinkPlace, Part, PartKind, Parts, Rooms};
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, Outputs, Plan, Playing, Pool, Role,
-    Running, Schedule, Slot, Timed, Turn, Wiring, describe_gain, order,
+    Running, Schedule, Slot, Timed, Turn, Wiring, clusters, describe_gain, order,
 };
 use crate::{AudioBuffer, Flicks, Sample, Transport, TransportBuffer};
 
@@ -35,12 +38,15 @@ impl Parts {
         }
         // Old and new edges form loops, but not at the same time.
         self.cut_silent(&step, length);
-        let boundaries = self.all.boundaries();
-        let edits = || boundaries.iter().map(|coming| Some(coming.fade.edit));
+        let samples = step.end - step.start;
+        let boundaries = self.all.boundaries(&step);
+        let starts = boundaries.iter().map(|coming| coming.begin());
+        let starts = starts.map(|begin| begin - begin % samples);
+        let starts: Vec<_> = [step.start].into_iter().chain(starts).collect();
+        let ends = starts[1..].iter().copied().chain([u64::MAX]);
         let mut order = Vec::new();
-        let ends = [None].into_iter().chain(edits());
-        let plans = ends.zip(edits().chain([None])).map(|(after, before)| {
-            let all = self.all.during(after, before);
+        let plans = starts.iter().zip(ends).map(|(&start, end)| {
+            let all = self.all.during(&(start..end), length);
             order = all.order().expect("new edges wait for old ones on a loop");
             Plan::new(&all, &order, pool)
         });
@@ -89,33 +95,51 @@ impl BySlot<Arc<Part>> {
         Ok(order.into_iter().map(|place| slots[place]).collect())
     }
 
-    /// For each edit that has them, in their order, what begins only when old edges have faded out.
-    fn boundaries(&self) -> Vec<Coming> {
-        let links = self.iter().flat_map(|(_, part)| &part.links);
-        let comings = links.flat_map(|link| link.layers.iter().filter_map(|layer| layer.coming));
-        let second = comings.filter(|coming| coming.is_second);
-        let edits: BTreeMap<_, _> = second.map(|coming| (coming.fade.edit, coming)).collect();
-        edits.into_values().collect()
+    /// What begins on loops after this control step, in the order of time. Of several in one control
+    /// step, only one is there.
+    fn boundaries(&self, step: &Range<u64>) -> Vec<Coming> {
+        let places = self.iter().map(|(slot, _)| slot).zip(0..);
+        let places: BySlot<usize> = places.collect();
+        let edges = self.edges().map(|(from, to)| (places[from], places[to]));
+        let clusters = clusters(self.iter().count(), &edges.collect::<Vec<_>>());
+        let mut comings = BTreeMap::new();
+        for (reader, part) in self.iter() {
+            let own = clusters[places[reader]];
+            if own.is_none() {
+                continue;
+            }
+            let layers = part.links.iter().flat_map(|link| {
+                let layers = link.layers.iter();
+                layers.map(|layer| (layer, link.needs_from(layer)))
+            });
+            for (layer, begin) in layers {
+                let (Some(way), Some(coming)) = (&layer.way, layer.coming) else {
+                    continue;
+                };
+                if begin >= step.end && clusters[places[way.from.node]] == own {
+                    comings.insert(begin / (step.end - step.start), coming);
+                }
+            }
+        }
+        comings.into_values().collect()
     }
 
-    /// The parts with the edges that can be heard after the boundary of one edit and before that of
-    /// another.
-    fn during(&self, after: Option<EditNumber>, before: Option<EditNumber>) -> Self {
+    /// The parts with the edges that can be heard in some of these samples.
+    fn during(&self, samples: &Range<u64>, length: u64) -> Self {
         let mut parts = self.clone();
         for (slot, part) in self.iter().filter(|(_, part)| part.is_fading()) {
             let mut view = Part::clone(part);
-            for link in &mut view.links {
-                let mut is_over = false;
-                for Layer { way, coming, .. } in link.layers.iter_mut().rev() {
-                    let edit = coming.map(|coming| coming.fade.edit);
-                    let is_second = coming.is_some_and(|coming| coming.is_second);
-                    // What begins later than its edit can still fade in the control step in which the
-                    // boundary lies.
-                    let is_prompt = coming.is_none_or(|coming| coming.delay == 0);
-                    if is_over || is_second && before.is_some() && edit >= before {
-                        *way = None;
+            for (link, own) in part.links.iter().zip(&mut view.links) {
+                let length = if link.is_for_notes() { 0 } else { length };
+                let mut next = u64::MAX;
+                for (layer, own) in link.layers.iter().zip(&mut own.layers).rev() {
+                    let begin = link.needs_from(layer);
+                    // In the control step in which another one takes its place both are needed.
+                    let is_over = next.saturating_add(length) <= samples.start;
+                    if begin >= samples.end || begin >= next || is_over {
+                        own.way = None;
                     }
-                    is_over |= is_prompt && edit <= after;
+                    next = begin.min(next);
                 }
             }
             parts.insert(slot, Arc::new(view));

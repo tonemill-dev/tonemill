@@ -165,6 +165,8 @@ pub(crate) struct Part {
     pub(crate) description: Arc<NodeDescription>,
     pub(crate) layouts: NodeLayouts,
     pub(crate) names: Arc<[Name]>,
+    /// By how many samples it hears the music later, once the last edit has come through.
+    pub(crate) lag: u64,
     /// In the order of their places.
     pub(crate) links: Vec<Link>,
     /// If it is no longer in the graph.
@@ -230,8 +232,6 @@ pub(crate) struct Coming {
     pub(crate) fade: Fade,
     /// How many samples after the edit it begins, which can be another number at each place.
     pub(crate) delay: u64,
-    /// Whether it begins only after others have faded out.
-    pub(crate) is_second: bool,
     pub(crate) entrance: Entrance,
 }
 
@@ -262,7 +262,7 @@ pub(crate) struct Way {
 
 impl Coming {
     /// Its first sample, as far as the control side can tell.
-    const fn begin(self) -> u64 {
+    pub(crate) const fn begin(self) -> u64 {
         self.fade.sample + self.delay
     }
 }
@@ -277,6 +277,16 @@ impl Layer {
 impl Link {
     pub(crate) const fn is_for_notes(&self) -> bool {
         matches!(self.place, LinkPlace::Notes { .. })
+    }
+
+    /// The first sample from which on one of its layers has to be computed before the reader.
+    pub(crate) fn needs_from(&self, layer: &Layer) -> u64 {
+        match layer.coming {
+            Some(coming) if coming.entrance == Entrance::WasThere && !self.is_for_notes() => {
+                coming.fade.sample
+            }
+            _ => layer.begin(),
+        }
     }
 
     /// The stage of each layer in a control step, as far as the control side can tell, from the last
@@ -439,6 +449,11 @@ impl Parts {
                 .map(|(&slot, &edit)| (slot, edit))
                 .collect(),
         }
+    }
+
+    /// By how many samples the node in a place hears the music later. 0 if there is none.
+    pub(crate) fn lag(&self, slot: Slot) -> u64 {
+        self.all.get(slot).map_or(0, |part| part.lag)
     }
 
     /// The node under an id.

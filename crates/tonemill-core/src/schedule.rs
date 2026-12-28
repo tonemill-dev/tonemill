@@ -84,6 +84,46 @@ pub(crate) fn order(
     }
 }
 
+/// By how many samples each node hears the music later than a node that hears nothing, if every path
+/// that arrives early waits for the others.
+///
+/// The nodes run in this order, and each has its latency. Those of `ends` are lined up with each
+/// other.
+pub(crate) fn lags(
+    order: &[usize],
+    latencies: &[u64],
+    edges: impl Iterator<Item = (usize, usize)> + Clone,
+    ends: impl Iterator<Item = usize> + Clone,
+) -> Vec<u64> {
+    let mut lags = vec![0; latencies.len()];
+    if latencies.iter().all(|latency| *latency == 0) {
+        return lags;
+    }
+    // The readers of all nodes in one list, those of the first node first.
+    let mut firsts = vec![0; latencies.len() + 1];
+    for (from, _) in edges.clone() {
+        firsts[from + 1] += 1;
+    }
+    for node in 1..firsts.len() {
+        firsts[node] += firsts[node - 1];
+    }
+    let mut readers = vec![0; firsts[latencies.len()]];
+    let mut next = firsts.clone();
+    for (from, to) in edges {
+        readers[next[from]] = to;
+        next[from] += 1;
+    }
+    for &node in order {
+        let given = lags[node] + latencies[node];
+        for &reader in &readers[firsts[node]..firsts[node + 1]] {
+            lags[reader] = given.max(lags[reader]);
+        }
+    }
+    let last = ends.clone().map(|end| lags[end]).max().unwrap_or(0);
+    ends.for_each(|end| lags[end] = last);
+    lags
+}
+
 /// Says for each of so many nodes to which cluster it belongs, or `None` if it is on no loop. Two
 /// nodes are in the same one if edges lead from each of them to the other, by whatever way.
 pub(crate) fn clusters(count: usize, edges: &[(usize, usize)]) -> Vec<Option<usize>> {
