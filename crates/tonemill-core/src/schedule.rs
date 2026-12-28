@@ -599,7 +599,7 @@ impl<S> Default for Running<S> {
             rests: false,
             keeps_past: false,
             sent: 0..0,
-            heard_until: 0,
+            heard_until: u64::MAX,
             dropped: 0,
             misplaced: 0,
             fault: None,

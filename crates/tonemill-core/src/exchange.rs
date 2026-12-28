@@ -670,6 +670,7 @@ fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Run
         names: Arc::clone(&part.names),
         is_new: true,
         waits: true,
+        heard_until: 0,
         timed: timed.collect(),
         ..Running::default()
     }

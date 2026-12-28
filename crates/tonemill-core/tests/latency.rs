@@ -823,14 +823,7 @@ fn notes_for_a_node_that_goes_make_room() {
     let harmony = plain(HARMONY, "harmony");
     let graph = guide_behind(By::MoreThanAFade, vec![harmony]);
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
-    let [guide, harmony] = [GUIDE, HARMONY].map(NodeId::new);
-    let fill = |control: &mut ControlSide<f32>, node, time| {
-        let sent = (0..).take_while(|_| {
-            let sent = control.send_note(node, at(time), start_note(0));
-            sent.is_ok()
-        });
-        sent.count()
-    };
+    let guide = NodeId::new(GUIDE);
     let mut play = |control: &mut ControlSide<f32>| {
         let mut device = Device {
             sound: |_| 0.0,
@@ -844,7 +837,7 @@ fn notes_for_a_node_that_goes_make_room() {
     send(&mut control, 1000, changes_to(By::One));
     let clear = Change::ClearNode { id: guide };
     send(&mut control, 1000, vec![clear]);
-    assert_eq!(fill(&mut control, guide, 900), ROOM - 2);
+    assert_eq!(fill(&mut control, GUIDE, 900), ROOM - 2);
     play(&mut control);
     // By the time for which others are, it has gone altogether.
     for _ in 1..ROOM {
@@ -855,7 +848,71 @@ fn notes_for_a_node_that_goes_make_room() {
     let told = play(&mut control).into_iter();
     let lost = told.filter(|told| matches!(told, Condition::NotFound { .. }));
     assert_eq!(lost.count(), 1);
-    assert_eq!(fill(&mut control, harmony, 7000), ROOM);
+    assert_eq!(fill(&mut control, HARMONY, 7000), ROOM);
+}
+
+/// Notes that were on their way to a node which goes before it hears them are gone with it: others
+/// have room again, and the next node in its place hears none of them.
+#[test]
+fn a_node_that_goes_leaves_no_notes_behind() {
+    const ROOM: usize = 64;
+    const NEXT: u64 = 22;
+    let harmony = plain(HARMONY, "harmony");
+    let graph = guide_behind(By::MoreThanAFade, vec![harmony]);
+    let core = core().with_queue_size(ROOM);
+    let (mut control, mut audio) = core.start(&graph).expect("a right graph");
+    let mut device = Device {
+        sound: |_| 0.0,
+        first: 0,
+        heard: vec![0.0; 12_000],
+    };
+    let mut compute_until = |control: &mut ControlSide<f32>, end| {
+        audio.compute(end - device.first, &mut device);
+        device.first = end;
+        let _ = control.take_conditions();
+    };
+    // Whoever hears it gives a click at the time of the next chord.
+    let send_chord = |control: &mut ControlSide<f32>, node, time, next| {
+        let pitch = Pitch::new(60.0).expect("in range");
+        let chord = || Chord::new(PitchClass::from(pitch), []).expect("few pitches");
+        let action = NoteAction::Chord {
+            present: chord(),
+            next: Some((chord(), at(next))),
+        };
+        let sent = control.send_note(NodeId::new(node), at(time), action);
+        sent.expect("room");
+    };
+    compute_until(&mut control, 960);
+    for note in 0..40 {
+        send_chord(&mut control, GUIDE, 1000 + 8 * note, 4000);
+    }
+    compute_until(&mut control, 1160);
+    let id = NodeId::new(GUIDE);
+    send(&mut control, 1330, vec![Change::RemoveNode { id }]);
+    compute_until(&mut control, 5000);
+    assert_eq!(fill(&mut control, HARMONY, 5100), ROOM);
+    compute_until(&mut control, 5500);
+    let next = vec![
+        plain(NEXT, "guide"),
+        edge(13, way(LATE, NEXT)),
+        edge(14, way(NEXT, SINK)),
+    ];
+    let latency = send(&mut control, 6000, next);
+    send_chord(&mut control, NEXT, 9000, 10_000);
+    compute_until(&mut control, 12_000);
+    let heard = device.heard.iter().enumerate();
+    let clicks = heard.filter(|(_, sample)| **sample > 0.0);
+    let clicks: Vec<_> = clicks.map(|(at, _)| at).collect();
+    assert_eq!(clicks, [10_000 + latency]);
+}
+
+/// How many notes for a node find room in the queue.
+fn fill(control: &mut ControlSide<f32>, node: u64, time: usize) -> usize {
+    let sent = (0..).take_while(|_| {
+        let sent = control.send_note(NodeId::new(node), at(time), start_note(0));
+        sent.is_ok()
+    });
+    sent.count()
 }
 
 /// Where effects change places, their edges wait until the old ones have faded out. Notes that are given
