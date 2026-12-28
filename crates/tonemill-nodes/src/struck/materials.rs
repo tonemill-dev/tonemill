@@ -680,18 +680,20 @@ static PIANO: Recipe = Recipe {
             radiated: NOTHING,
         },
         // After 1 s, 14 to 20 dB are gone at C4, 15 to 26 at C5, 16 to 24 at C6 and 29 to 47 at C7.
+        // After 3 s, 26 to 31 are gone at C4 and 30 to 43 at C5. C6 is that of the one that rings longest,
+        // which loses 39.
         after: Some(After {
-            level: 0.17,
+            level: 0.25,
             detuned: 1.000_4,
             partials: 16,
             ring: Ring {
                 first: Curve {
                     doubles: -0.5,
                     within: [0.35, 40.0],
-                    ..Curve::at_middle_c(14.0)
+                    ..Curve::at_middle_c(17.0)
                 },
                 falls: 0.3,
-                quality: 5_000.0,
+                quality: 15_000.0,
                 radiated: NOTHING,
             },
         }),

@@ -205,6 +205,12 @@ fn a_piano_decays_twice() {
     // Recordings of three pianos lose 14 to 20 dB in the first second of a middle C.
     assert!((12.0..20.0).contains(&early), "{early}");
     assert!((0.5..0.5 * early).contains(&late), "{late}");
+    // Their notes are 26 to 31 dB below the strike after 3 s in the middle, and 39 to 73 at C6.
+    for (pitch, bounds) in [(60.0, 22.0..33.0), (84.0, 34.0..50.0)] {
+        let sound = ring(rig(Material::Piano), 3.2, pitch);
+        let lost = mean(part(&sound, 0.0, 0.1)) - mean(part(&sound, 3.0, 0.1));
+        assert!(bounds.contains(&lost), "{pitch}: {lost}");
+    }
 }
 
 /// An instrument sounds the same in every session.
@@ -495,7 +501,7 @@ fn a_piano_is_no_bell() {
         [level(0.0) - level(0.4), level(0.0) - level(1.0)]
     });
     assert!(high[0] > middle[0] + 5.0, "{high:?}, {middle:?}");
-    assert!((16.0..36.0).contains(&high[1]), "{high:?}");
+    assert!((16.0..30.0).contains(&high[1]), "{high:?}");
 
     // Every partial decays twice, not only the lowest.
     let sound = ring(rig(Material::Piano), 6.0, 48.0);
