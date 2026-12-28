@@ -1779,8 +1779,7 @@ impl<S: Sample> Reference<'_, S> {
                 let later = self.way(from, to, last % self.step());
                 let events = own.given.values().flat_map(|given| &given.notes["heard"]);
                 let events = events.chain(&notes).filter_map(|event| {
-                    let mut event = *event;
-                    event.sample += by as u64;
+                    let event = event.later(by as u64, self.session.rate());
                     let step = first as u64..(first + self.step()) as u64;
                     step.contains(&event.sample).then_some(event)
                 });

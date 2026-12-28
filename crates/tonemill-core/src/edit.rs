@@ -18,11 +18,11 @@ use crate::node::{
 };
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::parts::{LinkPlace, PartKind};
-use crate::past::steps_for;
+use crate::past::{events_for, steps_for};
 use crate::registry::{Make, Registry, TypeError};
-use crate::schedule::{self, GAIN};
+use crate::schedule::{self, GAIN, NotePlace};
 use crate::unit::Unit;
-use crate::{Layout, Layouts, Sample};
+use crate::{Layout, Layouts, NoteEvent, Sample};
 
 /// Changes of a graph that belong together: all of them are made, or none.
 ///
@@ -460,8 +460,8 @@ pub enum Refusal {
     /// [allows](Session::with_delay_memory).
     #[non_exhaustive]
     DelayMemory {
-        /// What the graph needs. `usize::MAX` if it is more than can be counted.
-        bytes: usize,
+        /// What the graph needs. `None` if a latency is too long to count that.
+        bytes: Option<usize>,
         /// The most that there can be.
         most: usize,
     },
@@ -521,10 +521,13 @@ impl fmt::Display for Refusal {
                 f.write_str("a loop without a loop delay:")?;
                 nodes.iter().try_for_each(|id| write!(f, " {id}"))
             }
-            Self::DelayMemory { bytes, most } => write!(
-                f,
-                "it takes {bytes} bytes to line up all paths, and there are {most}"
-            ),
+            Self::DelayMemory { bytes, most } => {
+                match bytes {
+                    Some(bytes) => write!(f, "it takes {bytes} bytes")?,
+                    None => f.write_str("it takes more bytes than can be counted")?,
+                }
+                write!(f, " to line up all paths, and there are {most}")
+            }
         }
     }
 }
@@ -666,10 +669,6 @@ impl Checked {
                 Vec::new()
             }
         };
-        let latencies: Vec<_> = nodes
-            .iter()
-            .map(|node| node.description.latency())
-            .collect();
         let mut checked = Self {
             nodes,
             layouts,
@@ -677,19 +676,20 @@ impl Checked {
             order,
             lags: Vec::new(),
         };
-        checked.line_up(&latencies);
+        checked.line_up();
         let (bytes, most) = (checked.delay_memory::<S>(session), session.delay_memory());
-        if bytes > most {
+        if bytes.is_none_or(|bytes| bytes > most) {
             let refusal = Refusal::DelayMemory { bytes, most };
             Refusals::unless_empty(vec![refusal])?;
         }
         Ok((checked, makes))
     }
 
-    /// Finds out how much later each node hears the music, if they have these latencies, and how long
-    /// each edge waits. All sinks are lined up with each other.
-    pub(crate) fn line_up(&mut self, latencies: &[usize]) {
-        let latencies: Vec<_> = latencies.iter().map(|samples| *samples as u64).collect();
+    /// Finds out how much later each node hears the music, and how long each edge waits. All sinks are
+    /// lined up with each other.
+    fn line_up(&mut self) {
+        let latencies = self.nodes.iter().map(|node| node.description.latency());
+        let latencies: Vec<_> = latencies.map(|samples| samples as u64).collect();
         let edges = self.edges.iter().map(|edge| (edge.from, edge.to));
         let sinks = self.nodes.iter().enumerate();
         let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
@@ -701,19 +701,21 @@ impl Checked {
         }
     }
 
-    /// How many bytes it takes to keep all that somebody hears later. `usize::MAX` if the latency is
-    /// more than can be counted.
-    fn delay_memory<S: Sample>(&self, session: &Session) -> usize {
+    /// How many bytes it takes to keep all that somebody hears later. `None` if a latency is too long
+    /// to count that.
+    fn delay_memory<S: Sample>(&self, session: &Session) -> Option<usize> {
         let step = session.step().samples() as u64;
-        let is_countable = |lag: &u64| u32::try_from(*lag).is_ok();
-        if !self.lags.iter().all(is_countable) {
-            return usize::MAX;
+        // So the audio side can add latencies to its times, also that of a node that nobody hears. The
+        // limit is half a day, and the same where a `usize` has 32 bits.
+        for (node, lag) in self.nodes.iter().zip(&self.lags) {
+            let given = lag.checked_add(node.description.latency() as u64)?;
+            i32::try_from(given).ok()?;
         }
-        let bytes = |delay: u64, each: usize| {
-            let steps = usize::try_from(steps_for(delay, step)).unwrap_or(usize::MAX);
-            steps.saturating_mul(each)
-        };
+        let sample: usize = size_of::<S>();
+        let steps = |delay: u64| usize::try_from(steps_for(delay, step)).ok();
+        let events = |delay: u64| events_for(session.note_events(), delay, step).checked_add(1);
         let mut outputs = BTreeMap::new();
+        let mut heard = vec![0_usize; self.nodes.len()];
         for edge in self.edges.iter().filter(|edge| edge.delay > 0) {
             let kind = match edge.signal {
                 Signal::Audio => 0,
@@ -723,26 +725,38 @@ impl Checked {
             let known = outputs.entry((edge.from, kind, edge.output));
             let (delay, _) = known.or_insert((0, edge));
             *delay = edge.delay.max(*delay);
-        }
-        let sample = size_of::<S>();
-        let outputs = outputs.values().map(|&(delay, edge)| match edge.signal {
-            Signal::Audio => {
-                let layout = self.layout(edge);
-                let channels = layout.map_or(0, |layout| layout.channels().len());
-                bytes(delay, channels * session.step().samples() * sample)
+            if edge.signal == Signal::Notes {
+                heard[edge.to] = heard[edge.to].checked_add(events(edge.delay)?)?;
             }
-            Signal::Cv(_) => bytes(delay, sample),
-            // Of these there are never more than a fixed number.
-            Signal::Notes => 0,
-        });
+        }
+        // All that is kept for one node can arrive together, and the nodes run one after the other.
+        let heard = heard.into_iter().max().unwrap_or(0);
+        let mut sum = heard.checked_mul(size_of::<NoteEvent>() + size_of::<NotePlace>())?;
+        for &(delay, edge) in outputs.values() {
+            let (count, each) = match edge.signal {
+                Signal::Audio => {
+                    let channels = self
+                        .layout(edge)
+                        .map_or(0, |layout| layout.channels().len());
+                    let frames = session.step().samples();
+                    let frames = channels * frames;
+                    (steps(delay)?, frames * sample)
+                }
+                Signal::Cv(_) => (steps(delay)?, sample),
+                Signal::Notes => (events(delay)?, size_of::<NoteEvent>()),
+            };
+            sum = sum.checked_add(count.checked_mul(each)?)?;
+        }
         let gains = self.edges.iter().map(|edge| (self.lags[edge.to], 1));
         let parameters = self.nodes.iter().zip(&self.lags).map(|(node, lag)| {
             let parameters = node.description.parameters();
             (*lag, parameters.all_places().count())
         });
-        let values = gains.chain(parameters);
-        let values = values.map(|(lag, count)| bytes(lag, count * size_of::<Stand>()));
-        outputs.chain(values).fold(0, usize::saturating_add)
+        for (lag, count) in gains.chain(parameters) {
+            let values = steps(lag)?.checked_mul(count)?;
+            sum = sum.checked_add(values.checked_mul(size_of::<Stand>())?)?;
+        }
+        Some(sum)
     }
 
     /// The layout that an edge brings. `None` if it brings no sound.

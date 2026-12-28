@@ -8,7 +8,7 @@ use simple::{
 };
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
-use tonemill_core::control::{ControlSide, Core, PrepareError};
+use tonemill_core::control::{ControlSide, Core, PrepareError, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
@@ -18,10 +18,11 @@ use tonemill_core::node::{
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, Ratio};
 use tonemill_core::{
-    Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, SampleRate, Tempo,
-    TempoLine, Transport,
+    Amount, Audio, AudioMut, Chord, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, PitchClass,
+    Sample, SampleRate, Tempo, TempoLine, Transport,
 };
 
 /// Of a control step, which is the latency of a source, and of a fade.
@@ -32,9 +33,11 @@ const SOURCE: u64 = 1;
 const SINK: u64 = 2;
 const LATE: u64 = 3;
 const MIX: u64 = 4;
+const HARMONY: u64 = 5;
 const TONE: u64 = 6;
 const BEATS: u64 = 7;
 const MASTER: u64 = 20;
+const GUIDE: u64 = 21;
 
 fn rate() -> SampleRate {
     SampleRate::new(48_000).expect("a valid rate")
@@ -96,13 +99,20 @@ fn changes_to(by: By) -> Vec<Change> {
     }]
 }
 
+fn types() -> Registry<f32> {
+    let mut types = registry();
+    types.insert(Chooser).expect("a new name");
+    types.insert(Guide).expect("a new name");
+    types
+}
+
 fn core() -> Core<f32> {
-    Core::new(Session::new(rate()), registry())
+    Core::new(Session::new(rate()), types())
 }
 
 fn graph(changes: Vec<Change>) -> Graph {
     let mut graph = Graph::default();
-    let applied = Edit::new(changes).apply(&mut graph, &registry::<f32>(), &Session::new(rate()));
+    let applied = Edit::new(changes).apply(&mut graph, &types(), &Session::new(rate()));
     applied.expect("it makes sense");
     graph
 }
@@ -283,7 +293,7 @@ fn check_that_it_cancels(
             let changes = Edit::new([Change::RemoveEdge {
                 id: EdgeId::new(if graph.edges.len() == 4 { 12 } else { 14 }),
             }]);
-            let applied = changes.apply(&mut graph, &registry::<f32>(), &Session::new(rate()));
+            let applied = changes.apply(&mut graph, &types(), &Session::new(rate()));
             applied.expect("it is there");
             let alone = play_with(&graph, sound, 7000, messages);
             assert!(!is_quiet(&alone[2000..EDIT]) && !is_quiet(&alone[over..]));
@@ -313,7 +323,7 @@ fn straight_cv_cancels_its_copy_at_every_latency_and_cv_with_corners_at_whole_st
         let mut graph = cv_and_copy(by, follower, PLAIN_CV_OUT.name());
         let applied = Edit::new([edge(16, way(SOURCE, 5))]).apply(
             &mut graph,
-            &registry::<f32>(),
+            &types(),
             &Session::new(rate()),
         );
         applied.expect("it makes sense");
@@ -324,8 +334,8 @@ fn straight_cv_cancels_its_copy_at_every_latency_and_cv_with_corners_at_whole_st
     check_that_it_cancels("CV with corners", ramp, corners, &[By::TwoSteps], |_| ());
 }
 
-/// A piece behind a node: an instrument that ducks under its sound, CV, clicks on the beats and a
-/// level for all of it.
+/// A piece behind a node: an instrument that ducks under its sound, CV, clicks on the beats, a guide
+/// who hears the music as late as that sound, and a level for all of it.
 fn piece(behind: NodeSpec) -> Graph {
     graph(vec![
         mono(SOURCE, source::NAME),
@@ -336,6 +346,7 @@ fn piece(behind: NodeSpec) -> Graph {
         plain(9, "level"),
         plain(MIX, "mix"),
         plain(MASTER, "level"),
+        plain(GUIDE, "guide"),
         mono(SINK, sink::NAME),
         edge(10, way(SOURCE, LATE)),
         edge(11, into_mix(LATE, 0)),
@@ -355,6 +366,8 @@ fn piece(behind: NodeSpec) -> Graph {
         edge(16, into_mix(BEATS, 2)),
         edge(17, way(MIX, MASTER)),
         edge(18, way(MASTER, SINK)),
+        edge(19, way(LATE, GUIDE)),
+        edge(22, into_mix(GUIDE, 3)),
     ])
 }
 
@@ -375,6 +388,13 @@ fn everything_moves_with_the_sound() {
         for (id, note) in (0..).zip([[700, 1500], [1111, 2222], [3000, 3050], [3700, 4500]]) {
             send_note(control, TONE, id, note);
         }
+        let chord = |pitch| Chord::new(PitchClass::from(pitch), []).expect("few pitches");
+        let chord = NoteAction::Chord {
+            present: chord(Pitch::new(60.0).expect("in range")),
+            next: Some((chord(Pitch::new(67.0).expect("in range")), at(2505))),
+        };
+        let guide = NodeId::new(GUIDE);
+        control.send_note(guide, at(2100), chord).expect("room");
         control.send_transport(faster(1000)).expect("room");
         let tempo = |bpm| Tempo::from_bpm(bpm).expect("not 0");
         let line = TempoLine {
@@ -495,6 +515,75 @@ impl Node<f32> for ChooserNode {
     }
 }
 
+/// Says where the music is, and gives a click for each note and where a chord begins of which it was
+/// told before.
+struct Guide;
+
+struct GuideNode {
+    output: Place<AudioOutput>,
+    next: Option<Flicks>,
+}
+
+impl NodeType for Guide {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "guide"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        let mono = || Channels::Fixed(Layout::mono());
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, "The sound that it lets wait.", mono())
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_audio_output(OUT, "The sound that it gives.", mono()))
+    }
+}
+
+impl MakeNode<f32> for Guide {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<f32>, NodeError> {
+        Ok(GuideNode {
+            output: start.place(OUT)?,
+            next: None,
+        })
+    }
+}
+
+impl Node<f32> for GuideNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, f32>) {
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            let (transport, first) = (piece.transport(), piece.sample());
+            let mut clicks = 0.0;
+            for event in piece.notes() {
+                match event.action {
+                    NoteAction::Start { .. } => clicks += 1.0,
+                    NoteAction::Chord { next, .. } => self.next = next.map(|(_, time)| time),
+                    _ => {}
+                }
+            }
+            let next = self.next.map(|next| next.sample(rate()));
+            let mut output = piece.output(self.output);
+            let [output] = output.channel_array_mut().expect("mono");
+            for (output, sample) in output.iter_mut().zip(first..) {
+                *output = f32::from_f64(simple::place(transport, sample));
+                if next == Some(sample) {
+                    *output += 1.0;
+                }
+            }
+            output[0] += clicks;
+        }
+    }
+}
+
 /// Numbers go in straight lines between the ends of control steps, also where the latency ends within
 /// a step. Between two choices there is nothing.
 #[test]
@@ -510,13 +599,7 @@ fn a_choice_behind_latency_passes_no_other_ones() {
             edge(11, way(LATE, TONE)),
             edge(12, way(TONE, SINK)),
         ];
-        let mut types = registry();
-        types.insert(Chooser).expect("a new name");
-        let session = Session::new(rate());
-        let mut graph = Graph::default();
-        let applied = Edit::new(changes).apply(&mut graph, &types, &session);
-        applied.expect("it makes sense");
-        let (mut control, mut audio) = Core::new(session, types).start(&graph).expect("right");
+        let (mut control, mut audio) = core().start(&graph(changes)).expect("right");
         let last = *Carried::ALL.last().expect("some");
         let sent = control.send_value(NodeId::new(TONE), CHOICE, at(CHOSEN), last);
         sent.expect("room");
@@ -557,7 +640,7 @@ fn late_voice(by: By) -> Graph {
 }
 
 /// Plays without a source, sends what there is to send before each control step, and says what is
-/// heard and how many notes of the instrument found no room.
+/// heard and how many notes found no room.
 fn play_voice(
     core: Core<f32>,
     graph: &Graph,
@@ -577,7 +660,7 @@ fn play_voice(
     }
     let dropped = control.take_conditions().into_iter();
     let dropped = dropped.map(|condition| match condition {
-        Condition::NotesDropped { node, count, .. } if node == NodeId::new(TONE) => count,
+        Condition::NotesDropped { count, .. } => count,
         _ => 0,
     });
     (device.heard, dropped.sum())
@@ -587,66 +670,245 @@ fn first_heard(heard: &[f32]) -> Option<usize> {
     heard.iter().position(|sample| *sample != 0.0)
 }
 
-/// What is sent is kept until its time is heard. More notes than there is room for are reported, and
-/// none of those that sound goes on for ever, although its end is among those that found no room.
+/// A note keeps its place in the queue until it is heard. So an application learns at once that there is
+/// no room for more, and none is lost on its way.
 #[test]
-fn notes_that_find_no_room_behind_latency_are_reported_and_end() {
+fn notes_behind_latency_wait_in_the_queue_until_they_are_heard() {
     const ROOM: usize = 64;
     const START: usize = 30 * STEP;
-    const END: usize = 36 * STEP;
-    let core = core().with_queue_size(ROOM).with_note_events(1);
     let by = By::MoreThanAFade;
+    let mut sent = 0;
+    let core = core().with_queue_size(ROOM);
     let (heard, dropped) = play_voice(core, &late_voice(by), |control, time| {
-        for id in (0..).map(NoteId).take(ROOM) {
-            let (pitch, velocity) = (Pitch::new(60.0).expect("in range"), Amount::ONE);
-            let action = match time {
-                START => NoteAction::Start {
-                    id,
-                    pitch,
-                    velocity,
-                },
-                END => NoteAction::End { id, velocity },
-                _ => return,
-            };
-            let sent = control.send_note(NodeId::new(TONE), at(time), action);
-            sent.expect("room");
+        if time < START {
+            return;
         }
+        let tone = NodeId::new(TONE);
+        while sent < 3 * ROOM as u64 {
+            match control.send_note(tone, at(time), start_note(sent)) {
+                Ok(()) => sent += 1,
+                Err(error) => {
+                    assert!(matches!(error, SendError::Full), "{error}");
+                    break;
+                }
+            }
+        }
+        // Each time that so many are heard, the next ones find room.
+        let rounds = (time - START) / (by.samples() + STEP) + 1;
+        assert_eq!(sent, (rounds.min(3) * ROOM) as u64, "at {time}");
     });
-    assert_eq!(dropped, ROOM as u64);
-    let [start, end] = [START, END].map(|sent| sent + STEP + by.samples());
-    assert_eq!(first_heard(&heard), Some(start));
-    assert!(heard[start..end].iter().all(|sample| *sample != 0.0));
-    assert_eq!(first_heard(&heard[end..]), None);
+    assert_eq!((sent, dropped), (3 * ROOM as u64, 0));
+    assert_eq!(first_heard(&heard), Some(START + STEP + by.samples()));
 }
 
-/// They can be more than an application can send in one control step, or a node can give in one.
-#[test]
-fn notes_that_come_together_as_latency_goes_take_no_memory() {
-    const EACH: usize = 16;
-    const EDIT: usize = 38 * STEP;
-    let sent = late_voice(By::MoreThanAFade);
-    let mut given = sent.clone();
-    let harmony = NodeId::new(5);
-    given.nodes.insert(harmony, NodeSpec::new("harmony"));
+fn start_note(id: u64) -> NoteAction {
+    NoteAction::Start {
+        id: NoteId(id),
+        pitch: Pitch::new(60.0).expect("in range"),
+        velocity: Amount::ONE,
+    }
+}
+
+/// The instrument behind latency, with notes that come through a node beside that.
+fn harmony_behind(by: By) -> Graph {
+    let mut graph = late_voice(by);
+    let harmony = NodeId::new(HARMONY);
+    graph.nodes.insert(harmony, NodeSpec::new("harmony"));
     let tone = NodeId::new(TONE);
     let edges = [
         Edge::new((harmony, NOTES_OUT), (tone, NOTES)),
         Edge::new((harmony, SECONDS), (tone, QUIET.at(0))),
         Edge::new((harmony, SECONDS), (tone, QUIET.at(1))),
     ];
-    given.edges.extend((20..).map(EdgeId::new).zip(edges));
+    graph.edges.extend((20..).map(EdgeId::new).zip(edges));
+    graph
+}
+
+/// What a node gives is kept until its time is heard. More notes than there is room for are reported,
+/// and none of those that sound goes on for ever, although its end is among those that found no room.
+#[test]
+fn notes_that_find_no_room_behind_latency_are_reported_and_end() {
+    const EACH: usize = 4;
+    const START: usize = 10 * STEP;
+    // Longer than the way of a note, in which an output can fill some control steps but not all.
+    const END: usize = START + 30 * STEP;
+    let by = By::MoreThanAFade;
+    let session = Session::new(rate()).with_note_events(EACH);
+    let core = Core::new(session, types());
+    let (heard, dropped) = play_voice(core, &harmony_behind(by), |control, time| {
+        for id in 0..EACH as u64 / 2 {
+            let id = (time as u64 / STEP as u64) * EACH as u64 + id;
+            let action = match time {
+                START..END => start_note(id),
+                _ if (END..END + 30 * STEP).contains(&time) => NoteAction::End {
+                    id: NoteId(id - 30 * EACH as u64),
+                    velocity: Amount::ONE,
+                },
+                _ => return,
+            };
+            let sent = control.send_note(NodeId::new(HARMONY), at(time), action);
+            sent.expect("room");
+        }
+    });
+    assert!(dropped > 0);
+    assert_eq!(first_heard(&heard), Some(START + STEP + by.samples()));
+    assert_eq!(first_heard(&heard[END + 31 * STEP + by.samples()..]), None);
+}
+
+/// How many notes the guide of a graph hears, if these go to a node. The edit is sent shortly before its
+/// time, when some of them are on their way.
+fn heard_by_the_guide(
+    graph: &Graph,
+    to: u64,
+    notes: impl Iterator<Item = usize>,
+    (moment, changes): (usize, Vec<Change>),
+) -> f32 {
+    let session = Session::new(rate()).with_note_events(2);
+    let core = Core::new(session, types());
+    let (mut notes, mut changes) = (notes.peekable(), Some(changes));
+    let (heard, dropped) = play_voice(core, graph, |control, time| {
+        while let Some(note) = notes.next_if(|note| *note < time + 4 * STEP) {
+            let sent = control.send_note(NodeId::new(to), at(note), start_note(note as u64));
+            sent.expect("room");
+        }
+        if time + 3 * STEP > moment {
+            if let Some(changes) = changes.take() {
+                send(control, moment, changes);
+            }
+        }
+    });
+    assert_eq!(dropped, 0);
+    heard.iter().sum()
+}
+
+fn guide_behind(by: By, more: Vec<Change>) -> Graph {
+    let mut changes = vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(by)),
+        plain(GUIDE, "guide"),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, way(LATE, GUIDE)),
+        edge(12, way(GUIDE, SINK)),
+    ];
+    changes.extend(more);
+    graph(changes)
+}
+
+#[test]
+fn notes_on_their_way_are_all_heard_when_an_edit_changes_the_latency() {
+    let notes = || (1000..1500).step_by(5);
+    for &from in By::ALL {
+        for &to in By::ALL {
+            // It also brings notes by another way, for which the audio side needs more memory.
+            let mut changes = changes_to(to);
+            let [harmony, guide] = [HARMONY, GUIDE].map(NodeId::new);
+            let others = Edge::new((harmony, NOTES_OUT), (guide, NOTES));
+            changes.extend([plain(HARMONY, "harmony"), edge(13, others)]);
+            let edit = (1250, changes);
+            let heard = heard_by_the_guide(&guide_behind(from, Vec::new()), GUIDE, notes(), edit);
+            assert_eq!(heard, 100.0, "from {from:?} to {to:?}");
+        }
+    }
+}
+
+/// A note that nobody will hear any more does not keep its place in the queue.
+#[test]
+fn notes_for_a_node_that_goes_make_room() {
+    const ROOM: usize = 16;
+    let core = core().with_queue_size(ROOM);
+    let harmony = plain(HARMONY, "harmony");
+    let graph = guide_behind(By::MoreThanAFade, vec![harmony]);
+    let (mut control, mut audio) = core.start(&graph).expect("a right graph");
+    let [guide, harmony] = [GUIDE, HARMONY].map(NodeId::new);
+    let fill = |control: &mut ControlSide<f32>, node, time| {
+        let sent = (0..).take_while(|_| {
+            let sent = control.send_note(node, at(time), start_note(0));
+            sent.is_ok()
+        });
+        sent.count()
+    };
+    let mut play = |control: &mut ControlSide<f32>| {
+        let mut device = Device {
+            sound: |_| 0.0,
+            first: 0,
+            heard: vec![0.0; 3000],
+        };
+        audio.compute(3000, &mut device);
+        control.take_conditions()
+    };
+    // For a moment the node hears the music as it is, and has gone before its notes could come.
+    send(&mut control, 1000, changes_to(By::One));
+    let clear = Change::ClearNode { id: guide };
+    send(&mut control, 1000, vec![clear]);
+    assert_eq!(fill(&mut control, guide, 900), ROOM - 2);
+    play(&mut control);
+    // By the time for which others are, it has gone altogether.
+    for _ in 1..ROOM {
+        let sent = control.send_note(guide, at(4000), start_note(0));
+        sent.expect("room");
+    }
+    send(&mut control, 3500, vec![Change::RemoveNode { id: guide }]);
+    let told = play(&mut control).into_iter();
+    let lost = told.filter(|told| matches!(told, Condition::NotFound { .. }));
+    assert_eq!(lost.count(), 1);
+    assert_eq!(fill(&mut control, harmony, 7000), ROOM);
+}
+
+/// Where effects change places, their edges wait until the old ones have faded out. Notes that are given
+/// meanwhile wait as well, also where the edge that brings them has only got another delay.
+#[test]
+fn notes_that_come_while_their_edge_waits_are_heard_when_it_begins() {
+    const EDIT: usize = 1000;
+    let notes = Edge::new(
+        (NodeId::new(HARMONY), NOTES_OUT),
+        (NodeId::new(GUIDE), NOTES),
+    );
+    let graph = graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(By::Hundred)),
+        plain(HARMONY, "harmony"),
+        plain(GUIDE, "guide"),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, way(LATE, GUIDE)),
+        edge(12, way(GUIDE, SINK)),
+        edge(13, notes),
+    ]);
+    let lead = |id, edge| Change::ReplaceEdge {
+        id: EdgeId::new(id),
+        edge,
+    };
+    let swap = vec![
+        lead(10, way(SOURCE, GUIDE)),
+        lead(11, way(GUIDE, LATE)),
+        lead(12, way(LATE, SINK)),
+    ];
+    // Fewer than the control steps in which the edges wait could bring, but more than those of the delay
+    // alone.
+    let times = || (EDIT..EDIT + 512).step_by(2 * STEP);
+    let heard = heard_by_the_guide(&graph, HARMONY, times(), (EDIT, swap));
+    assert_eq!(heard, times().map(|_| 2.0).sum::<f32>());
+}
+
+/// They can be more than an application can send in one control step, or a node can give in one.
+#[test]
+fn notes_that_come_together_as_latency_goes_take_no_memory() {
+    const EACH: usize = 16;
+    // All of them, and the edit.
+    const ROOM: usize = 15 * EACH + 1;
+    const EDIT: usize = 38 * STEP;
+    let by = By::MoreThanAFade;
+    let (sent, given) = (late_voice(by), harmony_behind(by));
+    let [tone, harmony] = [TONE, HARMONY].map(NodeId::new);
     // The harmony makes two of each note at one output.
     for (graph, to, count) in [(sent, tone, EACH), (given, harmony, EACH / 2)] {
-        let core = core().with_queue_size(2 * EACH).with_note_events(EACH);
+        let session = Session::new(rate()).with_note_events(EACH);
+        let core = Core::new(session, types()).with_queue_size(ROOM);
         let (heard, dropped) = play_voice(core, &graph, |control, time| {
             if (EDIT - 15 * STEP..EDIT).contains(&time) {
                 for id in 0..count {
-                    let start = NoteAction::Start {
-                        id: NoteId((time + id) as u64),
-                        pitch: Pitch::new(60.0).expect("in range"),
-                        velocity: Amount::ONE,
-                    };
-                    let sent = control.send_note(to, at(time), start);
+                    let sent = control.send_note(to, at(time), start_note((time + id) as u64));
                     sent.expect("room");
                 }
             } else if time == EDIT {
@@ -656,6 +918,53 @@ fn notes_that_come_together_as_latency_goes_take_no_memory() {
         assert_eq!(dropped, 0);
         // An edit that is sent for now applies one control step later, once its nodes have run.
         assert_eq!(first_heard(&heard), Some(EDIT + 2 * STEP + 1));
+    }
+}
+
+/// An application can follow another clock with a change in every control step. That is more than there
+/// is room for only if the latency is very long.
+#[test]
+fn an_application_learns_of_changes_of_the_transport_that_are_too_many() {
+    const CHANGES: u64 = 400;
+    const NODES: u64 = 20;
+    let long = Some(By::MoreThanAFade);
+    for (by, skipped) in [(None, 0), (Some(By::Hundred), 0), (long, CHANGES - 256)] {
+        let mut changes = vec![
+            plain(GUIDE, "guide"),
+            mono(SINK, sink::NAME),
+            edge(11, way(100 + NODES - 1, GUIDE)),
+            edge(12, way(GUIDE, SINK)),
+        ];
+        if by.is_some() {
+            // Sound that comes in has latency of its own.
+            changes.push(mono(SOURCE, source::NAME));
+            changes.push(edge(10, way(SOURCE, 100)));
+        }
+        let passes = || by.map_or(NodeSpec::new("level"), late);
+        changes.extend((100..100 + NODES).map(|id| node(id, passes())));
+        changes.extend((100..100 + NODES - 1).map(|id| edge(id + NODES, way(id, id + 1))));
+        let (mut control, mut audio) = core().start(&graph(changes)).expect("right");
+        for change in 0..CHANGES {
+            let tempo = Tempo::from_bpm(100 + u32::try_from(change).expect("a few"));
+            let meter = Meter::new(4, 4).expect("valid");
+            let transport = Transport::new(rate(), tempo.expect("not 0"), meter);
+            let time = at((10 + usize::try_from(change).expect("a few")) * STEP);
+            control
+                .send_transport(transport.started(time))
+                .expect("room");
+        }
+        let mut device = Device {
+            sound: |_| 0.0,
+            first: 0,
+            heard: vec![0.0; 500 * STEP],
+        };
+        audio.compute(500 * STEP, &mut device);
+        let told = control.take_conditions().into_iter();
+        let told = told.map(|told| match told {
+            Condition::TransportSkipped { count, .. } => count,
+            _ => 0,
+        });
+        assert_eq!(told.sum::<u64>(), skipped, "{by:?}");
     }
 }
 
@@ -772,62 +1081,146 @@ fn an_application_learns_the_latency_of_the_core_and_of_every_node() {
     assert_eq!(control.latency(), 0);
 }
 
+/// What a graph needs of memory for delays.
+fn needed(graph: &Graph) -> usize {
+    let session = Session::new(rate()).with_delay_memory(0);
+    let Err(refused) = graph.check(&types(), &session) else {
+        return 0;
+    };
+    let [Refusal::DelayMemory { bytes, most: 0, .. }] = *refused.reasons() else {
+        panic!("{refused}");
+    };
+    bytes.expect("not so much")
+}
+
 #[test]
 fn a_graph_that_needs_too_much_memory_for_delays_is_refused() {
-    let session = |bytes| Session::new(rate()).with_delay_memory(bytes);
-    let types = registry::<f32>();
     let graph = sound_and_copy(By::MoreThanAFade);
-    let refusals = |bytes| graph.check(&types, &session(bytes)).err();
-    let refused = refusals(100).expect("too much");
-    let [Refusal::DelayMemory { bytes, most, .. }] = *refused.reasons() else {
-        panic!("{refused}");
-    };
-    assert_eq!(most, 100);
-    // The sound of one edge, and little beside it for the values of the time before.
-    let sound = By::MoreThanAFade.samples() * size_of::<f32>();
-    assert!((sound..sound + 4000).contains(&bytes), "{bytes}");
+    let bytes = needed(&graph);
+    let check = |most| graph.check(&types(), &Session::new(rate()).with_delay_memory(most));
+    check(bytes).expect("as much as it needs");
+    let refused = check(bytes - 1).expect_err("too much");
     assert_eq!(
         refused.to_string(),
-        format!("it takes {bytes} bytes to line up all paths, and there are 100")
+        format!(
+            "it takes {bytes} bytes to line up all paths, and there are {}",
+            bytes - 1
+        )
     );
-    assert_eq!(refusals(bytes), None);
-    assert!(refusals(bytes - 1).is_some());
-
-    // Only the sound takes twice as much in larger samples. It is kept in whole control steps.
-    let refused = graph.check(&registry::<f64>(), &session(100)).err();
-    let refused = refused.expect("too much");
-    let [Refusal::DelayMemory { bytes: larger, .. }] = *refused.reasons() else {
-        panic!("{refused}");
-    };
-    let step = STEP * size_of::<f32>();
-    let kept = larger - bytes;
-    assert!((sound..sound + 3 * step).contains(&kept), "{kept}");
-    assert_eq!(kept % step, 0);
-
-    // Each channel of the sound that waits takes the same.
-    let [one, two] = [Layout::mono(), Layout::stereo()].map(|layout| {
-        let mut graph = graph.clone();
-        for (id, name) in [(8, source::NAME), (SINK, sink::NAME)] {
-            let end = NodeSpec::new(name).with_setting(LAYOUT, layout.clone());
-            graph.nodes.insert(NodeId::new(id), end);
-        }
-        graph.edges.insert(EdgeId::new(12), against(8));
-        let refused = graph.check(&types, &session(100)).err();
-        let refused = refused.expect("too much");
-        let [Refusal::DelayMemory { bytes, .. }] = *refused.reasons() else {
-            panic!("{refused}");
-        };
-        bytes
-    });
-    assert_eq!((one, two), (bytes, bytes + kept));
 
     // While it plays, such an edit changes nothing.
-    let start = sound_and_copy(By::One);
-    let core = Core::<f32>::new(session(2000), registry());
-    let (mut control, _audio) = core.start(&start).expect("little enough");
+    let session = Session::new(rate()).with_delay_memory(bytes - 1);
+    let core = Core::new(session, types());
+    let (mut control, _audio) = core.start(&sound_and_copy(By::One)).expect("little enough");
     let edit = control.preparer().expect("nothing is withdrawn");
     let edit = edit.prepare(Edit::new(changes_to(By::MoreThanAFade)));
     let PrepareError { refusals, .. } = edit.expect_err("too much");
-    assert!(refusals.to_string().contains("to line up all paths"));
+    assert_eq!(refusals.to_string(), refused.to_string());
     assert_eq!(control.latency(), 33);
+}
+
+/// Also where nobody hears the node that has it.
+#[test]
+fn a_latency_that_is_too_long_to_be_counted_is_refused() {
+    let mut types = types();
+    types.insert(Endless).expect("a new name");
+    let mut graph = Graph::default();
+    let session = Session::new(rate()).with_delay_memory(usize::MAX);
+    let endless = Edit::new([plain(1, "endless")]).apply(&mut graph, &types, &session);
+    let refused = endless.expect_err("nobody can wait for so long");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "it takes more bytes than can be counted to line up all paths, and there are {}",
+            usize::MAX
+        )
+    );
+}
+
+/// Instruments behind some latency, with parameters and with notes that come through edges, and beside
+/// them sound with two channels that waits for others.
+#[test]
+fn delays_take_as_much_memory_as_was_counted() {
+    let graph = |by: Option<By>, voices: u64, waits: bool| {
+        let stereo = |name| NodeSpec::new(name).with_setting(LAYOUT, Layout::stereo());
+        let mut changes = vec![
+            mono(SOURCE, source::NAME),
+            node(LATE, by.map_or(NodeSpec::new("level"), late)),
+            plain(HARMONY, "harmony"),
+            node(8, stereo(source::NAME)),
+            plain(MIX, "mix"),
+            node(SINK, stereo(sink::NAME)),
+            edge(10, way(SOURCE, LATE)),
+            edge(11, into_mix(LATE, 0)),
+            edge(13, way(MIX, SINK)),
+        ];
+        if waits {
+            changes.push(edge(12, against(8)));
+        }
+        for voice in 100..100 + voices {
+            let [late, tone, harmony] = [LATE, voice, HARMONY].map(NodeId::new);
+            let sound = Edge::new((late, OUT), (tone, SIDECHAIN));
+            let notes = Edge::new((harmony, NOTES_OUT), (tone, NOTES));
+            changes.push(mono(voice, "tone"));
+            changes.push(edge(voice + voices, sound));
+            changes.push(edge(voice + 2 * voices, notes));
+        }
+        graph(changes)
+    };
+    let memory = |graph: &Graph| {
+        let mut sides = None;
+        let used = allocation_counter::measure(|| sides = core().start(graph).ok());
+        assert!(sides.is_some());
+        used.bytes_current
+    };
+    // The source has latency as well, and the late node takes memory of its own.
+    let more = |by, voices, waits| {
+        let [late, other] = [Some(by), None].map(|by| graph(by, voices, waits));
+        let taken = memory(&late) - memory(&other);
+        (taken, needed(&late) - needed(&other))
+    };
+    for &by in By::ALL {
+        let (own, _) = more(by, 0, false);
+        for (voices, waits) in [(100, false), (0, true)] {
+            let (taken, counted) = more(by, voices, waits);
+            let taken = usize::try_from(taken - own).expect("it takes some");
+            assert!(
+                taken.abs_diff(counted) < 2000,
+                "{by:?}: {taken} of {counted}"
+            );
+        }
+    }
+}
+
+/// A node with more latency than there can be.
+struct Endless;
+
+impl NodeType for Endless {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "endless"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new().with_latency(usize::MAX))
+    }
+}
+
+impl MakeNode<f32> for Endless {
+    fn make(&self, (): &(), _: &Start<'_>) -> Result<impl Node<f32>, NodeError> {
+        Ok(Self)
+    }
+}
+
+impl Node<f32> for Endless {
+    fn compute(&mut self, _: &mut Stretch<'_, f32>) {}
 }

@@ -442,9 +442,9 @@ pub(crate) struct TransportPast {
 
 /// From when a node hears the music by how much later.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Shift {
+pub(crate) struct LagSpan {
     /// In samples.
-    pub(crate) lag: u64,
+    pub(crate) samples: u64,
     /// Its first sample.
     pub(crate) begin: u64,
     /// If the node comes only there, the sample from which on it runs. Until it begins, the music
@@ -454,7 +454,7 @@ pub(crate) struct Shift {
 
 impl TransportPast {
     /// So many changes are kept. If there are more of them on the way through the latency of a graph,
-    /// the oldest ones reach nodes early.
+    /// the oldest ones are skipped: nodes hear early what holds after them.
     const MOST: usize = 256;
 
     pub(crate) fn new(transport: Transport) -> Self {
@@ -464,16 +464,20 @@ impl TransportPast {
         }
     }
 
-    /// Keeps the changes of a control step.
-    pub(crate) fn keep(&mut self, changes: &[TransportChange]) {
+    /// Keeps the changes of the control step that begins at this sample, and says how many others found
+    /// no room any more before everybody has heard them. Nobody hears the music later than by this lag.
+    pub(crate) fn keep(&mut self, changes: &[TransportChange], start: u64, lag: u64) -> u64 {
+        let mut skipped = 0;
         for change in changes {
             if self.changes.len() == Self::MOST {
                 if let Some(oldest) = self.changes.pop_front() {
+                    skipped += u64::from(lag > 0 && oldest.sample + lag >= start);
                     self.before = oldest.transport;
                 }
             }
             self.changes.push_back(*change);
         }
+        skipped
     }
 
     /// The changes after a sample, or all. The first of them is the one with this place.
@@ -491,11 +495,11 @@ impl TransportPast {
     }
 
     /// Finds out what the transport is, in the control step that begins at this sample, for a node
-    /// that hears the music later. Each shift takes the place of the one before it. If the node has
+    /// that hears the music later. Each lag takes the place of the one before it. If the node has
     /// gone at a sample, the music stands still for it from there on.
     pub(crate) fn shift(
         &self,
-        shifts: &(impl Iterator<Item = Shift> + Clone),
+        lags: &(impl Iterator<Item = LagSpan> + Clone),
         gone: Option<u64>,
         start: u64,
         shifted: &mut TransportBuffer,
@@ -504,26 +508,23 @@ impl TransportPast {
         let time = |sample| Flicks::from_sample(sample, self.before.rate);
         // The last one that has begun, or the first one of all.
         let active = |sample: u64| {
-            shifts.clone().reduce(
-                |found, shift| {
-                    if shift.begin <= sample { shift } else { found }
-                },
-            )
+            lags.clone()
+                .reduce(|found, lag| if lag.begin <= sample { lag } else { found })
         };
-        let of = |shift: Shift, sample: Option<u64>| {
-            let sample = sample.and_then(|sample| sample.checked_sub(shift.lag));
-            self.at(sample).later(time(shift.lag))
+        let of = |lag: LagSpan, sample: Option<u64>| {
+            let sample = sample.and_then(|sample| sample.checked_sub(lag.samples));
+            self.at(sample).later(time(lag.samples))
         };
         let at = |sample: Option<u64>| {
-            let shift = active(sample.unwrap_or(0));
-            let Some(shift) = shift else {
+            let lag = active(sample.unwrap_or(0));
+            let Some(lag) = lag else {
                 return self.at(sample);
             };
-            match shift.stands_from {
-                Some(from) if sample.is_none_or(|sample| sample < shift.begin) => {
-                    of(shift, Some(from)).stopped(time(from))
+            match lag.stands_from {
+                Some(from) if sample.is_none_or(|sample| sample < lag.begin) => {
+                    of(lag, Some(from)).stopped(time(from))
                 }
-                _ => of(shift, sample),
+                _ => of(lag, sample),
             }
         };
         let gone = gone.unwrap_or(u64::MAX);
@@ -536,14 +537,14 @@ impl TransportPast {
         let mut next = start;
         while next < end.min(gone) {
             let sample = next;
-            let stands = |shift: &Shift| shift.stands_from.is_some() && sample < shift.begin;
-            let hears = active(sample).filter(|shift| !stands(shift));
-            let change = hears.and_then(|shift| {
-                let own = sample.checked_sub(shift.lag)?;
+            let stands = |lag: &LagSpan| lag.stands_from.is_some() && sample < lag.begin;
+            let hears = active(sample).filter(|lag| !stands(lag));
+            let change = hears.and_then(|lag| {
+                let own = sample.checked_sub(lag.samples)?;
                 let found = self.first_after(own.checked_sub(1));
                 self.changes.get(found).filter(|found| found.sample == own)
             });
-            let begins = shifts.clone().any(|shift| shift.begin == sample);
+            let begins = lags.clone().any(|lag| lag.begin == sample);
             if begins && sample > 0 || change.is_some() {
                 let (transport, before) = (at(Some(sample)), shifted.present());
                 let jumps = before.position(time(sample)) != transport.position(time(sample));
@@ -554,7 +555,7 @@ impl TransportPast {
                     is_jump,
                 });
             }
-            next = self.next_change(shifts.clone(), sample).unwrap_or(end);
+            next = self.next_change(lags.clone(), sample).unwrap_or(end);
         }
         let present = shifted.present();
         if gone < end && present.is_running() {
@@ -566,13 +567,13 @@ impl TransportPast {
         }
     }
 
-    /// The next sample after this one at which something can change under one of the shifts.
-    fn next_change(&self, shifts: impl Iterator<Item = Shift>, sample: u64) -> Option<u64> {
-        let next = shifts.flat_map(|shift| {
-            let begin = (shift.begin > sample).then_some(shift.begin);
-            let own = sample.checked_sub(shift.lag);
+    /// The next sample after this one at which something can change under one of the lags.
+    fn next_change(&self, lags: impl Iterator<Item = LagSpan>, sample: u64) -> Option<u64> {
+        let next = lags.flat_map(|lag| {
+            let begin = (lag.begin > sample).then_some(lag.begin);
+            let own = sample.checked_sub(lag.samples);
             let change = self.changes.get(self.first_after(own));
-            let change = change.map(|change| change.sample + shift.lag);
+            let change = change.map(|change| change.sample + lag.samples);
             [begin, change]
         });
         next.flatten().min()

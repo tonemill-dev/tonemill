@@ -10,19 +10,18 @@ use tracing::{debug, info, trace};
 use crate::audio::AudioSide;
 use crate::chance::Chance;
 use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
-use crate::crossing::{Edited, Fitted, Touched, step_of};
+use crate::crossing::{Edited, Fitted, Touched};
 use crate::curve::Curve;
 use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
-use crate::exchange::{Ingredients, Most, Returned, Transition};
+use crate::exchange::{Ingredients, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
 use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
-use crate::past::events_for;
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
-use crate::schedule::{GAIN, HandSize, Limits, describe_gain};
+use crate::schedule::{GAIN, HandSize, describe_gain};
 use crate::{Flicks, Meter, NoteAction, Sample, SampleRate, Tempo, Transport};
 
 /// Everything that a core needs before it starts.
@@ -74,7 +73,8 @@ use crate::{Flicks, Meter, NoteAction, Sample, SampleRate, Tempo, Transport};
 #[derive(Debug)]
 pub struct Core<S> {
     workshop: Workshop<S>,
-    limits: Limits,
+    /// The messages for which there is room.
+    messages: usize,
     seed: u64,
 }
 
@@ -200,10 +200,7 @@ impl<S: Sample> Core<S> {
                 types,
                 data: DataStore::new(),
             },
-            limits: Limits {
-                messages: 1024,
-                note_events: 64,
-            },
+            messages: 1024,
             seed: 0,
         }
     }
@@ -228,19 +225,12 @@ impl<S: Sample> Core<S> {
         self
     }
 
-    /// The same with room for so many messages that wait, instead of 1,024. A curve and an edit
-    /// are among them until they are over.
+    /// The same with room for so many messages that wait, instead of 1,024. A note is among them until
+    /// its node hears it, which is later behind [latency](ControlSide::latency_of), and a curve and an
+    /// edit until they are over.
     #[must_use]
     pub fn with_queue_size(mut self, messages: usize) -> Self {
-        self.limits.messages = messages;
-        self
-    }
-
-    /// The same with another number of events that a note output can give in one control step,
-    /// instead of 64.
-    #[must_use]
-    pub fn with_note_events(mut self, note_events: usize) -> Self {
-        self.limits.note_events = note_events;
+        self.messages = messages;
         self
     }
 
@@ -278,7 +268,7 @@ impl<S: Sample> Core<S> {
         };
         let Self {
             workshop,
-            limits,
+            messages,
             seed,
         } = self;
         let session = workshop.session.clone();
@@ -291,10 +281,10 @@ impl<S: Sample> Core<S> {
             "started"
         );
         let transport = standing(&session);
-        let (control, audio) = queue(limits.messages);
+        let (control, audio) = queue(messages);
         let mut control = ControlSide {
             workshop,
-            limits,
+            messages,
             queue: control,
             conditions: Conditions::default(),
             accounts: Accounts::default(),
@@ -317,10 +307,16 @@ impl<S: Sample> Core<S> {
             sample: 0,
         };
         let (first, _) = control.transition(&fitted, made, start);
-        let edits = limits.messages;
         Ok((
             control,
-            AudioSide::new(session, Chance::new(seed), first, audio, transport, edits),
+            AudioSide::new(
+                session,
+                Chance::new(seed),
+                first,
+                audio,
+                transport,
+                messages,
+            ),
         ))
     }
 }
@@ -364,6 +360,9 @@ impl<S> Error for StartError<S> {}
 
 /// When something that is sent applies: at a time on the clock, which can stand here for itself, or
 /// now.
+///
+/// The time is that of the music. Behind [latency](ControlSide::latency) a node hears the music later,
+/// and with it all that is sent, so what is sent for the same time is heard together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum When {
     /// At the first sample that is not computed yet when it arrives. So it never comes too late. An
@@ -392,7 +391,8 @@ impl From<Flicks> for When {
 /// instrument that takes the place of another before their time.
 pub struct ControlSide<S> {
     workshop: Workshop<S>,
-    limits: Limits,
+    /// The messages for which there is room.
+    messages: usize,
     queue: ControlEnd<S>,
     conditions: Conditions,
     accounts: Accounts,
@@ -453,8 +453,10 @@ impl<S: Sample> ControlSide<S> {
     /// By how many samples the sinks give the sound later than it comes in, or than notes are sent for.
     /// It is the same for all of them, as the core lines them up.
     ///
-    /// This is that of the graph after all edits that were sent. A source has a latency of one control
-    /// step, which counts like that of any other node.
+    /// This is that of the graph after all edits that were sent. What is heard now can still have that of
+    /// an earlier graph, until the edits have applied and their fades are over. A source has a latency of
+    /// one control step, which counts like that of any other node. Without a sink nothing is heard, and
+    /// this is 0.
     #[must_use]
     pub fn latency(&self) -> usize {
         let parts = &self.last().parts;
@@ -464,7 +466,8 @@ impl<S: Sample> ControlSide<S> {
     }
 
     /// By how many samples the outputs of a node give the sound later than it comes in, in the graph
-    /// after all edits that were sent. `None` if there is no such node.
+    /// after all edits that were sent. For a sink, that is the [latency](Self::latency) of all. `None` if
+    /// there is no such node.
     #[must_use]
     pub fn latency_of(&self, node: NodeId) -> Option<usize> {
         let node = self.last().parts.node(node)?;
@@ -483,11 +486,13 @@ impl<S: Sample> ControlSide<S> {
         &self.workshop.types
     }
 
-    /// Sends something about notes to a node, as if it came through one of its inputs for notes.
+    /// Sends something about notes to a node, as if it came through one of its inputs for notes. The
+    /// node hears it as much later as it hears the music.
     ///
     /// # Errors
     ///
-    /// If there is no such node, if it has no input for notes, or if the queue is full.
+    /// If there is no such node, if it has no input for notes, or if the queue is full. A note keeps its
+    /// place there until the node hears it.
     pub fn send_note(
         &mut self,
         node: NodeId,
@@ -502,7 +507,8 @@ impl<S: Sample> ControlSide<S> {
         self.send(when, Content::Note(node, action))
     }
 
-    /// Moves a parameter to a value, which it reaches at the end of the control step.
+    /// Moves a parameter to a value, which it reaches at the end of the control step. If the node hears
+    /// the music later, the parameter moves as much later.
     ///
     /// # Errors
     ///
@@ -582,7 +588,8 @@ impl<S: Sample> ControlSide<S> {
     }
 
     /// Moves the gain of an edge, which is a [`Ratio`](crate::unit::Ratio). If a signal without a
-    /// unit moves a parameter, it is the depth, in the unit by which the parameter is moved.
+    /// unit moves a parameter, it is the depth, in the unit by which the parameter is moved. The gain
+    /// moves together with the node to which the edge leads.
     ///
     /// # Errors
     ///
@@ -615,7 +622,11 @@ impl<S: Sample> ControlSide<S> {
         self.send(when, Content::Curve(to, curve))
     }
 
-    /// Changes the transport, at the time [since](Transport::since) which it holds.
+    /// Changes the transport, at the time [since](Transport::since) which it holds. A node hears that as
+    /// much later as it hears the music.
+    ///
+    /// Up to 256 changes can be on their way through the latency of a graph. If there are more, some are
+    /// [skipped](Condition::TransportSkipped).
     ///
     /// # Errors
     ///
@@ -632,7 +643,8 @@ impl<S: Sample> ControlSide<S> {
     /// [everything](Selection::Everything) also changes of the transport.
     ///
     /// A curve in progress stops at that time, and the value stays where it is. Notes that sound go
-    /// on until their end is sent again. What has applied by the time that this arrives stays.
+    /// on until their end is sent again. What has applied by the time that this arrives stays,
+    /// also if it is still on its way through latency.
     /// Edits stay as well: [`withdraw_edits`](Self::withdraw_edits) takes them back.
     ///
     /// What is not there counts as withdrawn, also if there never was such a node, edge or parameter.
@@ -704,10 +716,14 @@ impl<S: Sample> ControlSide<S> {
     /// The new nodes run for a whole control step before anybody hears them. So an edit that arrives
     /// later than that is late, and applies at the end of the control step that is computed next.
     ///
+    /// Behind [latency](Self::latency), each place of the graph changes when the sound of the edit's time
+    /// comes there. Until then the old nodes play on.
+    ///
     /// Two kinds of edits do not have everything at their time. If nodes for notes change places, the
     /// whole edit applies at the beginning of the next control step. If effects change places, the
     /// old edges between them fade out before the new ones fade in, which leaves a gap of about 13 ms
-    /// in their sound. The [answer](SentEdit) gives the times. What has to come exactly at its time
+    /// in their sound. It is longer by the latency of those that came first, as what was still on its way
+    /// through them is lost. The [answer](SentEdit) gives the times. What has to come exactly at its time
     /// goes into an edit of its own.
     ///
     /// No edit waits for the fades of another, and until they are over the audio side also computes
@@ -1009,14 +1025,9 @@ impl<S: Sample> ControlSide<S> {
             moment.sample = edited.fade.sample;
         }
 
-        let most = Most {
-            given: self.limits.note_events,
-            sent: self.limits.messages,
-        };
-        let kept = |reach| events_for(most.given, reach, step_of(session)).max(most.sent);
         let size = self.hands.max(HandSize {
-            sent: most.sent,
-            heard: edited.parts.most_notes(most.given, kept),
+            sent: self.messages,
+            heard: edited.parts.most_notes(session),
         });
         let hands = (size != self.hands).then_some(size);
         self.hands = size;
@@ -1026,7 +1037,6 @@ impl<S: Sample> ControlSide<S> {
             session,
             checked: &fitted.checked,
             sample: moment.sample,
-            most,
             transport: standing(session),
             made: nodes.collect(),
             hands,

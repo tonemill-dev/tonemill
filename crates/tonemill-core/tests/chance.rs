@@ -305,7 +305,8 @@ struct RelayNode {
 
 impl<S: Sample> Node<S> for RelayNode {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let later = |event: &NoteEvent| NoteEvent::new(event.sample + self.by, event.action);
+        let rate = stretch.session().rate();
+        let later = |event: &NoteEvent| event.later(self.by, rate);
         self.events.extend(stretch.notes().iter().map(later));
         let end = stretch.sample() + stretch.frames() as u64;
         while self.events.front().is_some_and(|event| event.sample < end) {

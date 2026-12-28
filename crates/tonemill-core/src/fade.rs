@@ -12,7 +12,7 @@ use crate::node::Session;
 use crate::parts::{Coming, Entrance};
 use crate::profile::Profile;
 use crate::queue::Message;
-use crate::schedule::{Book, ClockEdge, LiveValues, Plan, Turn};
+use crate::schedule::{Book, LiveValues, Plan, Turn};
 use crate::unit::Decibels;
 use crate::{AudioBuffer, Flicks, Sample, math};
 
@@ -91,44 +91,39 @@ pub(crate) enum Stage {
     Whole,
 }
 
-/// Goes through the layers of a link, from the last one to the first, and says what there is to hear
-/// of each.
-pub(crate) struct Stages {
-    /// The samples of the control step.
-    step: Range<u64>,
-    /// How long a fade lasts.
-    length: u64,
-    /// When the first of those that were seen begins.
-    next: u64,
-    /// Whether one of them is whole.
-    is_whole: bool,
+/// The samples in which each of some layers is the one that counts, from the last layer to the first. Each
+/// comes with the sample at which it begins, and takes the place of all before it. One that would begin
+/// only after another has taken its place never counts, so its span is empty.
+pub(crate) fn spans<T>(
+    layers: impl Iterator<Item = (T, u64)>,
+) -> impl Iterator<Item = (T, Range<u64>)> {
+    let mut next = u64::MAX;
+    layers.map(move |(layer, begin)| {
+        let span = begin..next;
+        next = begin.min(next);
+        (layer, span)
+    })
 }
 
-impl Stages {
-    pub(crate) const fn new(step: Range<u64>, length: u64) -> Self {
-        Self {
-            step,
-            length,
-            next: u64::MAX,
-            is_whole: false,
-        }
-    }
+/// The same for the layer in one place of a list.
+pub(crate) fn span_of<T>(layers: &[T], place: usize, begin: impl Fn(&T) -> u64) -> Range<u64> {
+    let layers = layers[place..].iter().rev();
+    let spans = spans(layers.map(|layer| ((), begin(layer))));
+    spans.last().map_or(0..0, |((), span)| span)
+}
 
-    /// The stage of a layer that begins at this sample.
-    pub(crate) const fn of(&mut self, begin: u64) -> Stage {
-        // What a later one takes the place of before it has begun never sounds.
-        if self.is_whole || begin >= self.next {
-            return Stage::Gone;
-        }
-        self.next = begin;
-        if begin >= self.step.end {
-            return Stage::Waits;
-        }
-        self.is_whole = begin + self.length <= self.step.start;
-        if self.is_whole {
-            Stage::Whole
+impl Stage {
+    /// That of a layer with this span, in a control step of these samples, if a fade lasts so long.
+    pub(crate) const fn of(span: &Range<u64>, step: &Range<u64>, length: u64) -> Self {
+        let is_over = span.end.saturating_add(length) <= step.start;
+        if span.start >= span.end || is_over {
+            Self::Gone
+        } else if span.start >= step.end {
+            Self::Waits
+        } else if span.start + length <= step.start {
+            Self::Whole
         } else {
-            Stage::Fades(self.step.end - begin)
+            Self::Fades(step.end - span.start)
         }
     }
 }
@@ -258,7 +253,7 @@ impl<S: Sample> Fades<S> {
         // The last edit knows about the fades of those before it.
         let last = self.edits.back()?;
         let (from, _) = last.plans.get(last.next_plan)?;
-        if self.first(*from) >= start + self.step {
+        if self.first(Some(*from)) >= start + self.step {
             return None;
         }
         let last = self.edits.back_mut()?;
@@ -301,23 +296,21 @@ impl<S: Sample> Fades<S> {
     }
 
     /// The first sample of something that comes, or 0 if it has been there for long enough.
-    pub(crate) fn first(&self, coming: Coming) -> u64 {
-        let moment = self.moment(coming.fade.edit);
-        moment.map_or(0, |moment| moment + coming.delay)
-    }
-
-    /// The first sample at which a node hears the music by so much later, or 0 if that has been so for
-    /// long enough.
-    pub(crate) fn first_of(&self, clock: &ClockEdge) -> u64 {
-        clock.arrival.coming.map_or(0, |coming| self.first(coming))
+    pub(crate) fn first(&self, coming: Option<Coming>) -> u64 {
+        let begin = |coming: Coming| Some(self.moment(coming.fade.edit)? + coming.delay);
+        coming.and_then(begin).unwrap_or(0)
     }
 
     /// Finds out what there is to hear in a control step of edges that take the place of each other,
     /// from the last one to the first.
     pub(crate) fn arrive<'a>(&self, edges: impl Iterator<Item = &'a mut Arrival>, start: u64) {
-        let mut stages = Stages::new(start..start + self.step, self.length);
-        for edge in edges {
-            edge.stage = stages.of(edge.coming.map_or(0, |coming| self.first(coming)));
+        let step = start..start + self.step;
+        let edges = edges.map(|edge| {
+            let begin = self.first(edge.coming);
+            (edge, begin)
+        });
+        for (edge, span) in spans(edges) {
+            edge.stage = Stage::of(&span, &step, self.length);
             let was_there = edge
                 .enters()
                 .is_none_or(|enters| enters == Entrance::WasThere);

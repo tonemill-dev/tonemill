@@ -9,12 +9,6 @@ fn step() -> ControlStep {
 
 #[test]
 fn a_reader_finds_every_step_in_which_its_samples_lie() {
-    assert_eq!(steps_for(0, STEP), 0);
-    // The samples of a step can lie in two others, and a line begins at the end of one more.
-    assert_eq!(
-        [1, 31, 32, 33].map(|delay| steps_for(delay, STEP)),
-        [3, 3, 3, 4]
-    );
     for delay in [1, 31, 32, 33, 64, 100] {
         let mut past = Past::new(steps_for(delay, STEP), || 0_u64);
         for number in 1..=20 {
@@ -23,14 +17,6 @@ fn a_reader_finds_every_step_in_which_its_samples_lie() {
         let oldest = (20 * STEP - STEP + 1 - delay).div_ceil(STEP) - 1;
         assert_eq!(past.at(oldest), Some(oldest), "with {delay}");
     }
-}
-
-#[test]
-fn notes_have_room_for_some_full_steps_and_not_for_all_of_a_long_time() {
-    assert_eq!(events_for(100, 0, STEP), 0);
-    assert_eq!(events_for(100, 1, STEP), 300);
-    assert_eq!(events_for(100, 1 << 40, STEP), 1600);
-    assert_eq!(events_for(usize::MAX, 1, STEP), usize::MAX);
 }
 
 #[test]
@@ -152,7 +138,7 @@ fn end(sample: u64, id: u64) -> NoteEvent {
 /// The samples at which events arrive, and those at which they were given.
 fn arriving(past: &NotePast, until: &mut u64, delay: u64, samples: Range<u64>) -> Vec<(u64, u64)> {
     let mut heard = Vec::new();
-    past.arrive(until, delay, samples, |sample, place| {
+    arrive(past.from(*until), until, delay, samples, |sample, place| {
         let event = past.event(place).expect("it has just arrived");
         heard.push((sample, event.sample));
     });

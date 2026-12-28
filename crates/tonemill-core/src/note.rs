@@ -187,8 +187,9 @@ impl fmt::Display for ChordError {
 
 impl std::error::Error for ChordError {}
 
-/// Something that a note signal says, and the sample at which it happens.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Something that a note signal says, and the sample at which it happens. Two are equal if all that is
+/// to be seen of them is.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct NoteEvent {
     /// The sample on the clock.
@@ -200,6 +201,13 @@ pub struct NoteEvent {
     pub origin: NoteOrigin,
     /// How many samples later than in the music it comes, as all latency before it adds up.
     pub(crate) late: u64,
+}
+
+impl PartialEq for NoteEvent {
+    fn eq(&self, other: &Self) -> bool {
+        let seen = |event: &Self| (event.sample, event.action, event.origin);
+        seen(self) == seen(other)
+    }
 }
 
 impl NoteEvent {
@@ -214,16 +222,18 @@ impl NoteEvent {
         }
     }
 
-    /// The same at a later sample, for somebody who hears the music later.
-    pub(crate) fn at(self, sample: u64, rate: SampleRate) -> Self {
-        let by = sample.saturating_sub(self.sample);
-        if by == 0 {
+    /// The same so many samples later, for somebody who hears the music later. With a chord, the time
+    /// at which the next one begins moves along.
+    ///
+    /// A node with [latency](crate::node::NodeDescription::with_latency) gives each event like this.
+    #[must_use]
+    pub fn later(self, samples: u64, rate: SampleRate) -> Self {
+        if samples == 0 {
             return self;
         }
-        let late = self.late.saturating_add(by);
         let mut event = Self {
-            sample,
-            late,
+            sample: self.sample.saturating_add(samples),
+            late: self.late.saturating_add(samples),
             ..self
         };
         if let NoteAction::Chord {
@@ -231,7 +241,7 @@ impl NoteEvent {
             ..
         } = &mut event.action
         {
-            *time = *time + Flicks::from_sample(by, rate);
+            *time = *time + Flicks::from_sample(samples, rate);
         }
         event
     }
@@ -337,6 +347,8 @@ pub struct NoteBuffer {
     /// The place of the event that ends all, instead of ends that found no room.
     end_of_all: Option<usize>,
     dropped: usize,
+    /// Events that were given for samples of other stretches.
+    misplaced: usize,
 }
 
 impl NoteBuffer {
@@ -348,6 +360,7 @@ impl NoteBuffer {
             most,
             end_of_all: None,
             dropped: 0,
+            misplaced: 0,
         }
     }
 
@@ -367,6 +380,19 @@ impl NoteBuffer {
             };
             self.end_of_all = Some(self.insert(&NoteEvent::new(sample, NoteAction::AllEnd)));
         }
+    }
+
+    /// Adds an event that a node gives in these samples. One for another sample comes at the nearest
+    /// one, so that no end of a note is lost.
+    pub(crate) fn push_within(&mut self, [first, last]: [u64; 2], event: &NoteEvent) {
+        let sample = event.sample.clamp(first, last);
+        self.misplaced += usize::from(sample != event.sample);
+        self.push(NoteEvent::new(sample, event.action));
+    }
+
+    /// Events since the last [`clear`](Self::clear) that did not come at their own samples.
+    pub(crate) const fn misplaced(&self) -> usize {
+        self.misplaced
     }
 
     fn insert(&mut self, event: &NoteEvent) -> usize {
@@ -401,6 +427,7 @@ impl NoteBuffer {
         self.events.clear();
         self.end_of_all = None;
         self.dropped = 0;
+        self.misplaced = 0;
     }
 }
 

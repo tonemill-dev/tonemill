@@ -321,3 +321,19 @@ proptest! {
         prop_assert!(sounding(buffer.events()).is_subset(&sounding(&sent)));
     }
 }
+
+/// Somebody who hears the music later is told about the next chord as long before it as others are.
+#[test]
+fn an_event_that_comes_later_moves_the_next_chord_as_well() {
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let time = |sample| Flicks::from_sample(sample, rate);
+    let chord = |root| Chord::new(PitchClass::from(root), []).expect("few pitches");
+    let told = |next| NoteAction::Chord {
+        present: chord(pitch(60.0)),
+        next: Some((chord(pitch(67.0)), time(next))),
+    };
+    let later = NoteEvent::new(640, told(6400)).later(100, rate);
+    assert_eq!((later.sample, later.action), (740, told(6500)));
+    // Nobody can tell it from one that was given there.
+    assert_eq!(start(640, 1).later(100, rate), start(740, 1));
+}

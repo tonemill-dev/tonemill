@@ -58,7 +58,7 @@ pub(crate) const fn steps_for(delay: u64, step: u64) -> u64 {
 
 /// Where the end of a control step lies for somebody who hears it later.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Moment {
+pub(crate) enum StepEnd {
     /// At the end of a control step, by its number.
     AtEnd(u64),
     /// Between the ends of the step before this one and of this one. The second number is the
@@ -66,7 +66,7 @@ pub(crate) enum Moment {
     Within(u64, usize),
 }
 
-impl Moment {
+impl StepEnd {
     /// The end of the control step with this number, for somebody who hears it so many samples
     /// later. All before the start of the clock is as it was then.
     pub(crate) fn behind(number: u64, delay: u64, step: usize) -> Self {
@@ -75,6 +75,19 @@ impl Moment {
         match usize::try_from(delay % length).unwrap_or(0) {
             rest if rest > 0 && of > 0 => Self::Within(of, step - rest - 1),
             _ => Self::AtEnd(of),
+        }
+    }
+
+    /// What there is then, from what there is at the ends of control steps. `between` says what lies at a
+    /// sample between two of these.
+    pub(crate) fn find<T>(
+        self,
+        at: impl Fn(u64) -> T,
+        between: impl FnOnce(T, T, usize) -> T,
+    ) -> T {
+        match self {
+            Self::AtEnd(of) => at(of),
+            Self::Within(of, sample) => between(at(of - 1), at(of), sample),
         }
     }
 }
@@ -175,13 +188,8 @@ impl<S: Sample> Past<S> {
     ) -> Option<Line<S>> {
         let at = |number: u64| {
             let value = |number: u64| self.at(number.max(since));
-            match Moment::behind(number, delay, step.samples()) {
-                Moment::AtEnd(of) => value(of),
-                Moment::Within(of, sample) => {
-                    let before = value(of - 1)?;
-                    Some(Line::new(before, value(of)?, step).at(sample))
-                }
-            }
+            let between = |from, to, sample| Some(Line::new(from?, to?, step).at(sample));
+            StepEnd::behind(number, delay, step.samples()).find(value, between)
         };
         Some(Line::new(at(number - 1)?, at(number)?, step))
     }
@@ -195,7 +203,7 @@ pub(crate) struct Taken<S> {
     pub(crate) is_silent: bool,
 }
 
-/// The events that a node has given, or that were sent to it, for those that hear them later.
+/// The events that an output has given, for those that hear them later.
 ///
 /// Like a [`NoteBuffer`](crate::NoteBuffer), it takes a fixed number of events and loses no end of a
 /// note: if one finds no room, all notes end there.
@@ -225,13 +233,6 @@ impl NotePast {
 
     pub(crate) const fn is_empty(&self) -> bool {
         self.most == 0
-    }
-
-    /// Makes room for at least so many events.
-    pub(crate) fn need(&mut self, most: usize) {
-        self.most = most.max(self.most);
-        let more = (self.most + 1).saturating_sub(self.events.len());
-        self.events.reserve(more);
     }
 
     /// Takes over what another one keeps, as far as there is room.
@@ -273,34 +274,39 @@ impl NotePast {
         false
     }
 
-    /// Finds the events that somebody hears in some of the samples of a control step, each so many
-    /// samples later than it was given, with the sample and the place of each. `until` is the first
-    /// sample of which this reader has heard nothing yet, and moves on. What a shorter delay would
-    /// leave behind comes at the first of the samples.
-    pub(crate) fn arrive(
-        &self,
-        until: &mut u64,
-        delay: u64,
-        samples: Range<u64>,
-        mut hear: impl FnMut(u64, usize),
-    ) {
-        if samples.is_empty() {
-            return;
-        }
-        let first = self.events.partition_point(|event| event.sample < *until);
-        for (place, event) in self.events.iter().enumerate().skip(first) {
-            let sample = event.sample.saturating_add(delay).max(samples.start);
-            if sample >= samples.end {
-                break;
-            }
-            hear(sample, place);
-        }
-        *until = samples.end.saturating_sub(delay).max(*until);
+    /// The events of which a reader has not heard any, from this sample on, with their places.
+    pub(crate) fn from(&self, until: u64) -> impl Iterator<Item = (usize, &NoteEvent)> {
+        let first = self.events.partition_point(|event| event.sample < until);
+        self.events.iter().enumerate().skip(first)
     }
 
     pub(crate) fn event(&self, place: usize) -> Option<&NoteEvent> {
         self.events.get(place)
     }
+}
+
+/// Finds those of some events, which are in the order of time, that somebody hears in some of the samples
+/// of a control step, each so many samples later than it was given, with the sample and the place of
+/// each. `until` is the first sample of which this reader has heard nothing yet, and moves on. What a
+/// shorter delay would leave behind comes at the first of the samples.
+pub(crate) fn arrive<'a>(
+    events: impl Iterator<Item = (usize, &'a NoteEvent)>,
+    until: &mut u64,
+    delay: u64,
+    samples: Range<u64>,
+    mut hear: impl FnMut(u64, usize),
+) {
+    if samples.is_empty() {
+        return;
+    }
+    for (place, event) in events.skip_while(|(_, event)| event.sample < *until) {
+        let sample = event.sample.saturating_add(delay).max(samples.start);
+        if sample >= samples.end {
+            break;
+        }
+        hear(sample, place);
+    }
+    *until = samples.end.saturating_sub(delay).max(*until);
 }
 
 /// Since when something is heard.

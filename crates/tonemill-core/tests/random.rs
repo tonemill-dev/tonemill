@@ -391,7 +391,7 @@ impl Case {
     fn new(recipe: &Recipe) -> Self {
         let rate = SampleRate::new(recipe.rate).expect("a valid rate");
         let step = ControlStep::new(recipe.step).expect("a power of two");
-        let session = Session::new(rate).with_step(step);
+        let session = Session::new(rate).with_step(step).with_note_events(2048);
         let mut graph = Graph::default();
         // Edges lead only from one to a later one, so that there are no loops. The ids are in
         // another order.
@@ -467,7 +467,7 @@ impl Case {
     /// Plays the graph in a core that is asked for so many samples at a time, over and over. Gives
     /// what the sinks gave, all that was accepted, and how much of it found nobody.
     fn play<S: Sample>(&self, calls: &[usize], ahead: u64) -> (Sounds<S>, Vec<Sent>, u64) {
-        let core = Core::new(self.session.clone(), registry::<S>()).with_note_events(2048);
+        let core = Core::new(self.session.clone(), registry::<S>());
         let (control, audio) = core.start(&self.graph).expect("a graph that makes sense");
         let mut player = Player {
             case: self,

@@ -45,6 +45,9 @@ impl Chance {
 
     /// The chance of something that belongs to this one, by its name, such as a channel, a sample or
     /// what the number is for. For a note there is [`of_note`](Self::of_note).
+    ///
+    /// A sample as a name is that of the clock. So noise from it is another one when an edit changes the
+    /// latency before the node, while the chance of a note stays the same.
     #[must_use]
     #[inline]
     pub const fn of(self, name: u64) -> Self {

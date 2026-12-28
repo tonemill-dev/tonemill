@@ -133,20 +133,12 @@ impl BySlot<Arc<Part>> {
             let mut view = Part::clone(part);
             for (link, own) in part.links.iter().zip(&mut view.links) {
                 let length = if link.is_for_notes() { 0 } else { length };
-                let mut next = u64::MAX;
-                for (layer, own) in link.layers.iter().zip(&mut own.layers).rev() {
-                    if layer.begin() >= next {
-                        // Another one has its place before it begins, so it takes none itself.
-                        own.way = None;
-                        continue;
-                    }
-                    let begin = link.needs_from(layer);
+                for ((layer, span), own) in link.spans().zip(own.layers.iter_mut().rev()) {
                     // In the control step in which another one takes its place both are needed.
-                    let is_over = next.saturating_add(length) <= samples.start;
-                    if begin >= samples.end || is_over {
+                    let is_over = span.end.saturating_add(length) <= samples.start;
+                    if span.is_empty() || is_over || link.needs_from(layer) >= samples.end {
                         own.way = None;
                     }
-                    next = begin;
                 }
             }
             parts.insert(slot, Arc::new(view));
@@ -200,7 +192,7 @@ impl<S: Sample> Exchange<S> {
                 Some(next) => {
                     if part.links != next.links
                         || part.leaves != next.leaves
-                        || part.clocks != next.clocks
+                        || part.lags != next.lags
                     {
                         exchange.wiring.push((slot, Wiring::new(next, pool)));
                     }
@@ -234,7 +226,7 @@ pub(crate) struct Memories<S> {
 impl<S: Sample> Memories<S> {
     /// What has to be other memory than before for somebody to look back so far. What was there before
     /// can be one of several.
-    fn between(before: &[Reach], to: (&Parts, &Reach), most: &Most, session: &Session) -> Self {
+    fn between(before: &[Reach], to: (&Parts, &Reach), session: &Session) -> Self {
         let (parts, reach) = to;
         let step = step_of(session);
         let (mut nodes, mut values) = (BTreeSet::new(), BTreeSet::new());
@@ -243,9 +235,6 @@ impl<S: Sample> Memories<S> {
                 Kept::Sound(output) | Kept::Cv(output) | Kept::Notes(output) => {
                     nodes.insert(output.node);
                 }
-                Kept::Sent(node) => {
-                    nodes.insert(node);
-                }
                 Kept::Value(value) => {
                     values.insert(value);
                 }
@@ -253,7 +242,7 @@ impl<S: Sample> Memories<S> {
         }
         let nodes = nodes.into_iter().filter_map(|slot| {
             let part = parts.all.get(slot)?;
-            Some((slot, NodePast::new(slot, part, reach, most, session)))
+            Some((slot, NodePast::new(slot, part, reach, session)))
         });
         let values = values.into_iter().map(|slot| {
             let steps = steps_for(reach.at(Kept::Value(slot)), step);
@@ -320,18 +309,9 @@ impl<S: Sample> Memories<S> {
     }
 }
 
-/// The most events for notes that there can be in one control step.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Most {
-    /// From one output.
-    pub(crate) given: usize,
-    /// From the application.
-    pub(crate) sent: usize,
-}
-
 impl<S: Sample> NodePast<S> {
     /// Memory for all outputs of a node to which somebody looks back.
-    fn new(slot: Slot, part: &Part, reach: &Reach, most: &Most, session: &Session) -> Self {
+    fn new(slot: Slot, part: &Part, reach: &Reach, session: &Session) -> Self {
         let step = step_of(session);
         let output = |place| Output { node: slot, place };
         let mut own = Self::default();
@@ -352,14 +332,11 @@ impl<S: Sample> NodePast<S> {
                 }
                 Signal::Notes => {
                     let reach = reach.at(Kept::Notes(output(own.notes.len())));
-                    own.notes.push(note_past(most.given, reach, step));
+                    let most = events_for(session.note_events(), reach, step);
+                    // Others look back in the control step in which something is kept.
+                    own.notes.push(NotePast::new(most, reach + step));
                 }
             }
-        }
-        let sent = reach.at(Kept::Sent(slot));
-        if sent > 0 {
-            own.sent = note_past(most.given, sent, step);
-            own.sent.need(most.sent);
         }
         own
     }
@@ -374,13 +351,7 @@ impl<S: Sample> NodePast<S> {
         for (own, other) in self.notes.iter_mut().zip(&mut other.notes) {
             own.take_over(other);
         }
-        self.sent.take_over(&mut other.sent);
     }
-}
-
-fn note_past(most: usize, reach: u64, step: u64) -> NotePast {
-    // Others look back in the control step in which something is kept.
-    NotePast::new(events_for(most, reach, step), reach + step)
 }
 
 /// Places that the audio side takes in as soon as an edit arrives, long before it needs them.
@@ -431,7 +402,6 @@ pub(crate) struct Ingredients<'a, S> {
     pub(crate) checked: &'a Checked,
     /// The sample from which on the edit is to apply.
     pub(crate) sample: u64,
-    pub(crate) most: Most,
     /// Any one, as the audio side knows which.
     pub(crate) transport: Transport,
     /// The nodes that were made for this edit.
@@ -469,8 +439,7 @@ impl<S: Sample> Transition<S> {
         let slots: BTreeSet<_> = edited.fresh.iter().map(|(_, slot)| *slot).collect();
         let turns = first.plan.turns.iter().copied();
         let turns = turns.filter(|turn| slots.contains(&turn.node)).collect();
-        let memories =
-            Memories::between(&edited.before, (&to, &to.reach), &ingredients.most, session);
+        let memories = Memories::between(&edited.before, (&to, &to.reach), session);
         for &(place, slot) in &edited.gains {
             let edge = &ingredients.checked.edges[place];
             let description = describe_gain(edge.gain_unit);
@@ -484,7 +453,7 @@ impl<S: Sample> Transition<S> {
         let plan = Plan::new(&settled.all, &order, &mut pool);
         let after = Exchange::between(&to, &settled, plan, &mut pool);
         let before = std::slice::from_ref(&to.reach);
-        let rest = Memories::between(before, (&settled, &to.rest), &ingredients.most, session);
+        let rest = Memories::between(before, (&settled, &to.rest), session);
         let transition = Self {
             number: fade.edit,
             sample: ingredients.sample,
@@ -529,6 +498,7 @@ impl<S: Sample> Transition<S> {
             }
         }
         if let Some(own) = &mut growth.hands {
+            own.take_over(hands);
             std::mem::swap(own, hands);
         }
     }
@@ -703,7 +673,7 @@ impl<S: Sample> Filling<S> {
             let value = Playing::new(LiveValue::waiting(description, value), is_steered);
             self.values.push((slot, value));
         }
-        let outputs = Outputs::new(part, ingredients.most.given, session);
+        let outputs = Outputs::new(part, session);
         self.outputs.push((slot, outputs));
         self.nodes.push((slot, running(part, role, pool)));
     }
@@ -760,6 +730,11 @@ impl Returned {
             let count = running.dropped;
             self.conditions
                 .push(Condition::NotesDropped { node, count });
+        }
+        if running.misplaced > 0 {
+            let count = running.misplaced;
+            self.conditions
+                .push(Condition::NotesMisplaced { node, count });
         }
         let mut add = |fault: Option<Fault>, condition: &dyn Fn(Phase) -> Condition| {
             let Some(fault) = fault else { return };

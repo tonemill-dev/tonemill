@@ -3094,7 +3094,8 @@ fn there_is_room_for_all_notes_that_can_come_in_one_step() {
     apply([node(OTHER, "harmony")], &mut with_other);
     // The device counts what is allocated.
     let mut device = Device::new(1000.0);
-    let core = || core().with_queue_size(8).with_note_events(2);
+    let session = Session::new(rate()).with_note_events(2);
+    let core = || Core::<f32>::new(session.clone(), types()).with_queue_size(8);
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     // Each output gives as much as it can, and the end of all.
     for action in [start(1, 60.0), end(1)] {
@@ -3106,7 +3107,8 @@ fn there_is_room_for_all_notes_that_can_come_in_one_step() {
     assert_eq!(dropped.len(), 13, "{dropped:?}");
 
     // Within one step, others take the places of all edges and give as much.
-    let core = || core().with_queue_size(8).with_note_events(1);
+    let session = Session::new(rate()).with_note_events(1);
+    let core = || Core::<f32>::new(session.clone(), types()).with_queue_size(8);
     let (mut control, mut audio) = core().start(&with_other).expect("a right graph");
     for (id, time) in [(FIRST, 325), (OTHER, 345)] {
         for note in 1..=2 {

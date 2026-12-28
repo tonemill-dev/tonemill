@@ -16,7 +16,7 @@ use crate::node::{
     NodeError, NodeType, NoteInputs, NoteOutput, Session, Start, Stretch,
 };
 use crate::nodes::sink;
-use crate::parameter::{Key, Values};
+use crate::parameter::{Description, Descriptions, Key, Values};
 use crate::parts::{Accounts, Entrance, Fade, Parts};
 use crate::registry::Registry;
 use crate::schedule::{BySlot, Plan, Pool};
@@ -36,12 +36,15 @@ const CV_OUT: Key<CvOutput<f64>> = Key::new("cv out");
 const NODES: usize = 6;
 const SINK: usize = NODES;
 
+/// How many samples of latency a node has.
+const LATENCY: Key<u32> = Key::new("latency");
+
 /// Something that hands on sound, notes and CV.
 #[derive(Debug)]
 struct Relay;
 
 impl NodeType for Relay {
-    type Settings = ();
+    type Settings = u32;
 
     fn name(&self) -> &'static str {
         "relay"
@@ -51,11 +54,16 @@ impl NodeType for Relay {
         "Hands on what it hears."
     }
 
-    fn read(&self, _: &Values) -> Result<(), NodeError> {
-        Ok(())
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let latency = Description::whole(LATENCY, "How much later it is.", 0..=5000, 0)?;
+        Ok(Descriptions::settings([latency])?)
     }
 
-    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+    fn read(&self, settings: &Values) -> Result<u32, NodeError> {
+        Ok(settings.get(LATENCY)?)
+    }
+
+    fn describe(&self, latency: &u32, _: &Session) -> Result<NodeDescription, NodeError> {
         let mono = || Channels::Fixed(Layout::mono());
         Ok(NodeDescription::new()
             .with_audio_inputs(INS, "What it hears.", mono())
@@ -63,12 +71,13 @@ impl NodeType for Relay {
             .with_audio_output(OUT, "What it gives.", mono())
             .with_note_output(NOTES_OUT, "The notes that it gives.")
             .with_cv_inputs_in(Unit::Ratio, CV, "The values that it hears.")
-            .with_cv_output_in(Unit::Ratio, CV_OUT, "The value that it gives."))
+            .with_cv_output_in(Unit::Ratio, CV_OUT, "The value that it gives.")
+            .with_latency(*latency as usize))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Relay {
-    fn make(&self, (): &(), _: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+    fn make(&self, _: &u32, _: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(Silent)
     }
 }
@@ -97,7 +106,7 @@ struct Next {
     /// Which of them lead to which other one, by their places in that order, and with what.
     edges: Vec<(usize, usize, Brings)>,
     /// Those that others replace, each with its latency.
-    replaced: Vec<(usize, usize)>,
+    replaced: Vec<(usize, u32)>,
 }
 
 fn next() -> impl Strategy<Value = Next> {
@@ -105,7 +114,7 @@ fn next() -> impl Strategy<Value = Next> {
     let order = Just((0..NODES).collect::<Vec<_>>()).prop_shuffle();
     let brings = prop_oneof![Just(Sound), Just(Notes), Just(Cv)];
     let edge = (0..NODES, 1..=NODES, brings);
-    let latency = prop_oneof![2 => Just(0), 1 => 1..64usize, 1 => 1..700usize, 1 => 1..5000usize];
+    let latency = prop_oneof![2 => Just(0), 1 => 1..64u32, 1 => 1..700u32, 1 => 1..5000u32];
     let replaced = vec((0..NODES, latency), 0..3);
     (after, order, vec(edge, 1..12), replaced).prop_map(|(after, order, edges, replaced)| Next {
         after,
@@ -119,11 +128,13 @@ fn id(node: usize) -> NodeId {
     NodeId::new(node as u64 + 1)
 }
 
-/// The graph with these edges, whose ids say from where to where they lead.
-fn graph(next: &Next) -> Graph {
+/// The graph with these edges, whose ids say from where to where they lead, and with nodes of these
+/// latencies.
+fn graph(next: &Next, latencies: &[u32; NODES]) -> Graph {
     let mut graph = Graph::default();
-    for node in 0..NODES {
-        graph.nodes.insert(id(node), NodeSpec::new("relay"));
+    for (node, latency) in latencies.iter().enumerate() {
+        let relay = NodeSpec::new("relay").with_setting(LATENCY, *latency);
+        graph.nodes.insert(id(node), relay);
     }
     graph.nodes.insert(id(SINK), NodeSpec::new(sink::NAME));
     let mut taken = BTreeSet::new();
@@ -175,7 +186,7 @@ fn edit(from: &Graph, to: &Graph, next: &Next) -> Edit {
     });
     let replaced = next.replaced.iter().map(|(node, _)| Change::ReplaceNode {
         id: id(*node),
-        node: NodeSpec::new("relay"),
+        node: to.nodes[&id(*node)].clone(),
     });
     Edit::new(gone.chain(new).chain(replaced).collect::<Vec<_>>())
 }
@@ -222,18 +233,17 @@ fn play(all: &[Next]) -> Result<(), TestCaseError> {
     types.insert(Relay).expect("a new name");
     let mut accounts = Accounts::default();
     let (mut parts, mut before) = (Parts::default(), Graph::default());
-    let (mut latencies, mut sample) = (vec![0; NODES + 1], 0);
+    let (mut latencies, mut sample) = ([0; NODES], 0);
     let mut ends = Vec::new();
     let mut number = EditNumber::FIRST;
     for next in all {
-        let after = graph(next);
-        let changes = edit(&before, &after, next);
         for &(node, latency) in &next.replaced {
             latencies[node] = latency;
         }
+        let after = graph(next, &latencies);
+        let changes = edit(&before, &after, next);
         let checked = Checked::new(&after, &types, &session);
-        let (mut checked, _) = checked.map_err(|e| TestCaseError::fail(e.to_string()))?;
-        checked.line_up(&latencies);
+        let (checked, _) = checked.map_err(|e| TestCaseError::fail(e.to_string()))?;
         let touched = Touched::by(&changes);
         let is_first = number == EditNumber::FIRST;
         let is_fresh = checked
@@ -294,7 +304,7 @@ fn after<const N: usize>(
     after: u64,
     order: [usize; NODES],
     edges: [(usize, usize, Brings); N],
-    replaced: &[(usize, usize)],
+    replaced: &[(usize, u32)],
 ) -> Next {
     Next {
         after,

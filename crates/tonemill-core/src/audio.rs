@@ -7,20 +7,20 @@ use crate::chance::Chance;
 use crate::condition::{Condition, Phase};
 use crate::curve::blend;
 use crate::exchange::Transition;
-use crate::fade::{Fades, Lent, Stage, fade_in, fade_into};
+use crate::fade::{Fades, Lent, Stage, fade_in, fade_into, span_of};
 use crate::graph::{CvAction, NodeId};
 use crate::live::{Cv, LiveValue};
 use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
 use crate::parts::{Coming, Entrance, Name};
-use crate::past::{Moment, NotePast, Onset};
+use crate::past::{NotePast, Onset, StepEnd, arrive};
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Selected};
 use crate::schedule::{
-    AudioEdge, AudioWay, ClockEdge, CvEdge, CvWay, Fault, Gathered, HandSize, Hands, Lead,
-    LiveValues, Memory, NodePast, NoteEdge, NotePlace, Output, Outputs, Playing, Role, Running,
-    Schedule, SentNote, Slot, Steered, Turn, Wiring,
+    AudioEdge, AudioWay, CvEdge, CvWay, Fault, Gathered, HandSize, Hands, LagStage, Lead,
+    LiveValues, Memory, NoteEdge, NotePlace, Output, Outputs, Playing, Role, Running, Schedule,
+    Slot, Steered, Turn, Wiring,
 };
-use crate::transport::{Shift, TransportPast};
+use crate::transport::{LagSpan, TransportPast};
 use crate::unit::Movement;
 use crate::{
     Audio, AudioBuffer, AudioMut, Flicks, Line, NoteAction, NoteBuffer, NoteEvent, Sample,
@@ -97,6 +97,9 @@ pub struct AudioSide<S> {
     late: Option<Condition>,
     /// What found nobody and was not told yet.
     lost: Option<Condition>,
+    /// Changes of the transport that some nodes have not heard, and of which the application was not
+    /// told yet.
+    skipped: u64,
     hands: Hands<S>,
 }
 
@@ -136,6 +139,7 @@ impl<S: Sample> AudioSide<S> {
             given: step.samples(),
             late: None,
             lost: None,
+            skipped: 0,
             hands: Hands::new(HandSize::default(), &session, transport),
             session,
             chance,
@@ -229,7 +233,6 @@ impl<S: Sample> AudioSide<S> {
         self.queue.tell_next_sample(self.next_step);
         let begin = Flicks::from_sample(start, rate);
         self.transports.next_step(start);
-        self.hands.sent.clear();
         self.hands.lag = None;
         self.end_fades(start);
         // Before the messages, as some of them can be for what an edit brings.
@@ -243,7 +246,12 @@ impl<S: Sample> AudioSide<S> {
             }
         }
         self.apply_messages(self.next_step, start, begin);
-        self.past.keep(self.transports.changes());
+        let changes = self.transports.changes();
+        self.skipped += self.past.keep(changes, start, self.schedule.plan.lag);
+        let count = self.skipped;
+        if count > 0 && self.queue.report(Condition::TransportSkipped { count }) {
+            self.skipped = 0;
+        }
         for untold in [&mut self.late, &mut self.lost] {
             if untold.is_some_and(|condition| self.queue.report(condition)) {
                 *untold = None;
@@ -302,6 +310,13 @@ impl<S: Sample> AudioSide<S> {
             std::mem::swap(&mut memory.buffers, &mut lent.buffers);
             memory.fades.lend(place, &mut lent);
         }
+        self.hands.sent.retain(|note| {
+            let is_heard = note.event.sample < nodes[note.node].heard_until;
+            if is_heard {
+                self.queue.make_room();
+            }
+            !is_heard
+        });
     }
 
     /// Applies all messages for samples before this one, in a control step that begins at `start`.
@@ -383,7 +398,10 @@ impl<S: Sample> AudioSide<S> {
         match message.content {
             Content::Note(node, action) => {
                 let node = book.node(node).filter(|&node| nodes[node].hears_notes);
-                let Some(node) = node else { return false };
+                let Some(node) = node else {
+                    self.queue.make_room();
+                    return false;
+                };
                 let event = NoteEvent::new(applies.max(start), action);
                 self.hands.send(node, &event);
             }
@@ -483,9 +501,8 @@ impl LiveValues {
                     .past
                     .keep(number, playing.value.stand(end, transport));
             }
-            // The tempo can act on a time or a rate at any moment.
-            playing.is_kept = !playing.past.is_empty()
-                && (playing.is_moving || playing.value.is_musical() || !playing.past.is_still());
+            playing.is_kept =
+                !playing.past.is_empty() && (playing.is_moving || !playing.past.is_still());
             playing.is_kept
         });
     }
@@ -581,7 +598,7 @@ impl<S: Sample> Running<S> {
     /// Computes one control step in the place of the node. `buffers` begins with those of the node.
     ///
     /// Thousands of nodes run in each step, and most of them hear the music all alike. What only others
-    /// need stays outside this function, which then takes a tenth less time.
+    /// need stays outside this function, so that it stays small.
     fn run(
         &mut self,
         place: Slot,
@@ -596,7 +613,7 @@ impl<S: Sample> Running<S> {
         // Outputs give only numbers, but a gain can lead beyond them. A filter that heard that once
         // would never forget it.
         let mut is_right = true;
-        if self.wiring.clocks.is_empty() {
+        if self.wiring.lags.is_empty() {
             for steered in self
                 .wiring
                 .steered
@@ -637,9 +654,6 @@ impl<S: Sample> Running<S> {
         for (output, buffer) in memory.outputs[place].audio.iter_mut().zip(buffers) {
             output.buffer = buffer;
         }
-        if self.keeps_past {
-            self.keep_sent(&mut memory.pasts[place], &hands.sent[sent.clone()]);
-        }
         is_right &= match &mut self.role {
             Role::Sink | Role::Vacant => true,
             Role::Source(gathered) => {
@@ -657,9 +671,8 @@ impl<S: Sample> Running<S> {
             Role::Node(_) => {
                 // Most nodes hear none.
                 hands.notes.clear();
-                if self.keeps_past || !sent.is_empty() || !self.wiring.inputs.notes.is_empty() {
+                if !sent.is_empty() || !self.wiring.inputs.notes.is_empty() {
                     memory.collect_notes(
-                        place,
                         &mut self.wiring,
                         &mut self.heard_until,
                         sent,
@@ -715,6 +728,10 @@ impl<S: Sample> Running<S> {
         if count > 0 && queue.report(Condition::NotesDropped { node, count }) {
             self.dropped = 0;
         }
+        let count = self.misplaced;
+        if count > 0 && queue.report(Condition::NotesMisplaced { node, count }) {
+            self.misplaced = 0;
+        }
     }
 
     /// Computes all parameters of a node that hears the music later.
@@ -727,13 +744,13 @@ impl<S: Sample> Running<S> {
         queue: &mut AudioEnd<S>,
     ) {
         let Wiring {
-            clocks,
+            lags,
             settled,
             steered,
             ..
         } = &mut self.wiring;
         if settled.is_none() {
-            let arrivals = clocks.iter_mut().rev().map(|clock| &mut clock.arrival);
+            let arrivals = lags.iter_mut().rev().map(|lag| &mut lag.arrival);
             memory.fades.arrive(arrivals, step.start);
         }
         // They are in the order of the parameters.
@@ -748,16 +765,8 @@ impl<S: Sample> Running<S> {
                 // By now it hears the music as it is.
                 memory.steer(parameter, own, step, is_new, queue);
             } else if !own.is_empty() || playing.is_kept || !playing.value.is_settled() {
-                memory.steer_behind(parameter, own, clocks, step, is_new, queue);
+                memory.steer_behind(parameter, own, lags, step, is_new, queue);
             }
-        }
-    }
-
-    /// Keeps what was sent to the node, if that reaches it later.
-    #[inline(never)]
-    fn keep_sent(&mut self, past: &mut NodePast<S>, sent: &[SentNote]) {
-        for note in sent {
-            self.dropped += u64::from(!past.sent.push(&note.event));
         }
     }
 
@@ -765,7 +774,7 @@ impl<S: Sample> Running<S> {
     #[inline(never)]
     fn shift_transport(&mut self, step: &Step<'_>, fades: &Fades<S>, hands: &mut Hands<S>) {
         let Wiring {
-            clocks,
+            lags,
             settled,
             leaves,
             ..
@@ -777,23 +786,23 @@ impl<S: Sample> Running<S> {
             hands.at_start = stood;
             return;
         }
-        let shift = |clock: &ClockEdge| {
+        let span = |lag: &LagStage| {
             let is_new = |coming: &Coming| coming.entrance == Entrance::WasThere;
-            let new = clock.arrival.coming.filter(is_new);
-            Shift {
-                lag: clock.lag,
-                begin: fades.first_of(clock),
+            let new = lag.arrival.coming.filter(is_new);
+            LagSpan {
+                samples: lag.samples,
+                begin: fades.first(lag.arrival.coming),
                 stands_from: new.map(|coming| fades.joined(coming)),
             }
         };
-        let as_it_is = clocks.is_empty().then_some(Shift {
-            lag: 0,
+        let as_it_is = lags.is_empty().then_some(LagSpan {
+            samples: 0,
             begin: 0,
             stands_from: None,
         });
-        let shifts = clocks.iter().map(shift).chain(as_it_is);
+        let spans = lags.iter().map(span).chain(as_it_is);
         step.past
-            .shift(&shifts, gone, step.start, &mut hands.transports);
+            .shift(&spans, gone, step.start, &mut hands.transports);
         hands.at_start = hands.transports.read(0..step.samples()).at_start;
         if gone.is_some_and(|gone| gone < step.start + step.samples() as u64) {
             self.stood = Some(hands.transports.present());
@@ -871,14 +880,16 @@ impl<S: Sample> Running<S> {
                 output.line = output.line.still();
             }
         }
-        let dropped = notes.iter().map(|notes| notes.dropped() as u64);
-        self.dropped += dropped.sum::<u64>();
+        for notes in &*notes {
+            self.dropped += notes.dropped() as u64;
+            self.misplaced += notes.misplaced() as u64;
+        }
         if !notes.is_empty() && (self.latency > 0 || settled != Some(0)) {
-            let clocks = &self.wiring.clocks;
+            let lags = &self.wiring.lags;
             let late = |sample: u64| {
-                let holds = |clock: &&ClockEdge| memory.fades.first_of(clock) <= sample;
-                let clock = clocks.iter().rev().find(holds).or(clocks.first());
-                self.latency + clock.map_or(0, |clock| clock.lag)
+                let holds = |lag: &&LagStage| memory.fades.first(lag.arrival.coming) <= sample;
+                let lag = lags.iter().rev().find(holds).or(lags.first());
+                self.latency + lag.map_or(0, |lag| lag.samples)
             };
             for notes in notes {
                 notes.set_late(late);
@@ -1014,7 +1025,7 @@ impl<S: Sample> Memory<S> {
         &mut self,
         parameter: Slot,
         edges: &mut [Steered],
-        clocks: &[ClockEdge],
+        lags: &[LagStage],
         step: &Step<'_>,
         is_new: bool,
         queue: &mut AudioEnd<S>,
@@ -1029,17 +1040,17 @@ impl<S: Sample> Memory<S> {
         if is_new {
             self.join_cv(&mut value, edges, step);
         }
-        let lags = clocks.iter().filter(|clock| clock.arrival.is_heard());
-        let lags = lags.map(|clock| {
-            let share = self.fades.share(clock.arrival.stage, step.samples());
+        let heard = lags.iter().filter(|lag| lag.arrival.is_heard());
+        let heard = heard.map(|lag| {
+            let share = self.fades.share(lag.arrival.stage, step.samples());
             let share = share.map(|share| share.now.into());
-            (clock.lag, share, self.acts(edges, step))
+            (lag.samples, share, self.acts(edges, step))
         });
         let now = (step.number, step.session.step());
-        let over = value.step_behind(step.end, &past, now, lags);
+        let over = value.step_behind(step.end, &past, now, heard);
         // While one lag takes the place of another, the value can stand still beside where it arrives.
-        let fades = |clock: &ClockEdge| matches!(clock.arrival.stage, Stage::Fades(_));
-        if edges.is_empty() && !is_kept && !clocks.iter().any(fades) {
+        let fades = |lag: &LagStage| matches!(lag.arrival.stage, Stage::Fades(_));
+        if edges.is_empty() && !is_kept && !lags.iter().any(fades) {
             value.settle();
         }
         self.values.were_held |= value.is_held();
@@ -1147,7 +1158,7 @@ impl<S: Sample> Memory<S> {
             let stage = edge.arrival.stage;
             let at_once = match (edge.arrival.coming, &edge.way) {
                 (Some(coming), Some(way)) if coming.entrance == Entrance::Begins => {
-                    let begin = self.fades.first(coming);
+                    let begin = self.fades.first(Some(coming));
                     self.begins(&way.lead, &mut edge.onset, begin, step)
                 }
                 (Some(coming), Some(_)) => coming.entrance == Entrance::AtOnce,
@@ -1194,9 +1205,9 @@ impl<S: Sample> Memory<S> {
             let taken = past.exactly(number?).filter(|taken| !taken.is_silent)?;
             (!frames.is_empty()).then(|| (at, taken.sound.read(frames)))
         };
-        match Moment::behind(step.number, lead.delay, frames) {
-            Moment::AtEnd(of) => [None, piece(Some(of), 0, 0..frames)],
-            Moment::Within(of, last) => {
+        match StepEnd::behind(step.number, lead.delay, frames) {
+            StepEnd::AtEnd(of) => [None, piece(Some(of), 0, 0..frames)],
+            StepEnd::Within(of, last) => {
                 let first = last + 1;
                 [
                     piece(of.checked_sub(1), 0, first..frames),
@@ -1312,7 +1323,6 @@ impl<S: Sample> Memory<S> {
     #[inline(never)]
     fn collect_notes(
         &mut self,
-        place: Slot,
         wiring: &mut Wiring<S>,
         heard_until: &mut u64,
         sent: Range<usize>,
@@ -1321,39 +1331,35 @@ impl<S: Sample> Memory<S> {
     ) {
         let Hands { notes, order, .. } = hands;
         let (sent, edges) = (&hands.sent[sent], &mut wiring.inputs.notes);
-        let sent_past = &self.pasts[place].sent;
-        if sent.is_empty() && edges.is_empty() && sent_past.is_empty() {
-            return;
-        }
         order.clear();
         let end = step.start + step.samples() as u64;
         let leaves = wiring.leaves.and_then(|leaves| self.fades.gone(leaves));
         let leaves = leaves.unwrap_or(u64::MAX);
-        let of_sent = |sample, event| NotePlace {
-            sample,
-            edge: None,
-            event: Some(event),
-        };
-        if sent_past.is_empty() {
-            let sent = sent.iter().enumerate();
-            let sent = sent.filter(|(_, note)| note.event.sample < leaves);
-            order.extend(sent.map(|(event, note)| of_sent(note.event.sample, event)));
-        } else {
+        if !sent.is_empty() {
             let mut hear = |lag, samples| {
-                sent_past.arrive(heard_until, lag, samples, |sample, event| {
-                    order.push(of_sent(sample, event));
+                let events = sent.iter().map(|note| &note.event).enumerate();
+                arrive(events, heard_until, lag, samples, |sample, event| {
+                    order.push(NotePlace {
+                        sample,
+                        edge: None,
+                        event: Some(event),
+                    });
                 });
             };
-            if wiring.clocks.is_empty() {
+            if wiring.lags.is_empty() {
                 hear(0, step.start..end.min(leaves));
             }
-            let first = |clock: &ClockEdge| self.fades.first_of(clock);
-            for (at, clock) in wiring.clocks.iter().enumerate() {
-                let next = wiring.clocks[at + 1..].iter().map(first);
-                let until = next.min().unwrap_or(u64::MAX).min(leaves).min(end);
+            let first = |lag: &LagStage| self.fades.first(lag.arrival.coming);
+            for (at, lag) in wiring.lags.iter().enumerate() {
+                let span = span_of(&wiring.lags, at, first);
                 // One that comes with its node has nothing before it.
-                let begin = if at == 0 { 0 } else { first(clock) };
-                hear(clock.lag, begin.max(step.start)..until);
+                let begin = if at == 0 { 0 } else { span.start };
+                let until = span.end.min(leaves).min(end);
+                hear(lag.samples, begin.max(step.start)..until);
+            }
+            if leaves <= end {
+                // It does not hear the rest any more.
+                *heard_until = u64::MAX;
             }
         }
         let mut first = 0;
@@ -1364,12 +1370,14 @@ impl<S: Sample> Memory<S> {
         // An event is large, so only its place is moved about.
         order.sort_unstable();
         let rate = step.session.rate();
-        let sent_past = &self.pasts[place].sent;
+        let later = |event: &NoteEvent, sample: u64| {
+            let samples = sample.saturating_sub(event.sample);
+            event.later(samples, rate)
+        };
         notes.extend(order.iter().filter_map(|place| {
             let Some(edge) = place.edge else {
-                let kept = sent_past.event(place.event?);
-                let event = kept.or_else(|| Some(&sent.get(place.event?)?.event))?;
-                return Some(event.at(place.sample, rate));
+                let note = sent.get(place.event?)?;
+                return Some(later(&note.event, place.sample));
             };
             let NoteEdge { way, origin, .. } = &edges[edge];
             let Some(event) = place.event else {
@@ -1383,7 +1391,7 @@ impl<S: Sample> Memory<S> {
                 Some(kept) => kept.event(event)?,
                 None => self.outputs.notes(lead.from).events().get(event)?,
             };
-            Some(event.at(place.sample, rate).through(*origin, gain))
+            Some(later(event, place.sample).through(*origin, gain))
         }));
     }
 
@@ -1397,16 +1405,14 @@ impl<S: Sample> Memory<S> {
         step: &Step<'_>,
         order: &mut Vec<NotePlace>,
     ) {
-        let begins = |edge: &NoteEdge| edge.coming.map_or(0, |coming| self.fades.first(coming));
+        let begins = |edge: &NoteEdge| self.fades.first(edge.coming);
         let mut before = None;
         for at in 0..edges.len() {
-            let (edge, later) = (&edges[at], &edges[at + 1..]);
-            let begin = begins(edge);
-            let end = later.iter().map(begins).min().unwrap_or(u64::MAX);
-            if begin >= end {
-                // Something else takes its place before it has begun.
+            let (edge, span) = (&edges[at], span_of(edges, at, begins));
+            if span.is_empty() {
                 continue;
             }
+            let begin = span.start;
             let place = |sample, event| NotePlace {
                 sample,
                 edge: Some(first + at),
@@ -1420,7 +1426,7 @@ impl<S: Sample> Memory<S> {
                 }
             }
             let step_end = step.start + step.samples() as u64;
-            let heard = begin.max(step.start)..end.min(leaves).min(step_end);
+            let heard = begin.max(step.start)..span.end.min(leaves).min(step_end);
             // The output of an edge that was there before can be gone.
             let Some(lead) = edge.way.filter(|_| !heard.is_empty()) else {
                 continue;
@@ -1435,7 +1441,8 @@ impl<S: Sample> Memory<S> {
                 } else {
                     0
                 });
-                kept.arrive(known, lead.delay, heard, |sample, event| {
+                let events = kept.from(*known);
+                arrive(events, known, lead.delay, heard, |sample, event| {
                     order.push(place(sample, Some(event)));
                 });
             } else {
@@ -1455,12 +1462,10 @@ impl<S: Sample> Memory<S> {
     /// Whether an edge for notes goes on among these: with another delay, at once or after it has
     /// waited for others to fade out.
     fn goes_on(&self, edge: &NoteEdge, from_here: &[NoteEdge]) -> bool {
-        let begins = |edge: &NoteEdge| edge.coming.map_or(0, |coming| self.fades.first(coming));
+        let begins = |edge: &NoteEdge| self.fades.first(edge.coming);
         let mut all = from_here.iter().enumerate();
-        let next = all.find(|(at, edge)| {
-            let mut later = from_here[at + 1..].iter();
-            edge.edge.is_some() && later.all(|later| begins(later) > begins(edge))
-        });
+        let next = all
+            .find(|(at, edge)| edge.edge.is_some() && !span_of(from_here, *at, begins).is_empty());
         next.is_some_and(|(_, next)| next.is_same(edge))
     }
 }

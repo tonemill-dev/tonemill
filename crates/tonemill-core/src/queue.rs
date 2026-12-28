@@ -184,8 +184,9 @@ impl Eq for Waiting {}
 /// What both sides can see at any time.
 #[derive(Debug, Default)]
 struct Shared {
-    /// Everything that was sent and has not done its work, but for withdrawals. Curves and edits are
-    /// among it until their memory is back, so that there is always room for their way back.
+    /// Everything that was sent and has not done its work, but for withdrawals. Notes are among it until
+    /// their nodes hear them. Curves and edits are until their memory is back, so that there is always
+    /// room for their way back.
     used: AtomicUsize,
     /// Withdrawals that the audio side has not taken in.
     withdrawals: AtomicUsize,
@@ -433,16 +434,20 @@ impl<S: Sample> AudioEnd<S> {
         self.waiting.push(waiting);
     }
 
-    /// Makes room for another message.
+    /// Makes room for another message, unless this one goes on to need its own: the memory of a curve
+    /// has to come back first, and a note has to be [heard](Self::make_room).
     pub(crate) fn take_out(&self, waiting: Waiting) -> Message {
-        // The memory of a curve has to come back first.
-        if !matches!(waiting.message.content, Content::Curve(..)) {
+        if !matches!(
+            waiting.message.content,
+            Content::Curve(..) | Content::Note(..)
+        ) {
             self.make_room();
         }
         waiting.message
     }
 
-    fn make_room(&self) {
+    /// Makes room for another message, as one has done its work.
+    pub(crate) fn make_room(&self) {
         self.shared.used.fetch_sub(1, Memory::Release);
     }
 

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use errors::chain;
 use simple::{
-    CV_OUT, DEPTH, HEIGHT, IN, LEVEL, NOTES, OUT, PITCH, PLAIN_CV, PLAIN_CV_OUT, registry,
+    CV_OUT, DEPTH, HEIGHT, IN, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV, PLAIN_CV_OUT,
+    registry,
 };
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Phase, Recipient};
@@ -21,7 +22,7 @@ use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{Edge, EdgeId, End, Graph, Group, GroupId, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
     AudioInput, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node, NodeDescription,
-    NodeError, NodeType, Place, Session, Start, Stretch,
+    NodeError, NodeType, NoteOutput, Place, Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
@@ -50,12 +51,17 @@ fn at(sample: u64) -> Flicks {
 
 /// A core with the simplest nodes and the ones of this file.
 fn core() -> Core<f32> {
+    core_for(Session::new(rate()))
+}
+
+fn core_for(session: Session) -> Core<f32> {
     let mut types = registry();
     types.insert(Faulty).expect("an unused name");
     types.insert(Player).expect("an unused name");
+    types.insert(Hasty).expect("an unused name");
     types.insert(Count).expect("an unused name");
     types.insert(Sum).expect("an unused name");
-    Core::new(Session::new(rate()), types)
+    Core::new(session, types)
 }
 
 /// A node with a setting for its layout.
@@ -630,7 +636,7 @@ fn a_node_that_goes_says_what_it_had_no_room_for() {
     graph.nodes.insert(OTHER, mono(source::NAME));
     let harmony = NodeId::new(77);
     graph.nodes.insert(harmony, NodeSpec::new("harmony"));
-    let core = core().with_note_events(1);
+    let core = core_for(Session::new(rate()).with_note_events(1));
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
     let gone = [VOICE, OTHER, harmony].map(|id| Change::RemoveNode { id });
     let preparer = control.preparer().expect("nothing is withdrawn");
@@ -841,7 +847,7 @@ fn notes_that_an_output_does_not_take_are_reported() {
     for id in [OTHER, SOURCE] {
         graph.nodes.insert(id, NodeSpec::new("harmony"));
     }
-    let core = core().with_note_events(3);
+    let core = core_for(Session::new(rate()).with_note_events(3));
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
     // Each has a second one, so half of those of the first node find no room.
     for sample in [0, 1, 2, 40, 41, 42] {
@@ -859,6 +865,64 @@ fn notes_that_an_output_does_not_take_are_reported() {
         other => panic!("{other:?}"),
     });
     assert_eq!(dropped.collect::<Vec<_>>(), [(OTHER, 6), (SOURCE, 1)]);
+}
+
+/// Gives each note at once, although it is for a later sample.
+struct Hasty;
+
+struct HastyNode(Place<NoteOutput>);
+
+impl NodeType for Hasty {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "hasty"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new()
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_note_output(NOTES_OUT, "The notes that it gives."))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Hasty {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(HastyNode(start.place(NOTES_OUT)?))
+    }
+}
+
+impl<S: Sample> Node<S> for HastyNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        for event in stretch.notes() {
+            stretch.send_note(self.0, event.later(20, stretch.session().rate()));
+        }
+    }
+}
+
+#[test]
+fn notes_that_a_node_gives_for_other_samples_are_reported() {
+    let mut graph = voice();
+    graph.nodes.insert(OTHER, NodeSpec::new("hasty"));
+    let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    // Those from the 13th sample of a control step on are for the next one.
+    for sample in [0, 11, 12, 40, 63] {
+        let sent = control.send_note(OTHER, at(sample), start(sample));
+        sent.expect("room");
+    }
+    play(&mut audio, 64);
+    let [Condition::NotesMisplaced { node, count, .. }] = control.take_conditions()[..] else {
+        panic!("one node has done so");
+    };
+    assert_eq!((node, count), (OTHER, 2));
 }
 
 /// Repeats a sound that the application hands over.

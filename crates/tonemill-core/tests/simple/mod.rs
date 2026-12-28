@@ -567,8 +567,10 @@ impl<S: Sample> Node<S> for HarmonyNode {
             stretch.send_note(self.output, *event);
             if let Some(second) = harmony(event) {
                 stretch.send_note(self.output, second);
-                let later = NoteEvent::new(second.sample + LATER, second.action);
-                stretch.send_note(self.seconds, later);
+                // This one has no latency, so it cannot be later than its own control step.
+                let last = stretch.sample() + stretch.frames() as u64 - 1;
+                let sample = last.min(second.sample + LATER);
+                stretch.send_note(self.seconds, NoteEvent::new(sample, second.action));
             }
         }
     }
@@ -925,21 +927,15 @@ impl<S: Sample> Node<S> for LateNode<S> {
         for ((output, input), level) in output.iter_mut().zip(input).zip(level) {
             *output = go_through(&mut self.sound, level * *input);
         }
+        let (by, rate) = (self.by as u64, stretch.session().rate());
         for event in stretch.notes() {
             assert!(self.events.len() < 4096, "a test has fewer");
-            self.events.push_back(*event);
+            self.events.push_back(event.later(by, rate));
         }
-        let (by, end) = (self.by as u64, stretch.sample() + stretch.frames() as u64);
-        while self
-            .events
-            .front()
-            .is_some_and(|event| event.sample + by < end)
-        {
+        let end = stretch.sample() + stretch.frames() as u64;
+        while self.events.front().is_some_and(|event| event.sample < end) {
             let event = self.events.pop_front().expect("it was seen");
-            stretch.send_note(
-                self.notes_out,
-                NoteEvent::new(event.sample + by, event.action),
-            );
+            stretch.send_note(self.notes_out, event);
         }
     }
 }
