@@ -35,9 +35,9 @@ impl Breath {
             self.next = self.next.wrapping_add(1);
             let white = f64::from(i32::from_be_bytes([a, b, c, d])) / 2_147_483_648.0;
             let [near, both] = &mut self.latest;
-            *near = *near * band.keeps[0] + white;
-            *both = *both * band.keeps[1] + *near;
-            *sample = S::from_f64(*both * band.gain);
+            *near = *near * band.keeps[0] + white * band.gains[0];
+            *both = *both * band.keeps[1] + *near * band.gains[1];
+            *sample = S::from_f64(*both);
         }
     }
 }
@@ -47,7 +47,9 @@ impl Breath {
 pub(super) struct Band {
     /// The share of the latest sample that is left in the next one, for each of them.
     keeps: [f64; 2],
-    gain: f64,
+    /// By which each of them gives a mean level of 1. They are in front, so that what is left of the
+    /// samples before has that level as well after a leap of the pitch.
+    gains: [f64; 2],
 }
 
 impl Band {
@@ -62,11 +64,13 @@ impl Band {
         // recording.
         let keeps = [math::min(0.5 * hertz, WIDEST), hertz].map(|end| math::exp(-TAU * end / hz));
         let [near, far] = keeps;
-        // The noise that comes in has a power of 1/3, and what comes out has a mean level of 1.
-        let lost = (1.0 - near * near) * (1.0 - far * far) * (1.0 - near * far);
+        // The noise that comes in has a power of 1/3. The second one gets it from the first, where each
+        // sample is similar to the one before.
+        let first = 3.0 * (1.0 - near * near);
+        let second = (1.0 - far * far) * (1.0 - near * far) / (1.0 + near * far);
         Self {
             keeps,
-            gain: (3.0 * lost / (1.0 + near * far)).sqrt(),
+            gains: [first.sqrt(), second.sqrt()],
         }
     }
 }

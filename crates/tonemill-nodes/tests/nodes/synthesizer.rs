@@ -2059,6 +2059,39 @@ fn breath_is_strongest_at_the_start_of_a_note() {
     assert!((8.0..14.0).contains(&more), "{more} dB more");
 }
 
+/// A leap of the pitch is no gust, however far it goes.
+#[test]
+fn breath_does_not_leap_with_the_pitch() {
+    const LEAPS: usize = 96;
+    let every = 6_000;
+    let play = |breath| {
+        let notes = (0..=LEAPS).map(|note| {
+            let pitch = if note % 2 == 0 { 24.0 } else { 96.0 };
+            (note * every, start(note as u64, pitch, 1.0))
+        });
+        let rig = plain(48_000)
+            .with(synth::MODE, VoiceMode::Legato)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::BREATH_LEVEL, breath)
+            .play(notes);
+        listen(&rig, (LEAPS + 1) * every).swap_remove(0)
+    };
+    let (alone, sound) = (play(SILENCE), play(Decibels(-30.0)));
+    let breath: Vec<_> = sound
+        .iter()
+        .zip(&alone)
+        .map(|(sound, tone)| sound - tone)
+        .collect();
+    let of = |down: usize, samples: Range<usize>| {
+        // Without the first note, which begins with more.
+        let notes = breath.chunks_exact(every).skip(1 + down).step_by(2);
+        let parts = notes.flat_map(|note| &note[samples.clone()]);
+        level(&parts.copied().collect::<Vec<_>>())
+    };
+    let more = [0, 1].map(|down| of(down, 0..64) - of(down, 3_000..6_000));
+    assert!(more.iter().all(|more| *more < 4.0), "{more:?} dB more");
+}
+
 /// The edges of a wave are its steepest places, and breath must not make them leap far above the note.
 /// A drive bends what breath has added.
 #[test]

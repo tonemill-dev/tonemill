@@ -849,8 +849,10 @@ impl<S: Sample> Stage<S> {
         let first = task.samples.start * factor;
         let shares = sides(moments);
         let ages = motion.ages(task.shared);
-        // Where the voice is at the end, as no voice may ever be at the start of the step.
-        let hertz = pitch_heard(&moments[1], motion.ends[1].hertz);
+        // The higher one of a leap. For a tone that still swings faster, the slope would be far too steep.
+        let [now, end] = [motion.now(task.shared).hertz, motion.ends[1].hertz]
+            .map(|hertz| pitch_heard(&moments[1], hertz));
+        let hertz = math::max(now, end);
         let slope = Slope::new(hertz, self.rates.rate.hz().into());
         let band = Band::new(hertz, f64::from(task.shared.rate.hz()) * number(NOISE));
         let levels = [0, 1].map(|end: usize| {

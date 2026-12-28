@@ -273,6 +273,11 @@ impl Motion {
             .any(|aim| !is(aim.positions[which], only_other))
     }
 
+    /// Where the voice is after its latest event in the control step.
+    pub(super) fn now(&self, shared: &Shared) -> Aim {
+        self.ends[0].on_way(&self.ends[1], shared.share(self.since))
+    }
+
     /// Lines, given at both ends of the control step, for numbers that follow from an aim in curves.
     ///
     /// They are right where the voice is and at the end. The start of the step can be a place where
@@ -286,9 +291,8 @@ impl Motion {
         if !self.is_bent() {
             return [of(&self.ends[0]), end];
         }
-        let share = shared.share(self.since);
-        let now = of(&self.ends[0].on_way(&self.ends[1], share));
-        let back = 1.0 / (1.0 - share);
+        let now = of(&self.now(shared));
+        let back = 1.0 / (1.0 - shared.share(self.since));
         let start = std::array::from_fn(|place| end[place] + (now[place] - end[place]) * back);
         [start, end]
     }
