@@ -782,7 +782,7 @@ impl Description {
         let (low, high) = range.into_inner();
         Self::number_in(
             Q::UNIT,
-            key.name,
+            Name(key.name),
             text,
             low.into()..=high.into(),
             default.into(),
@@ -796,7 +796,7 @@ impl Description {
     /// As for [`number`](Self::number).
     pub fn number_in(
         unit: Unit,
-        name: &str,
+        Name(name): Name<&str>,
         text: impl Into<Cow<'static, str>>,
         range: RangeInclusive<f64>,
         default: f64,

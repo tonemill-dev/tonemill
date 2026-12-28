@@ -2,8 +2,8 @@
 
 use tonemill_core::data::{Content, Data, DataId, Samples, Sound};
 use tonemill_core::parameter::{
-    Choice, Description, DescriptionError, DescriptionErrorKind, Descriptions, Key, Kind, Scale,
-    Value, ValueErrorKind, Values,
+    Choice, Description, DescriptionError, DescriptionErrorKind, Descriptions, Key, Kind, Name,
+    Scale, Value, ValueErrorKind, Values,
 };
 use tonemill_core::unit::{
     Decibels, Hertz, Octaves, Plain, QuarterNotes, Rate, Ratio, Seconds, Semitones, Time, Unit,
@@ -488,7 +488,7 @@ fn values_of_another_kind_or_unit_are_refused() {
 
 #[test]
 fn a_setting_can_decide_the_unit() {
-    let constant = Description::number_in(Unit::Octaves, "value", "Value", -1.0..=1.0, 0.0);
+    let constant = Description::number_in(Unit::Octaves, Name("value"), "Value", -1.0..=1.0, 0.0);
     let constant = Descriptions::parameters(constant).expect("one name");
     let octaves = Values::new().with(Key::new("value"), Octaves(1.0));
     assert!(constant.complete(&octaves).is_ok());

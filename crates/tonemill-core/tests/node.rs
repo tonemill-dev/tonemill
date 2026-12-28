@@ -13,7 +13,7 @@ use tonemill_core::node::{
     Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Description, Descriptions, Key, Value, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Name, Value, Values};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Rate, Ratio, Seconds, Time, Unit};
 use tonemill_core::{
@@ -58,7 +58,7 @@ impl NodeType for Follower {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let tuning = Description::number_in(
             Unit::Semitones,
-            TUNING.name(),
+            Name(TUNING.name()),
             "What it does.",
             0.0..=32.0,
             0.0,
