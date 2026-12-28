@@ -10,7 +10,7 @@ use super::number;
 /// Samples that are computed from one state of a partial.
 const BLOCK: usize = 16;
 
-/// The pitch and the decay of a partial.
+/// The pitch, the decay and the gain of a partial, all of which can move while it sounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tone {
     /// The pitch. Close to Nyquist a partial becomes quieter, and from there on it is silent.
@@ -18,6 +18,9 @@ pub struct Tone {
     /// The time in which it falls by 60 dB. Without end it does not fall, and with 0, or what is not
     /// a number, it falls at once.
     pub seconds: f64,
+    /// How loud it is against its level at the strike, for a sound that gets brighter or darker. It is
+    /// silent if this is not finite as a sample, and rings on unheard.
+    pub gain: f64,
 }
 
 /// A partial at the moment of the strike.
@@ -25,7 +28,7 @@ pub struct Tone {
 pub struct Partial {
     /// How it goes on.
     pub tone: Tone,
-    /// Its highest level. It is silent if this is not finite as a sample.
+    /// Its highest level at a gain of 1. It is silent if this is not finite as a sample.
     pub level: f64,
     /// Where its sine begins, in cycles. At 0 it rises from 0.
     pub phase: f64,
@@ -33,8 +36,9 @@ pub struct Partial {
 
 /// The decaying partials of one struck sound, computed at the rate of the session.
 ///
-/// Nothing folds back, whatever the pitches are. Pitches and decays can move, for a bend or when a
-/// hand damps the sound. Any number of partials that are over cost next to nothing.
+/// Nothing folds back, whatever the pitches are. Pitches, decays and gains can move, for a bend, when
+/// a hand damps the sound, or when it gets brighter. Any number of partials that are over cost next
+/// to nothing.
 ///
 /// ```
 /// # use tonemill_core::{ControlStep, SampleRate};
@@ -43,7 +47,7 @@ pub struct Partial {
 /// let mut bell = Partials::<f32>::new(3, rate, ControlStep::for_rate(rate));
 /// let tones = [(440.0, 4.0), (1_210.0, 2.0), (2_378.0, 1.0)];
 /// bell.strike(tones.map(|(hertz, seconds)| Partial {
-///     tone: Tone { hertz, seconds },
+///     tone: Tone { hertz, seconds, gain: 1.0 },
 ///     level: 0.2,
 ///     phase: 0.0,
 /// }));
@@ -51,7 +55,8 @@ pub struct Partial {
 /// bell.add_to(&mut sound);
 ///
 /// // A semitone up within the next control step.
-/// bell.go_to(tones.map(|(hertz, seconds)| Tone { hertz: hertz * 1.059_463, seconds }));
+/// let up = |(hertz, seconds)| Tone { hertz: hertz * 1.059_463, seconds, gain: 1.0 };
+/// bell.go_to(tones.map(up));
 /// bell.add_to(&mut sound);
 ///
 /// // At the end of each step, to learn when the voice is free.
@@ -138,7 +143,7 @@ impl Motion {
         gain: 0.0,
     };
 
-    fn new(tone: Tone, rate: SampleRate) -> Self {
+    fn new<S: Sample>(tone: Tone, rate: SampleRate) -> Self {
         /// The logarithm of 1,000, which is 60 dB.
         const FALL: f64 = 6.907_755_278_982_137;
         /// From this part of Nyquist on, a partial becomes quieter.
@@ -148,12 +153,14 @@ impl Motion {
         let place = math::clamp(2.0 * tone.hertz / rate, 0.0, 1.0);
         // What is not a number is silent.
         let place = if place.is_nan() { 1.0 } else { place };
-        let gain = math::min((1.0 - place) / (1.0 - HIGHEST), 1.0);
+        let edge = math::min((1.0 - place) / (1.0 - HIGHEST), 1.0);
+        let is_sample = S::from_f64(tone.gain).abs() < S::from_f64(f64::INFINITY);
+        let gain = if is_sample { tone.gain } else { 0.0 };
         Self {
             angle: PI * place,
             // At the fastest, 60 dB with each sample.
             decay: -FALL / math::max(tone.seconds * rate, 1.0),
-            gain: gain * gain * (3.0 - 2.0 * gain),
+            gain: gain * edge * edge * (3.0 - 2.0 * edge),
         }
     }
 
@@ -192,7 +199,7 @@ impl<S: Sample> Decay<S> {
         }
         let mut decay = Self {
             state,
-            target: Motion::new(partial.tone, rate),
+            target: Motion::new::<S>(partial.tone, rate),
             ..Self::SILENT
         };
         decay.stay();
@@ -288,7 +295,7 @@ impl<S: Sample> Partials<S> {
         }
         let mut tones = tones.into_iter();
         for (line, tone) in self.lines.iter_mut().zip(tones.by_ref()) {
-            line.target = Motion::new(tone, self.rate);
+            line.target = Motion::new::<S>(tone, self.rate);
         }
         assert!(tones.next().is_none(), "room for each tone");
         if self.left == 0 && self.sounding().all(|line| line.now == line.target) {
@@ -338,6 +345,18 @@ impl<S: Sample> Partials<S> {
                 self.passed = (passed + sound.len()) % BLOCK;
             }
         }
+    }
+
+    /// How loud all of them are together at the next sample, as the root of the sum of their squares.
+    /// It tells which of several sounds is the quietest.
+    #[must_use]
+    pub fn level(&self) -> f64 {
+        let lines = self.lines.iter();
+        let squares = lines.map(|line| {
+            let Turn { across, up } = line.state;
+            (across * across + up * up) * line.now.gain * line.now.gain
+        });
+        squares.sum::<f64>().sqrt()
     }
 
     fn sounding(&mut self) -> impl Iterator<Item = &mut Decay<S>> {
