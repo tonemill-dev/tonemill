@@ -87,11 +87,11 @@ The README of each folder says what they mean there and names the check behind e
 
 ### Application and core
 
-**Start.** The application gives the node types that graphs may name, the sample rate, the channel layout of the project, such as stereo or 5.1, the control step, a quality profile and whether nodes must be exact. Changing one means starting again. The sample type, `f32` or `f64`, is a type parameter. The control step is a power of two in samples, and a block a whole number of control steps.
+**Start.** The application gives the node types that graphs may name, the sample rate, the control step, a quality profile and whether nodes must be exact. Changing one means starting again. The sample type, `f32` or `f64`, is a type parameter. The control step is a power of two in samples, and a block a whole number of control steps.
 
-**Graph and edits** are plain data. Nodes, edges and groups have ids, which are never sequential and unique among what is in the graph, and can carry a text in Markdown, which the core keeps and does not interpret. Edits that belong together are accepted or refused together, and count as accepted once they are sent. A refusal gives its reasons and leaves playback alone. Refused are unknown types, ids that are in use, changes to what is not there, edges without an end, edges between different kinds or units, second edges into an input, loops without a loop delay, nodes that need whole control steps, as those for CV do, in a loop without a loop delay of that length, edits timed before one that was already sent and, on request, nodes that are not exact. An input without an edge hears nothing.
+**Graph and edits** are plain data. Nodes, edges and groups have ids, which are never sequential and unique among what is in the graph, and can carry a text in Markdown, which the core keeps and does not interpret. Edits that belong together are accepted or refused together, and count as accepted once they are sent. A refusal gives its reasons and leaves playback alone. Refused are unknown types, sound with more channels than a node takes, ids that are in use, changes to what is not there, edges without an end, edges between different kinds or units, second edges into an input, loops without a loop delay, nodes that need whole control steps, as those for CV do, in a loop without a loop delay of that length, edits timed before one that was already sent and, on request, nodes that are not exact. An input without an edge hears nothing.
 
-**Time.** Notes, values, curves, changes of the transport and edits have a time and go through one queue. At the same time, they apply in the order in which they were sent. Notes are exact to the sample. An edit applies at the beginning of its control step, before everything else in it. What comes too late applies at the next block, and the application learns the actual time. What is addressed to a node that is not there is dropped and reported.
+**Time.** Notes, values, curves, changes of the transport and edits have a time and go through one queue. At the same time, they apply in the order in which they were sent. Notes and edits are exact to the sample. What comes too late applies at the next block, and the application learns the actual time. What is addressed to a node that is not there is dropped and reported.
 
 **Time behind latency.** A node that hears its input later, because of the latency before it, gets its messages and its place in the music later by the same amount. So a curve drawn for a beat meets the sound of that beat, wherever the node stands. What an edit changes there is heard later as well.
 
@@ -121,7 +121,9 @@ The README of each folder says what they mean there and names the check behind e
 
 **CV on a parameter** either replaces its value, in the same unit, or moves around it. A signal without a unit, such as that of a slow oscillator, moves it by a depth, which is the gain of its edge.
 
-**Layouts.** An audio input or output is mono, stereo or in the project's layout. Between different layouts, an edge converts by one fixed rule.
+**Layouts.** A node lists the layouts that it can work in, and takes the one that reaches its inputs. An edge can bring sound into a larger layout, such as mono into stereo. Into a smaller one leads only a node made for that, so that no channel gets lost by accident.
+
+**Times and rates** are given in seconds and hertz, or in quarter notes. The core turns quarter notes into seconds at the tempo of the moment.
 
 **Notes** carry an id, a pitch finer than semitones, a velocity and an end. While a note sounds, its pitch, pressure and timbre can change. The same edge carries the present chord and the next one.
 

@@ -37,7 +37,7 @@ A 705,600,000th of a second, the unit of time of the core. The common sample rat
 A graph that is used as one node, with chosen inputs, outputs and parameters.
 
 ## Layout
-The channels that sound is made of. An application chooses one for its project, such as stereo or 5.1, and each audio input or output is mono, stereo or in the layout of the project.
+The channels that sound is made of, such as stereo or 5.1. A node takes the one that reaches it.
 **Not:** the arrangement of something on a screen.
 
 ## Loop delay

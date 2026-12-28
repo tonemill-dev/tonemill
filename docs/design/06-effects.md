@@ -70,7 +70,16 @@ In `crates/tonemill-nodes/src`:
 
 ### What all effects share
 
-- **Layouts.** An effect works in one layout, a setting. Every channel goes through the same treatment, and what depends on level follows the loudest channel, so that the image does not move and the same sound reads the same in mono and in stereo.
+- **Layouts.** An effect works in the layout that reaches it, as the table below says. Every channel goes through the same treatment, and what depends on level follows the loudest channel, so that the image does not move and the same sound reads the same in mono and in stereo.
+
+  | Supports | Nodes |
+  |---|---|
+  | Every layout, each channel alone | Gain, mix, multiply, meter, pure delay, saturation, equalizer, compressor, limiter |
+  | Every layout, with channels that hear each other | Reverb |
+  | Mono and stereo | Delay and pan, with the setting *output layout* |
+  | Stereo | Width |
+  | What their setting says | Convert, split, combine |
+
 - **Neutral.** At its neutral values an effect gives exactly the samples that it received, delayed by its latency. Neutral are: a mix of only the original, bands at 0 dB, a compressor without reduction and make-up gain, a limiter below its ceiling, a saturation without drive, bias and tilt (with the curve that cuts hard, for sound below full scale), a gain of 0 dB, an unchanged width, a pan in the centre with its default law.
 - **State** is *exact* in every effect and every simple node.
 - **Bands and taps** have parameters of their own, addressed by name and place, as many as the setting for their number says.
@@ -100,21 +109,24 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 |---|---|
 | Gain | In decibels, down to silence |
 | Mix | Adds its inputs. The level of each is the gain of its edge |
-| Pan | Mono sound keeps its power and is unchanged in the centre, so it gains 3 dB at a side. This default law is called *-3 dB compensated*. Others, with 3, 4.5 or 6 dB less in the centre, are a setting. Stereo sound gets a balance. In larger layouts only left and right change |
+| Pan | Mono sound keeps its power and is unchanged in the centre, so it gains 3 dB at a side. This default law is called *-3 dB compensated*. Others, with 3, 4.5 or 6 dB less in the centre, are a setting. Stereo sound gets a balance. The output is stereo |
 | Width | From mono, through unchanged, to twice the difference between left and right |
+| Convert | Brings a larger layout into stereo or mono, by the rule in [Time and signals](02-time-and-signals.md) |
+| Split | One output for each channel, named after it. With the setting *pairs*, one stereo output for each pair, and mono for all other channels |
+| Combine | The way back, with inputs of the same names. What is not connected is silent |
 | Multiply | One sound by another, for modulation that is too fast for CV. It has the latency of the oversampler |
 | Meter | Passes sound on unchanged, and gives peak and mean level as CV in decibels |
 | Pure delay | Its time is meant, so it is not reported as latency |
 
 ### Delay
 
-The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The tap with the longest time also sets the rhythm of the repeats, whether it is heard or not, so switching a tap off changes nothing else. One switch sends the echoes from side to side.
+The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The tap with the longest time also sets the rhythm of the repeats, whether it is heard or not, so switching a tap off changes nothing else. One switch sends the echoes from side to side. The *output layout* is that of the input unless the setting says mono or stereo, so mono sound can have echoes on both sides.
 
 The feedback leads through a low cut, a high cut and a saturation, all of them off at first. They act on the repeats, and the first echo passes them by. A feedback above 1 is allowed up to 1.25. There the loop always saturates, even if the parameter for it stands at zero, so that the echoes grow and then rest at about -6 dB. This sets in without a jump.
 
 The loop reads earlier by the delay of the oversampler, so that repeats come at their exact time. While it saturates, a repeat cannot be shorter than that delay and one step together, 2.5 ms at 48 kHz in *render*. The saturating loop also takes out what lies below 2 Hz, because an offset would grow with every repeat. Without saturation the oversampler is not in the loop, and repeats lose nothing.
 
-Times are seconds or quarter notes, which can change while it plays. With quarter notes the length follows the tempo.
+Times are seconds or quarter notes, which can change while it plays.
 
 When a time changes, the parameter *time change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. One fade runs at a time, and the next one goes to the latest time. Only leaps fade. A time that drifts, as when the tempo rises slowly, is followed without fades, because every fade costs highs, and a loop adds them up. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first, so sound above 0.8 of Nyquist gets quieter then.
 
@@ -129,7 +141,7 @@ Parameters: size, the decay time, how much longer or shorter lows and highs deca
 - There are no separate early reflections. The original sound tells where something stands.
 - A new size or pre-delay arrives within 0.4 seconds, without a slide in pitch.
 - Below a size of 0.3, decays of more than about 1.5 seconds have a colour of their own.
-- How loud a long decay is compared to a short one is open until the owner has listened.
+- A room is equally loud at every decay time.
 
 ### Equalizer
 

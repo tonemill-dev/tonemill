@@ -52,12 +52,22 @@ What parameters there are, their units and how far they reach can depend on the 
 | Kind | Also declares | Moves |
 |---|---|---|
 | Number | Unit, lowest and highest value, the unit it is moved by, and whether a control for it should be linear or logarithmic | Along curves, and by CV |
+| Time | Lowest and highest value in seconds, and in quarter notes | As a number, by octaves |
+| Rate | Lowest and highest value in hertz, and in quarter notes for one cycle | As a number, by octaves |
 | Whole number | Lowest and highest value | At once |
 | Choice | The names of its values | At once |
 | Switch | | At once |
 | Data, only for settings | What it holds: sound, or a list of numbers and what they mean | Never |
 
 **Data** is what does not fit into a number: a recorded sound, the room of a reverb, a list of partials. The application hands it to the control side once, under an id, and settings name the id. Nodes share it and only read it, in the sample type in which it came. The application gets a handle. When the last copy of it is dropped and no graph, waiting edit or running node uses the data, the control side frees it.
+
+**A time** is sent in seconds or in quarter notes, and the base remembers in which. The node always gets seconds: the core turns quarter notes into them at the tempo of the moment, so they follow every change of tempo. A **rate** is sent in hertz or as the length of one cycle in quarter notes, and the node gets hertz.
+
+- All points of a curve have the same unit. If the base stands in the other one when a movement begins, it is converted first, at the tempo of that moment. So a movement can lead from half a second to a dotted eighth.
+- CV that replaces the base has one of the two units. CV that moves around it does so by octaves, in both.
+- A value is checked against its range when it is sent. If the tempo later brings it beyond the range in seconds or hertz, it is held there.
+
+**Every description explains itself.** Nodes, settings, parameters, inputs and outputs each have a sentence that says what they do. An application can show it as help.
 
 A level in decibels may have silence as its lowest value. As no number of decibels leads there, a linear or S-shaped way to or from silence follows the ratio instead, and an exponential one is refused.
 
@@ -108,7 +118,7 @@ An edge that carries CV can lead to any parameter that is a number. The graph sa
 
 For a signal without a unit, the gain of its edge is the depth, in the unit by which the parameter is moved. So the depth can be automated as every gain. A sum of several signals takes a mix node.
 
-When an edge comes, goes or changes the way it acts, the value fades from one result to the other in the time that edits take, about 5 ms, and in the unit in which the parameter moves: a frequency by semitones. The gain of the edge does not fade, as that would sweep through the bottom of the range. The base moves on underneath, and shows where it stands by then.
+When an edge comes, goes or changes the way it acts, the value fades from one result to the other in the time that edits take, about 10 ms, and in the unit in which the parameter moves: a frequency by semitones. The gain of the edge does not fade, as that would sweep through the bottom of the range. The base moves on underneath, and shows where it stands by then.
 
 A value that leaves the range stays at its end. This gives no condition, because deep modulation does it all the time.
 
@@ -122,7 +132,7 @@ A node that joins the graph starts at the value that its base and its CV give to
 
 | Node | What it does |
 |---|---|
-| Slow oscillator | The usual waves and random steps, from -1 to 1, with a rate in hertz or quarter notes. Notes can restart it |
+| Slow oscillator | The usual waves and random steps, from -1 to 1, with a rate in hertz or in time with the music. Notes can restart it |
 | Envelope | Started by notes: delay, attack, hold, decay, sustain, release, from 0 to 1 |
 | Follower | The mean level or the peaks of a sound in decibels, with attack and release |
 | Constant, mix | In one unit, which is a setting |
@@ -138,6 +148,7 @@ A node that joins the graph starts at the value that its base and its CV give to
 | No hidden smoothing | A smoothing time for each parameter | An application knows whether a hand moves a knob or a sequence sets a step. A fixed time is wrong for one of them |
 | Frequencies are moved by semitones, times by octaves | By hertz or seconds, or by a share of the range | Equal steps sound equal everywhere, and no signal can make a time negative |
 | Descriptions for given settings | One description for each type | An echo that was made for two seconds shows a knob for two seconds |
+| One parameter for a time, in either unit | Two parameters and a switch | One knob, and no value that does nothing. Every node with times gets it from the core |
 | Data as a kind of setting | Data as edges, or past the graph | A graph stays plain and names all it needs, and large data is not copied |
 | The depth is the gain of the edge | A depth beside the gain | Two numbers that multiply each other would do one job |
 | Units as a list in the core | Units that nodes add | Edges between nodes of different authors only fit if they share the units |

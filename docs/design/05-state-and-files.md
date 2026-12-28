@@ -52,7 +52,7 @@ The head can be read without starting a core. It gives the clock time, the trans
 
 **What a node owes.** Its state is a type of its own that can be written and read with `serde`, for both sample types. The documentation shows how, also for long arrays. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again. Lists that grow while playing need their full room again after a snapshot: the core offers one that keeps it.
 
-**Which cores accept it.** The same build with the same start: sample type, rate, layout, control step, profile and node types. Any other is refused, with the reason. The block size may differ. A snapshot is not a file format: a program that has to open old work keeps its graph and starts from that.
+**Which cores accept it.** The same build with the same start: sample type, rate, control step, profile and node types. Any other is refused, with the reason. The block size may differ. A snapshot is not a file format: a program that has to open old work keeps its graph and starts from that.
 
 **Outside the program.** While a program runs, a snapshot is a value and always fits its build. When it leaves the program as bytes, the application gives an identity of its build, such as a digest of the program, and gives it again when it reads them. The core adds its own version and the platform, and refuses any difference. An application that changes a node and not the identity gets wrong sound from old bytes.
 

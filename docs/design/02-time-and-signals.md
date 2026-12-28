@@ -80,17 +80,19 @@ In `crates/tonemill-core/src`:
 
 **Sample type.** Exactly `f32` and `f64`. Other types cannot be added from outside, so that the core can add to what a sample can do without breaking anybody. Only buffers, nodes and the running core have a sample type. Times, layouts, notes, curves, values and graphs do not, so one graph plays in both. Their numbers are `f64`.
 
-**Layouts.** A layout is a list of channels. Two of them are marked as left and right, and every other one says how much of it goes to the left and to the right when all is reduced to stereo. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files, and an application can describe others.
+**Layouts.** A layout is a list of places, each with a name. A place is a single channel, such as the centre, or a pair of a left and a right one, such as the rear. The first pair is the front, whose channels are left and right. Every other channel says how much of it goes to the left and to the right when all is reduced to stereo, and one may be marked as the channel for low effects. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files, and an application can describe others.
 
-**Between layouts,** an edge does this:
+**Between layouts,** sound goes like this:
 
-| From | To | Rule |
-|---|---|---|
-| Mono | Stereo or project | Unchanged into left and right |
-| Stereo | Mono | Half of left and right |
-| Stereo | Project | Into left and right |
-| Project | Stereo | Each channel by its shares |
-| Project | Mono | As into stereo, then into mono |
+| From | To | Rule | By |
+|---|---|---|---|
+| Mono | Stereo or larger | Unchanged into left and right | Every edge |
+| Stereo | Larger | Into left and right | Every edge |
+| Larger | Stereo | Each channel by its shares | The node *convert* |
+| Stereo | Mono | Half of left and right | The node *convert* |
+| Larger | Mono | As into stereo, then into mono | The node *convert* |
+
+Two different layouts that are both larger than stereo do not lead into each other. For that, a sound is split and put together again.
 
 Mono into stereo and back gives the same samples. The shares of the centre and of the surrounds in 5.1 are those of ITU-R BS.775: 0.7071, and nothing from the channel for low effects. Every other side, rear or height channel goes to its own side with 0.7071 as well.
 
@@ -128,6 +130,7 @@ An end or a change for a note that does not sound has no effect. A second start 
 | Tempo moves in a straight line over time | Over beats, or in any curve | One exact formula. Other curves are made of several lines |
 | Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |
 | Changes of single notes, with a length | Only start and end; a change for every small step | Expressive keyboards need them. MIDI calls it MPE. A slow glide is one event and not 1,500 a second |
+| Edges only lead into larger layouts | Edges that convert both ways | A sound that loses channels would do so unnoticed |
 | Channels say their shares of left and right | Angles in space | Enough for one fixed rule. Placing a sound in space is the work of a node |
 
 Smaller choices: [decisions file](02-time-and-signals.decisions.md).

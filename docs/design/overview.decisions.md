@@ -18,7 +18,7 @@ Where the owner decided, the row says so.
 | 12 | Rates from 8 to 192 kHz are tested. Higher ones are not refused | design | Lows need `f64` state above 192 kHz |
 | 13 | The graph of the early slice may cost 10% more than the same nodes without it. The total speed is reported beside it | design, review, owner | It measures the graph and not the effects |
 | 14 | Ids are random 64-bit numbers, written with 13 characters. The application supplies the random number, or derives ids from fixed names, as generative music needs. An id may return once its node is gone | design, review, owner | A million of them have a chance of about one in 40 million to clash, and a clash is refused. Chance follows from the id, so the same seed needs the same ids, and an undone deletion sounds as before. Random numbers need a different source in each browser and system |
-| 15 | Fades at the start and the end last about 5 ms | design | A few samples can still click |
+| 15 | Fades at the start and the end last about 10 ms, as those of edits | owner | A few samples can still click |
 | 16 | Values below -300 dB become zero in every profile | design | Tiny numbers slow the processor sharply, and tails come to an end |
 | 17 | The audio side puts log records of a fixed size into a queue, and the control side writes them. Records that find no room are counted | design | Writing a log can block |
 | 18 | A repository of its own from the start | owner | Its organization holds the project itself, and nothing has to be moved later |

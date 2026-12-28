@@ -29,9 +29,9 @@ The graph is what an application builds and changes while sound plays, and what 
 
 **Loops** run in shorter stretches, and only for the nodes on the short path. A loop delay of one sample makes its loop run sample by sample. A loop with one loop delay of at least a control step costs nothing extra.
 
-**An edit is a fade.** Old and new parts run side by side while one fades into the other for about 5 ms. What stays keeps its state and never notices.
+**An edit is a fade.** Old and new parts run side by side while one fades into the other for about 10 ms. What stays keeps its state and never notices.
 
-**A new effect listens first.** It hears the sound fade in for 5 ms while nobody hears the effect, and only then does its result replace what was there. Otherwise an echo would begin with a click and repeat it.
+**A new effect listens first.** It hears the sound fade in for 10 ms while nobody hears the effect, and only then does its result replace what was there. Otherwise an echo would begin with a click and repeat it.
 
 **What is wholly new does not fade in.** An instrument that starts with its first note would lose its attack. So a new part fades in only if sound that was already there goes through it, or if it sounds without notes. An instrument that replaces another is heard at once, while the old one fades out.
 
@@ -71,11 +71,24 @@ In `crates/tonemill-core/src`:
 - Removing a node or a group removes the edges that lead to it or from it. Any other edge without an end is a reason for refusal.
 - An application can apply an edit to its own copy of the graph with the same function that the core uses.
 
+### Which layout a node gets
+
+Each audio input is of one of three kinds. Most count for the layout of the node. One that a node only listens to, such as a sidechain, takes any sound as it comes. Others have a layout of their own. An output has the layout of the node, or one that a setting chooses.
+
+- The node takes the largest layout that reaches the inputs that count. Mono is smaller than stereo, and stereo is smaller than all others.
+- If its type does not support that one, it takes the next larger one that it does support. A node that needs stereo so gets mono as stereo.
+- If there is none, or if two different layouts above stereo meet, the edit is refused. The reason names the node, the edges and their layouts.
+- In a loop, layouts grow until nothing changes any more. This is the smallest solution, and it does not depend on the order in which nodes are looked at.
+- A node that nothing leads to keeps the layout that it had. At first that is stereo, or the closest that it supports. So pulling out the cable before a reverb does not cut its tail.
+- When its layout changes, a node is exchanged as if a setting had changed, and so may be those after it: they keep their values, and what still rings fades out. A prepared edit says which nodes this concerns.
+
+A source, a sink and the nodes that convert, split and combine have their layout as a setting, which begins at stereo.
+
 ### Applying an edit
 
-An edit has one moment, the beginning of the control step in which its time lies.
+An edit has one moment, to the sample.
 
-- It applies before everything else in that step, and notes keep their exact sample. One that comes too late applies at the first step that is not computed yet.
+- The audio side exchanges the schedule at the beginning of the control step in which this moment lies. New nodes are computed from there on, but nothing reaches them and nothing of them is heard before the moment. CV has one value for each step, so it follows at the end of the step. An edit that comes too late applies at the first step that is not computed yet.
 - What is timed before that moment goes to the graph as it was, and everything from then on to the graph as it is afterwards, whenever it was sent. So notes sent ahead for the next bars play on the new instrument.
 - Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment has come through the new parts at its place. By then new delays, and nodes that look ahead, have filled, and until then the old parts play on.
 - No edit waits for another. Fades in progress go on from where they stand, and the next edit takes them along. The control side keeps the graph as each edit leaves it until the audio side reports the end of its fade, and a snapshot uses the same data. Many edits at one moment cost the audio side time for each, so what belongs together goes into one edit.
@@ -108,7 +121,7 @@ Notes reach a node in the order of their times, each exactly once, also when an 
 
 **At the start** the core takes the graph, the node types and the data, and gives its two sides. If it refuses the graph, it gives everything back with the reasons.
 
-**On the control side** a node type is a value, which may hold what its nodes share, such as tables. It lists its settings, for which it needs to know nothing. It turns the plain values from a graph into settings of its author's own type, or refuses them with reasons. From those it describes itself, for a given rate, layout, control step and profile, and makes a node. Only making a node depends on the sample type. It can fail, with a reason, and the edit is then refused. All memory is taken here.
+**On the control side** a node type is a value, which may hold what its nodes share, such as tables. It lists its settings, for which it needs to know nothing. It turns the plain values from a graph into settings of its author's own type, or refuses them with reasons. From those it says which layouts it supports, describes itself for one of them, a given rate, control step and profile, and makes a node. Only making a node depends on the sample type. It can fail, with a reason, and the edit is then refused. All memory is taken here.
 
 Inputs and outputs are declared with typed keys, as parameters are. When a node is made, it exchanges its keys for places, and a key that was not declared is refused. So nothing can be missing on the audio side.
 
@@ -120,7 +133,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 
 | What | Contract |
 |---|---|
-| Audio inputs | Samples in the layout that it declared, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
+| Audio inputs | Samples in the layout that the input got, and the word whether the input is silent. A silent one can be read as zeros. For an input that repeats, only those that sound, each with its number. The node keeps no memory for single ones of them |
 | CV inputs | The value at the end of the control step and the one before, in the unit that the key names. Decibels become factors in the same way as for parameters, and a line from or to silence is a fade |
 | Chance | Numbers that follow from the seed, the id of the node and what the node names, such as a note or a sample |
 | Notes, and changes of the transport | A list with the sample of each, in the order of time, and where it came from: the application, or an input, with its number if it repeats. The same id from two places means two notes. At the same sample the transport comes first, then what the application sent, then edges in the order of the inputs |
@@ -168,7 +181,7 @@ The core reads no clock of the computer. To hear about calls that took too long,
 
 ### Source and sink
 
-A source and a sink have a layout as their setting. With each call the application hands over one value of its own. The core asks it for the samples of each source and gives it those of each sink, by id and a part at a time. So nothing has to be collected in lists, and an application can write straight into the buffer of its device, however that is ordered. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink that nobody takes is computed all the same, so that nothing depends on who listens.
+With each call the application hands over one value of its own. The core asks it for the samples of each source and gives it those of each sink, by id and a part at a time. So nothing has to be collected in lists, and an application can write straight into the buffer of its device, however that is ordered. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink that nobody takes is computed all the same, so that nothing depends on who listens.
 
 A source that an edit adds fades in one control step later, when its first samples have come. A sink always fades in, when the core starts from a graph or when an edit adds it, also together with new instruments. An application sends its first note slightly later. A sink fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.
 
@@ -189,10 +202,12 @@ So a node runs in stretches only as short as the loops that it is part of.
 (source: diagrams/03-graph-edit.mmd)
 
 1. The control side prepares a schedule with old and new parts together, one without the old parts for afterwards, and one between them if the order of computing has to change on the way.
-2. At the beginning of its step the audio side takes over the first. It exchanges only what changed.
+2. At the beginning of the step in which the edit lies, the audio side takes over the first. It exchanges only what changed. Fades begin at the sample of the edit.
 3. Nodes that stay go on. A new part is heard at once if it hears notes or other such new parts, and from what was there before at most CV and sound that it only listens to. All others, and every sink, fade when the sound of the edit's moment arrives. If one of the new parts hears sound that was there before, that sound first fades in at its input. Everything in the edit then crosses over together, one fade later, and what is replaced plays on until then.
 4. Old and new together can form a loop that neither has alone, as when two effects change places. Then the old edges of the loop, and those that lead out of it, fade out before the new ones fade in. So sound never goes around one of the effects. An effect that is replaced by one with another id while it changes places is not recognised as such a loop.
 5. After the last fade the audio side takes over the last schedule, and sends everything old back to be freed. If another edit applied before that, its schedules have taken along what still fades, and the unused ones go back.
+
+**Finding the layouts** (protects one result). Every node begins without a layout. Sources and other nodes with a fixed output give theirs, and each node takes the largest that arrives, until nothing changes. As layouts only grow, this ends, and the order does not matter. Only then nodes without an input get theirs, and the search goes on from them.
 
 ## Decisions
 
@@ -201,7 +216,10 @@ So a node runs in stretches only as short as the loops that it is part of.
 | Always one control step at a time | Whole blocks where there is no loop | A fifth more time for simple nodes. In return no node can depend on the block |
 | Time decides which graph a message reaches | The order of sending | Notes are sent ahead. Nothing has to be sent again when an instrument is exchanged |
 | Edits move with the latency | One clock time everywhere | An exchanged effect on the master lands on the bar line, together with its automation |
-| Edits apply at control steps | At their exact sample | CV that follows a sound needs its whole step. An edit fades for 5 ms anyway |
+| Edits are exact to the sample | They apply at control steps | An instrument would change up to 0.7 ms early, which a trained ear can notice in an attack. Schedules still change only between steps |
+| A node takes its layout from what reaches it | A setting for each node; one layout for the project | The same chain works on mono, stereo and 5.1 without a word from the user. One layout for the project could not hold 5.1 and 7.1.4 together |
+| Sound with more channels than a node takes is refused | It is mixed down | Lost channels would go unnoticed |
+| A node without input keeps its layout | It goes back to stereo | An echo or a room would lose its tail when its input is unplugged. What is heard is the same, as silence has no channels |
 | Nodes get notes and transport changes with their sample | The core cuts the step for every node | Same speed and same sound. CV keeps whole steps, and an author can choose |
 | Old and new run side by side | Fade out, exchange, fade in | No dip in the sound |
 | Effects that change places fade out and in | Holding the last value; a continuation that is computed; copies that play on | A held value clicks at up to -26 dB, and sound goes around an effect, up to 28 dB too loud. The dip of a few milliseconds is certain. Copies would leave no trace, and need nodes that can copy their state |
