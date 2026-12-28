@@ -277,8 +277,7 @@ pub fn build() -> Graph {
         (MAIN, mix::OUT).into(),
         (GLUE, compressor::IN).into(),
     );
-    // A limiter would have its place between these two. It is late by some samples, and the core
-    // refuses nodes with latency.
+    // A limiter would have its place between these two.
     connect(
         "glue to speakers",
         (GLUE, compressor::OUT).into(),
