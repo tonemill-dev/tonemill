@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use crate::condition::{ParameterNumber, Recipient};
 use crate::edit::EditNumber;
-use crate::fade::{Arrival, Coming, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
+use crate::fade::{Arrival, Fades};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::LiveValue;
 use crate::node::{Node, Session, Signal};
 use crate::parameter::{self, Description, Descriptions};
+use crate::parts::{Coming, Layer, LinkPlace, Name, Part, PartKind, Parts};
 use crate::unit::Unit;
 use crate::{
     Audio, AudioBuffer, Conversion, Flicks, Layout, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample,

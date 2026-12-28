@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use tracing::debug;
 
-use crate::fade::{LinkPlace, PartKind};
 use crate::graph::{
     CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, Index, NodeId, NodeSpec,
     Target,
@@ -17,6 +16,7 @@ use crate::node::{
     Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
+use crate::parts::{LinkPlace, PartKind};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{self, GAIN};
 use crate::unit::Unit;

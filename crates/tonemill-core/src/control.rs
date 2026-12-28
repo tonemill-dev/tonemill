@@ -9,15 +9,15 @@ use tracing::{debug, info, trace};
 
 use crate::audio::AudioSide;
 use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
+use crate::crossing::{Edited, Fitted, Touched};
 use crate::curve::Curve;
 use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
-use crate::fade::{
-    Accounts, Edited, Fade, Fitted, Ingredients, Part, Parts, Returned, Touched, Transition,
-};
+use crate::exchange::{Ingredients, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
+use crate::parts::{Accounts, Fade, Part, Parts};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{GAIN, HandSize, Limits, describe_gain};

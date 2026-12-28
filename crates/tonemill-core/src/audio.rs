@@ -5,11 +5,13 @@ use std::ops::Range;
 
 use crate::condition::{Condition, Phase};
 use crate::curve::blend;
-use crate::fade::{Entrance, Fades, Lent, Name, Stage, Transition, fade_in, fade_into};
+use crate::exchange::Transition;
+use crate::fade::{Fades, Lent, Stage, fade_in, fade_into};
 use crate::graph::{CvAction, NodeId};
 use crate::live::{Cv, LiveValue};
 use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
+use crate::parts::{Entrance, Name};
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Selected};
 use crate::schedule::{
     AudioEdge, AudioWay, CvEdge, CvOut, CvWay, Fault, Gathered, HandSize, Hands, LiveValues,

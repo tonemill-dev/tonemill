@@ -12,9 +12,10 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::condition::{Condition, Recipient};
 use crate::curve::Curve;
 use crate::edit::EditNumber;
-use crate::fade::{Name, Transition};
+use crate::exchange::Transition;
 use crate::graph::{EdgeId, NodeId};
 use crate::parameter::{CheckedCurve, CheckedValue};
+use crate::parts::Name;
 use crate::unit::Unit;
 use crate::{Flicks, NoteAction, Sample, Transport};
 
