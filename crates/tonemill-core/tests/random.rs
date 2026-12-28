@@ -616,13 +616,14 @@ impl<S: Sample> Player<'_, S> {
                 let (types, session) = (self.control.types(), self.control.session());
                 let again = Edit::default().apply(&mut loaded, types, session);
                 assert_eq!((again, &loaded), (Ok(()), &graph));
-                let number = self.control.send_edit(prepared, time).expect("in order");
+                let sent = self.control.send_edit(prepared, time).expect("in order");
+                assert_eq!(*sent.graph, graph);
                 let sample = self.sample(time);
                 let first = sample - sample % self.case.session.step().samples() as u64;
                 self.graphs.push(Known {
                     first,
                     arrives: self.arrives(time),
-                    number: Some(number),
+                    number: Some(sent.number),
                     graph,
                 });
                 Ok(())

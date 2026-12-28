@@ -352,7 +352,8 @@ fn send(
     changes: impl Into<Vec<Change>>,
 ) -> EditNumber {
     let prepared = prepare(control, changes);
-    control.send_edit(prepared, when).expect("there is room")
+    let sent = control.send_edit(prepared, when);
+    sent.expect("there is room").number
 }
 
 /// A device that brings a tone, and takes what each sink has for it.
@@ -1392,6 +1393,7 @@ fn an_edit_that_is_refused_can_be_sent_later() {
     // The audio side can answer without a device.
     audio.compute(0, &mut device);
     let last = control.send_edit(edit, at(700)).expect("there is room");
+    let last = last.number;
     assert_eq!(of_edits(control.take_conditions()), [("withdrawn", 2, 0)]);
     assert!(last > other);
     device.play(&mut audio, 1300);
@@ -2255,6 +2257,33 @@ fn a_graph_that_brings_no_layouts_gets_them_at_the_start() {
     let edit = prepare(&mut control, [node(4, "level")]);
     // Otherwise all that plays would be exchanged by the first edit.
     assert_eq!(edit.renewed(), []);
+}
+
+#[test]
+fn the_answer_says_what_an_edit_did_in_the_end() {
+    let mut graph = graph([
+        add(1, mono(source::NAME)),
+        node(3, "level"),
+        node(2, sink::NAME),
+        edge(10, way(1, 3)),
+        edge(11, way(3, 2)),
+    ]);
+    let (mut control, _audio) = core().start(&graph).expect("a right graph");
+    let wider = [replace(SOURCE, NodeSpec::new(source::NAME))];
+    let prepared = prepare(&mut control, wider.clone());
+    assert_eq!(prepared.renewed(), [NodeId::new(3)]);
+
+    let longer = [node(4, "level"), edge(12, way(3, 4))];
+    let first = prepare(&mut control, longer.clone());
+    let first = control.send_edit(first, When::Now).expect("room");
+    apply(longer, &mut graph);
+    assert_eq!((&*first.graph, &first.renewed), (&graph, &Vec::new()));
+
+    let second = control.send_edit(prepared, When::Now).expect("room");
+    apply(wider, &mut graph);
+    let both = vec![NodeId::new(3), NodeId::new(4)];
+    assert_eq!((&*second.graph, second.renewed), (&graph, both));
+    assert!(second.number > first.number);
 }
 
 #[test]

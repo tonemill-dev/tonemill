@@ -598,7 +598,8 @@ impl<S: Sample> ControlSide<S> {
     /// all that was replaced. An instrument that is replaced 40 times within 5 ms runs 41 times. So
     /// changes that belong together go into one edit.
     ///
-    /// The number says in a [condition](crate::condition::Condition) which edit it is about.
+    /// The [answer](SentEdit) holds the graph that comes of it, for an application that shows or saves
+    /// it.
     ///
     /// ```
     /// # use tonemill_core::audio::AudioIo;
@@ -634,7 +635,7 @@ impl<S: Sample> ControlSide<S> {
         &mut self,
         mut edit: PreparedEdit<S>,
         when: impl Into<When>,
-    ) -> Result<EditNumber, EditError<S>> {
+    ) -> Result<SentEdit, EditError<S>> {
         self.collect();
         let place = match self.place_edit(&mut edit, when.into()) {
             Ok(place) => place,
@@ -648,15 +649,21 @@ impl<S: Sample> ControlSide<S> {
             graph,
             checked,
             touched,
+            renewed,
             made,
             ..
         } = edit;
+        let sent = Arc::clone(&graph);
         let transition = self.transition(graph, &checked, &touched, made, place);
-        let sent = self.queue.send_edit(transition);
-        sent.expect("there was room, and only this side takes it");
-        let edit = self.last().edit;
-        info!(%edit, nodes = checked.nodes.len(), edges = checked.edges.len(), "accepted");
-        Ok(edit)
+        let taken = self.queue.send_edit(transition);
+        taken.expect("there was room, and only this side takes it");
+        let number = self.last().edit;
+        info!(edit = %number, nodes = checked.nodes.len(), edges = checked.edges.len(), "accepted");
+        Ok(SentEdit {
+            number,
+            graph: sent,
+            renewed,
+        })
     }
 
     /// Takes back the edits that wait, from this one on. They are freed with their nodes, so an
@@ -963,6 +970,19 @@ impl<S: Sample> Preparer<S> {
     }
 }
 
+/// What became of an edit that was [sent](ControlSide::send_edit).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SentEdit {
+    /// Says in a [condition](crate::condition::Condition) which edit it is about.
+    pub number: EditNumber,
+    /// The graph from this edit on, with the layouts of its nodes.
+    pub graph: Arc<Graph>,
+    /// The nodes that it exchanges although it does not name them, as in
+    /// [`PreparedEdit::renewed`].
+    pub renewed: Vec<NodeId>,
+}
+
 /// An edit with its nodes, ready to be [sent](ControlSide::send_edit).
 pub struct PreparedEdit<S> {
     /// The core for which its nodes were made.
@@ -988,7 +1008,8 @@ impl<S> PreparedEdit<S> {
     /// The nodes that it exchanges although it does not name them, because their layouts change. They
     /// keep their values, and what still rings in them fades out.
     ///
-    /// If another edit is sent before this one, these can become others.
+    /// If another edit is sent before this one, these can become others, which are then in the
+    /// [answer](SentEdit::renewed).
     #[must_use]
     pub fn renewed(&self) -> &[NodeId] {
         &self.renewed
