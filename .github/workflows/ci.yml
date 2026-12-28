@@ -49,7 +49,7 @@ jobs:
       # and the crate for the reports are not published. `tonemill` asks `tonemill-nodes` for a feature,
       # and Cargo looks for that crate on crates.io, as it is marked as not to be published. Once it is
       # there with its features, `tonemill` can be packed here as well.
-      - run: cargo package --workspace --exclude piece --exclude tonemill --exclude tonemill-reports --locked
+      - run: cargo package --workspace --exclude piece --exclude preset-browser --exclude tonemill --exclude tonemill-reports --locked
 
   wasm:
     name: Tests in WASM
@@ -93,8 +93,11 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: docs/reports/package-lock.json
+          cache-dependency-path: |
+            docs/reports/package-lock.json
+            examples/preset-browser/package-lock.json
       - run: npm --prefix docs/reports run build
+      - run: npm --prefix examples/preset-browser run build
 
   # The one check that a pull request needs. It always runs, because a check that is skipped counts
   # as passed.

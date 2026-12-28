@@ -1,0 +1,22 @@
+{
+  "name": "tonemill-preset-browser",
+  "description": "A page that plays the instruments of Tonemill, to browse their presets and change their settings",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm ci && npm run program && npm run check && vite build",
+    "browsers": "node page/browsers.mjs",
+    "check": "tsc && node --test page/page.test.mjs",
+    "dev": "npm ci && npm run program && vite",
+    "preview": "vite preview",
+    "program": "node ../../docs/reports/program.mjs examples/preset-browser"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

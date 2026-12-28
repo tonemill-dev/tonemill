@@ -1,0 +1,7 @@
+{
+  "extends": "../../docs/reports/tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client"]
+  },
+  "include": ["page"]
+}

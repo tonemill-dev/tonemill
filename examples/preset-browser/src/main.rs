@@ -1,0 +1,129 @@
+//! Plays the instruments of Tonemill for a page.
+//!
+//! The page starts this program once, with the sample rate as its argument. The program prints the
+//! place of the function [`turn`] in its table of functions and ends, but its memory stays, and with it
+//! the engine. From then on the page calls that function: the program reads one command, and prints
+//! the answer.
+//!
+//! | Command | Answer |
+//! |---|---|
+//! | `catalog` | All instruments with their presets and melodies |
+//! | `select <instrument>`, with a preset on the next line | The state |
+//! | `load`, with a [text](text) from the next line on | The state, and what of the text does not count |
+//! | `set <name> = <value>`, as in a text | The state |
+//! | `reset <name>` | The state |
+//! | `text` | The sound as a text |
+//! | `play`, `stop`, `melody <name>`, `tempo <number>` | The state |
+//! | `compute <samples>` | A line of JSON, and the sound: 32-bit floats, first left and then right |
+//!
+//! All answers are JSON. That to a command which fails has a field `error`.
+
+mod engine;
+mod instruments;
+mod json;
+mod melodies;
+mod state;
+mod text;
+
+use std::cell::RefCell;
+use std::env;
+use std::io::{self, Read as _, Write as _};
+use std::process::ExitCode;
+
+use tonemill::SampleRate;
+
+use engine::{Computed, Engine};
+use json::Json;
+
+thread_local! {
+    /// There is one thread, and one engine for as long as the page is open.
+    static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
+}
+
+fn main() -> ExitCode {
+    let rate = env::args().nth(1).and_then(|rate| rate.parse().ok());
+    let engine = rate
+        .and_then(SampleRate::new)
+        .ok_or_else(|| "the argument has to be the sample rate in hertz".to_owned())
+        .and_then(Engine::new);
+    match engine {
+        Ok(engine) => {
+            ENGINE.set(Some(engine));
+            let place = turn as extern "C" fn() as usize;
+            print(place.to_string().as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            // Nothing is left to do if this fails too.
+            let _ = writeln!(io::stderr(), "{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Reads a command, and prints the answer.
+extern "C" fn turn() {
+    let mut command = Vec::new();
+    let read = io::stdin().read_to_end(&mut command);
+    let command = read.ok().and_then(|_| String::from_utf8(command).ok());
+    let answer = ENGINE.with_borrow_mut(|engine| match (engine, command) {
+        (Some(engine), Some(command)) => answer(engine, &command),
+        _ => Err("The engine has not started, or the command is no text.".to_owned()),
+    });
+    print(&answer.unwrap_or_else(|error| {
+        let error = Json::Object(vec![("error", Json::Text(error))]);
+        error.to_string().into_bytes()
+    }));
+}
+
+fn print(bytes: &[u8]) {
+    let mut output = io::stdout().lock();
+    // The page takes everything. If it did not, there would be nobody to tell.
+    let _ = output.write_all(bytes).and_then(|()| output.flush());
+}
+
+fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
+    let (line, rest) = command.split_once('\n').unwrap_or((command, ""));
+    let (word, argument) = line.split_once(' ').unwrap_or((line, ""));
+    let number = || {
+        argument
+            .parse()
+            .map_err(|_| format!("“{argument}” is no number."))
+    };
+    let mut problems = Vec::new();
+    match word {
+        "catalog" => return Ok(state::catalog(engine.types()).to_string().into_bytes()),
+        "compute" => return Ok(sound(&engine.compute(number()?)?)),
+        "text" => {
+            let text = engine.sound().write(&engine.described()?);
+            let text = Json::Object(vec![("text", Json::Text(text))]);
+            return Ok(text.to_string().into_bytes());
+        }
+        "select" => {
+            let instrument = instruments::find(argument);
+            let instrument = instrument.ok_or_else(|| format!("There is no “{argument}”."))?;
+            engine.select(instrument, rest)?;
+        }
+        "load" => problems = engine.load(rest)?,
+        "set" => {
+            let (key, value) = argument.split_once('=').ok_or("A value is missing.")?;
+            problems = engine.set(key.trim(), value)?;
+        }
+        "reset" => problems = engine.reset(argument)?,
+        "play" => engine.play()?,
+        "stop" => engine.stop()?,
+        "melody" => engine.choose(argument)?,
+        "tempo" => engine.set_tempo(number()?)?,
+        _ => return Err(format!("There is no command “{word}”.")),
+    }
+    Ok(state::state(engine, problems)?.to_string().into_bytes())
+}
+
+/// A line that says what belongs to the sound, and the sound itself.
+fn sound(computed: &Computed) -> Vec<u8> {
+    let mut bytes = state::computed(computed).to_string().into_bytes();
+    bytes.push(b'\n');
+    let samples = computed.channels.iter().flatten();
+    bytes.extend(samples.flat_map(|sample| sample.to_le_bytes()));
+    bytes
+}

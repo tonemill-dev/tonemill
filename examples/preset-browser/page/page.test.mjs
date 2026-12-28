@@ -1,0 +1,130 @@
+/// What the page does without a browser: the program behind it, and the picture of the sound.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { start } from "../../../docs/reports/page/wasi.ts";
+import { Queue } from "./queue.ts";
+import { Height, Memory, Scope, drawn } from "./scope.ts";
+import { linkTo, textOf } from "./share.ts";
+
+const RATE = 48_000;
+
+async function begin() {
+  const bytes = readFileSync(new URL("../program/bin/preset-browser.wasm", import.meta.url));
+  const program = await start(await WebAssembly.compile(bytes), [String(RATE)]);
+  const turn = Number(new TextDecoder().decode(program.printed));
+  return (command) => program.call(turn, new TextEncoder().encode(command));
+}
+
+const json = (bytes) => JSON.parse(new TextDecoder().decode(bytes));
+
+test("the program answers commands, and goes on after a wrong one", async () => {
+  const ask = await begin();
+  const { instruments } = json(ask("catalog"));
+  assert(instruments.length >= 3 && instruments[0].presets.length >= 39);
+  const [preset] = instruments[0].presets;
+  assert.equal(json(ask(`select ${instruments[0].name}\n${preset.name}`)).preset, preset.name);
+  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "compute x", "load\n{}"]) {
+    assert(json(ask(wrong)).error, wrong);
+  }
+  ask("play");
+  let loudest = 0;
+  for (let piece = 0; piece < 50; piece += 1) {
+    const printed = ask("compute 512");
+    const end = printed.indexOf(0x0a);
+    assert.equal(json(printed.subarray(0, end)).error, undefined);
+    const sound = new Float32Array(printed.slice(end + 1).buffer);
+    assert.equal(sound.length, 1024);
+    loudest = sound.reduce((most, sample) => Math.max(most, Math.abs(sample)), loudest);
+  }
+  assert(loudest > 0.05 && loudest <= 1);
+});
+
+/// A second of a sound with these notes, and pictures from its second half at uneven times.
+function seen(sound, held) {
+  const memory = new Memory(2 * RATE);
+  const scope = new Scope(memory, RATE);
+  memory.add({ frame: 0, mono: Float32Array.from({ length: RATE }, (_, frame) => sound(frame / RATE)) });
+  scope.add([{ frame: 0, held, isStrike: true }]);
+  const pictures = [];
+  for (let heard = RATE / 4; heard < RATE; heard += 797.3) {
+    const view = scope.view(heard, false);
+    if (heard > RATE / 2) pictures.push(drawn(memory, view, 600));
+  }
+  return pictures;
+}
+
+/// The largest difference between a picture and the first one, as a share of the highest sample.
+function change(pictures) {
+  const [first] = pictures;
+  const peak = Math.max(...first.map(Math.abs));
+  return Math.max(...pictures.flatMap((one) => [...one.map((value, at) => Math.abs(value - first[at]))])) / peak;
+}
+
+const sine = (frequency) => (time) => Math.sin(2 * Math.PI * frequency * time);
+const saw = (frequency) => (time) => [1, 2, 3, 4, 5, 6, 7, 8].reduce((sum, n) => sum + sine(n * frequency)(time) / n, 0);
+/// Where the first cycle begins, as a share of the width.
+const zero = (picture) => (picture.findIndex((value, at) => at > 100 && value <= 0 && picture[at + 1] > 0) / 599) % (1 / 3);
+
+test("a steady note stands still", () => {
+  assert(change(seen(saw(110.3), [110.3])) < 0.01);
+  // An oscillator an octave below makes every other cycle different.
+  assert(change(seen((time) => saw(220.7)(time) + 0.5 * saw(110.35)(time + 0.001), [220.7])) < 0.01);
+  // Of these three notes, the instrument plays only the last one.
+  assert(change(seen(saw(392), [220, 261.6, 392])) < 0.01);
+  // Without a fundamental, the picture goes by the cycles of the note alone.
+  assert(change(seen((time) => sine(660)(time) + sine(880)(time), [220])) < 0.01);
+});
+
+test("the picture follows a sound that is out of tune, and the lowest note of a chord", () => {
+  const near = (one, other) => Math.min(Math.abs(one - other), 1 / 3 - Math.abs(one - other));
+  const vibrato = (time) => sine(1)(110 * time + 0.03 * Math.sin(2 * Math.PI * 5 * time));
+  for (const picture of seen(vibrato, [110])) assert(near(zero(picture), 0) < 0.01);
+  for (const picture of seen(sine(111), [110])) assert(near(zero(picture), 0) < 0.01);
+  // The others move, and the lowest one, picked out of the picture, does not.
+  const chord = (time) => saw(130.8)(time) + saw(164.8)(time) + saw(196)(time);
+  const phases = seen(chord, [130.8, 164.8, 196]).map((picture) => {
+    const [x, y] = picture.reduce(([x, y], value, at) =>
+      [x + value * Math.cos((6 * Math.PI * at) / 599), y + value * Math.sin((6 * Math.PI * at) / 599)], [0, 0]);
+    return Math.atan2(y, x);
+  });
+  assert(Math.max(...phases) - Math.min(...phases) < 1.6);
+});
+
+test("a stroke stays where it begins", () => {
+  const memory = new Memory(RATE);
+  const scope = new Scope(memory, RATE);
+  assert.equal(scope.view(100, true), undefined);
+  scope.add([{ frame: 1000, held: [50], isStrike: true }, { frame: 5000, held: [], isStrike: false }]);
+  for (const heard of [1000, 3000, 9000]) assert.equal(scope.view(heard, true).start, 1000);
+});
+
+test("the height does not jump about", () => {
+  const height = new Height();
+  const seen = Array.from({ length: 600 }, (_, frame) => height.fit(0.2 + 0.1 * Math.sin(frame / 7), frame / 60));
+  assert.equal(new Set(seen.slice(60)).size, 1);
+  assert(height.fit(0.9, 11) >= 0.9);
+});
+
+test("sound that is late counts as missing, and comes when it is there", () => {
+  const queue = new Queue();
+  const piece = (value) => [new Float32Array(100).fill(value), new Float32Array(100).fill(-value)];
+  queue.push(piece(1));
+  const [left, right] = [new Float32Array(128), new Float32Array(128)];
+  assert.equal(queue.take(left, right), 28);
+  assert.deepEqual([left[99], left[100], right[99]], [1, 0, -1]);
+  queue.push(piece(2));
+  queue.push(piece(3));
+  assert.equal(queue.take(left, right), 0);
+  assert.deepEqual([left[0], left[100], queue.taken], [2, 3, 228]);
+});
+
+test("a link brings the text back", () => {
+  const text = "Tonemill settings 1\n\ninstrument = drums\n# A remark\n[parameters]\ntuning 1 = -2 semitones\n";
+  const link = linkTo(text, "https://example.org/page/?a=b#old");
+  assert(link.startsWith("https://example.org/page/?a=b#settings="));
+  assert.equal(textOf(new URL(link).hash), "Tonemill settings 1\ninstrument = drums\n[parameters]\ntuning 1 = -2 semitones");
+  assert.equal(linkTo("x".repeat(9000), "https://example.org"), undefined);
+  assert.equal(textOf("#other"), undefined);
+});

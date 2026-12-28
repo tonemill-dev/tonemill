@@ -12,7 +12,7 @@ updates:
       include: scope
 
   - package-ecosystem: npm
-    directory: /docs/reports
+    directories: [/docs/reports, /examples/preset-browser]
     schedule:
       interval: weekly
       day: monday

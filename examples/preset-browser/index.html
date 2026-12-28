@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tonemill preset browser</title>
+    <meta name="description" content="Play the instruments of Tonemill, browse their presets while a melody runs, and change their settings." />
+    <link rel="icon" href="../../docs/reports/page/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./page/style.css" />
+    <script type="module" src="./page/main.ts"></script>
+  </head>
+  <!-- Like the first page of the reports, this one has no list of contents beside it. -->
+  <body class="cover">
+    <header>
+      <h1>Tonemill preset browser</h1>
+      <p>Press Play, then go through the presets while the melody runs.</p>
+    </header>
+
+    <div class="desk">
+      <section class="strip" aria-label="Playback">
+        <div class="picture">
+          <svg id="picture" role="img" aria-label="The waveform that is heard" viewBox="0 0 600 240" preserveAspectRatio="none"></svg>
+          <span id="span"></span>
+          <span id="full"></span>
+        </div>
+        <div class="transport">
+          <button type="button" class="play" id="play" disabled>Play</button>
+          <p id="message" role="status">The engine is loading.</p>
+        </div>
+      </section>
+      <section class="chosen" aria-labelledby="chosen">
+        <h2 id="chosen">&nbsp;</h2>
+        <p id="about"></p>
+        <div class="control">
+          <label for="melody">Melody</label>
+          <select id="melody"></select>
+        </div>
+        <p class="note" id="suits"></p>
+        <div class="controls" id="playback"></div>
+      </section>
+    </div>
+
+    <main>
+      <fieldset class="sides" id="instruments">
+        <legend>Instrument</legend>
+      </fieldset>
+      <p class="note" id="instrument"></p>
+
+      <section id="presets" aria-label="Presets"></section>
+
+      <details id="settings">
+        <summary><span>Settings</span> <span class="count" id="changes"></span></summary>
+        <div class="tools">
+          <label>Find <input type="search" id="find" /></label>
+          <label><input type="checkbox" id="only" /> Only what differs from the preset</label>
+          <button type="button" id="back">All back to the preset</button>
+        </div>
+        <div id="groups"></div>
+        <p class="note" id="none">Nothing here fits.</p>
+      </details>
+
+      <details id="share">
+        <summary><span>Share or keep this sound</span></summary>
+        <p>
+          This text holds every value that differs from the defaults of the instrument. Send it to somebody, keep it as a
+          file, or paste one here and use it.
+        </p>
+        <label class="unseen" for="text">Settings as text</label>
+        <textarea id="text" rows="16" maxlength="65536" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <div class="tools">
+          <button type="button" id="copy">Copy the text</button>
+          <button type="button" id="save">Save as a file</button>
+          <button type="button" id="link">Copy a link</button>
+          <button type="button" id="open">Open a file</button>
+          <button type="button" id="use" disabled>Use the text</button>
+          <input type="file" id="file" accept=".txt,text/plain" hidden />
+        </div>
+        <p class="note" id="shared" role="status"></p>
+        <ul id="problems"></ul>
+      </details>
+    </main>
+
+    <footer>
+      <p>
+        Licenses: <a href="./licenses/rust.txt">engine</a>, <a href="./licenses/stix-two-text.txt">STIX Two Text</a>,
+        <a href="./licenses/b612.txt">B612</a>.
+      </p>
+    </footer>
+  </body>
+</html>

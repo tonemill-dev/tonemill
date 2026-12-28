@@ -1,0 +1,15 @@
+[package]
+name = "preset-browser"
+description = "Plays the instruments of Tonemill in a page, to browse their presets and change their settings"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tonemill = { workspace = true, features = ["nodes"] }
+
+[lints]
+workspace = true
