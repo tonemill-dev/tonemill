@@ -252,20 +252,21 @@ fn no_type_in_the_sources_is_forgotten() {
 }
 
 /// The core only refuses a text that is empty.
+pub(crate) fn check_sentence(what: &str, text: &str) {
+    let is_sentence = text.starts_with(char::is_uppercase)
+        && text.ends_with('.')
+        && !text.contains(". ")
+        && !text.contains("  ")
+        && text.split(' ').count() > 2;
+    assert!(is_sentence, "{what}: {text:?}");
+}
+
 #[test]
 fn everything_explains_itself_in_one_sentence() {
-    let check = |what: &str, text: &str| {
-        let is_sentence = text.starts_with(char::is_uppercase)
-            && text.ends_with('.')
-            && !text.contains(". ")
-            && !text.contains("  ")
-            && text.split(' ').count() > 2;
-        assert!(is_sentence, "{what}: {text:?}");
-    };
     for one in every_type() {
-        check(one.name, one.text);
+        check_sentence(one.name, one.text);
         for (line, text) in one.entries {
-            check(&format!("{}, {line}", one.name), &text);
+            check_sentence(&format!("{}, {line}", one.name), &text);
         }
     }
 }

@@ -35,11 +35,12 @@ cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
 ! grep --line-number 'tonemill[-_]' examples/*/Cargo.toml
 cmp crates/tonemill-core/clippy.toml crates/tonemill-reports/clippy.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p tonemill-nodes --all-targets --no-default-features --locked -- -D warnings
 cargo test --workspace --locked
 cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build --workspace --locked --target wasm32-unknown-unknown
-cargo package --workspace --exclude piece --exclude tonemill-reports --locked
+cargo package --workspace --exclude piece --exclude tonemill --exclude tonemill-reports --locked
 npm --prefix docs/reports run build
 actionlint
 ```

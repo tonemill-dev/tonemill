@@ -1,5 +1,8 @@
 //! An effect that bends sound, for warmth and distortion.
 
+#[cfg(feature = "presets")]
+mod presets;
+
 use std::f64::consts::TAU;
 
 use tonemill_core::node::{
@@ -264,6 +267,11 @@ impl NodeType for Saturation {
             .with_audio_output(OUT, "The bent sound.", Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(latency::<f32>(session)))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

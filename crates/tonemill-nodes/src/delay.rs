@@ -14,6 +14,9 @@
 //!     .with_value(delay::FEEDBACK, Ratio(0.5));
 //! ```
 
+#[cfg(feature = "presets")]
+mod presets;
+
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 use std::iter;
 
@@ -438,6 +441,11 @@ impl NodeType for Delay {
             )
             .with_layouts(settings.output.layouts())
             .with_parameters(Descriptions::parameters(parameters)?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

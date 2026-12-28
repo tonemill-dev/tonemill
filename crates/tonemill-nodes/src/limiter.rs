@@ -1,5 +1,8 @@
 //! An effect that keeps peaks below a ceiling.
 
+#[cfg(feature = "presets")]
+mod presets;
+
 use std::collections::VecDeque;
 
 use tonemill_core::node::{
@@ -165,6 +168,11 @@ impl NodeType for Limiter {
             )
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(settings.latency(session)))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

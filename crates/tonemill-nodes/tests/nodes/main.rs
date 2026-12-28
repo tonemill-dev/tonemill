@@ -11,6 +11,8 @@ mod every_node;
 mod limiter;
 mod measure;
 mod names;
+#[cfg(feature = "presets")]
+mod presets;
 mod reverb;
 mod rig;
 mod saturation;

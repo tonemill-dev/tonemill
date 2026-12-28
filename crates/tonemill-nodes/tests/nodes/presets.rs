@@ -1,0 +1,223 @@
+//! Every preset can be used as it is, does what its category says, and has a name that stays.
+//!
+//! The core refuses nodes with latency so far, so the rig keeps that of a node to itself.
+
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+use tonemill_core::node::{MakeNode, NodeType, Session};
+use tonemill_core::parameter::Key;
+use tonemill_core::preset::Preset;
+use tonemill_core::profile::Profile;
+use tonemill_core::unit::Ratio;
+use tonemill_core::{Layout, Sample, SampleRate, math};
+use tonemill_nodes::compressor::Compressor;
+use tonemill_nodes::delay::{self, Delay};
+use tonemill_nodes::equalizer::Equalizer;
+use tonemill_nodes::limiter::Limiter;
+use tonemill_nodes::reverb::{self, Reverb};
+use tonemill_nodes::saturation::Saturation;
+use tonemill_nodes::synthesizer::{OWN_WAVE, START_PHASE, StartPhase, Synthesizer, WAVE, Waveform};
+
+use crate::every_instrument::start;
+use crate::measure::pad;
+use crate::names::check_sentence;
+use crate::rig::Rig;
+use crate::support::{db, number};
+
+const HZ: u32 = 48_000;
+
+/// Each preset of a type with its name, and a node that has its values.
+fn rigs<S: Sample, T: MakeNode<S> + Default>() -> Vec<(String, Rig<S>)> {
+    let presets = T::default().presets();
+    let rig = |preset: &Preset| {
+        let rig = Rig::new::<T>(HZ, Layout::stereo()).preset(preset);
+        (format!("{}, {}", T::default().name(), preset.name), rig)
+    };
+    presets.iter().map(rig).collect()
+}
+
+/// The highest peak, and the mean level of the loudest 0.4 s, in decibels.
+fn levels(sound: &[Vec<f32>]) -> (f64, f64) {
+    let samples = sound.iter().flatten().copied().map(f64::from);
+    let peak = samples.map(f64::abs).fold(0.0, math::max);
+    let power = |from: usize| {
+        let parts = sound.iter().map(|channel| &channel[from..from + 19_200]);
+        let samples = parts.flatten().map(|one| f64::from(*one));
+        samples.map(|one| one * one).sum::<f64>() / number(19_200 * sound.len())
+    };
+    let froms = (0..=sound[0].len() - 19_200).step_by(4_800);
+    let loudest = froms.map(power).fold(0.0, math::max);
+    (db(peak), db(loudest.sqrt()))
+}
+
+/// Lists of favourites hold the names, and people know them, so a name stays. The rest of
+/// `presets.txt` is not promised. It is there so that nobody changes it unnoticed, and to read all of
+/// it at once.
+#[test]
+fn names_stay() {
+    let mut list = String::new();
+    let types = tonemill_nodes::registry::<f32>();
+    for type_name in types.names() {
+        let presets = types.presets(type_name).expect("a type that is there");
+        if !presets.is_empty() {
+            writeln!(list, "{type_name}").expect("text");
+        }
+        let mut names = BTreeSet::new();
+        let mut categories = Vec::new();
+        for one in presets {
+            if categories.last() != Some(&one.category) {
+                let is_back = categories.contains(&one.category);
+                assert!(!is_back, "{}: its category is not in one piece", one.name);
+                categories.push(one.category.clone());
+            }
+            check_sentence(&one.name, &one.text);
+            writeln!(list, "  {} ({})\n    {}", one.name, one.category, one.text).expect("text");
+            assert!(
+                names.insert(one.name.clone()),
+                "{} is there twice",
+                one.name
+            );
+        }
+    }
+    // By lines, as Git may change their ends.
+    let known = include_str!("presets.txt").lines();
+    assert!(list.lines().eq(known), "not as in presets.txt:\n{list}");
+}
+
+/// A value that is the default says nothing, and hides which ones make the sound.
+#[test]
+fn a_preset_says_only_how_it_differs() {
+    let types = tonemill_nodes::registry::<f32>();
+    let session = Session::new(SampleRate::new(HZ).expect("a valid rate"));
+    for type_name in types.names() {
+        let settings = types.settings(type_name).expect("a type that is there");
+        let presets = types.presets(type_name).expect("a type that is there");
+        for (place, one) in presets.iter().enumerate() {
+            let node = types.describe(type_name, &one.settings, &session);
+            let node = node.expect("settings that fit");
+            for (known, values) in [(settings, &one.settings), (node.parameters(), &one.values)] {
+                for (name, number, value) in values.iter() {
+                    let default = known.get(name).expect("a name that is there");
+                    let default = default.default_value(number);
+                    assert_ne!(default, Some(value), "{type_name}, {}: {name}", one.name);
+                }
+            }
+            let same =
+                |other: &&Preset| (&other.settings, &other.values) == (&one.settings, &one.values);
+            assert_eq!(presets[..place].iter().find(same), None, "{}", one.name);
+        }
+    }
+}
+
+/// So that one can be tried after the other without reaching for the volume. A single note stays far
+/// below full scale. A chord that is played hard can still go beyond it.
+#[test]
+fn sounds_of_the_synthesizer_are_about_equally_loud() {
+    let session = Session::new(SampleRate::new(HZ).expect("a valid rate"));
+    // It is as loud as in *render*, and much faster.
+    let session = session.with_profile(Profile::draft());
+    for preset in Synthesizer::default().presets() {
+        let name = &preset.name;
+        // Where the waves begin follows from the id, unless it is fixed.
+        let phase = preset.values.get(START_PHASE);
+        let ids = if phase.is_ok_and(|phase| phase == StartPhase::Fixed) {
+            1..=1
+        } else {
+            1..=8
+        };
+        let means = ids.map(|id| {
+            let session = session.clone();
+            let rig = Rig::<f32>::in_session::<Synthesizer>(session, Layout::stereo());
+            // The slowest ones take some seconds to open.
+            let rig = rig.play([(0, start(id, 48.0, 1.0))]).steps(5 * 1_500);
+            let rig = rig.preset(&preset);
+            let (peak, mean) = levels(&rig.run(&[]).sound);
+            assert!(peak < -6.0, "{name}, note {id} has a peak of {peak} dB");
+            let is_near = (-32.0..-18.0).contains(&mean);
+            assert!(is_near, "{name}, note {id} has {mean} dB");
+            mean
+        });
+        let means: Vec<_> = means.collect();
+        let mean = means.iter().sum::<f64>() / number(means.len());
+        assert!((-29.0..-20.0).contains(&mean), "{name} has {mean} dB");
+    }
+}
+
+/// Without the numbers it would be a sine, and nothing would say so.
+#[test]
+fn an_own_wave_comes_with_its_numbers() {
+    for preset in Synthesizer::default().presets() {
+        let wave = |which| preset.values.get(WAVE.at(which));
+        let has_own = (0..2).any(|which| wave(which).is_ok_and(|wave| wave == Waveform::Own));
+        assert_eq!(
+            has_own,
+            preset.settings.get(OWN_WAVE).is_ok(),
+            "{}",
+            preset.name
+        );
+    }
+}
+
+/// Else it would follow the sound itself.
+#[test]
+fn a_preset_for_a_sidechain_does_nothing_while_that_is_silent() {
+    fn check<T: MakeNode<f32> + Default>() -> usize {
+        let sound = vec![
+            pad(HZ, 48_000)
+                .iter()
+                .map(|one| f32::from_f64(*one))
+                .collect();
+            2
+        ];
+        let silence = vec![vec![0.0; 48_000]; 2];
+        let presets = T::default().presets().into_iter();
+        let presets = presets.filter(|preset| preset.category == "sidechain");
+        let check = |preset: Preset| {
+            let rig = Rig::new::<T>(HZ, Layout::stereo()).preset(&preset);
+            let heard = rig.run(&[&sound, &silence]);
+            assert!(heard.sound == sound, "{} changes it", preset.name);
+        };
+        presets.map(check).count()
+    }
+    assert_eq!(check::<Equalizer>() + check::<Compressor>(), 2);
+}
+
+/// Behind a send, the sound as it came would be there twice. In its place, it would be gone.
+#[test]
+fn only_inserts_give_the_sound_itself() {
+    fn check<T: NodeType + Default>(mix: Key<Ratio>) {
+        for preset in T::default().presets() {
+            let has_mix = preset.values.get(mix).is_ok();
+            assert_eq!(has_mix, preset.category == "insert", "{}", preset.name);
+        }
+    }
+    check::<Reverb>(reverb::MIX);
+    check::<Delay>(delay::MIX);
+}
+
+/// For a sound with peaks of 10 dB below full scale, at the sidechain as well.
+#[test]
+fn effects_give_a_sound_on_below_full_scale() {
+    fn check<T: MakeNode<f32> + Default>() {
+        // The slowest echo comes after two seconds.
+        let sound = pad(HZ, 3 * 48_000);
+        let channel: Vec<_> = sound.iter().map(|one| f32::from_f64(0.5 * one)).collect();
+        let sound = vec![channel.clone(), channel];
+        let (_, before) = levels(&sound);
+        for (name, rig) in rigs::<f32, T>() {
+            let inputs = vec![&sound[..]; rig.inputs().len()];
+            let (peak, mean) = levels(&rig.run(&inputs).sound);
+            assert!(peak < 0.0, "{name} has a peak of {peak} dB");
+            // The most is a room that rings at a held tone, and the least a telephone without lows.
+            let change = mean - before;
+            assert!((-20.0..10.0).contains(&change), "{name}: {change} dB");
+        }
+    }
+    check::<Reverb>();
+    check::<Delay>();
+    check::<Equalizer>();
+    check::<Compressor>();
+    check::<Saturation>();
+    check::<Limiter>();
+}

@@ -14,7 +14,8 @@ categories = ["multimedia::audio"]
 [workspace.dependencies]
 tonemill = { path = "crates/tonemill", version = "0.0.1" }
 tonemill-core = { path = "crates/tonemill-core", version = "0.0.1" }
-tonemill-nodes = { path = "crates/tonemill-nodes", version = "0.0.1" }
+# Without its defaults, so that whoever turns off those of `tonemill` turns off these as well.
+tonemill-nodes = { path = "crates/tonemill-nodes", version = "0.0.1", default-features = false }
 
 # Another version may give other bits: the lock file fixes it here, and a digest in the tests notices.
 libm = { version = "0.2.16", default-features = false }

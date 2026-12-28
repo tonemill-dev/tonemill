@@ -1,5 +1,8 @@
 //! An effect that evens out levels.
 
+#[cfg(feature = "presets")]
+mod presets;
+
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, CvOutput, MakeNode, Node,
     NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
@@ -288,6 +291,11 @@ impl NodeType for Compressor {
             )
             .with_parameters(parameters()?)
             .with_latency(settings.latency(session)))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 
