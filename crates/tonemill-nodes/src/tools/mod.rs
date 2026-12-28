@@ -31,12 +31,14 @@ pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 pub use level::{MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
 pub use memory::{Memory, QUIETEST, settle};
+pub(crate) use noise::scatter;
 pub use noise::{Noise, NoiseColour};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };
 pub use partials::{Partial, Partials, Tone};
 pub use saturation::SoftSaturation;
+pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};
 pub use tail::Tail;
 pub use voice_filter::{

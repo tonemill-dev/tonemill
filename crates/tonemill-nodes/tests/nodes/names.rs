@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use tonemill_core::data::Content;
 use tonemill_core::node::{Channels, EndDescription, NodeDescription, NodeType, Session, Signal};
 use tonemill_core::nodes::{Sink, Source};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Values};
@@ -17,6 +18,7 @@ use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
+use tonemill_nodes::synthesizer::Synthesizer;
 
 fn value(kind: &Kind, value: Option<&Value>) -> String {
     match value {
@@ -33,6 +35,7 @@ fn value(kind: &Kind, value: Option<&Value>) -> String {
         Some(Value::Choice(name)) => name.clone(),
         Some(Value::Layout(layout)) => layout.to_string(),
         Some(Value::Switch(is_on)) => if *is_on { "on" } else { "off" }.to_owned(),
+        None => "none".to_owned(),
         other => format!("{other:?}"),
     }
 }
@@ -83,16 +86,18 @@ fn line(what: &str, one: &Description, repeated: &str) -> String {
         Kind::Choice { names, .. } => names.join(" | "),
         Kind::Switch => "off | on".to_owned(),
         Kind::Layout => "any layout".to_owned(),
+        Kind::Data(Content::Numbers { meaning }) => format!("numbers, {meaning}"),
         kind => numbers(kind),
     };
     let defaults =
         (0..one.count().unwrap_or(1)).map(|place| value(one.kind(), one.default_value(place)));
     let mut defaults: Vec<_> = defaults.collect();
     defaults.dedup();
-    let each = if one.count().is_some() {
-        format!(", for each of {repeated}")
-    } else {
-        String::new()
+    let each = match one.count() {
+        // The same, whatever the settings.
+        Some(count) if repeated.is_empty() => format!(", {count} times"),
+        Some(_) => format!(", for each of {repeated}"),
+        None => String::new(),
     };
     let (name, defaults) = (one.name(), defaults.join(", "));
     format!("{what} \"{name}\"{each}: {kind}; {defaults}")
@@ -181,6 +186,7 @@ fn every_type() -> Vec<Shown> {
         show::<Limiter>(&first),
         show::<Reverb>(&first),
         show::<Delay>(&first),
+        show::<Synthesizer>(&first),
     ]
 }
 

@@ -8,7 +8,7 @@ It is at a very early stage. So far it plays graphs of nodes for audio, control 
 |---|---|
 | [`tonemill`](crates/tonemill) | What applications use. It re-exports the core |
 | [`tonemill-core`](crates/tonemill-core) | The core, without effects or instruments |
-| [`tonemill-nodes`](crates/tonemill-nodes) | Effects and instruments: so far simple nodes, a saturation, an equalizer, a compressor, a limiter, a reverb and a delay, and the tools that they are made of |
+| [`tonemill-nodes`](crates/tonemill-nodes) | Effects and instruments: so far simple nodes, a saturation, an equalizer, a compressor, a limiter, a reverb, a delay and a synthesizer, and the tools that they are made of |
 
 ## Build and test
 

@@ -9,4 +9,5 @@ pub mod equalizer;
 pub mod limiter;
 pub mod reverb;
 pub mod saturation;
+pub mod synthesizer;
 pub mod tools;
