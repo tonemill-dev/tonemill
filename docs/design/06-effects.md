@@ -108,19 +108,28 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 
 ### Delay
 
-The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The feedback leads through a low cut, a high cut and a saturation that may be zero. A feedback above 1 is allowed up to 1.1. There the loop always saturates enough to stay bounded, even if the parameter for it stands at zero. This sets in without a jump.
+The number of taps and the longest time are settings. Each tap has a time, a level and a place between left and right. The tap with the longest time also sets the rhythm of the repeats, whether it is heard or not, so switching a tap off changes nothing else. One switch sends the echoes from side to side.
 
-The loop reads earlier by the delay of the oversampler, so that repeats come at their exact time. While it saturates, a repeat cannot be shorter than that delay, 1.9 ms at 48 kHz in *render*. Without saturation the oversampler is not in the loop, and repeats lose nothing.
+The feedback leads through a low cut, a high cut and a saturation, all of them off at first. They act on the repeats, and the first echo passes them by. A feedback above 1 is allowed up to 1.25. There the loop always saturates, even if the parameter for it stands at zero, so that the echoes grow and then rest at about -6 dB. This sets in without a jump.
 
-Times are seconds or quarter notes, by a setting. With quarter notes the length follows the tempo.
+The loop reads earlier by the delay of the oversampler, so that repeats come at their exact time. While it saturates, a repeat cannot be shorter than that delay and one step together, 2.5 ms at 48 kHz in *render*. The saturating loop also takes out what lies below 2 Hz, because an offset would grow with every repeat. Without saturation the oversampler is not in the loop, and repeats lose nothing.
 
-When a time changes, the parameter *change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. One fade runs at a time, and the next one goes to the latest time. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first, so sound above 0.8 of Nyquist gets quieter then.
+Times are seconds or quarter notes, which can change while it plays. With quarter notes the length follows the tempo.
+
+When a time changes, the parameter *time change* decides how: **fade** plays the old and the new place and fades from one to the other, by default within 50 ms. One fade runs at a time, and the next one goes to the latest time. Only leaps fade. A time that drifts, as when the tempo rises slowly, is followed without fades, because every fade costs highs, and a loop adds them up. **Bend** moves the place like a tape, so that the pitch slides. While it bends, what would fold back above Nyquist is filtered out first, so sound above 0.8 of Nyquist gets quieter then.
 
 A time that goes beyond the longest one is held there.
 
 ### Reverb
 
-Parameters: size, the time in which lows, mids and highs decay, damping of what enters, pre-delay, movement, width and mix. The decay times are true at every rate and size. In a layout with more channels, every channel gets its own mixture of the same lines, so that no two are alike.
+Parameters: size, the decay time, how much longer or shorter lows and highs decay and where they begin, a low cut and a high cut for what enters, pre-delay, movement, width and mix. The decay times are true at every rate and size, within about 7%. Close to where the highs begin, the decay passes gently from one time to the other.
+
+- In a layout with more channels, every channel gets its own mixture of the same lines, so that no two are alike. The channel for low effects neither feeds the room nor hears it.
+- The lines move, so that long tails do not ring. The longer the decay, the slower they move, because every turn spreads the pitch of a note a little further.
+- There are no separate early reflections. The original sound tells where something stands.
+- A new size or pre-delay arrives within 0.4 seconds, without a slide in pitch.
+- Below a size of 0.3, decays of more than about 1.5 seconds have a colour of their own.
+- How loud a long decay is compared to a short one is open until the owner has listened.
 
 ### Equalizer
 
