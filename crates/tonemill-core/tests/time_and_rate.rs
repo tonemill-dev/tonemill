@@ -699,6 +699,16 @@ fn an_application_learns_when_the_tempo_holds_a_value() {
 }
 
 #[test]
+fn an_application_learns_that_a_value_under_cv_is_held() {
+    let mut graph = steered(Carried::Octaves, 0.0, moves(TIME));
+    let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(16.0).into());
+    graph.nodes.insert(SWING, spec);
+    let (mut control, mut audio) = started(&graph);
+    assert_eq!(play(&mut audio, STEP)[0], 4.0);
+    assert_eq!(held(&mut control), [Phase::Begins]);
+}
+
+#[test]
 fn what_was_held_is_over_when_its_node_goes() {
     let spec = NodeSpec::new("swing").with_value(TIME, QuarterNotes(16.0).into());
     let (mut control, mut audio) = started(&swing(spec));

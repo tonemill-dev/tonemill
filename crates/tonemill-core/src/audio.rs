@@ -412,6 +412,7 @@ impl LiveValues {
             all,
             moving,
             in_music,
+            were_held,
         } = self;
         moving.retain(|&place| {
             let playing = &mut all[place];
@@ -420,6 +421,7 @@ impl LiveValues {
                 playing.value.has_curve()
             } else {
                 queue.give_back(playing.value.step(end, transport, None));
+                *were_held |= playing.value.is_held();
                 !playing.value.is_settled()
             };
             if !playing.is_moving && playing.value.has_quarter_notes() && !playing.is_in_music {
@@ -538,8 +540,8 @@ impl<S: Sample> Running<S> {
             let condition = |phase| Condition::NotANumber { node, phase };
             note_fault(&mut self.fault, !is_right, step, queue, condition);
         }
-        let mut musical = self.musical.iter();
-        let is_held = musical.any(|&place| memory.values.all[place].value.is_held());
+        let LiveValues { all, were_held, .. } = &memory.values;
+        let is_held = *were_held && self.musical.iter().any(|&place| all[place].value.is_held());
         if is_held || self.held.is_some() {
             let condition = |phase| Condition::Held { node, phase };
             note_fault(&mut self.held, is_held, step, queue, condition);
@@ -708,6 +710,7 @@ impl<S: Sample> Memory<S> {
             let cv = whole.and_then(|whole| read(whole, values));
             value.step(step.end, transport, cv)
         };
+        values.were_held |= value.is_held();
         values.all[parameter].value = value;
         queue.give_back(over);
     }

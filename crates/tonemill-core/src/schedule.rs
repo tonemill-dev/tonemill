@@ -461,6 +461,7 @@ impl<S: Sample> Schedule<S> {
                     all: Places::new(),
                     moving: Vec::new(),
                     in_music: Vec::new(),
+                    were_held: false,
                 },
                 silence: Silence::new(session),
                 fades: Fades::new(session, edits),
@@ -787,6 +788,8 @@ pub(crate) struct LiveValues {
     /// The places of those that stand still for as long as the tempo does, each once. Some may have
     /// left the music since.
     pub(crate) in_music: Vec<Slot>,
+    /// Whether the tempo has held any value so far. Until then no node has to look at its own.
+    pub(crate) were_held: bool,
 }
 
 impl LiveValues {
