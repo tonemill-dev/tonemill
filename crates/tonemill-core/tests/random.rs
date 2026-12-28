@@ -14,7 +14,7 @@ use proptest::sample::{Index, select};
 use reference::{Reference, Sent, Sounds, Stopped, What, layouts_of};
 use simple::{Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
-use tonemill_core::condition::Condition;
+use tonemill_core::condition::{Condition, Recipient};
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
@@ -463,6 +463,7 @@ impl Case {
             device: Device::new(),
             graphs: vec![Known {
                 first: 0,
+                asked: 0,
                 arrives: 0,
                 number: None,
                 graph: self.graph.clone(),
@@ -479,16 +480,18 @@ impl Case {
                 break;
             }
             // What applies in a control step has to be there before the core computes the step.
+            // An edit has to be there one control step before that.
             let end = (first + frames).next_multiple_of(step) as u64 + ahead;
             let mut is_edit_kept = false;
             waiting.retain(|planned| {
                 let sample = planned.time.sample(self.session.rate());
+                let is_edit = matches!(planned.what, What::Edit(_));
                 let is_due = match planned.late {
                     Some(late) => sample + late <= first as u64,
+                    None if is_edit => sample < end + step as u64,
                     None => sample < end,
                 };
                 // An edit builds on those before it.
-                let is_edit = matches!(planned.what, What::Edit(_));
                 if !is_due || is_edit && is_edit_kept {
                     is_edit_kept |= is_edit;
                     return true;
@@ -550,7 +553,9 @@ struct Player<'a, S> {
 struct Known {
     /// The first sample for which it holds, unless its edit has to wait for the next control step.
     first: u64,
-    /// The control step in which its edit applies.
+    /// The first sample for which its edit was sent.
+    asked: u64,
+    /// The first control step in which the audio side can know of its edit.
     arrives: usize,
     number: Option<EditNumber>,
     graph: Graph,
@@ -589,20 +594,22 @@ impl<S: Sample> Player<'_, S> {
         time.sample(self.case.session.rate())
     }
 
-    /// The graph that something reaches at a time, as far as anybody can know when it is sent. After
-    /// it those before, for as long as its edit may still have to wait for the next control step.
+    /// The graphs that something can reach that is sent for a time, as far as anybody can know then:
+    /// that of the last edit up to this time, unless a later edit has applied already. Whether it has
+    /// is known only up to a control step, as an edit can have to wait for the next one.
     fn graphs_at(&self, time: Flicks) -> impl Iterator<Item = &Graph> {
         let (sample, next) = (self.sample(time), self.next_step());
-        let step = self.case.session.step().samples() as u64;
-        // What comes late cannot come before an edit that has applied.
-        let has_come = move |known: &Known| known.first <= sample || known.arrives < next;
-        let graphs = self.graphs.iter().rev();
-        let mut waits = true;
-        let graphs = graphs.skip_while(move |known| !has_come(known));
-        let graphs = graphs.take_while(move |known| {
-            let is_possible = waits;
-            waits = known.arrives >= next && known.first / step == sample / step;
-            is_possible
+        let step = self.case.session.step().samples();
+        let mut is_found = false;
+        let graphs = self.graphs.iter().rev().filter(move |known| {
+            if is_found {
+                return false;
+            }
+            // Its nodes run for a control step before it applies.
+            let first = usize::try_from(known.first).expect("a short time") / step;
+            let applies = first.max(known.arrives + 1);
+            is_found = known.asked <= sample || applies + 1 < next || known.number.is_none();
+            is_found || applies < next
         });
         graphs.map(|known| &known.graph)
     }
@@ -638,7 +645,8 @@ impl<S: Sample> Player<'_, S> {
                 assert_eq!(*sent.graph, graph);
                 self.graphs.push(Known {
                     first: self.sample(time).max(last_edit),
-                    arrives: self.arrives(time),
+                    asked: self.sample(time),
+                    arrives: self.next_step(),
                     number: Some(sent.number),
                     graph,
                 });
@@ -667,9 +675,14 @@ impl<S: Sample> Player<'_, S> {
             assert!(self.graphs_at(time).any(is_right), "{error}: {what:?}");
             return;
         }
+        let is_edit = matches!(what, What::Edit(_));
         self.sent.push(Sent {
             time,
-            arrives: self.arrives(time),
+            arrives: if is_edit {
+                self.next_step()
+            } else {
+                self.arrives(time)
+            },
             what: what.clone(),
         });
     }
@@ -679,7 +692,8 @@ impl<S: Sample> Player<'_, S> {
         let from = Flicks::from_sample((self.next_step() * step) as u64, self.case.session.rate());
         let from = from + Flicks::new(withdrawal.after);
         if withdrawal.kind == Taken::Edits {
-            self.withdraw_edits(from);
+            // The nodes of one that applies in the next control step are there already.
+            self.withdraw_edits(from + Flicks::from_sample(step as u64, self.case.session.rate()));
             return;
         }
         let graph = self.graph_at(from);
@@ -756,6 +770,11 @@ impl<S: Sample> Player<'_, S> {
             .conditions
             .extend(self.control.take_conditions());
         let mut lost = 0;
+        let step = self.case.session.step().samples() as u64;
+        let is_early = |number: &EditNumber| {
+            let mut graphs = self.graphs.iter();
+            graphs.any(|known| known.number == Some(*number) && known.asked < step)
+        };
         let is_late = self
             .case
             .planned
@@ -764,6 +783,11 @@ impl<S: Sample> Player<'_, S> {
         for condition in &self.device.conditions {
             match condition {
                 Condition::NotFound { count, .. } => lost += count,
+                // Before the first control step there is none in which its nodes could run.
+                Condition::Late {
+                    to: Recipient::Edit(number),
+                    ..
+                } if is_early(number) => {}
                 Condition::Late { .. } => assert!(is_late, "{condition:?}"),
                 Condition::NotesDropped { .. } | Condition::NotANumber { .. } => {
                     panic!("{condition:?}")
@@ -1449,6 +1473,8 @@ proptest! {
             });
             let (expected, expected_lost) = &known[place].1;
             let story = || format!("in calls of {calls:?}, {}", case.story(&sent));
+            let sinks = [&sound, expected].map(|sounds| sounds.keys().collect::<Vec<_>>());
+            prop_assert_eq!(&sinks[0], &sinks[1], "{}", story());
             prop_assert_eq!(first_difference(&sound, expected), None, "{}", story());
             prop_assert_eq!(lost, *expected_lost, "{}", story());
         }

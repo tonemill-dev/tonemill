@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
-use crate::condition::ParameterNumber;
+use crate::condition::{ParameterNumber, Recipient};
 use crate::edit::EditNumber;
 use crate::fade::{Arrival, Coming, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
 use crate::graph::{CvAction, EdgeId, NodeId};
@@ -14,7 +14,7 @@ use crate::node::{Node, Session, Signal};
 use crate::parameter::{self, Description, Descriptions};
 use crate::unit::Unit;
 use crate::{
-    AudioBuffer, Conversion, Flicks, Layout, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample,
+    Audio, AudioBuffer, Conversion, Flicks, Layout, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample,
 };
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
@@ -442,6 +442,15 @@ impl Book {
         (own == unit).then_some(slot)
     }
 
+    /// The place of what a message is for. `None` if nobody is there.
+    pub(crate) fn place(&self, to: Recipient) -> Option<Slot> {
+        match to {
+            Recipient::Node(node) => self.node(node),
+            Recipient::Edge(edge) => self.any_gain(edge),
+            _ => None,
+        }
+    }
+
     /// The gain of an edge in whatever unit.
     pub(crate) fn any_gain(&self, id: EdgeId) -> Option<Slot> {
         let place = self.gains.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
@@ -482,6 +491,10 @@ pub(crate) struct Memory<S> {
     pub(crate) fades: Fades<S>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says something of its own, and they change at different times"
+)]
 pub(crate) struct Running<S> {
     pub(crate) id: NodeId,
     pub(crate) role: Role<S>,
@@ -493,6 +506,9 @@ pub(crate) struct Running<S> {
     pub(crate) names: Arc<[Name]>,
     /// Whether it has not run yet.
     pub(crate) is_new: bool,
+    /// Whether the edit that brings it has not applied yet. Until then only that edit runs it, and
+    /// a plan that names its place means a node that was there before.
+    pub(crate) waits: bool,
     /// Whether it does nothing until something reaches it.
     pub(crate) rests: bool,
     /// The notes that were sent to it for the present control step.
@@ -526,6 +542,7 @@ impl<S> Default for Running<S> {
             parameters: Slots::default(),
             names: Arc::default(),
             is_new: false,
+            waits: false,
             rests: false,
             sent: 0..0,
             dropped: 0,
@@ -694,9 +711,6 @@ pub(crate) struct Outputs<S> {
     pub(crate) audio: Vec<AudioOut<S>>,
     pub(crate) cv: Vec<CvOut<S>>,
     pub(crate) notes: Vec<NoteBuffer>,
-    /// The sample of the first note in the first control step of the node, or of a new one that it
-    /// hears. `u64::MAX` if there was none.
-    pub(crate) first_note: u64,
 }
 
 impl<S> Default for Outputs<S> {
@@ -705,7 +719,6 @@ impl<S> Default for Outputs<S> {
             audio: Vec::new(),
             cv: Vec::new(),
             notes: Vec::new(),
-            first_note: u64::MAX,
         }
     }
 }
@@ -746,9 +759,9 @@ pub(crate) struct AudioOut<S> {
     /// Whether the node asked for it in this control step, so that it may sound.
     pub(crate) asked: bool,
     pub(crate) silent: bool,
-    /// Whether the node began to sound without a note. An edit can lie in the middle of the control
-    /// step in which it does, so whoever hears it from there on fades it in.
-    pub(crate) sounds_alone: bool,
+    /// The first sample of its present sound, before which it was silent for a control step at least.
+    /// `u64::MAX` if it is silent. This is found only while an edit is on its way.
+    pub(crate) onset: u64,
 }
 
 impl<S: Sample> AudioOut<S> {
@@ -758,8 +771,21 @@ impl<S: Sample> AudioOut<S> {
             taken: AudioBuffer::new(layout.channels().len(), 1),
             asked: false,
             silent: true,
-            sounds_alone: false,
+            onset: u64::MAX,
         }
+    }
+
+    /// Finds out since when it sounds above a level, once it has its sound for a control step.
+    pub(crate) fn find_onset(&mut self, sound: Audio<'_, S>, start: u64, level: S) {
+        let is_heard = |sample: &S| *sample > level || *sample < -level;
+        let channels = sound.channels().filter(|_| !self.silent);
+        let firsts = channels.filter_map(|channel| channel.iter().position(is_heard));
+        let first = firsts.min();
+        self.onset = match first {
+            None => u64::MAX,
+            Some(first) if self.onset == u64::MAX => start + first as u64,
+            Some(_) => self.onset,
+        };
     }
 }
 
@@ -826,13 +852,25 @@ impl LiveValues {
         }
     }
 
-    /// Lets one value go on where another one is, which stands still from the end of the control step
-    /// on.
-    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, end: Flicks) {
-        let mut old = std::mem::replace(&mut self.all[from].value, LiveValue::vacant());
-        self.all[to].value.take_over(&mut old, end);
-        self.all[from].value = old;
-        self.wake(from);
+    /// Does something to one value with another one.
+    pub(crate) fn with<R>(
+        &mut self,
+        place: Slot,
+        other: Slot,
+        act: impl FnOnce(&mut LiveValue, &mut LiveValue) -> R,
+    ) -> R {
+        let mut value = std::mem::replace(&mut self.all[place].value, LiveValue::vacant());
+        let result = act(&mut value, &mut self.all[other].value);
+        self.all[place].value = value;
+        result
+    }
+
+    /// Lets one value stand where the base of another one is at the end of the control step. While
+    /// both nodes under an id are there, what is sent reaches one of them, and the other goes along.
+    pub(crate) fn go_along(&mut self, place: Slot, other: Slot, end: Flicks) {
+        if self.with(place, other, |value, other| value.stand_beside(other, end)) {
+            self.wake(place);
+        }
     }
 }
 

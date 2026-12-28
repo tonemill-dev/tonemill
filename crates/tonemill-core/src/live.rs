@@ -203,21 +203,39 @@ impl LiveValue {
         }
     }
 
-    /// Goes on as another one would, from the last step that this one has computed. That one gives
-    /// its curve away. It still computes the step that ends at this time as if it had not, and stands
-    /// still after that. So an edit in the middle of the step changes nothing before its moment.
-    pub(crate) fn take_over(&mut self, other: &mut Self, end: Flicks) {
-        let begin = other.begin;
-        self.curve = other.stop(end);
-        self.begin = begin;
-        if let (Some(musical), Some(other)) = (&mut self.musical, &other.musical) {
-            musical.has_base = other.has_base;
-        }
+    /// Goes on from the last step that another one has computed.
+    pub(crate) fn go_on_from(&mut self, other: &Self) {
         // Another range can be narrower.
         let now = self.within(other.reading.now);
         self.reading = Reading { before: now, now };
         self.still = false;
         self.goes_on = true;
+    }
+
+    /// Takes over the base of another one, with its curve. That one stands from this time on.
+    pub(crate) fn take_base(&mut self, other: &mut Self, time: Flicks) {
+        let begin = other.begin;
+        self.curve = other.stop(time);
+        self.begin = begin;
+        self.still = false;
+        if let (Some(musical), Some(other)) = (&mut self.musical, &other.musical) {
+            musical.has_base = other.has_base;
+        }
+    }
+
+    /// Stands where the base of another one is at a time. `false` if it does so already.
+    pub(crate) fn stand_beside(&mut self, other: &Self, time: Flicks) -> bool {
+        let base = other.base_at(time);
+        let has_moved = self.begin.value.to_bits() != base.to_bits()
+            || self.has_quarter_notes() != other.has_quarter_notes();
+        if has_moved {
+            self.begin.value = base;
+            self.still = false;
+            if let Some(musical) = &mut self.musical {
+                musical.has_base = other.has_quarter_notes();
+            }
+        }
+        has_moved
     }
 
     /// Lets this CV be there from the beginning, before the first step is computed.

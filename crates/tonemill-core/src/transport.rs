@@ -354,6 +354,19 @@ impl TransportBuffer {
         self.first = first;
     }
 
+    /// Goes along with another one in its control step, and stops there at a sample.
+    pub(crate) fn stop_beside(&mut self, other: &Self, sample: u64) {
+        (self.first, self.before) = (other.first, other.before);
+        self.changes.clear();
+        let changes = other.changes.iter();
+        self.changes
+            .extend(changes.take_while(|change| change.sample < sample));
+        let present = self.present();
+        if present.is_running() {
+            self.change(present.stopped(Flicks::from_sample(sample, present.rate())));
+        }
+    }
+
     /// What holds after all changes so far.
     #[must_use]
     pub fn present(&self) -> Transport {

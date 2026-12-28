@@ -32,10 +32,19 @@ pub(crate) struct Message {
     pub(crate) sample: u64,
     /// The time from which the sample follows. `None` for now.
     pub(crate) time: Option<Flicks>,
+    /// The edit after which there is whom it is for. `None` if that does not matter.
+    pub(crate) edit: Option<EditNumber>,
+    /// The first sample of that edit, once the audio side has seen that the message comes before it.
+    pub(crate) held: u64,
     pub(crate) content: Content,
 }
 
 impl Message {
+    /// The sample at which it applies, unless it comes too late.
+    pub(crate) fn applies(&self) -> u64 {
+        self.sample.max(self.held)
+    }
+
     /// When it has to be there at the latest. `None` if it applies whenever it comes.
     pub(crate) fn due(&self) -> Option<Flicks> {
         match &self.content {
@@ -140,16 +149,19 @@ pub(crate) enum Back<S> {
 
 /// A message among those that wait.
 #[derive(Debug)]
-struct Waiting {
+pub(crate) struct Waiting {
     /// How many were sent before it.
     order: u64,
-    message: Message,
+    pub(crate) message: Message,
 }
 
 /// The one that applies first is the greatest, as a heap gives that one.
 impl Ord for Waiting {
     fn cmp(&self, other: &Self) -> Ordering {
-        let key = |waiting: &Self| (waiting.message.sample, waiting.order);
+        let key = |waiting: &Self| {
+            let message = &waiting.message;
+            (message.applies(), message.sample, waiting.order)
+        };
         key(other).cmp(&key(self))
     }
 }
@@ -311,16 +323,6 @@ pub(crate) struct AudioEnd<S> {
     applied: Option<EditNumber>,
 }
 
-/// What applies next.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a message in a box could not be freed on the audio side"
-)]
-pub(crate) enum Next<S> {
-    Edit(Box<Transition<S>>),
-    Message(Message),
-}
-
 /// What concerns the audio side as soon as it arrives, whenever it applies.
 pub(crate) enum Arrival<'a, S> {
     /// An edit that is going to wait.
@@ -406,25 +408,37 @@ impl<S: Sample> AudioEnd<S> {
         self.send_back(Back::Withdrawn(applied));
     }
 
-    /// The next message or edit that applies before a sample.
-    ///
-    /// At the same sample an edit comes first, and then the message that was sent first.
-    pub(crate) fn next_before(&mut self, sample: u64) -> Option<Next<S>> {
-        let message = self.waiting.peek().map(|next| next.message.sample);
-        let message = message.filter(|&next| next < sample);
-        let before = message.map_or(sample, |message| message + 1);
-        if self.edits.front().is_some_and(|edit| edit.sample < before) {
-            let edit = self.edits.pop_front()?;
-            self.applied = Some(edit.number);
-            return Some(Next::Edit(edit));
+    /// The next edit that applies before a sample. From here on it cannot be withdrawn.
+    pub(crate) fn next_edit(&mut self, before: u64) -> Option<Box<Transition<S>>> {
+        self.edits.front().filter(|edit| edit.sample < before)?;
+        let edit = self.edits.pop_front()?;
+        self.applied = Some(edit.number);
+        Some(edit)
+    }
+
+    /// The next message that applies before a sample. Of several at the same sample, that is the one
+    /// that was sent first. It is taken [out](Self::take_out) or put [back](Self::hold).
+    pub(crate) fn next_message(&mut self, before: u64) -> Option<Waiting> {
+        let next = self.waiting.peek()?;
+        if next.message.applies() >= before {
+            return None;
         }
-        message?;
-        let Waiting { message, .. } = self.waiting.pop()?;
+        self.waiting.pop()
+    }
+
+    /// Lets a message wait for an edit that begins at a sample.
+    pub(crate) fn hold(&mut self, mut waiting: Waiting, sample: u64) {
+        waiting.message.held = sample;
+        self.waiting.push(waiting);
+    }
+
+    /// Makes room for another message.
+    pub(crate) fn take_out(&self, waiting: Waiting) -> Message {
         // The memory of a curve has to come back first.
-        if !matches!(message.content, Content::Curve(..)) {
+        if !matches!(waiting.message.content, Content::Curve(..)) {
             self.make_room();
         }
-        Some(Next::Message(message))
+        waiting.message
     }
 
     fn make_room(&self) {

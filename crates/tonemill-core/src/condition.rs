@@ -33,7 +33,7 @@ pub enum Condition {
         /// How often it happened.
         count: u64,
     },
-    /// An edit has applied.
+    /// An edit has applied, or does so in the control step that comes next.
     #[non_exhaustive]
     EditApplied {
         /// The edit.

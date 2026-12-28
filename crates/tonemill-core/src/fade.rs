@@ -14,12 +14,15 @@ use crate::live::LiveValue;
 use crate::node::{Node, NodeDescription, NodeLayouts, Session, Signal};
 use crate::nodes::{sink, source};
 use crate::parameter::Kind;
+use crate::profile::Profile;
+use crate::queue::Message;
 use crate::schedule::{
-    Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, Output, Outputs, Plan, Playing, Pool,
-    Role, Room, Running, Schedule, Slot, Slots, Timed, Wiring, clusters, describe_gain, order,
+    Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, LiveValues, Output, Outputs, Plan,
+    Playing, Pool, Role, Room, Running, Schedule, Slot, Slots, Timed, Turn, Wiring, clusters,
+    describe_gain, order,
 };
-use crate::unit::Unit;
-use crate::{AudioBuffer, Flicks, Layout, Sample, Transport};
+use crate::unit::{Decibels, Unit};
+use crate::{AudioBuffer, Flicks, Layout, Sample, Transport, TransportBuffer, Transports, math};
 
 /// How many samples a fade lasts: 10 ms, rounded up to a whole number.
 pub(crate) fn length(session: &Session) -> u64 {
@@ -35,6 +38,8 @@ pub(crate) fn length(session: &Session) -> u64 {
 ///
 /// A fade can begin at any sample, which each [`Coming`] says for its own place.
 pub(crate) struct Fades<S> {
+    /// The edits that apply in the next control step, in their order. Their nodes are there already.
+    coming: VecDeque<Box<Transition<S>>>,
     /// The edits that have applied and whose fades are not over, in their order.
     edits: VecDeque<Box<Transition<S>>>,
     /// The share at each sample of a fade, between a control step of zeros and one of ones. So the
@@ -44,6 +49,27 @@ pub(crate) struct Fades<S> {
     length: u64,
     /// Samples in a control step.
     step: u64,
+    /// What is not above this counts as silence where something begins to be heard.
+    pub(crate) inaudible: S,
+}
+
+/// What new nodes need to run before their edit applies.
+#[derive(Debug)]
+pub(crate) struct Lent<S> {
+    pub(crate) turns: Vec<Turn>,
+    /// Of their buffers, as in a [`Plan`].
+    pub(crate) places: Vec<usize>,
+    pub(crate) buffers: Vec<AudioBuffer<S>>,
+}
+
+impl<S> Default for Lent<S> {
+    fn default() -> Self {
+        Self {
+            turns: Vec::new(),
+            places: Vec::new(),
+            buffers: Vec::new(),
+        }
+    }
 }
 
 /// Where a fade is in a control step.
@@ -146,16 +172,103 @@ impl<S: Sample> Fades<S> {
         #[expect(clippy::cast_precision_loss, reason = "a fade is short")]
         let share = |sample: u64| S::from_f64(s_shape((sample + 1) as f64 / length as f64));
         let shares = repeat_n(S::ZERO, step).chain((0..length).map(share));
+        // Nodes stop at this level where not everything has to be exact.
+        let Decibels(inaudible) = Profile::draft().rest_level();
         Self {
+            coming: VecDeque::with_capacity(edits),
             edits: VecDeque::with_capacity(edits),
             shares: shares.chain(repeat_n(S::ONE, step)).collect(),
             length,
             step: step as u64,
+            inaudible: math::db_to_gain(S::from_f64(inaudible)),
         }
+    }
+
+    /// Lets an edit wait whose nodes are there, until it applies in the next control step.
+    pub(crate) fn wait(&mut self, edit: Box<Transition<S>>) {
+        self.coming.push_back(edit);
     }
 
     pub(crate) fn begin(&mut self, edit: Box<Transition<S>>) {
         self.edits.push_back(edit);
+    }
+
+    /// The first sample of the next edit that waits, if it is before this one.
+    pub(crate) fn next_moment(&self, before: u64) -> Option<u64> {
+        let moment = self.coming.front()?.moment;
+        (moment < before).then_some(moment)
+    }
+
+    pub(crate) fn next_coming(&mut self) -> Option<Box<Transition<S>>> {
+        self.coming.pop_front()
+    }
+
+    /// The edits that wait, in their order.
+    pub(crate) fn coming(&self) -> impl ExactSizeIterator<Item = &Transition<S>> {
+        self.coming.iter().map(|edit| &**edit)
+    }
+
+    /// Gives away what the nodes of an edit that waits need to run, or takes it back.
+    pub(crate) fn lend(&mut self, place: usize, lent: &mut Lent<S>) {
+        let edit = &mut self.coming[place];
+        std::mem::swap(&mut edit.turns, &mut lent.turns);
+        std::mem::swap(&mut edit.first.plan.buffers, &mut lent.places);
+        std::mem::swap(&mut edit.buffers, &mut lent.buffers);
+    }
+
+    /// Whether an edit is on its way, from the control step before it to the end of its fades.
+    pub(crate) fn is_running(&self) -> bool {
+        !(self.coming.is_empty() && self.edits.is_empty())
+    }
+
+    /// The first sample of the edit for which a message has to wait, as before that its recipient is
+    /// another one, or none.
+    pub(crate) fn first_with(&self, message: &Message, book: &Book) -> Option<u64> {
+        let (edit, to) = (message.edit?, message.content.recipient());
+        let coming = || {
+            self.coming
+                .iter()
+                .take_while(|coming| coming.number <= edit)
+        };
+        let place = coming().last()?.book.place(to);
+        if place == book.place(to) {
+            return None;
+        }
+        let mut coming = coming();
+        let first = coming.find(|coming| coming.book.place(to) == place);
+        first.map(|first| first.moment)
+    }
+
+    /// Lets the values of nodes under the same id go along with each other for as long as both are
+    /// there: until an edit applies, what is sent reaches the old one, and from then on the new one.
+    pub(crate) fn keep_together(&self, values: &mut LiveValues, end: Flicks) {
+        for &(from, to) in self.edits.iter().rev().flat_map(|edit| &edit.kept) {
+            values.go_along(from, to, end);
+        }
+        for &(from, to) in self.coming.iter().flat_map(|edit| &edit.kept) {
+            values.go_along(to, from, end);
+        }
+    }
+
+    /// Finds out what the transport is, in this control step, for nodes that have gone.
+    pub(crate) fn stop_transports(&mut self, present: &TransportBuffer, start: u64) {
+        for edit in &mut self.edits {
+            if edit.moment >= start {
+                edit.stopped.stop_beside(present, edit.moment);
+            } else {
+                edit.stopped.next_step(start);
+            }
+        }
+    }
+
+    /// The transport for a node that has gone with an edit.
+    pub(crate) fn transports(
+        &self,
+        edit: EditNumber,
+        frames: Range<usize>,
+    ) -> Option<Transports<'_>> {
+        let place = self.edits.binary_search_by_key(&edit, |edit| edit.number);
+        Some(self.edits[place.ok()?].stopped.read(frames))
     }
 
     /// The next edit whose fades are over at the beginning of a control step, and whether it is the
@@ -165,7 +278,8 @@ impl<S: Sample> Fades<S> {
         if start - first.moment < first.length {
             return None;
         }
-        Some((self.edits.pop_front()?, self.edits.is_empty()))
+        let edit = self.edits.pop_front()?;
+        Some((edit, self.edits.is_empty() && self.coming.is_empty()))
     }
 
     /// The plan that takes the place of the present one at the beginning of a control step.
@@ -183,8 +297,11 @@ impl<S: Sample> Fades<S> {
 
     /// The first sample of an edit. `None` if its fades are over.
     pub(crate) fn moment(&self, edit: EditNumber) -> Option<u64> {
-        let place = self.edits.binary_search_by_key(&edit, |edit| edit.number);
-        Some(self.edits[place.ok()?].moment)
+        let find = |edits: &VecDeque<Box<Transition<S>>>| {
+            let place = edits.binary_search_by_key(&edit, |edit| edit.number);
+            Some(edits[place.ok()?].moment)
+        };
+        find(&self.edits).or_else(|| find(&self.coming))
     }
 
     pub(crate) fn is_over(&self, edit: EditNumber) -> bool {
@@ -203,7 +320,7 @@ impl<S: Sample> Fades<S> {
         let mut stages = Stages::new(start..start + self.step, self.length);
         for edge in edges {
             edge.stage = stages.of(edge.coming.map_or(0, |coming| self.first(coming)));
-            if edge.is_heard() && edge.enters() == Some(Entrance::WasThere) {
+            if edge.stage != Stage::Gone && edge.enters() == Some(Entrance::WasThere) {
                 edge.stage = Stage::Whole;
             }
         }
@@ -484,8 +601,10 @@ pub(crate) struct Coming {
 pub(crate) enum Entrance {
     /// It fades in, while what was there fades out.
     Fades,
-    /// It is whole from its first sample on, while what was there fades out. But what a new node
-    /// gives [before its first note](crate::schedule::AudioOut::sounds_alone) fades in.
+    /// It is whole from its first sample on if its output was [silent](crate::schedule::AudioOut)
+    /// before, as at the attack of an instrument. Otherwise it fades in.
+    Begins,
+    /// It is whole from its first sample on, while what was there fades out.
     AtOnce,
     /// It has always been there for its reader, which is new as well.
     WasThere,
@@ -716,93 +835,28 @@ impl Touched {
     }
 }
 
-/// Which nodes an edit brings, and when they are heard. By this an edit is planned before anybody
-/// knows when it applies.
-///
-/// Usually what is new fades in while what it replaces fades out. Each path through an edit has only
-/// one such place: where new parts meet what was there before. Between new parts nothing fades, as
-/// two fades behind each other would leave a dip. But sound that was there before goes on in a new
-/// node, which would begin in the middle of it, and an echo would repeat that. So this sound fades in
-/// first, while nobody hears the node, and the whole edit is heard one fade later. What a new source
-/// brings is such a sound as well.
-#[derive(Debug, Default)]
-pub(crate) struct Crossing {
-    /// Which nodes are not there yet, by their places in the graph.
-    is_fresh: Vec<bool>,
-    /// Which of them are heard from their beginning.
-    is_at_once: Vec<bool>,
-    /// How many samples after the edit the sound from before reaches the new nodes. What the
-    /// application brings for a new source comes one control step later.
-    first: u64,
-    /// How many samples after the edit its new parts take the place of the old ones.
-    delay: u64,
-}
-
-impl Crossing {
-    /// How long after the edit its new parts take the place of the old ones.
-    pub(crate) fn delay_in(&self, session: &Session) -> Flicks {
-        Flicks::from_sample(self.delay, session.rate())
-    }
-
-    pub(crate) fn new(checked: &Checked, is_fresh: Vec<bool>, session: &Session) -> Self {
-        let mut edges_to = vec![Vec::new(); checked.nodes.len()];
-        for edge in checked.edges.iter().filter(|edge| is_fresh[edge.to]) {
-            edges_to[edge.to].push(edge);
-        }
-        let is_at_once = heard_at_once(checked, &edges_to, &is_fresh);
-        let mut fresh = checked.nodes.iter().zip(&is_fresh);
-        let has_source = fresh.any(|(node, is_fresh)| *is_fresh && node.kind == PartKind::Source);
-        let mut crossing = Self {
-            is_fresh,
-            is_at_once,
-            first: if has_source { step_of(session) } else { 0 },
-            delay: 0,
-        };
-        let mut edges = edges_to.into_iter().flatten();
-        crossing.delay = if edges.any(|edge| crossing.fades_in_first(edge, checked)) {
-            second(session)
-        } else {
-            crossing.first
-        };
-        crossing
-    }
-
-    /// Whether an edge brings a new node sound that was there before, or that comes from outside.
-    fn fades_in_first(&self, edge: &CheckedEdge, checked: &Checked) -> bool {
-        let is_outside = checked.nodes[edge.from].kind == PartKind::Source;
-        edge.signal == Signal::Audio
-            && self.is_fresh[edge.to]
-            && !self.is_at_once[edge.to]
-            && checked.nodes[edge.to].kind == PartKind::Node
-            && (!self.is_fresh[edge.from] || is_outside)
-    }
-
-    /// How an edge of the graph begins to be heard, if it is not there yet.
-    fn begin(&self, edge: &CheckedEdge, checked: &Checked) -> Begin {
-        let is_audio = edge.signal == Signal::Audio;
-        let is_for_new = self.is_fresh[edge.to] && checked.nodes[edge.to].kind == PartKind::Node;
-        if self.fades_in_first(edge, checked) {
-            Begin::After(self.first)
-        } else if is_for_new && (!is_audio || self.is_fresh[edge.from]) {
-            Begin::Always
-        } else if is_for_new || is_audio && self.is_at_once[edge.from] && !self.is_fresh[edge.to] {
-            Begin::AtOnce
-        } else {
-            Begin::After(self.delay)
-        }
-    }
-}
-
 const fn step_of(session: &Session) -> u64 {
     session.step().samples() as u64
 }
 
 /// How many samples after an edit something begins that others make way for first. It is always the
 /// same, so that nothing of a later edit overtakes something of an earlier one. The control step
-/// beyond a fade is for a source that comes later, and sees to it that nothing which fades out from
-/// the edit on is still heard in the step in which this begins.
+/// beyond a fade sees to it that nothing which fades out from the edit on is still heard in the step
+/// in which this begins.
 fn second(session: &Session) -> u64 {
     length(session) + step_of(session)
+}
+
+/// An edit that fits a graph, and what it makes of that.
+#[derive(Debug)]
+pub(crate) struct Fitted {
+    pub(crate) graph: Arc<Graph>,
+    pub(crate) checked: Checked,
+    pub(crate) touched: Touched,
+    /// Which nodes are not there yet, by their places in the graph.
+    pub(crate) is_fresh: Vec<bool>,
+    /// The nodes that it exchanges although it does not name them.
+    pub(crate) renewed: Vec<NodeId>,
 }
 
 /// What the control side needs to go from one graph to the next, besides the graphs.
@@ -833,8 +887,8 @@ pub(crate) struct Edited {
     kept: Vec<(Slot, Slot)>,
     /// When it applies, as far as the control side can tell.
     pub(crate) fade: Fade,
-    /// How many samples after its beginning the fades of the edit are over.
-    length: u64,
+    /// How many samples after that its first fade begins, and its last one is over.
+    pub(crate) fades: Range<u64>,
 }
 
 impl Parts {
@@ -883,16 +937,21 @@ impl Parts {
     /// The parts after an edit that leads to this graph.
     pub(crate) fn edited(
         &self,
-        checked: &Checked,
-        (touched, crossing): (&Touched, &Crossing),
+        fitted: &Fitted,
         fade: Fade,
         session: &Session,
         accounts: &mut Accounts,
     ) -> Edited {
+        let Fitted {
+            checked,
+            touched,
+            is_fresh,
+            ..
+        } = fitted;
         let is_known = |edge: &&CheckedEdge| {
             self.edges.contains_key(&edge.id) && !touched.edges.contains(&edge.id)
         };
-        let new_nodes = (0..checked.nodes.len()).filter(|&place| crossing.is_fresh[place]);
+        let new_nodes = (0..checked.nodes.len()).filter(|&place| is_fresh[place]);
         let new_gains = checked.edges.iter().filter(|edge| !is_known(edge)).count();
         let descriptions = new_nodes.map(|place| &*checked.nodes[place].description);
         accounts.rooms.make(descriptions, new_gains);
@@ -908,12 +967,12 @@ impl Parts {
             gains: Vec::new(),
             kept: Vec::new(),
             fade,
-            length: 0,
+            fades: 0..0,
         };
         // In the order in which they run, so that they lie in this order as well.
         for &place in &checked.order {
             let node = &checked.nodes[place];
-            if !crossing.is_fresh[place] {
+            if !is_fresh[place] {
                 edited.parts.nodes.insert(node.id, self.nodes[&node.id]);
                 continue;
             }
@@ -942,7 +1001,7 @@ impl Parts {
             edited.fresh.push((place, slot));
         }
         edited.place_gains(self, checked, is_known, accounts);
-        edited.connect(&self.nodes, checked, crossing, session);
+        edited.connect(&self.nodes, checked, is_fresh, session);
         edited
     }
 
@@ -1049,34 +1108,6 @@ impl BySlot<Arc<Part>> {
     }
 }
 
-/// Which of the nodes that are not there yet are heard from their beginning, by their places in the
-/// graph. They are wholly new: they hear notes or others of their kind, and of what was there before
-/// at most CV and sound to which they only listen. All others would begin in the middle of a sound.
-fn heard_at_once(
-    checked: &Checked,
-    edges_to: &[Vec<&CheckedEdge>],
-    is_fresh: &[bool],
-) -> Vec<bool> {
-    let mut at_once = vec![false; checked.nodes.len()];
-    for &place in &checked.order {
-        let node = &checked.nodes[place];
-        if !is_fresh[place] || node.kind != PartKind::Node {
-            continue;
-        }
-        let edges = &edges_to[place];
-        let hears_notes = node.description.hears_notes();
-        let brings_old_sound = |edge: &&CheckedEdge| match edge.place {
-            LinkPlace::Audio { input, .. } => {
-                !at_once[edge.from] && !node.description.only_listens(input)
-            }
-            _ => false,
-        };
-        at_once[place] = (hears_notes || edges.iter().any(|edge| at_once[edge.from]))
-            && !edges.iter().any(brings_old_sound);
-    }
-    at_once
-}
-
 impl Edited {
     /// Lets the parameters of a node go on where those of the one before it are.
     fn keep_values(&mut self, before: &Part, part: &Part) {
@@ -1117,8 +1148,11 @@ impl Edited {
         }
     }
 
-    /// Leads the edges of the graph to its nodes, and lets those fade out that are gone, as the
-    /// [`Crossing`] says.
+    /// Leads the edges of the graph to its nodes, and lets those fade out that are gone.
+    ///
+    /// All begin at the sample of the edit, and each way through it has only one fade: sound that was
+    /// there fades in where it reaches a new node, which is silent until then and so is
+    /// [heard whole](Entrance::Begins). An echo thus repeats no click, and an attack loses nothing.
     ///
     /// Only where old and new edges form loops together, as when two effects change places, the old
     /// ones fade out first, and the new ones fade in after that. So no sound goes around one of the
@@ -1127,7 +1161,7 @@ impl Edited {
         &mut self,
         before: &BTreeMap<NodeId, Slot>,
         checked: &Checked,
-        crossing: &Crossing,
+        is_fresh: &[bool],
         session: &Session,
     ) {
         let mut edges_to = vec![Vec::new(); checked.nodes.len()];
@@ -1137,9 +1171,11 @@ impl Edited {
         let gone = before.iter();
         let gone = gone.filter(|(id, slot)| self.parts.nodes.get(id) != Some(slot));
         let gone: Vec<_> = gone.map(|(_, slot)| *slot).collect();
-        let begin = |edge: &CheckedEdge| crossing.begin(edge, checked);
-        let usual = Begin::After(crossing.delay);
-        let mut rewired = self.changes(&gone, checked, &edges_to, usual, begin);
+        let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh);
+        let mut rewired = self.changes(&gone, checked, &edges_to, enters);
+        if self.fade.edit == EditNumber::FIRST {
+            self.start_softly(&mut rewired, session);
+        }
 
         let mut present = Present::new(&self.parts.all, &rewired, self.fade.sample, session);
         if present.has_loop_of_notes(&rewired) {
@@ -1150,14 +1186,14 @@ impl Edited {
         present.break_loops(&mut rewired);
 
         let second = second(session);
-        let delays = rewired.iter().map(|rewired| match rewired.begin {
-            Begin::Always | Begin::AtOnce => 0,
-            Begin::After(delay) => delay,
-            Begin::AfterOld => second,
-        });
-        self.length = delays.max().unwrap_or(0) + length(session);
+        let delays = || rewired.iter().map(|new| new.delay);
+        let begin = delays().min().unwrap_or(0);
+        let ends = rewired
+            .iter()
+            .map(|new| if new.waits { second } else { new.delay });
+        self.fades = begin..ends.max().unwrap_or(0) + length(session);
         // What an earlier edit has begun goes on until it is over.
-        self.parts.over = self.parts.over.max(self.fade.sample + self.length);
+        self.parts.over = self.parts.over.max(self.fade.sample + self.fades.end);
         let (edit, end) = (self.fade.edit, self.parts.over);
         for slot in gone {
             let part = self.parts.all.get_mut(slot).expect("it was in the graph");
@@ -1168,30 +1204,46 @@ impl Edited {
         }
     }
 
-    /// All places to which something else leads from now on, and when that usually begins.
+    /// Before the first graph there is no control step in which its nodes could run. So all sinks fade
+    /// in, whatever they hear, and a source does so with its first samples, which come one step late.
+    fn start_softly(&self, rewired: &mut [Rewired], session: &Session) {
+        for new in rewired {
+            let from = new.way.as_ref().map(|way| &self.parts.all[way.from.node]);
+            if from.is_some_and(|from| from.kind == PartKind::Source) {
+                new.delay = step_of(session);
+            }
+            if self.parts.all[new.reader].kind == PartKind::Sink {
+                new.entrance = Entrance::Fades;
+            }
+        }
+    }
+
+    /// All places to which something else leads from now on.
     fn changes(
         &self,
         gone: &[Slot],
         checked: &Checked,
         edges_to: &[Vec<&CheckedEdge>],
-        usual: Begin,
-        begin: impl Fn(&CheckedEdge) -> Begin,
+        enters: impl Fn(&CheckedEdge) -> Entrance,
     ) -> Vec<Rewired> {
         let mut changes = Vec::new();
-        let mut compare = |reader: Slot, mut ways: BTreeMap<LinkPlace, (Way, Begin)>| {
+        let mut compare = |reader: Slot, mut ways: BTreeMap<LinkPlace, (Way, Entrance)>| {
             let part = &self.parts.all[reader];
             let known = part.links.iter().map(|link| link.place);
             let places: BTreeSet<_> = known.chain(ways.keys().copied()).collect();
             for place in places {
-                let way = ways.remove(&place);
-                let begin = way.as_ref().map_or(usual, |(_, begin)| *begin);
-                let way = way.map(|(way, _)| way);
+                let (way, entrance) = match ways.remove(&place) {
+                    Some((way, entrance)) => (Some(way), entrance),
+                    None => (None, Entrance::Fades),
+                };
                 if part.present(place) != way.as_ref() {
                     changes.push(Rewired {
                         reader,
                         place,
                         way,
-                        begin,
+                        entrance,
+                        delay: 0,
+                        waits: false,
                     });
                 }
             }
@@ -1205,7 +1257,7 @@ impl Edited {
         for (edges, node) in edges_to.iter().zip(&checked.nodes) {
             let ways = edges.iter().map(|edge| {
                 let way = self.parts.way(edge, checked);
-                (edge.place, (way, begin(edge)))
+                (edge.place, (way, enters(edge)))
             });
             compare(self.parts.nodes[&node.id], ways.collect());
         }
@@ -1218,34 +1270,32 @@ impl Edited {
         let part = self.parts.all.get_mut(new.reader);
         let part = Arc::make_mut(part.expect("it was found before"));
         let link = part.link_mut(new.place);
-        let (delay, entrance) = match new.begin {
-            Begin::Always => (0, Entrance::WasThere),
-            Begin::AtOnce | Begin::AfterOld => (0, Entrance::AtOnce),
-            // Notes have nothing to wait for but loops.
-            Begin::After(_) if link.is_for_notes() => (0, Entrance::Fades),
-            Begin::After(delay) => (delay, Entrance::Fades),
-        };
         let coming = |delay, entrance| Coming {
             fade,
             delay,
             is_second: delay == second,
             entrance,
         };
-        if new.begin == Begin::AfterOld {
+        if new.waits {
             if !link.layers.is_empty() {
                 link.push(None, coming(0, Entrance::Fades));
             }
             if new.way.is_some() {
-                link.push(new.way, coming(second, Entrance::Fades));
+                link.push(new.way, coming(second, Entrance::Begins));
             }
             return;
         }
-        // Nobody hears what only the first of two edits at the same time adds.
-        let last = link.layers.last().filter(|last| last.way.is_some());
-        let last = last.and_then(|last| last.coming);
-        let twin = last.filter(|last| last.fade.sample == fade.sample);
-        let delay = twin.map_or(delay, |twin| delay.min(twin.delay));
-        link.push(new.way, coming(delay, entrance));
+        // A node that comes with another edit at the same time has always heard this as well.
+        let last = link.layers.last().and_then(|last| last.coming);
+        let was_there = last.is_some_and(|last| {
+            last.entrance == Entrance::WasThere && last.fade.sample == fade.sample
+        });
+        let entrance = if was_there {
+            Entrance::WasThere
+        } else {
+            new.entrance
+        };
+        link.push(new.way, coming(new.delay, entrance));
     }
 }
 
@@ -1385,7 +1435,7 @@ impl<'a> Present<'a> {
             let ends = ends.chain(from).chain([new.reader]);
             let loops: Vec<_> = ends.filter_map(cluster).collect();
             if !loops.is_empty() {
-                new.begin = Begin::AfterOld;
+                new.waits = true;
                 touched.extend(loops);
             }
         }
@@ -1406,7 +1456,9 @@ impl<'a> Present<'a> {
                         reader,
                         place: link.place,
                         way: part.present(link.place).cloned(),
-                        begin: Begin::AfterOld,
+                        entrance: Entrance::Begins,
+                        delay: 0,
+                        waits: true,
                     });
                 }
             }
@@ -1421,20 +1473,37 @@ struct Rewired {
     place: LinkPlace,
     /// `None` if nothing leads there any more.
     way: Option<Way>,
-    begin: Begin,
+    entrance: Entrance,
+    /// How many samples after the edit it begins.
+    delay: u64,
+    /// Whether it begins only once what was there has faded out.
+    waits: bool,
 }
 
-/// When something begins to take the place of what was there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Begin {
-    /// It has always been there for its reader, which comes with the edit as well.
-    Always,
-    /// With the edit, and whole.
-    AtOnce,
-    /// So many samples after the edit.
-    After(u64),
-    /// Once that has faded out.
-    AfterOld,
+/// How an edge of a graph begins to be heard, whose nodes are partly new.
+fn enters(edge: &CheckedEdge, checked: &Checked, is_fresh: &[bool]) -> Entrance {
+    let (from, to) = (&checked.nodes[edge.from], &checked.nodes[edge.to]);
+    let is_for_new = is_fresh[edge.to] && to.kind == PartKind::Node;
+    if edge.signal != Signal::Audio {
+        return if is_for_new {
+            Entrance::WasThere
+        } else {
+            Entrance::Fades
+        };
+    }
+    let only_listens = match edge.place {
+        LinkPlace::Audio { input, .. } => to.description.only_listens(input),
+        _ => false,
+    };
+    // What a source brings was there before the source.
+    if is_fresh[edge.from] && from.kind == PartKind::Node {
+        Entrance::Begins
+    } else if is_for_new && only_listens {
+        // Nobody hears it there.
+        Entrance::AtOnce
+    } else {
+        Entrance::Fades
+    }
 }
 
 impl Parts {
@@ -1457,12 +1526,28 @@ impl Parts {
 /// What the audio side exchanges at one moment. Afterwards this holds what was there before.
 pub(crate) struct Exchange<S> {
     pub(crate) plan: Plan,
-    pub(crate) nodes: Vec<(Slot, Running<S>)>,
-    pub(crate) outputs: Vec<(Slot, Outputs<S>)>,
     pub(crate) wiring: Vec<(Slot, Wiring<S>)>,
+    pub(crate) places: Filling<S>,
+}
+
+/// What comes into places, or leaves them empty. Afterwards this holds what was there before.
+pub(crate) struct Filling<S> {
+    pub(crate) nodes: Vec<(Slot, Running<S>)>,
+    outputs: Vec<(Slot, Outputs<S>)>,
     /// Of parameters.
-    pub(crate) values: Vec<(Slot, Playing)>,
-    pub(crate) gains: Vec<(Slot, Playing)>,
+    values: Vec<(Slot, Playing)>,
+    gains: Vec<(Slot, Playing)>,
+}
+
+impl<S> Default for Filling<S> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            outputs: Vec::new(),
+            values: Vec::new(),
+            gains: Vec::new(),
+        }
+    }
 }
 
 impl<S: Sample> Exchange<S> {
@@ -1470,40 +1555,33 @@ impl<S: Sample> Exchange<S> {
     fn between(from: &Parts, to: &Parts, plan: Plan, pool: &mut Pool<'_, S>) -> Self {
         let mut exchange = Self {
             plan,
-            nodes: Vec::new(),
-            outputs: Vec::new(),
             wiring: Vec::new(),
-            values: Vec::new(),
-            gains: Vec::new(),
+            places: Filling::default(),
         };
+        let places = &mut exchange.places;
         for (slot, part) in from.all.iter() {
             match to.all.get(slot) {
                 Some(next) if Arc::ptr_eq(part, next) => {}
                 Some(next) => {
                     if part.links != next.links || part.leaves != next.leaves {
-                        exchange.rewire(slot, next, pool);
+                        exchange.wiring.push((slot, Wiring::new(next, pool)));
                     }
                 }
                 None => {
-                    exchange.nodes.push((slot, Running::default()));
-                    exchange.outputs.push((slot, Outputs::default()));
+                    places.nodes.push((slot, Running::default()));
+                    places.outputs.push((slot, Outputs::default()));
                     let parameters = part.parameters.iter();
-                    exchange
-                        .values
-                        .extend(parameters.map(|slot| (slot, Playing::default())));
+                    let empty = parameters.map(|slot| (slot, Playing::default()));
+                    places.values.extend(empty);
                 }
             }
         }
         for slot in from.old_gains.keys() {
             if !to.old_gains.contains_key(slot) {
-                exchange.gains.push((*slot, Playing::default()));
+                places.gains.push((*slot, Playing::default()));
             }
         }
         exchange
-    }
-
-    fn rewire(&mut self, slot: Slot, part: &Part, pool: &mut Pool<'_, S>) {
-        self.wiring.push((slot, Wiring::new(part, pool)));
     }
 }
 
@@ -1522,20 +1600,25 @@ pub(crate) struct Transition<S> {
     pub(crate) number: EditNumber,
     /// The sample from which on it is to apply.
     pub(crate) sample: u64,
-    /// The sample at which it did. If it came too late, that is a later one.
+    /// The sample at which it does. If it came too late, that is a later one.
     pub(crate) moment: u64,
     /// How many samples later its fades are over.
     length: u64,
     pub(crate) growth: Growth<S>,
-    /// Adds what the edit brings to what is there.
+    /// Adds what the edit brings to what is there. Its nodes come before the rest.
     pub(crate) first: Exchange<S>,
+    /// The turns of these nodes in the first plan.
+    pub(crate) turns: Vec<Turn>,
     /// The plans that take the place of the first one, each as soon as something begins.
     plans: Vec<(Coming, Plan)>,
     next_plan: usize,
     pub(crate) book: Book,
     /// For all plans.
     pub(crate) buffers: Vec<AudioBuffer<S>>,
-    pub(crate) kept: Vec<(Slot, Slot)>,
+    /// The values of old nodes and those of new ones under the same ids that go on from there.
+    kept: Vec<(Slot, Slot)>,
+    /// The transport for those nodes that have gone.
+    stopped: TransportBuffer,
     /// Takes away what has faded out.
     pub(crate) after: Exchange<S>,
 }
@@ -1547,6 +1630,8 @@ pub(crate) struct Ingredients<'a, S> {
     /// The sample from which on the edit is to apply.
     pub(crate) sample: u64,
     pub(crate) note_events: usize,
+    /// Any one, as the audio side knows which.
+    pub(crate) transport: Transport,
     /// The nodes that were made for this edit.
     pub(crate) made: BTreeMap<NodeId, Box<dyn Node<S>>>,
     /// The size of longer lists, if the audio side needs them.
@@ -1571,18 +1656,23 @@ impl<S: Sample> Transition<S> {
         for (slot, part) in to.all.iter() {
             let before = from.all.get(slot);
             if before.is_some_and(|before| before.links == part.links) && part.is_fading() {
-                first.rewire(slot, part, &mut pool);
+                first.wiring.push((slot, Wiring::new(part, &mut pool)));
             }
         }
         for &(place, slot) in &edited.fresh {
-            first.add_node(slot, &to, &mut ingredients, place, &mut pool);
+            first
+                .places
+                .add_node(slot, &to, &mut ingredients, place, &mut pool);
         }
+        let slots: BTreeSet<_> = edited.fresh.iter().map(|(_, slot)| *slot).collect();
+        let turns = first.plan.turns.iter().copied();
+        let turns = turns.filter(|turn| slots.contains(&turn.node)).collect();
         for &(place, slot) in &edited.gains {
             let edge = &ingredients.checked.edges[place];
             let description = describe_gain(edge.gain_unit);
             let description = description.get(GAIN).expect("it is the only one");
             let gain = LiveValue::waiting(description, edge.gain);
-            first.gains.push((slot, Playing::new(gain, false)));
+            first.places.gains.push((slot, Playing::new(gain, false)));
         }
         let settled = to.settled(|_| true);
         order.retain(|slot| settled.all.get(*slot).is_some());
@@ -1592,14 +1682,16 @@ impl<S: Sample> Transition<S> {
             number: fade.edit,
             sample: ingredients.sample,
             moment: 0,
-            length: edited.length,
+            length: edited.fades.end,
             growth: Growth::new(rooms, ingredients.hands, session),
             first,
+            turns,
             plans,
             next_plan: 0,
             book: Book::new(&to),
             buffers: pool.buffers,
             kept: edited.kept,
+            stopped: TransportBuffer::new(session.step(), ingredients.transport),
             after,
         };
         (transition, to)
@@ -1626,32 +1718,46 @@ impl<S: Sample> Transition<S> {
         }
     }
 
-    /// Puts what it brings in its place, at the beginning of a control step with these samples, of
-    /// which the first and the last one are at these times.
-    pub(crate) fn apply(
+    /// Puts what it brings in its places, at the beginning of a control step at this time. Nothing
+    /// of it is heard before this edit applies at a sample.
+    pub(crate) fn join(
         &mut self,
         schedule: &mut Schedule<S>,
-        start: u64,
-        [begin, end]: [Flicks; 2],
+        moment: u64,
+        begin: Flicks,
         transport: &Transport,
     ) {
-        self.moment = self.sample.max(start);
+        self.moment = moment;
+        self.first.places.exchange(schedule);
+        let values = &mut schedule.memory.values;
+        for (slot, _) in &self.first.places.values {
+            // Some places are only made empty, which this leaves as they are.
+            values.all[*slot].value.start(begin, transport, None);
+        }
+        for &(from, to) in &self.kept {
+            values.with(to, from, |value, old| value.go_on_from(old));
+        }
+    }
+
+    /// Leads to what it has brought, in a control step that ends at this time.
+    pub(crate) fn apply(&mut self, schedule: &mut Schedule<S>, end: Flicks) {
         self.first.exchange(schedule);
+        for turn in &self.turns {
+            schedule.nodes[turn.node].waits = false;
+        }
         std::mem::swap(&mut schedule.book, &mut self.book);
         let memory = &mut schedule.memory;
-        for (slot, _) in &self.first.values {
-            // Some places are only made empty, which this leaves as they are.
-            let value = &mut memory.values.all[*slot].value;
-            value.start(begin, transport, None);
-        }
         std::mem::swap(&mut memory.buffers, &mut self.buffers);
         for &(from, to) in &self.kept {
-            memory.values.hand_over(from, to, end);
+            let take_base = |value: &mut LiveValue, old: &mut LiveValue| value.take_base(old, end);
+            memory.values.with(to, from, take_base);
+            memory.values.wake(to);
         }
     }
 
     /// Takes away what has faded out, if no other edit has applied since.
     pub(crate) fn finish(&mut self, schedule: &mut Schedule<S>) {
+        self.after.places.exchange(schedule);
         self.after.exchange(schedule);
     }
 }
@@ -1697,6 +1803,7 @@ fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Run
         parameters: part.parameters,
         names: Arc::clone(&part.names),
         is_new: true,
+        waits: true,
         timed: timed.collect(),
         ..Running::default()
     }
@@ -1704,14 +1811,14 @@ fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Run
 
 impl<S: Sample> Exchange<S> {
     fn exchange(&mut self, schedule: &mut Schedule<S>) {
-        let memory = &mut schedule.memory;
         std::mem::swap(&mut schedule.plan, &mut self.plan);
-        schedule.nodes.exchange(&mut self.nodes);
-        memory.values.exchange(&mut self.values);
-        memory.values.exchange(&mut self.gains);
-        memory.outputs.exchange(&mut self.outputs);
+        let memory = &mut schedule.memory;
         for (slot, wiring) in &mut self.wiring {
             let node = &mut schedule.nodes[*slot];
+            if node.waits {
+                // It has come with a later edit, and the one for whom this is has faded out.
+                continue;
+            }
             std::mem::swap(&mut node.wiring, wiring);
             // First those that CV has left, as some of them can be among the others.
             for steered in &wiring.steered {
@@ -1722,6 +1829,16 @@ impl<S: Sample> Exchange<S> {
                 memory.values.all[steered.parameter].is_steered = true;
             }
         }
+    }
+}
+
+impl<S: Sample> Filling<S> {
+    fn exchange(&mut self, schedule: &mut Schedule<S>) {
+        let memory = &mut schedule.memory;
+        schedule.nodes.exchange(&mut self.nodes);
+        memory.values.exchange(&mut self.values);
+        memory.values.exchange(&mut self.gains);
+        memory.outputs.exchange(&mut self.outputs);
     }
 
     /// Adds a node of the graph that is not there yet.
@@ -1799,8 +1916,8 @@ impl Returned {
     /// Frees all that a transition has brought back.
     pub(crate) fn from<S: Sample>(transition: Transition<S>, rooms: &mut Rooms) -> Self {
         let mut returned = Self::default();
-        transition.first.returned(rooms, &mut returned);
-        transition.after.returned(rooms, &mut returned);
+        transition.first.places.returned(rooms, &mut returned);
+        transition.after.places.returned(rooms, &mut returned);
         returned
     }
 
