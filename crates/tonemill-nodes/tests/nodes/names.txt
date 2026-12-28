@@ -334,6 +334,30 @@ delay, late by 0
     How long the pitch slides until the other time is reached.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
     More brings the echoes forward and the original back, until only echoes are left at 1.
+resonators, late by 0
+    Lets the notes that are held ring out of any sound.
+  input "in": audio
+    The sound that makes the notes ring.
+  input "notes": notes
+    The notes that ring while they are held.
+  output "out": audio
+    The ringing notes, with as much of the original as the mix leaves.
+  setting "voices": 1 to 64; 16
+    How many notes can ring at once, after which older ones give way to new ones.
+  parameter "decay": 0.1 to 60 seconds, logarithmic, by 0.01 seconds; 3
+    How long a held note rings on after the sound that made it ring.
+  parameter "release": 0.01 to 60 seconds, logarithmic, by 0.01 seconds; 1
+    How long a note rings on after its end, but no longer than the decay.
+  parameter "octaves": 0 to 1 ratio, by 0.01 ratio; 0.7
+    More lets the octaves above each note ring along.
+  parameter "fifth": 0 to 1 ratio, by 0.01 ratio; 0.3
+    More lets the fifth above the octaves of each note ring along, as in a wind harp.
+  parameter "brightness": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More brings octaves and fifths forward, the higher the more, and less leaves the notes dark.
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
+    More spreads the resonances between left and right, and at 0 they ring where the sound is.
+  parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
+    More brings the ringing notes forward and the original back: on a mix, they ring behind the rest at about 0.3, and at 1 only the notes are left.
 drums, late by 0
     Plays a drum kit, with another sound for each pitch.
   input "notes": notes

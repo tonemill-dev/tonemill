@@ -9,6 +9,7 @@ pub mod drums;
 mod dynamics;
 pub mod equalizer;
 pub mod limiter;
+pub mod resonators;
 pub mod reverb;
 pub mod saturation;
 mod strike;
@@ -49,6 +50,7 @@ fn fill<S: Sample>() -> Result<Registry<S>, RegistryError> {
     types.insert(drums::Drums)?;
     types.insert(equalizer::Equalizer)?;
     types.insert(limiter::Limiter)?;
+    types.insert(resonators::Resonators)?;
     types.insert(reverb::Reverb)?;
     types.insert(saturation::Saturation)?;
     types.insert(struck::Struck)?;

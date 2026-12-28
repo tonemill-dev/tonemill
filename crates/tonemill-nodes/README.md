@@ -2,7 +2,7 @@
 
 Effects and instruments for [Tonemill](https://github.com/tonemill-dev/tonemill), an audio engine, and the tools they are made of.
 
-It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter, a pure delay, and three that convert, split and combine layouts), six effects (a saturation, an equalizer, a compressor, a limiter, a reverb and a delay), and three instruments: a synthesizer, one that plays bells, mallets, plucked strings and a simple piano, and a drum kit. `registry()` has them all. An application that needs only some of them registers these:
+It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter, a pure delay, and three that convert, split and combine layouts), seven effects (a saturation, an equalizer, a compressor, a limiter, a reverb, a delay, and resonators through which held notes ring out of any sound), and three instruments: a synthesizer, one that plays bells, mallets, plucked strings and a simple piano, and a drum kit. `registry()` has them all. An application that needs only some of them registers these:
 
 ```rust
 use tonemill_core::graph::NodeSpec;
@@ -18,7 +18,7 @@ let quieter = NodeSpec::new(gain::NAME).with_value(gain::GAIN, Decibels(-6.0));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Each instrument and effect but the drum kit and the struck instrument has presets, which are good places to start from: `Registry::presets` lists them, each with a name, a category and a sentence. An application copies the values into a node, so saved work keeps its sound when a preset changes. Names stay, and values may change with any version. They are there by default, and `default-features = false` leaves them out, with all their texts.
+Each instrument and effect but the drum kit, the struck instrument and the resonators has presets, which are good places to start from: `Registry::presets` lists them, each with a name, a category and a sentence. An application copies the values into a node, so saved work keeps its sound when a preset changes. Names stay, and values may change with any version. They are there by default, and `default-features = false` leaves them out, with all their texts.
 
 Beside them it has the tools of which nodes are made: an oversampler, filters, a line that delays, levels, a curve for saturation, and what instruments are made of: voices, tables for waves, envelopes, noise and short bursts of it, partials that decay, and the ends of voices that had to give way. They are ordinary types that know nothing of graphs, so any program that processes sound can use them.
 
