@@ -19,14 +19,16 @@ use tonemill_core::preset::Preset;
 use tonemill_core::unit::{Decibels, Hertz, Octaves, QuarterNotes, Ratio, Seconds, Semitones};
 
 use super::{
-    ATTACK, BREATH_LEVEL, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF, ENVELOPE_TO_PITCH, FILTER,
+    ATTACK, BREATH_LEVEL, CUTOFF, DECAY, DRIVE, ENVELOPE_TO_CUTOFF,
+    ENVELOPE_TO_FREQUENCY_MODULATION, ENVELOPE_TO_OSCILLATOR_LEVEL, ENVELOPE_TO_PITCH, FILTER,
     FILTER_ATTACK, FILTER_DECAY, FILTER_RELEASE, FILTER_SUSTAIN, FINE_TUNING, FREQUENCY_MODULATION,
     Filtering, GLIDE, GLIDE_NOTES, GLIDE_TIME, KEY_TO_CUTOFF, LEVEL, MODE, NOISE_COLOUR,
     NOISE_LEVEL, NOISE_WIDTH, OSCILLATOR_LEVEL, OWN_WAVE, PRESSURE_TO_CUTOFF, PRESSURE_TO_LEVEL,
-    RELEASE, RESONANCE, RING_LEVEL, SLOPE, SLOW_RATE, SLOW_RESTART, SLOW_TO_CUTOFF, SLOW_TO_LEVEL,
-    SLOW_TO_PITCH, SLOW_TO_WAVE_POSITION, SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE, SUSTAIN, SlowWave,
-    StartPhase, TIMBRE_TO_CUTOFF, TUNING, UNISON_COUNT, UNISON_DETUNE, UNISON_SPREAD,
-    VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, VOICES, WAVE, WAVE_POSITION, WIDTH, Waveform,
+    RELEASE, RESONANCE, RING_LEVEL, SLOPE, SLOW_FADE_IN, SLOW_RATE, SLOW_RESTART, SLOW_TO_CUTOFF,
+    SLOW_TO_LEVEL, SLOW_TO_PITCH, SLOW_TO_WAVE_POSITION, SLOW_TO_WIDTH, SLOW_WAVE, START_PHASE,
+    SUSTAIN, SlowWave, StartPhase, TIMBRE_TO_CUTOFF, TUNING, UNISON_COUNT, UNISON_DETUNE,
+    UNISON_SPREAD, VELOCITY_TO_CUTOFF, VELOCITY_TO_LEVEL, VOICES, WAVE, WAVE_POSITION, WIDTH,
+    Waveform,
 };
 use crate::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 
@@ -161,14 +163,18 @@ fn basses() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(2.0)),
         bass(
             "Woody bass",
-            "Woody and round with a strong octave, and it fades while a key is held, for walking \
-             lines.",
+            "Woody and round with a light knock at the start, and it fades while a key is held, for \
+             walking lines.",
         )
         .with_numbers(OWN_WAVE, &[1.0, 1.4, 0.35, 0.15, 0.0, 0.2, 0.1, 0.1])
         .with_value(START_PHASE, StartPhase::Fixed)
         .with_value(WAVE.at(0), Waveform::Own)
         .with_value(OSCILLATOR_LEVEL.at(0), Decibels(2.0))
-        .with_value(OSCILLATOR_LEVEL.at(1), SILENCE)
+        .with_value(OSCILLATOR_LEVEL.at(1), Decibels(-1.0))
+        // The knock of a finger.
+        .with_value(WAVE.at(1), Waveform::Triangle)
+        .with_value(TUNING.at(1), Semitones(24.0))
+        .with_value(ENVELOPE_TO_OSCILLATOR_LEVEL.at(1), Ratio(1.0))
         .with_value(SLOPE, Slope::Db12)
         .with_value(CUTOFF, Hertz(420.0))
         .with_value(RESONANCE, Ratio(0.3))
@@ -247,7 +253,8 @@ fn leads() -> Vec<Preset> {
     vec![
         lead(
             "Singing lead",
-            "Soft with a light vibrato, sliding between notes that overlap, for calm melodies.",
+            "Soft with a light vibrato that comes in late, sliding between notes that overlap, for calm \
+             melodies.",
         )
         .with_setting(VOICES, 4)
         .with_value(MODE, VoiceMode::Legato)
@@ -265,7 +272,8 @@ fn leads() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(0.8))
         .with_value(RELEASE, Seconds(0.25))
         .with_value(SLOW_RATE.at(0), Hertz(5.1).into())
-        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.1))
+        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.16))
+        .with_value(SLOW_FADE_IN.at(0), Seconds(1.0))
         .with_value(SLOW_TO_WIDTH.at(1), Ratio(0.12))
         .with_value(VELOCITY_TO_LEVEL, Decibels(14.0))
         .with_value(FINE_TUNING.at(1), Semitones(0.0)),
@@ -328,14 +336,15 @@ fn leads() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(0.95))
         .with_value(RELEASE, Seconds(0.15))
         .with_value(SLOW_RATE.at(0), Hertz(5.6).into())
-        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.15))
+        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.25))
+        .with_value(SLOW_FADE_IN.at(0), Seconds(0.9))
         .with_value(VELOCITY_TO_LEVEL, Decibels(8.0))
         .with_value(LEVEL, Decibels(-4.5))
         .with_value(OSCILLATOR_LEVEL.at(1), Decibels(-10.0)),
         lead(
             "Whistling filter",
-            "The pure tone of the filter itself with a light vibrato, for high and lonely \
-             melodies.",
+            "The pure tone of the filter itself with a little breath and a vibrato that comes in late, \
+             for high and lonely melodies.",
         )
         .with_setting(VOICES, 4)
         .with_value(MODE, VoiceMode::Legato)
@@ -357,7 +366,9 @@ fn leads() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(0.8))
         .with_value(RELEASE, Seconds(0.2))
         .with_value(SLOW_RATE.at(0), Hertz(4.8).into())
-        .with_value(SLOW_TO_CUTOFF.at(0), Octaves(0.012))
+        .with_value(SLOW_TO_CUTOFF.at(0), Octaves(0.018))
+        .with_value(SLOW_FADE_IN.at(0), Seconds(1.0))
+        .with_value(BREATH_LEVEL, Decibels(-30.0))
         .with_value(VELOCITY_TO_LEVEL, Decibels(14.0))
         .with_value(NOISE_COLOUR, NoiseColour::White),
     ]
@@ -542,7 +553,8 @@ fn strings_and_brass() -> Vec<Preset> {
     vec![
         ensemble(
             "Synth strings",
-            "Synthetic strings, silky and wide with a gentle vibrato, for chords and long lines.",
+            "Synthetic strings, silky and wide with a gentle vibrato that comes in late, for chords and \
+             long lines.",
         )
         .with_value(UNISON_COUNT.at(0), 9)
         .with_value(UNISON_COUNT.at(1), 5)
@@ -561,7 +573,8 @@ fn strings_and_brass() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(1.0))
         .with_value(RELEASE, Seconds(0.7))
         .with_value(SLOW_RATE.at(0), Hertz(5.3).into())
-        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.05))
+        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.08))
+        .with_value(SLOW_FADE_IN.at(0), Seconds(1.2))
         .with_value(LEVEL, Decibels(-2.5)),
         ensemble(
             "Synth brass",
@@ -757,19 +770,20 @@ fn keys() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(-1.0)),
         keys(
             "Tremolo keys",
-            "Soft and round with a steady tremolo, for slow and sparse chords.",
+            "Bright at the stroke, then soft and round with a steady tremolo, for slow and sparse chords.",
         )
         .with_value(WAVE.at(0), Waveform::Sine)
         .with_value(WAVE.at(1), Waveform::Sine)
         .with_value(FINE_TUNING.at(1), Semitones(0.0))
         .with_value(OSCILLATOR_LEVEL.at(0), Decibels(0.0))
         .with_value(OSCILLATOR_LEVEL.at(1), SILENCE)
-        .with_value(FREQUENCY_MODULATION, Ratio(0.7))
-        .with_value(CUTOFF, Hertz(700.0))
+        .with_value(FREQUENCY_MODULATION, Ratio(0.25))
+        .with_value(ENVELOPE_TO_FREQUENCY_MODULATION, Ratio(0.9))
+        .with_value(CUTOFF, Hertz(1_000.0))
         .with_value(SLOPE, Slope::Db12)
         .with_value(RESONANCE, Ratio(0.0))
         .with_value(FILTER_ATTACK, Seconds(0.001))
-        .with_value(FILTER_DECAY, Seconds(0.5))
+        .with_value(FILTER_DECAY, Seconds(1.0))
         .with_value(FILTER_SUSTAIN, Ratio(0.0))
         .with_value(ATTACK, Seconds(0.003))
         .with_value(DECAY, Seconds(2.8))
@@ -886,14 +900,15 @@ fn plucks_and_bells() -> Vec<Preset> {
         .with_value(FINE_TUNING.at(1), Semitones(0.7))
         .with_value(OSCILLATOR_LEVEL.at(0), Decibels(0.0))
         .with_value(OSCILLATOR_LEVEL.at(1), SILENCE)
-        .with_value(FREQUENCY_MODULATION, Ratio(1.2))
+        .with_value(FREQUENCY_MODULATION, Ratio(0.1))
+        .with_value(ENVELOPE_TO_FREQUENCY_MODULATION, Ratio(1.9))
         .with_value(SLOPE, Slope::Db12)
-        .with_value(CUTOFF, Hertz(300.0))
+        .with_value(CUTOFF, Hertz(1_200.0))
         .with_value(RESONANCE, Ratio(0.0))
         .with_value(KEY_TO_CUTOFF, Ratio(1.0))
-        .with_value(ENVELOPE_TO_CUTOFF, Octaves(4.5))
+        .with_value(ENVELOPE_TO_CUTOFF, Octaves(2.5))
         .with_value(FILTER_ATTACK, Seconds(0.001))
-        .with_value(FILTER_DECAY, Seconds(1.6))
+        .with_value(FILTER_DECAY, Seconds(3.0))
         .with_value(FILTER_SUSTAIN, Ratio(0.0))
         .with_value(FILTER_RELEASE, Seconds(1.6))
         .with_value(ATTACK, Seconds(0.002))
