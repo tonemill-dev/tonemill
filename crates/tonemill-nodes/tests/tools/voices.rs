@@ -110,11 +110,6 @@ impl Instrument {
                         };
                         format!("release {}{how}", voice.note.id().0)
                     }
-                    VoiceAction::Drop { place } => {
-                        let voice = places[place].take().expect("a voice to drop");
-                        assert_eq!(voice.start, sample, "it has been heard");
-                        format!("drop {}", voice.note.id().0)
-                    }
                     VoiceAction::Move { from, to } => {
                         assert!(from < most && to >= most && places[to].is_none());
                         let voice = places[from].take().expect("a voice to move");
@@ -333,14 +328,12 @@ fn sounds_that_end_by_themselves_give_way_by_their_level_alone() {
 
 #[test]
 fn a_flood_of_notes_finds_room() {
-    // At one sample, those that give way were never heard.
+    // At one sample, those that give way are never mentioned.
     let mut instrument = Instrument::new(2, VoiceMode::Poly);
-    (60..64).for_each(|id| instrument.hear(0, start(id)));
+    let actions = [start(60), start(61), end(61), start(62), start(63), end(63)];
+    instrument.hear_all(0, &actions);
     let told = std::mem::take(&mut instrument.told).join("; ");
-    assert_eq!(
-        told,
-        "start 60; start 61; drop 61; start 62; drop 62; start 63"
-    );
+    assert_eq!(told, "start 60; start 63; release 63");
 
     // At one after another, the quietest of the four that fade has to end.
     for (id, sample) in (64..67).zip(1..) {
@@ -402,7 +395,7 @@ fn of_notes_that_start_at_once_the_last_one_plays() {
     for mode in [VoiceMode::Mono, VoiceMode::Legato] {
         let mut instrument = Instrument::new(4, mode);
         instrument.hear_all(0, &[start(72), start(76)]);
-        assert_eq!(instrument.told.join("; "), "start 72; drop 72; start 76");
+        assert_eq!(instrument.told.join("; "), "start 76");
         // The other one is held as well.
         instrument.told.clear();
         instrument.hear(1_000, end(76));
@@ -729,7 +722,8 @@ impl Model {
                         id: id.0,
                         order: self.started,
                         is_held: true,
-                        level: 0.0,
+                        // Nothing is louder than what is about to start.
+                        level: f64::INFINITY,
                         pitch: (pitch.semitones(), pitch.semitones()),
                         bend: (sample, 0),
                         start: sample,
@@ -813,7 +807,7 @@ fn notes_by_chance_play_as_a_simple_model_says() {
                 let both = [GivingWay::ReleasedFirst, GivingWay::Quietest];
                 instrument.playing.giving_way = both[chance(2) as usize];
             }
-            sample += u64::from(chance(200));
+            sample += 1 + u64::from(chance(200));
             for place in 0..instrument.places.len() {
                 let Some(Sounding { note, is_held, .. }) = instrument.places[place] else {
                     continue;

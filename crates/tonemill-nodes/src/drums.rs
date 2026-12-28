@@ -8,7 +8,9 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{ControlStep, Layout, Note, NoteAction, NoteEvent, Sample, SampleRate, math};
+use tonemill_core::{
+    ControlStep, Layout, Note, NoteAction, NoteEvent, Pitch, Sample, SampleRate, math,
+};
 
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
@@ -895,11 +897,11 @@ struct KitPlace {
 }
 
 impl Kit {
-    /// The place that a note plays. Between two keys, it is the one that is closer.
-    fn find(&self, note: &Note, sample: u64) -> Option<usize> {
-        let pitch = note.pitch(sample).semitones();
+    /// The place that a note plays which starts with a pitch. Between two keys, it is the one that is
+    /// closer.
+    fn find(&self, pitch: Pitch) -> Option<usize> {
         let mut places = self.places.iter();
-        places.position(|place| (place.pitch - pitch).abs() <= 0.5)
+        places.position(|place| (place.pitch - pitch.semitones()).abs() <= 0.5)
     }
 
     fn seconds(&self, samples: usize) -> f64 {
@@ -1169,8 +1171,6 @@ struct Ring<S> {
     settled: f64,
     /// Whether something has choked it, or its time is over.
     is_stopped: bool,
-    /// Whether it still has to be struck.
-    waits: bool,
     /// Fades once it has given way.
     fade: Option<Envelope>,
 }
@@ -1190,7 +1190,6 @@ impl<S: Sample> Ring<S> {
             age: 0,
             settled: 0.0,
             is_stopped: false,
-            waits: false,
             fade: None,
         }
     }
@@ -1215,8 +1214,11 @@ impl<S: Sample> Ring<S> {
         let level = math::powf(hard, 1.6 * velocity) * math::db_to_gain(varied(3, 1.5));
         let loudness = recipe.gain() * level;
         self.age = 0;
+        self.is_stopped = false;
+        self.fade = None;
         self.settled = recipe.settled(kit.seconds(kit.step));
-        self.note = Some(*note);
+        // So that it follows.
+        self.note = None;
         self.touch = self.touched(note, kit, controls, sample);
 
         let moment = Moment::new(recipe, 0.0, self.settled);
@@ -1421,10 +1423,6 @@ impl<S: Sample> Ring<S> {
 
     /// How loud it is, to find out which one gives way.
     fn level(&self) -> f64 {
-        if self.waits {
-            // It is about to be struck, and nothing is louder.
-            return f64::INFINITY;
-        }
         let [one, other] = self.halves.each_ref().map(Partials::level);
         let [first, second] = self
             .bursts
@@ -1452,7 +1450,6 @@ impl<S: Sample> Rings<S> {
     fn act(&mut self, action: VoiceAction, kit: &Kit, controls: &Controls<'_, S>, sample: u64) {
         match action {
             VoiceAction::Start { place, voice } => self.start(place, &voice, kit, controls, sample),
-            VoiceAction::Drop { place } => self.all[place].waits = false,
             VoiceAction::Move { from, to } => {
                 self.all.swap(from, to);
                 self.all[to].fade = Some(self.fades.begin());
@@ -1471,14 +1468,14 @@ impl<S: Sample> Rings<S> {
         controls: &Controls<'_, S>,
         sample: u64,
     ) {
-        let Some(sound) = kit.find(voice.note(), sample) else {
+        let Some(sound) = kit.find(voice.first_pitch()) else {
             return;
         };
         let group = |place: usize| controls.parameter(kit.places[place].choke_group).now;
         let own = group(sound);
         for ring in &mut self.all {
             // Sounds that begin together do not stop each other.
-            if own != 0 && group(ring.place) == own && !ring.waits {
+            if own != 0 && group(ring.place) == own && ring.age > 0 {
                 ring.is_stopped = true;
                 // So that it follows.
                 ring.note = None;
@@ -1486,9 +1483,7 @@ impl<S: Sample> Rings<S> {
         }
         let ring = &mut self.all[place];
         ring.place = sound;
-        ring.waits = true;
-        ring.is_stopped = false;
-        ring.fade = None;
+        ring.strike(voice.note(), kit, controls, sample);
     }
 
     /// Computes the rest of a fade.
@@ -1527,37 +1522,34 @@ impl<S: Sample> Running<S> {
             giving_way: GivingWay::Quietest,
             ..Playing::default()
         };
-        // A pitch without a place takes no voice from others.
-        let is_missing = |event: &NoteEvent| {
-            Note::start(event).is_some_and(|note| kit.find(&note, sample).is_none())
-        };
-        for event in events {
+        let events = events.iter().map(|event| {
             let mut event = *event;
-            if let NoteAction::Start { id, velocity, .. } = event.action {
-                // It still ends the note that had its id, as every start does.
-                if is_missing(&event) {
+            if let NoteAction::Start {
+                id,
+                pitch,
+                velocity,
+            } = event.action
+            {
+                if kit.find(pitch).is_none() {
+                    // It takes no voice from others, but ends the note that had its id, as every
+                    // start does.
                     event.action = NoteAction::End { id, velocity };
                 }
             }
-            self.voices.hear(
-                sample,
-                &[event],
-                playing,
-                &mut self.rings,
-                |rings, place| rings.all[place].level(),
-                |rings, action| rings.act(action, kit, controls, sample),
-            );
-        }
-        // Strikes wait until all events are heard. So sounds that give way at the very sample at
-        // which they begin cost nothing, and changes at that sample hold from the start.
+            event
+        });
+        self.voices.hear(
+            sample,
+            events,
+            playing,
+            &mut self.rings,
+            |rings, place| rings.all[place].level(),
+            |rings, action| rings.act(action, kit, controls, sample),
+        );
+        let end = sample + kit.step as u64;
         for (place, voice) in self.voices.sounding() {
             let ring = &mut self.rings.all[place];
-            let is_struck = std::mem::take(&mut ring.waits);
-            if is_struck {
-                ring.strike(voice.note(), kit, controls, sample);
-            }
-            if is_struck || ring.note.as_ref() != Some(voice.note()) {
-                let end = sample + kit.step as u64;
+            if ring.note.as_ref() != Some(voice.note()) {
                 ring.follow(voice.note(), kit, controls, end, false);
             }
         }

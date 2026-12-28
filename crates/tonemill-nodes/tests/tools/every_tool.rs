@@ -735,7 +735,7 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
                 };
                 voices.hear(
                     id,
-                    &[NoteEvent::new(id, start)],
+                    [NoteEvent::new(id, start)],
                     Playing::default(),
                     &mut (),
                     |(), _| 0.0,

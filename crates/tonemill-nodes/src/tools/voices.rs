@@ -1,5 +1,7 @@
 //! Which note plays in which voice, without any knowledge of sound.
 
+use std::borrow::Borrow;
+
 use tonemill_core::{Amount, ControlStep, Note, NoteEvent, Pitch, SampleRate, math};
 
 use super::memory::Memory;
@@ -77,6 +79,9 @@ pub struct Playing {
 
 /// What an instrument has to do, at once and in the order in which it is told.
 ///
+/// Voices start last, when all events of the sample are heard. So one that has to give way at the very
+/// sample at which it would begin is never mentioned, and costs nothing.
+///
 /// Each one has to be done, or a note hangs, clicks or is missing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VoiceAction {
@@ -102,12 +107,7 @@ pub enum VoiceAction {
         /// The spare place.
         to: usize,
     },
-    /// Forget the voice in this place. It began at this very sample and has made no sound.
-    Drop {
-        /// The place of the voice, which is free afterwards.
-        place: usize,
-    },
-    /// Start a voice in a free place.
+    /// Start a voice in a free place, as its note is once everything of this sample is heard.
     ///
     /// Its state has to begin anew, because the place still holds that of another voice. An
     /// envelope or a filter that goes on from there clicks.
@@ -206,8 +206,6 @@ pub enum VoiceAction {
 ///             later += fade.len();
 ///         }
 ///     }
-///     // A start follows, which begins anew.
-///     VoiceAction::Drop { .. } => {}
 /// });
 ///
 /// // The sound from there on.
@@ -248,6 +246,7 @@ struct Held {
     order: u64,
     /// The sample at which it started.
     start: u64,
+    first_pitch: Pitch,
 }
 
 /// What a place holds.
@@ -258,6 +257,16 @@ pub struct Voice {
     /// The sample at which it began to sound.
     start: u64,
     slide: Option<Slide>,
+    untold: Untold,
+}
+
+/// What the instrument still has to be told of a voice, once all events of the sample are heard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Untold {
+    Nothing,
+    Start,
+    /// It has ended at the sample at which it starts.
+    StartAndRelease(Amount),
 }
 
 /// The way from an earlier pitch, in semitones, to that of a note.
@@ -274,6 +283,19 @@ impl Voice {
     #[must_use]
     pub const fn note(&self) -> &Note {
         &self.held.note
+    }
+
+    /// The pitch with which the note started, as the key says, before any bend. It tells which sound a
+    /// kit plays.
+    #[must_use]
+    pub const fn first_pitch(&self) -> Pitch {
+        self.held.first_pitch
+    }
+
+    /// The sample at which it began to sound.
+    #[must_use]
+    pub const fn start(&self) -> u64 {
+        self.start
     }
 
     /// Whether the note is still held. A voice that fades in a spare place has none any more.
@@ -366,15 +388,18 @@ impl Voices {
     /// They have to come together, in their order, as [`Stretch::pieces`](tonemill_core::node::Stretch::pieces)
     /// gives them. If all notes of a chord end at once, none of them returns.
     ///
+    /// The events can be a slice of them, or an iterator that leaves some out or changes them.
+    ///
     /// `sample` is that of the sound which comes next. That is the sample of the events, unless they
     /// have come too late.
     ///
     /// `level` is asked how loud the voice in a place is by then, on any scale that is the same for
-    /// all of them, when one has to give way. What is not a number is the quietest.
+    /// all of them, when one has to give way. What is not a number is the quietest. A voice that has
+    /// not started yet counts as the loudest.
     pub fn hear<T: ?Sized>(
         &mut self,
         sample: u64,
-        events: &[NoteEvent],
+        events: impl IntoIterator<Item: Borrow<NoteEvent>>,
         playing: Playing,
         instrument: &mut T,
         level: impl Fn(&T, usize) -> f64,
@@ -395,7 +420,7 @@ impl Voices {
     fn hear_with(
         &mut self,
         sample: u64,
-        events: &[NoteEvent],
+        events: impl IntoIterator<Item: Borrow<NoteEvent>>,
         playing: Playing,
         instrument: &mut impl Sounds,
     ) {
@@ -404,9 +429,10 @@ impl Voices {
         // A voice whose note has ended, while it is open whether another note takes it over.
         let mut ended = None;
         for event in events {
-            self.tell(event, |place, velocity| {
+            let event = event.borrow();
+            self.tell(event, |place, voice, velocity| {
                 if is_poly || ended.is_some() {
-                    instrument.act(VoiceAction::Release { place, velocity });
+                    voice.release(place, velocity, instrument);
                 } else {
                     ended = Some((place, velocity));
                 }
@@ -419,6 +445,7 @@ impl Voices {
                 note,
                 order: self.started,
                 start: sample,
+                first_pitch: note.pitch(sample),
             };
             let voice = self.begin(sample, held, playing.glide, leaves_from);
             if is_poly {
@@ -431,25 +458,35 @@ impl Voices {
             }
         }
 
-        let Some((place, velocity)) = ended else {
-            return;
-        };
-        let returns = if self.is_any_held() {
-            None
-        } else {
-            self.take_waiting()
-        };
-        if let Some(held) = returns {
-            let voice = self.begin(sample, held, playing.glide, leaves_from);
-            let goes_on = playing.mode == VoiceMode::Legato;
-            self.play_alone(voice, goes_on, Some(place), instrument);
-        } else {
-            instrument.act(VoiceAction::Release { place, velocity });
+        if let Some((place, velocity)) = ended {
+            let returns = if self.is_any_held() {
+                None
+            } else {
+                self.take_waiting()
+            };
+            if let Some(held) = returns {
+                let voice = self.begin(sample, held, playing.glide, leaves_from);
+                let goes_on = playing.mode == VoiceMode::Legato;
+                self.play_alone(voice, goes_on, Some(place), instrument);
+            } else if let Some(voice) = &mut self.places[place] {
+                voice.release(place, velocity, instrument);
+            }
+        }
+        for (place, voice) in self.places.iter_mut().enumerate() {
+            let Some(voice) = voice else { continue };
+            let untold = std::mem::replace(&mut voice.untold, Untold::Nothing);
+            if untold != Untold::Nothing {
+                let voice = *voice;
+                instrument.act(VoiceAction::Start { place, voice });
+            }
+            if let Untold::StartAndRelease(velocity) = untold {
+                instrument.act(VoiceAction::Release { place, velocity });
+            }
         }
     }
 
     /// Tells every note of an event, and `end` of the voices whose notes end with it.
-    fn tell(&mut self, event: &NoteEvent, mut end: impl FnMut(usize, Amount)) {
+    fn tell(&mut self, event: &NoteEvent, mut end: impl FnMut(usize, &mut Voice, Amount)) {
         let (rate, step) = (self.rate, self.step);
         for waiting in &mut self.waiting {
             waiting.take_if(|held| held.note.hear(event, rate, step).is_some());
@@ -458,9 +495,9 @@ impl Voices {
             latest.tell(event, rate, step);
         }
         for (place, voice) in self.places.iter_mut().enumerate() {
-            let voice = voice.as_mut();
-            if let Some(velocity) = voice.and_then(|voice| voice.tell(event, rate, step)) {
-                end(place, velocity);
+            let Some(voice) = voice else { continue };
+            if let Some(velocity) = voice.tell(event, rate, step) {
+                end(place, voice, velocity);
             }
         }
     }
@@ -491,6 +528,7 @@ impl Voices {
             is_held: true,
             start: sample,
             slide,
+            untold: Untold::Start,
         };
         self.latest = Some(voice);
         voice
@@ -511,6 +549,7 @@ impl Voices {
                         is_held: true,
                         start: latest.start,
                         slide: None,
+                        untold: Untold::Nothing,
                     })
                 })
             }
@@ -523,10 +562,10 @@ impl Voices {
         let free = self.voices().position(Option::is_none);
         let place = free.unwrap_or_else(|| {
             let place = self.first_to_go(voice.start, giving_way, instrument);
-            self.give_way(place, voice.start, instrument);
+            self.give_way(place, instrument);
             place
         });
-        self.start(place, voice, instrument);
+        self.places[place] = Some(voice);
     }
 
     /// Plays a note instead of all others, which wait if they are held. If it goes on, it takes over
@@ -539,9 +578,9 @@ impl Voices {
         instrument: &mut impl Sounds,
     ) {
         let place = self.latest_held().or(ended).filter(|_| goes_on);
-        // A voice that has made no sound yet starts with the newer note instead.
+        // A voice that has not started yet starts with the newer note instead.
         let is_sounding =
-            |place: &usize| self.places[*place].is_some_and(|other| other.start < voice.start);
+            |place: &usize| self.places[*place].is_some_and(|voice| voice.has_started());
         let goes_on = place.filter(is_sounding);
         for place in 0..self.first_spare {
             let Some(other) = self.places[place] else {
@@ -553,33 +592,26 @@ impl Voices {
             if goes_on == Some(place) {
                 let voice = Voice {
                     start: other.start,
+                    untold: Untold::Nothing,
                     ..voice
                 };
                 self.places[place] = Some(voice);
                 instrument.act(VoiceAction::Continue { place, voice });
             } else {
-                self.give_way(place, voice.start, instrument);
+                self.give_way(place, instrument);
             }
         }
         if goes_on.is_none() {
-            self.start(0, voice, instrument);
+            self.places[0] = Some(voice);
         }
     }
 
-    fn start(&mut self, place: usize, voice: Voice, instrument: &mut impl Sounds) {
-        self.places[place] = Some(voice);
-        instrument.act(VoiceAction::Start { place, voice });
-    }
-
-    /// Frees the place of a voice at a sample.
-    fn give_way(&mut self, place: usize, sample: u64, instrument: &mut impl Sounds) {
-        let Some(voice) = self.places[place].take() else {
+    /// Frees the place of a voice.
+    fn give_way(&mut self, place: usize, instrument: &mut impl Sounds) {
+        let voice = self.places[place].take();
+        let Some(voice) = voice.filter(Voice::has_started) else {
             return;
         };
-        if voice.start == sample {
-            instrument.act(VoiceAction::Drop { place });
-            return;
-        }
         let spare = self.first_spare..self.places.len();
         let free = spare.clone().find(|place| self.places[*place].is_none());
         let to = free
@@ -625,8 +657,13 @@ impl Voices {
         instrument: &impl Sounds,
     ) -> Option<usize> {
         let voices = places.filter_map(|place| {
-            let order = self.places[place]?.held.order;
-            Some((math::max(instrument.level(place), 0.0), order, place))
+            let voice = self.places[place]?;
+            let level = if voice.has_started() {
+                math::max(instrument.level(place), 0.0)
+            } else {
+                f64::INFINITY
+            };
+            Some((level, voice.held.order, place))
         });
         let quietest = voices.min_by(|(level, order, _), (other_level, other_order, _)| {
             level.total_cmp(other_level).then(order.cmp(other_order))
@@ -677,6 +714,20 @@ impl Voice {
         let ended = ended.flatten();
         self.is_held &= ended.is_none();
         ended
+    }
+
+    /// Whether the instrument knows of it.
+    fn has_started(&self) -> bool {
+        self.untold == Untold::Nothing
+    }
+
+    /// Lets the instrument release it, once it has started.
+    fn release(&mut self, place: usize, velocity: Amount, instrument: &mut impl Sounds) {
+        if self.has_started() {
+            instrument.act(VoiceAction::Release { place, velocity });
+        } else {
+            self.untold = Untold::StartAndRelease(velocity);
+        }
     }
 }
 

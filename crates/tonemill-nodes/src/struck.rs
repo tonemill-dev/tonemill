@@ -834,8 +834,6 @@ struct Sound<S> {
     /// How long it rings after its end if damping is as usual, and whether it has ended.
     release: f64,
     is_released: bool,
-    /// Whether it still has to be struck.
-    waits: bool,
     /// Fades once the note has given way.
     fade: Option<Envelope>,
 }
@@ -853,7 +851,6 @@ impl<S: Sample> Sound<S> {
             stretched: 0.0,
             release: 0.0,
             is_released: false,
-            waits: false,
             fade: None,
         }
     }
@@ -862,6 +859,8 @@ impl<S: Sample> Sound<S> {
     fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, sample: u64) {
         let key = note.pitch(sample).semitones();
         self.stretched = now.stretch * (key - 69.0) / 12.0;
+        self.is_released = false;
+        self.fade = None;
         let hertz = self.hertz(note, now, sample);
         // Far below and above what can be heard, a note is made like the last one that can.
         self.struck = math::clamp(hertz, 16.0, 16_000.0);
@@ -939,7 +938,8 @@ impl<S: Sample> Sound<S> {
         );
         let place = math::clamp((key - 60.0) / 40.0, -1.0, 1.0);
         self.sides = [0.65 * place - 0.35, 0.65 * place + 0.35];
-        self.note = Some(*note);
+        // So that it follows.
+        self.note = None;
     }
 
     /// What moves the partials at a sample.
@@ -1020,10 +1020,6 @@ impl<S: Sample> Sound<S> {
 
     /// How loud it is, to find out which note gives way.
     fn level(&self) -> f64 {
-        if self.waits {
-            // It is about to be struck, and nothing is louder.
-            return f64::INFINITY;
-        }
         let [one, other] = self.halves.each_ref().map(Partials::level);
         let faded = self.fade.map_or(1.0, |fade| fade.level());
         faded * (one * one + other * other).sqrt()
@@ -1057,15 +1053,12 @@ struct Sounds<S> {
 }
 
 impl<S: Sample> Sounds<S> {
-    fn act(&mut self, action: VoiceAction) {
+    /// Does what an event at this sample leads to.
+    fn act(&mut self, action: VoiceAction, now: &Now, sample: u64) {
         match action {
-            VoiceAction::Start { place, .. } => {
-                let sound = &mut self.all[place];
-                sound.waits = true;
-                sound.is_released = false;
-                sound.fade = None;
+            VoiceAction::Start { place, voice } => {
+                self.all[place].strike(voice.note(), &self.own, now, sample);
             }
-            VoiceAction::Drop { place } => self.all[place].waits = false,
             VoiceAction::Release { place, .. } => {
                 self.all[place].is_released = true;
                 // So that it follows.
@@ -1111,25 +1104,20 @@ struct Running<S> {
 impl<S: Sample> Running<S> {
     /// Does what the events of a sample lead to.
     fn hear(&mut self, sample: u64, events: &[NoteEvent]) {
+        let now = &self.now;
         self.voices.hear(
             sample,
             events,
             Playing::default(),
             &mut self.sounds,
             |sounds, place| sounds.all[place].level(),
-            Sounds::act,
+            |sounds, action| sounds.act(action, now, sample),
         );
-        let step = self.sounds.step;
-        // Strikes wait until all events are heard. So notes that give way at the very sample at which
-        // they begin cost nothing, and changes at that sample hold from the start.
+        let end = sample + self.sounds.step.samples() as u64;
         for (place, voice) in self.voices.sounding() {
             let sound = &mut self.sounds.all[place];
-            let is_struck = std::mem::take(&mut sound.waits);
-            if is_struck {
-                sound.strike(voice.note(), &self.sounds.own, &self.now, sample);
-            }
-            if is_struck || sound.note.as_ref() != Some(voice.note()) {
-                sound.follow(voice.note(), &self.now, sample + step.samples() as u64);
+            if sound.note.as_ref() != Some(voice.note()) {
+                sound.follow(voice.note(), now, end);
             }
         }
     }
