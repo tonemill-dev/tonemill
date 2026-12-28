@@ -123,6 +123,8 @@ pub(crate) struct Edited {
     pub(crate) fade: Fade,
     /// How many samples after that its first fade begins, and its last one is over.
     pub(crate) fades: Range<u64>,
+    /// For how many samples something waits until others have faded out, at most. 0 if nothing does.
+    pub(crate) gap: u64,
     /// How far anybody looked back before it, and after all earlier fades. Which of both the audio
     /// side has by then is not known.
     pub(crate) before: [Reach; 2],
@@ -163,6 +165,7 @@ impl Parts {
             kept: Vec::new(),
             fade,
             fades: 0..0,
+            gap: 0,
             before: [self.reach.clone(), self.rest.clone()],
         };
         // In the order in which they run, so that they lie in this order as well.
@@ -290,6 +293,7 @@ impl Edited {
         });
         let ends = rewired.iter().map(Rewired::begin);
         self.fades = begins.min().unwrap_or(0)..ends.max().unwrap_or(0) + length(session);
+        self.gap = rewired.iter().filter_map(|new| new.gap).max().unwrap_or(0);
         // What an earlier edit has begun goes on until it is over.
         self.parts.over = self.parts.over.max(self.fade.sample + self.fades.end);
         self.set_lags(before, &rewired);

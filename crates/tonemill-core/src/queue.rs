@@ -300,7 +300,8 @@ impl<S> ControlEnd<S> {
 
     /// The first sample that is not computed yet.
     pub(crate) fn next_sample(&self) -> u64 {
-        self.shared.next_sample.load(Memory::Relaxed)
+        // `Acquire` shows all that came back before this was told, such as which edits have applied.
+        self.shared.next_sample.load(Memory::Acquire)
     }
 
     pub(crate) fn next_condition(&mut self) -> Option<Condition> {
@@ -459,7 +460,7 @@ impl<S: Sample> AudioEnd<S> {
 
     /// Lets the control side know the first sample that is not computed yet.
     pub(crate) fn tell_next_sample(&self, sample: u64) {
-        self.shared.next_sample.store(sample, Memory::Relaxed);
+        self.shared.next_sample.store(sample, Memory::Release);
     }
 
     /// Sends the memory of a curve back.

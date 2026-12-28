@@ -2,6 +2,11 @@
 
 mod simple;
 
+use std::ops::Range;
+
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
 use simple::{
     BY, By, CV_OUT, Carried, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV,
     PLAIN_CV_OUT, QUIET, SECONDS, SIDECHAIN, registry,
@@ -22,7 +27,7 @@ use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, Ratio};
 use tonemill_core::{
     Amount, Audio, AudioMut, Chord, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, PitchClass,
-    Sample, SampleRate, Tempo, TempoLine, Transport,
+    Position, Sample, SampleRate, Tempo, TempoLine, Transport,
 };
 
 /// Of a control step, which is the latency of a source, and of a fade.
@@ -1146,7 +1151,7 @@ fn effects_behind_much_latency_are_exchanged_when_their_moment_is_heard() {
             }
         },
     );
-    let stands = |samples: std::ops::Range<usize>, level: f32| {
+    let stands = |samples: Range<usize>, level: f32| {
         let samples = &heard[samples.start + latency..samples.end + latency];
         assert!(samples.iter().all(|sample| (sample - level).abs() < 1e-6));
     };
@@ -1434,4 +1439,241 @@ impl MakeNode<f32> for Endless {
 
 impl Node<f32> for Endless {
     fn compute(&mut self, _: &mut Stretch<'_, f32>) {}
+}
+
+const PLACES: u64 = 8;
+const PLACES_SINK: u64 = 9;
+
+/// Gives where the music is, and the time of the sound of the source. Both come late.
+fn places_behind(by: By) -> Graph {
+    graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(by)),
+        mono(SINK, sink::NAME),
+        plain(BEATS, "beats"),
+        node(PLACES, late(by)),
+        mono(PLACES_SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, way(LATE, SINK)),
+        edge(12, way(BEATS, PLACES)),
+        edge(13, way(PLACES, PLACES_SINK)),
+    ])
+}
+
+/// What two sinks give, and what an application shows meanwhile.
+#[derive(Default)]
+struct Shown {
+    first: usize,
+    ramp: Vec<f32>,
+    places: Vec<f32>,
+    /// The sample of the music that is heard at each one of the clock.
+    heard: Vec<usize>,
+    /// When something fades.
+    fades: Vec<Range<usize>>,
+}
+
+impl AudioIo<f32> for Shown {
+    fn read(&mut self, _: NodeId, first: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+        for channel in sound.channels_mut() {
+            for (sample, place) in channel.iter_mut().zip(self.first + first..) {
+                *sample = ramp(place);
+            }
+        }
+        sound.frames()
+    }
+
+    fn write(&mut self, sink: NodeId, _: usize, sound: Audio<'_, f32>) {
+        let own = if sink == NodeId::new(SINK) {
+            &mut self.ramp
+        } else {
+            &mut self.places
+        };
+        own.extend_from_slice(sound.channel(0).expect("a sink has sound"));
+    }
+}
+
+/// An edit that is sent once so many samples are computed, for a sample that can be past by then.
+#[derive(Debug, Clone, Copy)]
+struct Later {
+    sent: usize,
+    time: usize,
+    by: By,
+}
+
+/// Shows where the music is while such edits change the latency.
+fn show(from: By, edits: &[Later], transports: &[Transport], end: usize) -> Shown {
+    let (mut control, mut audio) = core().start(&places_behind(from)).expect("a right graph");
+    for transport in transports {
+        control.send_transport(*transport).expect("there is room");
+    }
+    let mut shown = Shown::default();
+    // The sinks fade in as the first sound comes.
+    shown.fades.push(0..STEP + from.samples() + FADE);
+    let mut edits = edits.iter().peekable();
+    while shown.first < end {
+        while let Some(edit) = edits.next_if(|edit| edit.sent <= shown.first) {
+            let settings = late(edit.by).settings;
+            let changes = [LATE, PLACES].map(|id| Change::ChangeSettings {
+                id: NodeId::new(id),
+                settings: settings.clone(),
+            });
+            let ready = control.preparer().expect("nothing is withdrawn");
+            let ready = ready.prepare(Edit::new(changes)).expect("it makes sense");
+            let sent = control.send_edit(ready, at(edit.time)).expect("in order");
+            shown.fades.push(samples(sent.begins)..samples(sent.ends));
+        }
+        audio.compute(147, &mut shown);
+        let next = shown.first + 147;
+        assert_eq!(control.time(), at(next.next_multiple_of(STEP)));
+        for sample in shown.first..next {
+            shown.heard.push(samples(control.heard_at(at(sample))));
+        }
+        shown.first = next;
+    }
+    // A display that lags behind shows the same.
+    for (sample, heard) in shown.heard.iter().enumerate() {
+        assert_eq!(control.heard_at(at(sample)), at(*heard), "{sample}");
+    }
+    shown
+}
+
+/// Music that runs from a sample on and goes back to its beginning each time after so many.
+fn rounds(from: usize, length: usize, end: usize) -> Vec<Transport> {
+    let (tempo, meter) = (Tempo::from_bpm(1500), Meter::new(3, 4));
+    let transport = Transport::new(rate(), tempo.expect("not 0"), meter.expect("valid"));
+    let mut rounds = vec![transport, transport.started(at(from))];
+    for start in (from + length..end).step_by(length) {
+        let last = rounds[rounds.len() - 1];
+        rounds.push(last.moved_to(at(start), Position::ZERO));
+    }
+    rounds
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(40))]
+
+    /// Whatever edits do to the latency, a playhead never goes back but where the music does, and it is
+    /// where the sound is, but for what is heard a second time.
+    #[test]
+    fn a_playhead_goes_with_the_sound_while_the_latency_changes(
+        from in select(By::ALL),
+        edits in vec((0..1500_usize, 0..900_usize, select(By::ALL)), 1..8),
+        length in 700..4000_usize,
+    ) {
+        let (mut sent, mut last) = (0, 0);
+        let edits = edits.into_iter().map(|(later, ahead, by)| {
+            sent += later;
+            // Some come too late.
+            last = last.max((sent + ahead).saturating_sub(200));
+            Later { sent, time: last, by }
+        });
+        let edits: Vec<_> = edits.collect();
+        let end = last.max(sent) + 2500;
+        let rounds = rounds(600, length, end);
+        let shown = show(from, &edits, &rounds, end);
+
+        let mut before = 0;
+        for (sample, &heard) in shown.heard.iter().enumerate() {
+            prop_assert!(heard >= before, "back at {sample}");
+            let longest = STEP + By::MoreThanAFade.samples();
+            prop_assert!(heard >= sample.saturating_sub(longest) && heard + STEP < sample.max(STEP + 1));
+            if !shown.fades.iter().any(|fade| fade.contains(&sample)) {
+                let sound = shown.ramp[sample];
+                if ramp(heard).to_bits() == sound.to_bits() {
+                    let holds = rounds.iter().rev().find(|round| round.since() <= at(heard));
+                    let holds = *holds.expect("the first one holds from the start");
+                    let place = simple::place(holds, heard as u64);
+                    // A beat and a jump are clicks of 1.
+                    let sound = f64::from(shown.places[sample]) % 1.0;
+                    prop_assert!((place - sound).abs() < 2e-7, "{sample}: {place}, not {sound}");
+                } else {
+                    let is_second_time = heard == before && sound < ramp(heard);
+                    prop_assert!(is_second_time, "{sample}: {heard}, not {sound}");
+                }
+            }
+            before = heard;
+        }
+    }
+}
+
+#[test]
+fn a_playhead_waits_while_music_is_heard_twice_and_leaps_over_what_is_left_out() {
+    let edit = |time, by| Later { sent: 0, time, by };
+    let (few, many) = (By::One, By::MoreThanAFade);
+    let edits = [edit(2000, many), edit(5000, few)];
+    let heard = show(few, &edits, &[], 7000).heard;
+    let [short, long] = [few, many].map(|by| STEP + by.samples());
+
+    // At first nothing has come through yet.
+    assert!(heard[..short].iter().all(|heard| *heard == 0));
+    let is_late = |samples: Range<usize>, by: usize| {
+        let is_late = |sample: usize| heard[sample] == sample - by;
+        samples.into_iter().all(is_late)
+    };
+    let over = 2000 + long + FADE - 1;
+    assert!(is_late(short..over + 1, short));
+    // As long as it takes until the sound with the longer latency has come as far.
+    let again = over + long - short;
+    assert!(
+        heard[over..=again]
+            .iter()
+            .all(|heard| *heard == over - short)
+    );
+    let falls = 5000 + short;
+    assert!(is_late(again..falls, long));
+    assert!(is_late(falls..7000, short));
+}
+
+/// Where effects change places, the old sound goes on until it has come through, however short the
+/// latency is from then on.
+#[test]
+fn a_playhead_waits_for_effects_that_change_places() {
+    let lead = |id: u64, edge: Edge| Change::ReplaceEdge {
+        id: EdgeId::new(id),
+        edge,
+    };
+    let start = graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(By::MoreThanAFade)),
+        plain(9, "level"),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, way(LATE, 9)),
+        edge(12, way(9, SINK)),
+    ]);
+    let (mut control, mut audio) = core().start(&start).expect("a right graph");
+    let mut swap = changes_to(By::One);
+    swap.extend([
+        lead(10, way(SOURCE, 9)),
+        lead(11, way(9, LATE)),
+        lead(12, way(LATE, SINK)),
+    ]);
+    send(&mut control, 2000, swap);
+    let mut shown = Shown::default();
+    audio.compute(4000, &mut shown);
+    let [short, long] = [By::One, By::MoreThanAFade].map(|by| STEP + by.samples());
+    for (sample, sound) in shown.ramp.iter().enumerate().skip(FADE + long) {
+        let heard = control.heard_at(at(sample));
+        // All old sound, then silence, then all new sound.
+        if sample < 2000 + long {
+            assert_eq!((heard, *sound), (at(sample - long), ramp(sample - long)));
+        } else if sample >= 2000 + long + 2 * FADE + STEP {
+            assert_eq!((heard, *sound), (at(sample - short), ramp(sample - short)));
+        }
+    }
+}
+
+#[test]
+fn an_edit_that_is_withdrawn_moves_no_playhead() {
+    let start = places_behind(By::One);
+    let (mut control, mut audio) = core().start(&start).expect("a right graph");
+    let ready = control.preparer().expect("nothing is withdrawn");
+    let edit = ready.prepare(Edit::new(changes_to(By::Hundred)));
+    let sent = control.send_edit(edit.expect("it makes sense"), at(1000));
+    let mut shown = Shown::default();
+    audio.compute(500, &mut shown);
+    let number = sent.expect("there is room").number;
+    control.withdraw_edits(number).expect("there is room");
+    audio.compute(1500, &mut shown);
+    assert_eq!(control.heard_at(at(2000)), at(2000 - STEP - 1));
 }

@@ -13,6 +13,7 @@ pub mod edit;
 mod exchange;
 mod fade;
 pub mod graph;
+mod heard;
 mod layout;
 mod layouts;
 pub mod live;

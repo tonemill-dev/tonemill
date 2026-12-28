@@ -16,6 +16,7 @@ use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
 use crate::exchange::{Ingredients, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
+use crate::heard::Heard;
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
 use crate::parts::{Accounts, Fade, Part, Parts};
@@ -291,6 +292,7 @@ impl<S: Sample> Core<S> {
             conditions: Conditions::default(),
             accounts: Accounts::default(),
             states: VecDeque::new(),
+            heard: Heard::new(&session, checked.latency.sample(session.rate())),
             hands: HandSize::default(),
             next_edit: EditNumber::FIRST,
             first_not_over: EditNumber::FIRST,
@@ -395,6 +397,7 @@ pub struct ControlSide<S> {
     accounts: Accounts,
     /// What the audio side has after each edit, from the one on that a message can still reach.
     states: VecDeque<State>,
+    heard: Heard,
     /// The room for notes that the audio side has when all that was sent has arrived.
     hands: HandSize,
     next_edit: EditNumber,
@@ -414,6 +417,9 @@ struct State {
     parts: Parts,
     /// That of the graph.
     latency: Flicks,
+    /// How many samples after the edit the music begins to be heard with that. `None` if it was so
+    /// before.
+    heard_after: Option<u64>,
 }
 
 /// When an edit applies.
@@ -449,14 +455,62 @@ impl<S: Sample> ControlSide<S> {
         Flicks::from_sample(self.queue.next_sample(), self.session().rate())
     }
 
+    /// The time of the music that is heard at a time on the clock, which is earlier by the latency. What
+    /// was sent for that time sounds then, and the transport that the application sent for it says
+    /// where the music is. So a jump, also that of a loop, shows when it is heard.
+    ///
+    /// A page with a playhead asks for the time on the clock that its device plays: [`time`](Self::time)
+    /// without what waits there to be played. One with a meter asks for that of the sound whose
+    /// level it shows. For any time before `time` and within the last minute, the answer stays the
+    /// same.
+    ///
+    /// Later times have later answers, or the same, also while an edit changes the
+    /// [latency](Self::latency). For the 10 ms of that fade the music is heard at two places, and this
+    /// is the later one. If the latency rises, a part as long as the difference is heard twice, and this
+    /// stands still until the music comes to something that was not heard before. If it falls, a part
+    /// is left out, over which this jumps as the fade begins. In all other cases it is exact. An
+    /// edit counts from its first sample on, and not when it is sent.
+    ///
+    /// ```
+    /// # use tonemill_core::control::Core;
+    /// # use tonemill_core::graph::Graph;
+    /// # use tonemill_core::node::Session;
+    /// # use tonemill_core::registry::Registry;
+    /// use tonemill_core::{Flicks, Meter, Position, SampleRate, Tempo, Transport};
+    ///
+    /// # let rate = SampleRate::new(48_000).expect("a valid rate");
+    /// # let core: Core<f32> = Core::new(Session::new(rate), Registry::new());
+    /// # let (mut control, _audio) = core.start(&Graph::default())?;
+    /// let (tempo, meter) = (Tempo::from_bpm(120).expect("not 0"), Meter::new(4, 4)?);
+    /// let first = Transport::new(rate, tempo, meter).started(Flicks::ZERO);
+    /// // The first bar twice.
+    /// let sent = [first, first.moved_to(Flicks::from_seconds(2), Position::ZERO)];
+    /// for transport in sent {
+    ///     control.send_transport(transport)?;
+    /// }
+    ///
+    /// let in_the_device = Flicks::new(Flicks::PER_SECOND / 100);
+    /// let heard = control.heard_at(control.time() - in_the_device);
+    /// let holds = sent.iter().rev().find(|transport| transport.since() <= heard);
+    /// let playhead = holds.expect("the first one holds from the start").position(heard);
+    /// # assert_eq!(playhead, Position::ZERO);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn heard_at(&mut self, time: Flicks) -> Flicks {
+        self.collect();
+        let rate = self.session().rate();
+        Flicks::from_sample(self.heard.at(time.sample(rate)), rate)
+    }
+
     /// By how much the sinks give the sound later than it comes in, or than notes are sent for. It is
     /// the same for all of them, as the core lines them up, and always so many whole
     /// [samples](Flicks::sample).
     ///
     /// This is that of the graph after all edits that were sent. What is heard now can still have that of
-    /// an earlier graph, until the edits have applied and their fades are over. A source has a latency of
-    /// one control step, which counts like that of any other node. Without a sink nothing is heard, and
-    /// this is 0.
+    /// an earlier graph, until the edits have applied and their fades are over, which
+    /// [`heard_at`](Self::heard_at) knows. A source has a latency of one control step, which counts like
+    /// that of any other node. Without a sink nothing is heard, and this is 0.
     #[must_use]
     pub fn latency(&self) -> Flicks {
         self.last().latency
@@ -923,6 +977,10 @@ impl<S: Sample> ControlSide<S> {
         let state = states.find(|state| state.edit == edit);
         let moment = state.map(|state| {
             state.applies = Some(sample);
+            if let Some(after) = state.heard_after {
+                let (latency, now) = (state.latency.sample(rate), self.queue.next_sample());
+                self.heard.change(sample + after, latency, now);
+            }
             state.moment
         });
         let late = moment.filter(|moment| moment.sample < sample);
@@ -1021,10 +1079,17 @@ impl<S: Sample> ControlSide<S> {
         let Edited {
             fade: Fade { sample, .. },
             fades,
+            gap,
             ..
         } = &edited;
         let times = [*sample, sample + fades.start, sample + fades.end];
         let times = times.map(|sample| Flicks::from_sample(sample, session.rate()));
+        let latency = fitted.checked.latency;
+        let is_same = self
+            .states
+            .back()
+            .is_some_and(|last| last.latency == latency);
+        let heard_after = (!is_same).then(|| latency.sample(session.rate()) + gap);
         if edited.fade != fade {
             debug!(edit = %number, "waits for the next control step, as old notes go the other way");
             moment.sample = edited.fade.sample;
@@ -1060,7 +1125,8 @@ impl<S: Sample> ControlSide<S> {
             applies: None,
             graph: Arc::clone(&fitted.graph),
             parts,
-            latency: fitted.checked.latency,
+            latency,
+            heard_after,
         });
         (Box::new(transition), times)
     }
