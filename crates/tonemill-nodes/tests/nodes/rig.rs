@@ -237,19 +237,21 @@ impl<S: Sample> Rig<S> {
         self.description().latency()
     }
 
-    /// Control steps of silence before the test begins. In them the sources fade in for the node, and
-    /// then the sinks, as they always do at the start. Each takes 10 ms and one step more: the sources
-    /// for the step in which they join, and the sinks because a source is a step late. What comes out
-    /// while the sinks still wait for a node with latency is from this silence.
-    fn lead(&self) -> usize {
+    /// The control step in which the test begins to send, after steps of silence. In them the sources
+    /// fade in for the node, and then the sinks, as they always do at the start. Each takes 10 ms and
+    /// one step more: the sources for the step in which they join, and the sinks because a source is a
+    /// step late. What comes out while the sinks still wait for a node with latency is from this
+    /// silence.
+    fn first(&self) -> usize {
         let hz = usize::try_from(self.session.rate().hz()).expect("a small number");
         (2 * hz.div_ceil(100)).div_ceil(self.step()) + 3
     }
 
-    /// The control step in which the test begins to send. A source gives everything one step later, and
-    /// the core lets the node hear what is sent as late. Without a source, the test does so itself.
-    fn first(&self) -> usize {
-        self.lead() + usize::from(self.inputs().is_empty())
+    /// The control step from which on the test listens. A source gives everything one step later, and
+    /// the core lets the node hear what is sent as late. Without a source nothing is late, and what is
+    /// sent is heard one step after this one, as it is behind a source.
+    fn lead(&self) -> usize {
+        self.first() - usize::from(self.inputs().is_empty())
     }
 
     /// The channels of each sound that the node hears. An input that repeats does so three times.
