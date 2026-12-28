@@ -22,7 +22,7 @@ use tonemill_core::node::{
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Time};
+use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 use crate::common::{
@@ -259,6 +259,7 @@ impl NodeType for Delay {
         let quarter_notes = QuarterNotes(1.0 / 64.0)..=QuarterNotes(64.0);
         let time = Description::time(TIME, "Time", seconds, quarter_notes, first(1))?
             .logarithmic()?
+            .in_steps_of(Seconds(0.001))?
             .repeated_with((1..=taps).map(first))?;
         let level = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
         let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
@@ -270,9 +271,14 @@ impl NodeType for Delay {
         let parameters = [
             Description::switch(ON, "On", true).repeated(taps),
             time,
-            Description::number(LEVEL, "Level", level, Decibels(0.0))?.repeated(taps),
-            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?.repeated(taps),
-            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?,
+            Description::number(LEVEL, "Level", level, Decibels(0.0))?
+                .in_steps_of(Decibels(0.1))?
+                .repeated(taps),
+            Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?
+                .in_steps_of(Plain(0.01))?
+                .repeated(taps),
+            Description::number(FEEDBACK, "Feedback", feedback, Ratio(0.3))?
+                .in_steps_of(Ratio(0.01))?,
             Description::switch(PING_PONG, "Ping-pong", false),
             Description::number(
                 FEEDBACK_LOW_CUT,
@@ -280,19 +286,27 @@ impl NodeType for Delay {
                 low_cut,
                 Hertz(NO_LOW_CUT),
             )?
-            .logarithmic()?,
+            .logarithmic()?
+            .in_steps_of(Semitones(1.0))?,
             Description::number(
                 FEEDBACK_HIGH_CUT,
                 "Feedback high cut",
                 high_cut,
                 Hertz(NO_HIGH_CUT),
             )?
-            .logarithmic()?,
-            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?,
+            .logarithmic()?
+            .in_steps_of(Semitones(1.0))?,
+            Description::number(FEEDBACK_DRIVE, "Feedback drive", drive, Decibels(0.0))?
+                .in_steps_of(Decibels(0.1))?,
             Description::choice(TIME_CHANGE, "Time change", Change::default())?,
-            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?.logarithmic()?,
-            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?.logarithmic()?,
-            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
+            Description::number(FADE_TIME, "Fade time", fade, Seconds(0.05))?
+                .logarithmic()?
+                .in_steps_of(Seconds(0.001))?,
+            Description::number(BEND_TIME, "Bend time", bend, Seconds(0.5))?
+                .logarithmic()?
+                .in_steps_of(Seconds(0.01))?,
+            Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?
+                .in_steps_of(Ratio(0.01))?,
         ];
         Ok(NodeDescription::new()
             .with_audio_input(IN, settings.channels)

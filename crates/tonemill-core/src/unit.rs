@@ -17,7 +17,9 @@
 //! boost(Decibels(-6.0));
 //! ```
 
+use std::error::Error;
 use std::fmt;
+use std::str::FromStr;
 
 use crate::math;
 use crate::parameter::ParameterType;
@@ -130,6 +132,15 @@ impl Movement {
             Self::Octaves => number * math::exp2(amount),
         };
         if moved.is_nan() { number } else { moved }
+    }
+
+    /// The amount that leads from one number to a higher one.
+    pub(crate) fn between(self, low: f64, high: f64) -> f64 {
+        match self {
+            Self::Sum => high - low,
+            Self::Semitones => 12.0 * math::log2(high / low),
+            Self::Octaves => math::log2(high / low),
+        }
     }
 }
 
@@ -314,3 +325,155 @@ impl From<QuarterNotes> for Rate {
         Self::Cycle(cycle)
     }
 }
+
+/// A fraction of a whole note, as musicians write lengths.
+///
+/// [`ALL`](Self::ALL) are those that have a name: from a whole note to a 64th, each also dotted and
+/// as a triplet. They are the steps for a control of anything in [`QuarterNotes`]. Other fractions can
+/// be written too, such as "5/16".
+///
+/// ```
+/// use tonemill_core::unit::{NoteValue, QuarterNotes, Rate, Time};
+///
+/// let dotted: NoteValue = "1/8D".parse()?;
+/// assert_eq!(dotted.length(), QuarterNotes(0.75));
+/// assert_eq!("3/16".parse(), Ok(dotted));
+/// let time = Time::from(dotted.length());
+/// let rate = Rate::Cycle(dotted.length());
+///
+/// // For a control that shows what was sent.
+/// let name = NoteValue::of(QuarterNotes(1.0 / 6.0)).map(|value| value.to_string());
+/// assert_eq!(name.as_deref(), Some("1/16T"));
+/// assert_eq!(NoteValue::of(QuarterNotes(0.8)), None);
+/// # Ok::<(), tonemill_core::unit::NoteValueError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoteValue {
+    /// These two have no common divisor.
+    part: u32,
+    whole: u32,
+}
+
+impl NoteValue {
+    /// Those that have a name, from the shortest to the longest.
+    pub const ALL: [Self; 21] = [
+        Self::triplet(64),
+        Self::plain(64),
+        Self::triplet(32),
+        Self::dotted(64),
+        Self::plain(32),
+        Self::triplet(16),
+        Self::dotted(32),
+        Self::plain(16),
+        Self::triplet(8),
+        Self::dotted(16),
+        Self::plain(8),
+        Self::triplet(4),
+        Self::dotted(8),
+        Self::plain(4),
+        Self::triplet(2),
+        Self::dotted(4),
+        Self::plain(2),
+        Self::triplet(1),
+        Self::dotted(2),
+        Self::plain(1),
+        Self::dotted(1),
+    ];
+
+    const fn plain(whole: u32) -> Self {
+        Self { part: 1, whole }
+    }
+
+    /// Half as long again.
+    const fn dotted(whole: u32) -> Self {
+        Self {
+            part: 3,
+            whole: 2 * whole,
+        }
+    }
+
+    /// Three in the time of two.
+    const fn triplet(whole: u32) -> Self {
+        if whole == 1 {
+            Self { part: 2, whole: 3 }
+        } else {
+            Self {
+                part: 1,
+                whole: whole / 2 * 3,
+            }
+        }
+    }
+
+    /// The one with a name that is so long, to the last digit. `None` for any other length.
+    #[must_use]
+    pub fn of(length: QuarterNotes) -> Option<Self> {
+        Self::ALL.into_iter().find(|value| value.length() == length)
+    }
+
+    /// How long it is.
+    #[must_use]
+    pub fn length(self) -> QuarterNotes {
+        QuarterNotes(4.0 * f64::from(self.part) / f64::from(self.whole))
+    }
+}
+
+impl fmt::Display for NoteValue {
+    /// The name, such as "1/8", "1/8D" and "1/16T", or a fraction for one that has none.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for whole in [1, 2, 4, 8, 16, 32, 64] {
+            let kinds = [
+                (Self::plain(whole), ""),
+                (Self::dotted(whole), "D"),
+                (Self::triplet(whole), "T"),
+            ];
+            if let Some((_, sign)) = kinds.iter().find(|(value, _)| value == self) {
+                return f.pad(&format!("1/{whole}{sign}"));
+            }
+        }
+        f.pad(&format!("{}/{}", self.part, self.whole))
+    }
+}
+
+impl FromStr for NoteValue {
+    type Err = NoteValueError;
+
+    /// Reads a name or any other fraction, which can also be dotted or a triplet.
+    fn from_str(text: &str) -> Result<Self, NoteValueError> {
+        let (fraction, [more, less]) = match text.strip_suffix('D') {
+            Some(dotted) => (dotted, [3, 2]),
+            None => text
+                .strip_suffix('T')
+                .map_or((text, [1, 1]), |of| (of, [2, 3])),
+        };
+        let read = |digits: &str, times: u32| {
+            let number: u32 = digits.parse().ok()?;
+            number.checked_mul(times).filter(|number| *number > 0)
+        };
+        let value = fraction.split_once('/').and_then(|(part, whole)| {
+            let (part, whole) = (read(part, more)?, read(whole, less)?);
+            let (mut divisor, mut rest) = (part, whole);
+            while rest > 0 {
+                (divisor, rest) = (rest, divisor % rest);
+            }
+            Some(Self {
+                part: part / divisor,
+                whole: whole / divisor,
+            })
+        });
+        value.ok_or(NoteValueError)
+    }
+}
+
+/// A text that is no [`NoteValue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteValueError;
+
+impl fmt::Display for NoteValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "a note value is a fraction such as 1/8, 1/8D for a dotted one or 1/8T for a triplet",
+        )
+    }
+}
+
+impl Error for NoteValueError {}

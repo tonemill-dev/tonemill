@@ -7,7 +7,7 @@ use tonemill_core::parameter::{
     Value, ValueErrorKind, Values,
 };
 use tonemill_core::unit::{
-    Decibels, Hertz, Octaves, Plain, QuarterNotes, Rate, Ratio, Seconds, Time, Unit,
+    Decibels, Hertz, Octaves, Plain, QuarterNotes, Rate, Ratio, Seconds, Semitones, Time, Unit,
 };
 
 const CUTOFF: Key<Hertz> = Key::new("cutoff");
@@ -209,6 +209,79 @@ fn only_numbers_above_zero_have_a_logarithm() {
     let only_for_numbers = DescriptionErrorKind::OnlyForNumbers;
     assert_eq!(wrong(switch.clone().logarithmic()), only_for_numbers);
     assert_eq!(wrong(switch.moved_by(Unit::Plain)), only_for_numbers);
+}
+
+/// The step of a number in each of its units.
+fn steps(description: &Description) -> Vec<Option<(f64, Unit)>> {
+    let numbers = description.kind().numbers();
+    let steps = numbers.map(|number| number.step.map(|step| (step.size, step.unit)));
+    steps.collect()
+}
+
+#[test]
+fn a_node_can_suggest_a_step_in_a_unit_that_makes_sense() {
+    assert_eq!(steps(&cutoff()), [None]);
+    // A frequency is shown in hertz and moved by intervals.
+    let hertz = cutoff().in_steps_of(Hertz(10.0)).expect("it fits");
+    assert_eq!(steps(&hertz), [Some((10.0, Unit::Hertz))]);
+    let interval = cutoff().in_steps_of(Semitones(1.0)).expect("it fits");
+    assert_eq!(steps(&interval), [Some((1.0, Unit::Semitones))]);
+    // From silence, and from 0, there is room for every step.
+    let level = Description::number(LEVEL, "", SILENCE..=Decibels(6.0), Decibels(0.0));
+    let level = level.and_then(|level| level.in_steps_of(Decibels(0.1)));
+    let step = Some((0.1, Unit::Decibels));
+    assert_eq!(steps(&level.expect("it fits")), [step]);
+
+    // Only the unit of the step has one, or both if it moves both.
+    let time = || time(0.0, 0.0, Time::Seconds(1.0)).expect("valid ranges");
+    let on_the_clock = time().in_steps_of(Seconds(0.01)).expect("it fits");
+    assert_eq!(steps(&on_the_clock), [Some((0.01, Unit::Seconds)), None]);
+    let in_the_music = time().in_steps_of(QuarterNotes(0.5)).expect("it fits");
+    assert_eq!(
+        steps(&in_the_music),
+        [None, Some((0.5, Unit::QuarterNotes))]
+    );
+    let octave = Some((1.0, Unit::Octaves));
+    let both = time().in_steps_of(Octaves(1.0)).expect("it fits");
+    assert_eq!(steps(&both), [octave, octave]);
+    let rate = rate(0.0, 1.0).and_then(|rate| rate.in_steps_of(Hertz(0.1)));
+    let step = Some((0.1, Unit::Hertz));
+    assert_eq!(steps(&rate.expect("it fits")), [step, None]);
+
+    // Nothing holds a value to it.
+    let own = Descriptions::parameters([interval]).expect("one name");
+    assert!(own.check("cutoff", 0, &Hertz(1234.5).into()).is_ok());
+}
+
+#[test]
+fn a_step_that_makes_no_sense_is_refused() {
+    let refused = |size, unit| DescriptionErrorKind::Step { size, unit };
+    for size in [0.0, -1.0, 20_000.0, f64::INFINITY] {
+        let step = cutoff().in_steps_of(Hertz(size));
+        assert_eq!(wrong(step), refused(size, Unit::Hertz));
+    }
+    let step = wrong(cutoff().in_steps_of(Semitones(f64::NAN)));
+    assert!(matches!(step, DescriptionErrorKind::Step { .. }));
+    // As far as the range goes, and no further. It has about 9.97 octaves.
+    assert!(cutoff().in_steps_of(Hertz(19_980.0)).is_ok());
+    assert!(cutoff().in_steps_of(Octaves(9.9)).is_ok());
+    let too_far = wrong(cutoff().in_steps_of(Octaves(10.0)));
+    assert_eq!(too_far, refused(10.0, Unit::Octaves));
+    assert!(cutoff().in_steps_of(Semitones(119.0)).is_ok());
+    let too_far = wrong(cutoff().in_steps_of(Semitones(120.0)));
+    assert_eq!(too_far, refused(120.0, Unit::Semitones));
+    let endless = Description::number(LEVEL, "", SILENCE..=Decibels(6.0), Decibels(0.0));
+    let endless = endless.and_then(|level| level.in_steps_of(Decibels(f64::INFINITY)));
+    assert!(matches!(wrong(endless), DescriptionErrorKind::Step { .. }));
+
+    let (unit, by) = (Unit::Hertz, Unit::Decibels);
+    let other_unit = wrong(cutoff().in_steps_of(Decibels(1.0)));
+    assert_eq!(other_unit, DescriptionErrorKind::Movement { unit, by });
+    let time = time(0.0, 0.0, Time::Seconds(1.0)).expect("valid ranges");
+    let other_unit = wrong(time.in_steps_of(Hertz(1.0)));
+    assert!(matches!(other_unit, DescriptionErrorKind::Movement { .. }));
+    let switch = Description::switch(MUTE, "", false).in_steps_of(Plain(1.0));
+    assert_eq!(wrong(switch), DescriptionErrorKind::OnlyForNumbers);
 }
 
 #[test]

@@ -566,6 +566,21 @@ pub struct Number {
     pub moved_by: Unit,
     /// How a control for it should look.
     pub scale: Scale,
+    /// The amount by which a control for it should move, if the node suggests one. For quarter notes
+    /// without one there are [the note values](crate::unit::NoteValue::ALL).
+    ///
+    /// Nothing holds a value to it. Everything between can be sent, and curves and CV pass through it.
+    pub step: Option<Step>,
+}
+
+/// An amount by which a control moves a number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Step {
+    /// How much it is.
+    pub size: f64,
+    /// What this counts: the unit of the number, or one that moves it, such as semitones for hertz.
+    pub unit: Unit,
 }
 
 /// The kind of a parameter or a setting, with what belongs to it.
@@ -888,24 +903,70 @@ impl Description {
         })
     }
 
+    /// The same with a [step](Number::step) for controls. It counts what the number counts, or what
+    /// can move it. A time and a rate have one in each unit that it fits.
+    ///
+    /// ```
+    /// use tonemill_core::parameter::{Description, Key};
+    /// use tonemill_core::unit::{Hertz, Semitones};
+    ///
+    /// let range = Hertz(20.0)..=Hertz(20_000.0);
+    /// let cutoff = Description::number(Key::new("cutoff"), "Cutoff", range, Hertz(1_000.0))?
+    ///     .logarithmic()?
+    ///     .in_steps_of(Semitones(1.0))?;
+    /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// If it is not a number, a time or a rate, if the unit does not fit, or if the step is not above
+    /// zero or larger than the range.
+    pub fn in_steps_of<Q: Quantity>(mut self, step: Q) -> Result<Self, DescriptionError> {
+        let step = Step {
+            size: step.into(),
+            unit: Q::UNIT,
+        };
+        let mut result = Err(DescriptionErrorKind::OnlyForNumbers);
+        for number in self.kind.numbers_mut() {
+            match number.width_in(step.unit) {
+                Some(width) if step.size > 0.0 && step.size.is_finite() && step.size <= width => {
+                    number.step = Some(step);
+                    result = Ok(());
+                }
+                Some(_) => {
+                    let Step { size, unit } = step;
+                    result = Err(DescriptionErrorKind::Step { size, unit });
+                    break;
+                }
+                // The other unit may fit.
+                None if result.is_ok() => {}
+                None => {
+                    let (unit, by) = (number.unit, step.unit);
+                    result = Err(DescriptionErrorKind::Movement { unit, by });
+                }
+            }
+        }
+        self.or_refused(result)
+    }
+
     /// Changes the number in each unit.
     fn with_numbers(
         mut self,
         change: impl Fn(&mut Number) -> Result<(), DescriptionErrorKind>,
     ) -> Result<Self, DescriptionError> {
-        let changed = match &mut self.kind {
-            Kind::Number(number) => change(number),
-            Kind::Time {
-                seconds: own,
-                quarter_notes,
-            }
-            | Kind::Rate {
-                hertz: own,
-                quarter_notes,
-            } => change(own).and_then(|()| change(quarter_notes)),
-            _ => Err(DescriptionErrorKind::OnlyForNumbers),
+        let result = if self.kind.numbers().next().is_some() {
+            self.kind.numbers_mut().try_for_each(change)
+        } else {
+            Err(DescriptionErrorKind::OnlyForNumbers)
         };
-        match changed {
+        self.or_refused(result)
+    }
+
+    fn or_refused(
+        self,
+        result: Result<(), DescriptionErrorKind>,
+    ) -> Result<Self, DescriptionError> {
+        match result {
             Ok(()) => Ok(self),
             Err(kind) => Err(self.error(kind)),
         }
@@ -989,6 +1050,22 @@ impl Kind {
     /// quarter notes goes the other way: it is the length of a cycle, so a higher number is slower, and
     /// CV that moves the rate up by an octave halves it.
     pub fn numbers(&self) -> impl Iterator<Item = &Number> {
+        let (own, other) = match self {
+            Self::Number(number) => (Some(number), None),
+            Self::Time {
+                seconds: own,
+                quarter_notes,
+            }
+            | Self::Rate {
+                hertz: own,
+                quarter_notes,
+            } => (Some(own), Some(quarter_notes)),
+            _ => (None, None),
+        };
+        own.into_iter().chain(other)
+    }
+
+    fn numbers_mut(&mut self) -> impl Iterator<Item = &mut Number> {
         let (own, other) = match self {
             Self::Number(number) => (Some(number), None),
             Self::Time {
@@ -1108,6 +1185,7 @@ impl Number {
             high,
             moved_by: unit.moved_by(),
             scale: Scale::Linear,
+            step: None,
         };
         if unit.takes(low) && high.is_finite() && low <= high {
             Ok(number)
@@ -1132,6 +1210,16 @@ impl Number {
     fn no_range(&self, name: &str) -> DescriptionError {
         let (low, high) = (self.low, self.high);
         DescriptionError::new(name, DescriptionErrorKind::Range { low, high })
+    }
+
+    /// How far it is from the lowest to the highest value in this unit. `None` if the unit neither
+    /// counts it nor moves it. Nothing is that far from 0 or silence, which is no number then.
+    fn width_in(&self, unit: Unit) -> Option<f64> {
+        if unit == self.unit {
+            return Some(self.high - self.low);
+        }
+        let movement = self.unit.movement(unit)?;
+        Some(movement.between(self.low, self.high))
     }
 
     fn check(&self, number: f64) -> Result<(), ValueErrorKind> {
@@ -1394,6 +1482,13 @@ pub enum DescriptionErrorKind {
         /// The unit that was to move it.
         by: Unit,
     },
+    /// A step for controls is not above zero, or larger than the range.
+    Step {
+        /// How much it is.
+        size: f64,
+        /// What this counts.
+        unit: Unit,
+    },
     /// Only a number, a time and a rate have a scale and are moved.
     OnlyForNumbers,
     /// Two of its choices have this name.
@@ -1424,6 +1519,9 @@ impl fmt::Display for DescriptionError {
                 "a logarithmic control needs a range above zero, not one from {low}"
             ),
             DescriptionErrorKind::Movement { unit, by } => write!(f, "{by} cannot move {unit}"),
+            DescriptionErrorKind::Step { size, unit } => {
+                write!(f, "no control can move in steps of {size} {unit} here")
+            }
             DescriptionErrorKind::OnlyForNumbers => {
                 f.write_str("only a number, a time and a rate have a scale and are moved")
             }

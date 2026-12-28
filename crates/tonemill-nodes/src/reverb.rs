@@ -7,7 +7,7 @@ use tonemill_core::node::{
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Time};
+use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
@@ -156,18 +156,25 @@ impl NodeType for Reverb {
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let share = |key, text, default| {
-            Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))
+            Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
+                .in_steps_of(Ratio(0.01))
         };
         let times = |key, text, from, to, default| {
-            Description::number(key, text, Ratio(from)..=Ratio(to), Ratio(default))?.logarithmic()
+            Description::number(key, text, Ratio(from)..=Ratio(to), Ratio(default))?
+                .logarithmic()?
+                .in_steps_of(Ratio(0.01))
         };
         let hertz = |key, text, from, to, default| {
-            Description::number(key, text, Hertz(from)..=Hertz(to), Hertz(default))?.logarithmic()
+            Description::number(key, text, Hertz(from)..=Hertz(to), Hertz(default))?
+                .logarithmic()?
+                .in_steps_of(Semitones(1.0))
         };
         let decay = Seconds(0.1)..=Seconds(60.0);
         let parameters = [
             share(SIZE, "Size", START.size)?,
-            Description::number(DECAY, "Decay", decay, Seconds(START.decay))?.logarithmic()?,
+            Description::number(DECAY, "Decay", decay, Seconds(START.decay))?
+                .logarithmic()?
+                .in_steps_of(Seconds(0.1))?,
             times(
                 LOW_DECAY_RATIO,
                 "Low decay ratio",
@@ -202,7 +209,8 @@ impl NodeType for Reverb {
                 Seconds(0.0)..=LONGEST_PRE_DELAY,
                 QuarterNotes(0.0)..=QuarterNotes(4.0),
                 Time::Seconds(0.02),
-            )?,
+            )?
+            .in_steps_of(Seconds(0.001))?,
             hertz(LOW_CUT, "Low cut", NO_LOW_CUT, 1_000.0, NO_LOW_CUT)?,
             hertz(HIGH_CUT, "High cut", 1_000.0, NO_HIGH_CUT, 12_000.0)?,
             share(MOVEMENT, "Movement", 0.35)?,

@@ -41,7 +41,11 @@ fn numbers(kind: &Kind) -> String {
             ""
         };
         let (low, high) = (number.low, number.high);
-        format!("{low} to {high} {}{scale}", number.unit)
+        let step = number
+            .step
+            .map(|step| format!(", by {} {}", step.size, step.unit));
+        let step = step.unwrap_or_default();
+        format!("{low} to {high} {}{scale}{step}", number.unit)
     });
     ranges.collect::<Vec<_>>().join(", or ")
 }

@@ -37,7 +37,7 @@ pure delay, late by 0
   output "out": audio
   setting "layout" (Layout): mono | stereo | project; project
   setting "longest time" (Longest time): 0.001 to 60 seconds, logarithmic; 1
-  parameter "time" (Time): 0 to 1 seconds, or 0 to 64 quarter notes; 0 seconds
+  parameter "time" (Time): 0 to 1 seconds, by 0.001 seconds, or 0 to 64 quarter notes; 0 seconds
 saturation, late by 89
   input "in": audio
   output "out": audio
@@ -98,18 +98,18 @@ reverb, late by 0
   input "in": audio
   output "out": audio
   setting "layout" (Layout): mono | stereo | project; project
-  parameter "size" (Size): 0 to 1 ratio; 0.5
-  parameter "decay" (Decay): 0.1 to 60 seconds, logarithmic; 2
-  parameter "low decay ratio" (Low decay ratio): 0.2 to 4 ratio, logarithmic; 1
-  parameter "high decay ratio" (High decay ratio): 0.1 to 1 ratio, logarithmic; 0.5
-  parameter "low crossover" (Low crossover): 50 to 1000 hertz, logarithmic; 250
-  parameter "high crossover" (High crossover): 1000 to 16000 hertz, logarithmic; 4000
-  parameter "pre-delay" (Pre-delay): 0 to 0.5 seconds, or 0 to 4 quarter notes; 0.02 seconds
-  parameter "low cut" (Low cut): 20 to 1000 hertz, logarithmic; 20
-  parameter "high cut" (High cut): 1000 to 40000 hertz, logarithmic; 12000
-  parameter "movement" (Movement): 0 to 1 ratio; 0.35
-  parameter "width" (Width): 0 to 1 ratio; 1
-  parameter "mix" (Mix): 0 to 1 ratio; 1
+  parameter "size" (Size): 0 to 1 ratio, by 0.01 ratio; 0.5
+  parameter "decay" (Decay): 0.1 to 60 seconds, logarithmic, by 0.1 seconds; 2
+  parameter "low decay ratio" (Low decay ratio): 0.2 to 4 ratio, logarithmic, by 0.01 ratio; 1
+  parameter "high decay ratio" (High decay ratio): 0.1 to 1 ratio, logarithmic, by 0.01 ratio; 0.5
+  parameter "low crossover" (Low crossover): 50 to 1000 hertz, logarithmic, by 1 semitones; 250
+  parameter "high crossover" (High crossover): 1000 to 16000 hertz, logarithmic, by 1 semitones; 4000
+  parameter "pre-delay" (Pre-delay): 0 to 0.5 seconds, by 0.001 seconds, or 0 to 4 quarter notes; 0.02 seconds
+  parameter "low cut" (Low cut): 20 to 1000 hertz, logarithmic, by 1 semitones; 20
+  parameter "high cut" (High cut): 1000 to 40000 hertz, logarithmic, by 1 semitones; 12000
+  parameter "movement" (Movement): 0 to 1 ratio, by 0.01 ratio; 0.35
+  parameter "width" (Width): 0 to 1 ratio, by 0.01 ratio; 1
+  parameter "mix" (Mix): 0 to 1 ratio, by 0.01 ratio; 1
 delay, late by 0
   input "in": audio
   output "out": audio
@@ -117,15 +117,15 @@ delay, late by 0
   setting "taps" (Taps): 1 to 16; 1
   setting "longest time" (Longest time): 0.01 to 600 seconds, logarithmic; 5
   parameter "on" (On): off | on; on
-  parameter "time" (Time): 0.001 to 5 seconds, logarithmic, or 0.015625 to 64 quarter notes, logarithmic; 0.5 quarter notes
-  parameter "level" (Level): -inf to 12 decibels; 0
-  parameter "pan" (Pan): -1 to 1 plain number; 0
-  parameter "feedback" (Feedback): 0 to 1.25 ratio; 0.3
+  parameter "time" (Time): 0.001 to 5 seconds, logarithmic, by 0.001 seconds, or 0.015625 to 64 quarter notes, logarithmic; 0.5 quarter notes
+  parameter "level" (Level): -inf to 12 decibels, by 0.1 decibels; 0
+  parameter "pan" (Pan): -1 to 1 plain number, by 0.01 plain number; 0
+  parameter "feedback" (Feedback): 0 to 1.25 ratio, by 0.01 ratio; 0.3
   parameter "ping-pong" (Ping-pong): off | on; off
-  parameter "feedback low cut" (Feedback low cut): 20 to 2000 hertz, logarithmic; 20
-  parameter "feedback high cut" (Feedback high cut): 200 to 40000 hertz, logarithmic; 40000
-  parameter "feedback drive" (Feedback drive): 0 to 24 decibels; 0
+  parameter "feedback low cut" (Feedback low cut): 20 to 2000 hertz, logarithmic, by 1 semitones; 20
+  parameter "feedback high cut" (Feedback high cut): 200 to 40000 hertz, logarithmic, by 1 semitones; 40000
+  parameter "feedback drive" (Feedback drive): 0 to 24 decibels, by 0.1 decibels; 0
   parameter "time change" (Time change): fade | bend; fade
-  parameter "fade time" (Fade time): 0.001 to 2 seconds, logarithmic; 0.05
-  parameter "bend time" (Bend time): 0.01 to 10 seconds, logarithmic; 0.5
-  parameter "mix" (Mix): 0 to 1 ratio; 1
+  parameter "fade time" (Fade time): 0.001 to 2 seconds, logarithmic, by 0.001 seconds; 0.05
+  parameter "bend time" (Bend time): 0.01 to 10 seconds, logarithmic, by 0.01 seconds; 0.5
+  parameter "mix" (Mix): 0 to 1 ratio, by 0.01 ratio; 1

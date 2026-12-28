@@ -68,7 +68,8 @@ impl NodeType for PureDelay {
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let seconds = Seconds(0.0)..=settings.longest;
         let quarter_notes = QuarterNotes(0.0)..=QuarterNotes(64.0);
-        let time = Description::time(TIME, "Time", seconds, quarter_notes, Time::Seconds(0.0))?;
+        let time = Description::time(TIME, "Time", seconds, quarter_notes, Time::Seconds(0.0))?
+            .in_steps_of(Seconds(0.001))?;
         Ok(NodeDescription::new()
             .with_audio_input(IN, settings.channels)
             .with_audio_output(OUT, settings.channels)
