@@ -521,8 +521,11 @@ impl LiveValues {
                     .past
                     .keep(number, playing.value.stand(end, transport));
             }
-            playing.is_kept =
-                !playing.past.is_empty() && (playing.is_moving || !playing.past.is_still());
+            // At the end of this step the tempo may begin to move, which nothing has shown yet.
+            playing.is_kept = !playing.past.is_empty()
+                && (playing.is_moving
+                    || !playing.past.is_still()
+                    || playing.value.is_timed() && !transport.has_steady_tempo(end));
             // CV in quarter notes needs the tempo also where the base is in seconds or hertz.
             if !playing.is_kept && playing.value.is_timed() && !playing.is_in_music {
                 playing.is_in_music = true;
