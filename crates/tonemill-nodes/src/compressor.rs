@@ -118,9 +118,11 @@ pub struct Settings {
 impl Settings {
     /// By how many samples the sound is late.
     fn latency(&self, session: &Session) -> usize {
-        // No level is late in another way for more channels.
-        let ear = Ear::<f32>::new(self.detector, 1, session);
-        samples(self.look_ahead, session.rate()) + ear.latency()
+        let of_level = match self.detector {
+            Detector::MeanLevel => 0,
+            Detector::Peaks => PeakLevel::<f32>::latency_with(session.profile().fidelity()),
+        };
+        samples(self.look_ahead, session.rate()) + of_level
     }
 }
 
@@ -239,14 +241,6 @@ impl<S: Sample> Ear<S> {
             Detector::Peaks => {
                 Self::Peaks(PeakLevel::new(channels, rate, session.profile().fidelity()))
             }
-        }
-    }
-
-    /// By how many samples the level is late.
-    fn latency(&self) -> usize {
-        match self {
-            Self::Mean(_) => 0,
-            Self::Peaks(level) => level.latency(),
         }
     }
 

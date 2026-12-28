@@ -56,10 +56,8 @@ impl Settings {
 
     /// By how many samples the sound is late.
     fn latency(&self, session: &Session) -> usize {
-        // It is the same for any number of channels. A peak lies between two samples, and the gain
-        // has to be down at the first of them.
-        let peaks = TruePeak::<f32>::new(1, session.profile().fidelity());
-        peaks.latency() + self.ahead(session) + 1
+        // A peak lies between two samples, and the gain has to be down at the first of them.
+        TruePeak::<f32>::latency_with(session.profile().fidelity()) + self.ahead(session) + 1
     }
 }
 

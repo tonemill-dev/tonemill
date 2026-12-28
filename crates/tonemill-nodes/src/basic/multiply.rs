@@ -38,9 +38,8 @@ impl NodeType for Multiply {
     }
 
     fn describe(&self, (): &(), session: &Session) -> Result<NodeDescription, NodeError> {
-        let latency =
-            Oversampler::<f32>::new(FACTOR, session.profile().fidelity(), PhaseResponse::Linear)
-                .latency();
+        let fidelity = session.profile().fidelity();
+        let latency = Oversampler::<f32>::latency_with(FACTOR, fidelity, PhaseResponse::Linear);
         Ok(NodeDescription::new()
             .with_audio_input(IN, Channels::OfNode)
             .with_audio_input(BY, Channels::Own)

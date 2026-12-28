@@ -147,9 +147,14 @@ fn delay(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> usize {
 /// rate, so that the whole delay is a whole number of samples of the lower rate. The second result
 /// is that number.
 fn waiting<S: Sample>(delay: usize, factor: Factor) -> (WithPast<S>, usize) {
-    let latency = delay.div_ceil(factor.get());
+    let latency = whole(delay, factor);
     let wait = latency * factor.get() - delay;
     (WithPast::new(wait, LONGEST * factor.get()), latency)
+}
+
+/// The samples of the lower rate in which a delay of the raised rate is over.
+const fn whole(delay: usize, factor: Factor) -> usize {
+    delay.div_ceil(factor.get())
 }
 
 /// All filters of one way, from the lowest rate to the highest. `L` is one with linear phase.
@@ -292,6 +297,11 @@ impl<S: Sample> Raiser<S> {
     #[must_use]
     pub const fn latency(&self) -> usize {
         self.latency
+    }
+
+    /// The [latency](Self::latency) of one that is made like this, without making it.
+    pub(crate) fn latency_with(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> usize {
+        whole(delay(factor, fidelity, phase), factor)
     }
 
     /// Raises a stretch into `raised`, which is longer by the factor.
@@ -478,6 +488,12 @@ impl<S: Sample> Oversampler<S> {
         self.lowerer.latency
     }
 
+    /// The [latency](Self::latency) of one that is made like this, without making it.
+    #[must_use]
+    pub fn latency_with(factor: Factor, fidelity: Fidelity, phase: PhaseResponse) -> usize {
+        whole(2 * delay(factor, fidelity, phase), factor)
+    }
+
     /// Raises the sound, lets `compute` change it there, and lowers it again.
     ///
     /// `compute` is called for one part of the stretch after the other, with the place of the part
@@ -604,6 +620,13 @@ impl<S: Sample> ChangeOversampler<S> {
     #[must_use]
     pub const fn latency(&self) -> usize {
         self.oversampler.latency()
+    }
+
+    /// The [latency](Self::latency) of one that is made like this, without making it.
+    #[must_use]
+    pub fn latency_with(factor: Factor, fidelity: Fidelity, late: usize) -> usize {
+        let both_ways = 2 * delay(factor, fidelity, PhaseResponse::Linear);
+        whole(late + both_ways, factor)
     }
 
     /// Raises the sound, lets `change` replace it by what is to be added to the sound as it came in,

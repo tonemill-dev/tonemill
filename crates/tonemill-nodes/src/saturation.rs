@@ -205,13 +205,18 @@ impl NodeType for Saturation {
             .with_audio_input(IN, Channels::OfNode)
             .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?)
-            .with_latency(oversampler::<f32>(session).latency()))
+            .with_latency(latency::<f32>(session)))
     }
 }
 
 fn oversampler<S: Sample>(session: &Session) -> ChangeOversampler<S> {
     let (profile, late) = (session.profile(), SoftSaturation::<S>::LATE);
     ChangeOversampler::new(factor(session), profile.fidelity(), late)
+}
+
+fn latency<S: Sample>(session: &Session) -> usize {
+    let (profile, late) = (session.profile(), SoftSaturation::<S>::LATE);
+    ChangeOversampler::<S>::latency_with(factor(session), profile.fidelity(), late)
 }
 
 /// As much as the profile allows.
@@ -227,7 +232,7 @@ impl<S: Sample> MakeNode<S> for Saturation {
         let step = step.ok_or_else(|| NodeError::Other("the control step is too long".into()))?;
         let raised = step.samples();
         let count = count(start, IN)?;
-        let latency = oversampler::<S>(session).latency();
+        let latency = latency::<S>(session);
         let channel = Channel {
             oversampler: oversampler(session),
             bent: [Bender::new(Curve::Soft); 2],
