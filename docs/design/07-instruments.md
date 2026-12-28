@@ -73,7 +73,7 @@ In `crates/tonemill-nodes/src`:
 
 **Chords** in the note signal are ignored by these three instruments. They are there for nodes that follow the harmony.
 
-**Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note and the time at which it starts, so a key can be the id of its notes.
+**Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note, where it came from and the time at which it starts, so a key can be the id of its notes.
 
 **Settings** are only what fixes memory or is a list: the number of voices, own waves, own partials, the map of the drums. All else is a parameter. Where a change cannot be heard cleanly in a note that sounds, such as another wave or material, it holds for the notes that start afterwards.
 
