@@ -103,6 +103,10 @@ impl<S: Sample> MakeNode<S> for Follower {
         // An input that repeats has one place, whatever its numbers.
         assert!(finds(start, CVS) && !finds(start, CVS.at(1)));
         assert!(finds(start, INS) && !finds(start, INS.at(1)));
+        // A name can also be found out while the program runs.
+        assert!(start.place_named::<AudioInputs>(INS.name()).is_ok());
+        let missing = start.place_named::<AudioInput>(INS.name()).map(drop);
+        assert_eq!(missing, Err(NodeError::Undeclared(INS.name().into())));
         // Every number is an `f64`, and nothing else is one.
         assert!(finds(start, TUNING) && !finds(start, TUNING.at(1)));
         assert!(finds(start, Key::<f64>::new("level")));

@@ -1,10 +1,17 @@
 //! The simple nodes, whose results are exact.
 
+use tonemill_core::audio::AudioIo;
+use tonemill_core::control::{Core, When};
+use tonemill_core::edit::{Change, Edit};
+use tonemill_core::graph::{Edge, EdgeId, End, Graph, NodeId, NodeSpec};
 use tonemill_core::math;
-use tonemill_core::node::{Channels, EndDescription, NodeLayouts, NodeType};
+use tonemill_core::node::{Channels, EndDescription, NodeLayouts, NodeType, Session};
+use tonemill_core::nodes::{sink, source};
+use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Decibels, Plain, QuarterNotes, Ratio, Seconds};
 use tonemill_core::{
-    AudioBuffer, Channel, Conversion, Direction, Layout, Meter as Beats, Sample, Tempo, Transport,
+    Audio, AudioBuffer, AudioMut, Channel, Conversion, Direction, Layout, Meter as Beats, Sample,
+    SampleRate, Tempo, Transport,
 };
 use tonemill_nodes::basic::{
     Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, combine, convert,
@@ -288,7 +295,7 @@ fn what_was_split_can_be_put_together_again() {
     assert_eq!(bits(&combine(false, &single)), bits(&sound));
     let paired = [&parts[..2], &parts[2..4], &parts[4..]];
     assert_eq!(bits(&combine(true, &paired)), bits(&sound));
-    // What brings nothing is silent.
+    // What nothing leads to is silent.
     let silence = vec![0.0; 64];
     let heard = combine(
         true,
@@ -300,6 +307,83 @@ fn what_was_split_can_be_put_together_again() {
     );
     let expected = [&sound[0], &silence, &sound[2], &sound[3], &silence].map(Vec::clone);
     assert_eq!(bits(&heard), bits(&expected));
+}
+
+/// Two layouts are the same whatever their channels are called, but the outputs of a split are not.
+#[test]
+fn a_split_that_was_prepared_is_made_again_when_its_outputs_get_other_names() {
+    let layout = |names: [&'static str; 2]| {
+        let [left, right] = [110.0, -110.0].map(|azimuth| Direction::new(azimuth, 0.0));
+        let front = [30.0, -30.0].map(|azimuth| Channel::front(Direction::new(azimuth, 0.0)));
+        let behind = [Channel::at(names[0], left), Channel::at(names[1], right)];
+        Layout::new([front, behind].concat()).expect("a layout that can be")
+    };
+    let (apart, pair) = (layout(["wall", "door"]), layout(["rear"; 2]));
+    assert_eq!(apart, pair);
+    let spec = |layout: Layout| {
+        let spec = NodeSpec::new(split::NAME).with_setting(split::LAYOUT, layout);
+        spec.with_setting(split::PAIRS, true)
+    };
+    let mut types = Registry::<f32>::new();
+    types.insert(Split).expect("an unused name");
+    let (split, sink, sound) = (NodeId::new(1), NodeId::new(2), NodeId::new(3));
+    let mut graph = Graph::default();
+    let source = NodeSpec::new(source::NAME).with_setting(source::LAYOUT, pair.clone());
+    let nodes = [
+        (split, spec(apart)),
+        (sink, NodeSpec::new(sink::NAME)),
+        (sound, source),
+    ];
+    graph.nodes.extend(nodes);
+    let edges = [
+        Edge::new((sound, source::OUT), (split, split::IN)),
+        Edge::new(End::new(split, "wall left"), (sink, sink::IN)),
+    ];
+    graph.edges.extend((10..).map(EdgeId::new).zip(edges));
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let core = Core::new(Session::new(rate), types);
+    let (mut control, mut audio) = core.start(&graph).expect("a right graph");
+
+    let mut prepare = |changes: Vec<Change>| {
+        let ready = control.preparer().expect("nothing is withdrawn");
+        ready.prepare(Edit::new(changes)).expect("it makes sense")
+    };
+    let cleared = prepare(vec![Change::ClearNode { id: split }]);
+    let renamed = prepare(vec![
+        Change::ChangeSettings {
+            id: split,
+            settings: spec(pair).settings,
+        },
+        Change::ReplaceEdge {
+            id: EdgeId::new(11),
+            edge: Edge::new(End::new(split, "rear"), (sink, sink::IN)),
+        },
+    ]);
+    control.send_edit(renamed, When::Now).expect("it fits");
+    control.send_edit(cleared, When::Now).expect("it fits");
+    let mut device = Behind(0.0, 0.0);
+    audio.compute(48_000, &mut device);
+    // From behind on the left and on the right.
+    assert_eq!((device.0, device.1), (0.3, 0.4));
+}
+
+/// Brings another constant in each channel, and keeps the last sample of a sink in stereo.
+struct Behind(f32, f32);
+
+impl AudioIo<f32> for Behind {
+    fn read(&mut self, _: NodeId, _: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+        for (channel, level) in sound.channels_mut().zip([0.1, 0.2, 0.3, 0.4]) {
+            channel.fill(level);
+        }
+        sound.frames()
+    }
+
+    fn write(&mut self, _: NodeId, _: usize, sound: Audio<'_, f32>) {
+        let last = |channel| sound.channel(channel).and_then(<[f32]>::last);
+        if let (Some(left), Some(right)) = (last(0), last(1)) {
+            (self.0, self.1) = (*left, *right);
+        }
+    }
 }
 
 #[test]

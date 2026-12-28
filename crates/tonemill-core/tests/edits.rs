@@ -2223,17 +2223,19 @@ fn a_prepared_node_is_only_used_if_its_layouts_still_fit() {
     let count = || made.swap(0, Ordering::Relaxed);
     assert_eq!(count(), 1);
 
-    let early = [(); 2].map(|()| prepare(&mut control, [clear(3)]));
-    assert_eq!(count(), 2);
-    let [first, second] = early;
+    let early = [(); 3].map(|()| prepare(&mut control, [clear(3)]));
+    assert_eq!(count(), 3);
+    let [first, second, third] = early;
+    // The second one was prepared for another graph, but its node is the same in this one.
     control.send_edit(first, When::Now).expect("it fits");
+    control.send_edit(second, When::Now).expect("it fits");
     assert_eq!(count(), 0);
     // This edit does not name the node.
     let wider = prepare(&mut control, [replace(SOURCE, NodeSpec::new(source::NAME))]);
     assert_eq!(wider.renewed(), [NodeId::new(3)]);
     control.send_edit(wider, When::Now).expect("it fits");
     assert_eq!(count(), 1);
-    control.send_edit(second, When::Now).expect("it fits");
+    control.send_edit(third, When::Now).expect("it fits");
     assert_eq!(count(), 1);
 }
 

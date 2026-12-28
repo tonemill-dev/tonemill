@@ -649,6 +649,8 @@ enum Mistake {
     Undeclared,
     Settings,
     First,
+    OwnOutput,
+    Layouts,
     Refuses,
 }
 
@@ -686,6 +688,13 @@ impl NodeType for Wrong {
             Mistake::Twice => description.with_cv_output(Key::<CvOutput<Plain>>::new("out")),
             // Too large for the samples of this core.
             Mistake::First => description.with_cv_output_from(Key::new("cv"), Plain(1e39)),
+            Mistake::OwnOutput => description.with_audio_output_named("other", Channels::Own),
+            // Sound in stereo could become either.
+            Mistake::Layouts => description.with_layouts(Layouts::only([
+                Layout::mono(),
+                Layout::surround_5_1(),
+                Layout::surround_7_1(),
+            ])),
             _ => description,
         })
     }
@@ -732,6 +741,16 @@ fn mistakes_of_a_type_are_refused() {
     assert_eq!(
         check(Mistake::First),
         format!("{start} is not possible: {first}")
+    );
+    let own = "the output \"other\" has a layout that no input gives it";
+    assert_eq!(
+        check(Mistake::OwnOutput),
+        format!("{start} is not possible: {own}")
+    );
+    let layouts = "the type does not name one layout for sound in stereo";
+    assert_eq!(
+        check(Mistake::Layouts),
+        format!("{start} is not possible: {layouts}")
     );
     // No mistake, but refused in the same way.
     let refused = "\"wide\", place 1: it is too late for that";

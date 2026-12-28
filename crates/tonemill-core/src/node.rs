@@ -270,7 +270,8 @@ pub enum Channels {
     /// The input takes what reaches it, and that means nothing for the node. This is for another
     /// sound, such as that of a sidechain. An output cannot have it.
     Own,
-    /// It always has this one. Only sound that fits into it can lead to such an input.
+    /// It always has this one. Only sound that fits into it can lead to such an input. The output of a
+    /// node that no sound reaches, such as an instrument, has to have it.
     Fixed(Layout),
 }
 
