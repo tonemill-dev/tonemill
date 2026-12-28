@@ -609,8 +609,8 @@ impl<S: Sample> ControlSide<S> {
     ///
     /// Two kinds of edits are heard about 11 ms later. Where a node begins in the middle of a sound,
     /// or hears a new source, that sound fades in for the node first, so that no echo repeats a
-    /// click. And where effects change places, the old edges fade out before the new ones fade in,
-    /// which leaves a gap of a few milliseconds.
+    /// click. The edit [says so](PreparedEdit::crossfade_delay). And where effects change places, the
+    /// old edges fade out before the new ones fade in, which leaves a gap of a few milliseconds.
     ///
     /// Notes that were given before that time go the old way, and those from then on the new one.
     /// Where an edge for notes goes, the notes end that came through it. If nodes for notes change
@@ -673,6 +673,7 @@ impl<S: Sample> ControlSide<S> {
             checked,
             touched,
             crossing,
+            crossfade_delay,
             renewed,
             made,
             ..
@@ -688,6 +689,7 @@ impl<S: Sample> ControlSide<S> {
             number,
             graph: sent,
             renewed,
+            crossfade_delay,
         })
     }
 
@@ -988,6 +990,7 @@ impl<S: Sample> Preparer<S> {
             checked: Checked::default(),
             touched: Touched::default(),
             crossing: Crossing::default(),
+            crossfade_delay: Flicks::new(0),
             renewed: Vec::new(),
             made: BTreeMap::new(),
         };
@@ -1012,6 +1015,8 @@ pub struct SentEdit {
     /// The nodes that it exchanges although it does not name them, as in
     /// [`PreparedEdit::renewed`].
     pub renewed: Vec<NodeId>,
+    /// How long after its time its crossfade begins, as in [`PreparedEdit::crossfade_delay`].
+    pub crossfade_delay: Flicks,
 }
 
 /// An edit with its nodes, ready to be [sent](ControlSide::send_edit).
@@ -1026,6 +1031,7 @@ pub struct PreparedEdit<S> {
     checked: Checked,
     touched: Touched,
     crossing: Crossing,
+    crossfade_delay: Flicks,
     renewed: Vec<NodeId>,
     made: BTreeMap<NodeId, Made<S>>,
 }
@@ -1045,6 +1051,22 @@ impl<S> PreparedEdit<S> {
     #[must_use]
     pub fn renewed(&self) -> &[NodeId] {
         &self.renewed
+    }
+
+    /// How long after the time of the edit its crossfade begins. An application that wants to hear
+    /// this at a certain time sends the edit for as much earlier.
+    ///
+    /// It is 0 for most edits, one control step if a source is new, and about 11 ms if a new effect
+    /// hears a sound that was there before, or that of a new source. All that fades does so at the
+    /// same time. Only what is heard [from its beginning](ControlSide::send_edit), and notes, come at
+    /// the time of the edit itself. And where effects change places, the old edges fade out from that
+    /// time on, and the new ones fade in about 11 ms later.
+    ///
+    /// If another edit is sent before this one, this can become another time, which is then in the
+    /// [answer](SentEdit::crossfade_delay).
+    #[must_use]
+    pub const fn crossfade_delay(&self) -> Flicks {
+        self.crossfade_delay
     }
 
     /// What it changes, without its nodes.
@@ -1070,6 +1092,7 @@ impl<S: Sample> PreparedEdit<S> {
         workshop.make(&graph, &checked, makes, is_needed, &mut self.made)?;
         let is_fresh = touched.fresh(base, &checked);
         self.crossing = Crossing::new(&checked, is_fresh, &workshop.session);
+        self.crossfade_delay = self.crossing.delay_in(&workshop.session);
         (self.checked, self.touched, self.renewed) = (checked, touched, renewed);
         self.graph = Arc::new(graph);
         self.base = Arc::clone(base);

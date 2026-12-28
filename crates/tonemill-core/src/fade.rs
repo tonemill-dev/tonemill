@@ -739,6 +739,11 @@ pub(crate) struct Crossing {
 }
 
 impl Crossing {
+    /// How long after the edit its new parts take the place of the old ones.
+    pub(crate) fn delay_in(&self, session: &Session) -> Flicks {
+        Flicks::from_sample(self.delay, session.rate())
+    }
+
     pub(crate) fn new(checked: &Checked, is_fresh: Vec<bool>, session: &Session) -> Self {
         let mut edges_to = vec![Vec::new(); checked.nodes.len()];
         for edge in checked.edges.iter().filter(|edge| is_fresh[edge.to]) {

@@ -2938,6 +2938,68 @@ fn a_value_goes_on_from_where_it_is_when_its_node_is_made_again() {
 }
 
 #[test]
+fn an_edit_says_when_its_crossfade_begins() {
+    let step = at(32);
+    let late = at(TWO_FADES - FADE);
+    let more = |id| vec![edge(id, into_mix(3, 5, 7))];
+    let source = vec![add(30, mono(source::NAME)), edge(31, into_mix(30, 5, 7))];
+    let effect = vec![
+        node(30, "damp"),
+        edge(31, way(1, 30)),
+        edge(32, into_mix(30, 5, 7)),
+    ];
+    let instrument = vec![add(30, mono("tone")), edge(31, into_mix(30, 5, 7))];
+    // An effect that hears only what is as new.
+    let swing = vec![
+        node(30, "gauge"),
+        node(33, "level"),
+        edge(31, way(30, 33)),
+        edge(32, into_mix(33, 5, 7)),
+    ];
+    let before = play_with(&studio(), 3500, vec![]);
+    for (changes, delay) in [
+        (more(31), at(0)),
+        (swing, at(0)),
+        (instrument, at(0)),
+        (source, step),
+        (effect, late),
+        (vec![clear(3)], late),
+    ] {
+        let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
+        let is_silent = changes.iter().any(
+            |change| matches!(change, Change::AddNode { node, .. } if node.type_name == "tone"),
+        );
+        let edit = prepare(&mut control, changes);
+        assert_eq!(edit.crossfade_delay(), delay);
+        let sent = control.send_edit(edit, at(1610)).expect("room");
+        assert_eq!(sent.crossfade_delay, delay);
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 3500);
+        // The sound goes through 0 now and then, and the fade begins softly.
+        let begin = 1610 + usize::try_from(delay.sample(rate())).expect("short");
+        let heard = differing(device.of(SINK), before.of(SINK));
+        match heard.first() {
+            Some(first) => assert!((begin..begin + 8).contains(first), "{first} and {begin}"),
+            None => assert!(is_silent),
+        }
+    }
+
+    // It is another one if there is an effect on the way since.
+    let graph = graph([
+        add(1, mono(source::NAME)),
+        node(2, sink::NAME),
+        edge(10, way(1, 2)),
+    ]);
+    let (mut control, _audio) = core().start(&graph).expect("a right graph");
+    let wider = prepare(&mut control, [replace(SOURCE, NodeSpec::new(source::NAME))]);
+    assert_eq!(wider.crossfade_delay(), step);
+    let between = [node(3, "level"), edge(11, way(1, 3)), lead(10, way(3, 2))];
+    send(&mut control, When::Now, between);
+    let sent = control.send_edit(wider, When::Now).expect("room");
+    assert_eq!(sent.crossfade_delay, late);
+}
+
+#[test]
 fn how_a_loop_is_cut_does_not_depend_on_when_the_application_asks() {
     let way_out = |id| add(id, NodeSpec::new("level").with_value(LEVEL, Ratio(0.9)));
     let graph = graph([
