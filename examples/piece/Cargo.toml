@@ -1,0 +1,15 @@
+[package]
+name = "piece"
+description = "A short piece of music that uses every part of Tonemill"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tonemill = { workspace = true, features = ["nodes"] }
+
+[lints]
+workspace = true

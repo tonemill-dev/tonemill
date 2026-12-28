@@ -6,9 +6,11 @@ It is at a very early stage. So far it plays graphs of nodes for audio, control 
 
 | Crate | What it holds |
 |---|---|
-| [`tonemill`](crates/tonemill) | What applications use. It re-exports the core |
+| [`tonemill`](crates/tonemill) | What applications use. It re-exports the core, and with the feature `nodes` effects and instruments |
 | [`tonemill-core`](crates/tonemill-core) | The core, without effects or instruments |
 | [`tonemill-nodes`](crates/tonemill-nodes) | Effects and instruments: so far simple nodes, a saturation, an equalizer, a compressor, a limiter, a reverb and a delay, a synthesizer, an instrument for struck and plucked sounds, a drum kit, and the tools that they are made of |
+
+[`examples/piece`](examples/piece) is a piece of music for eight instruments, and shows how an application uses all this.
 
 ## Build and test
 

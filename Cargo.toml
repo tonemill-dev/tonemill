@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "examples/piece"]
 
 [workspace.package]
 edition = "2024"
@@ -12,7 +12,9 @@ keywords = ["audio", "dsp", "synthesis", "music", "sound"]
 categories = ["multimedia::audio"]
 
 [workspace.dependencies]
+tonemill = { path = "crates/tonemill", version = "0.0.1" }
 tonemill-core = { path = "crates/tonemill-core", version = "0.0.1" }
+tonemill-nodes = { path = "crates/tonemill-nodes", version = "0.0.1" }
 
 # Another version may give other bits: the lock file fixes it here, and a digest in the tests notices.
 libm = { version = "0.2.16", default-features = false }

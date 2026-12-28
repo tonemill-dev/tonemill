@@ -25,6 +25,10 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **The piece** is three minutes long and written as data in Rust: notes, chords, curves, tempos and meters. It has eight instruments with a channel strip each, a send to a reverb and one to an echo in time with the music, a kick that moves the bass down, a compressor for the whole mix and a limiter. It begins in 4/4, has a part in 3/4 and one in 7/8, slows down once, and speeds up once.
 
+**Example pieces show the present state of things.** This one may change with any version, and nobody should rely on its notes. More can follow, each for some of the features.
+
+**What the piece still lacks.** It has no limiter, because the core refuses nodes with latency. A comment in its graph marks the place, and until then its levels leave room. The levels of strips on the page, and the test that strips and returns add up to the mix, wait for a way to tap a graph. The speed of the early slice was measured with the library alone, natively and in WASM, without the page.
+
 **The page** has a button to play and stop, a position that can be clicked, the level of each strip with mute and solo, and the piece as it goes by. Three things show what a graph can do during playback: exchange the reverb, add a strip with another instrument, and play notes with the keys of the computer. Below is what the core reports: speed, latency and conditions.
 
 **The command line** plays the piece through the speakers or bounces it. With an option it lists node types and their parameters, and prints the graph.

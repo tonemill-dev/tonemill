@@ -9,8 +9,16 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Effects and instruments, in the module `nodes`.
+nodes = ["dep:tonemill-nodes"]
+
 [dependencies]
 tonemill-core.workspace = true
+tonemill-nodes = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true
