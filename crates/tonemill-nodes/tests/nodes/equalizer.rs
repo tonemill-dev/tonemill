@@ -117,9 +117,10 @@ fn a_steep_cut_has_the_level_that_its_q_says() {
     }
 }
 
-/// At the places where it misses by most, for a `q` up to 2. The errors of its two filters add up.
+/// Whether the node gives the curve that the unit test in `tools/filter.rs` computes over a dense
+/// grid. These are the places where that misses by most.
 #[test]
-fn a_steep_cut_stays_close_to_its_analog_model_up_to_20_khz() {
+fn a_steep_cut_sounds_like_its_analog_model_where_it_misses_by_most() {
     for (hz, kind, cutoff, hertz) in [
         (44_100, Kind::LowCut24, 12_100.0, 19_990.0),
         (48_000, Kind::HighCut24, 9_300.0, 19_700.0),

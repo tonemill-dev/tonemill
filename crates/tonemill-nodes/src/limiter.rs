@@ -35,8 +35,9 @@ const HOLD: Seconds = Seconds(0.015);
 /// Keeps peaks below a ceiling, also those between the samples.
 ///
 /// In *render*, sound below 0.9 of Nyquist passes the ceiling by at most 0.05 dB, and in *draft* by
-/// 0.1 dB. Every channel gets the same gain, so that the image does not move. Sound that stays below
-/// the ceiling passes bit for bit, only later by the latency.
+/// 0.1 dB. Every channel gets the same gain, so that the image does not move. The loudest of all
+/// channels decides, those for low effects included, as none of them may pass the ceiling. Sound that
+/// stays below it passes bit for bit, only later by the latency.
 ///
 /// A ceiling that moves holds for the sound that comes in from then on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
