@@ -80,7 +80,11 @@ In `crates/tonemill-core/src`:
 
 **Sample type.** Exactly `f32` and `f64`. Other types cannot be added from outside, so that the core can add to what a sample can do without breaking anybody. Only buffers, nodes and the running core have a sample type. Times, layouts, notes, curves, values and graphs do not, so one graph plays in both. Their numbers are `f64`.
 
-**Layouts.** A layout is a list of channels in any order. Each has the name of its place and may be the left or the right one there, so the channels of a pair, such as the rear, share a name. The pair in front is left and right. Every other channel says how much of it goes to the left and to the right when all is reduced to stereo, and one may be marked as the channel for low effects. Two layouts are the same if all this is the same, except for the names. Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files, and an application can describe others.
+**Layouts.** A layout is a list of channels in any order. Each has the name of its place and may be the left or the right one there, so the channels of a pair, such as the rear, share a name. The pair in front is left and right. Each channel also has a position, as two angles in degrees from the listener: to the side, counted to the left as in ITU-R BS.2051, and upward. Only the channel for low effects has none. Two layouts are the same if all this is the same, except for the names.
+
+Mono, stereo, 5.1, 7.1 and 7.1.4 are built in, with their channels in the order of WAV files and at the positions of that standard. An application can describe others, with a position and a role for each channel. Everything larger than stereo is called surround. A node says that it supports mono, stereo, every surround layout, or only certain ones.
+
+With the positions, a node can place a sound in space, or compute a room in which all channels belong together, in any surround layout.
 
 **Between layouts,** sound goes like this:
 
@@ -88,13 +92,13 @@ In `crates/tonemill-core/src`:
 |---|---|---|---|
 | Mono | Stereo or larger | Unchanged into left and right | Every edge |
 | Stereo | Larger | Into left and right | Every edge |
-| Larger | Stereo | Each channel by its shares | The node *convert* |
+| Larger | Stereo | Each channel to its side, as below | The node *convert* |
 | Stereo | Mono | Half of left and right | The node *convert* |
 | Larger | Mono | As into stereo, then into mono | The node *convert* |
 
 Two different layouts that are both larger than stereo do not lead into each other. For that, a sound is split and put together again.
 
-Mono into stereo and back gives the same samples. The shares of the centre and of the surrounds in 5.1 are those of ITU-R BS.775: 0.7071, and nothing from the channel for low effects. Every other side, rear or height channel goes to its own side with 0.7071 as well.
+Mono into stereo and back gives the same samples. Each channel other than left and right goes to its own side with 0.7071, and one in the middle to both. The channel for low effects goes nowhere. For 5.1 these are the shares of ITU-R BS.775.
 
 **CV** has one channel. The value of a control step holds at its end, and the signal reaches it in a straight line from the value before.
 
@@ -131,7 +135,7 @@ An end or a change for a note that does not sound has no effect. A second start 
 | Buffers of any length | Only multiples of the control step | Some devices ask for 441 samples, and every application would solve it again |
 | Changes of single notes, with a length | Only start and end; a change for every small step | Expressive keyboards need them. MIDI calls it MPE. A slow glide is one event and not 1,500 a second |
 | Edges only lead into larger layouts | Edges that convert both ways | A sound that loses channels would do so unnoticed |
-| Channels say their shares of left and right | Angles in space | Enough for one fixed rule. Placing a sound in space is the work of a node |
+| Channels have a position | Only their shares of left and right | The shares follow from it, and nodes that work in space need it. Placing a sound in space stays the work of a node |
 
 Smaller choices: [decisions file](02-time-and-signals.decisions.md).
 

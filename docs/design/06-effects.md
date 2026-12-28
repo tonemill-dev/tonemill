@@ -75,7 +75,7 @@ In `crates/tonemill-nodes/src`:
   | Supports | Nodes |
   |---|---|
   | Every layout, each channel alone | Gain, mix, multiply, meter, pure delay, saturation, equalizer, compressor, limiter |
-  | Every layout, with channels that hear each other | Reverb |
+  | Every layout, with channels that share one room | Reverb. It knows nothing of positions. A room in which each sound has its place is a node of its own, for later |
   | Mono and stereo | Pan, whose output is stereo; delay, with the setting *output layout* |
   | Stereo | Width |
   | What their setting says | Convert, split, combine |
