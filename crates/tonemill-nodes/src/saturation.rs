@@ -175,6 +175,19 @@ impl Polynomial {
 ///
 /// A bias moves the sound away from the middle of the curve. The constant part that this adds is
 /// taken away again.
+///
+/// Values to begin with, and every other parameter as it begins:
+///
+/// | Sound | For sound with peaks at | Values |
+/// |---|---|---|
+/// | Like tape: a little denser, and still clean | -14 dB | [`DRIVE`] 7.5 dB |
+/// | Like a tube: fuller, by even harmonics | -14 dB | [`DRIVE`] 6 dB, [`BIAS`] 0.5 |
+/// | Strong: strokes lose their peaks and get a crunch | -6 dB | [`DRIVE`] 18 dB, [`CURVE`] hard, [`MIX`] 0.8 |
+///
+/// How much is bent depends on the level. For sound of another level, a [`gain`](crate::basic::gain)
+/// before brings its peaks to that of the table, and one after takes this back. Chords need less
+/// drive than single notes, because their notes bend each other, which adds tones between them. A
+/// [tilt before](TILT_BEFORE) that raises the highs makes chords hazy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Saturation;
 

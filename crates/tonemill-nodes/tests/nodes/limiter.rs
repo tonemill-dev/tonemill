@@ -1,6 +1,8 @@
 //! The limiter: its ceiling, its times, and false tones.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::ops::Range;
+use std::slice;
 
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
@@ -9,7 +11,7 @@ use tonemill_core::{Layout, Sample, SampleRate, math};
 use tonemill_nodes::limiter::{self, Limiter};
 
 use crate::measure::far_tones;
-use crate::rig::{NODE, Rig};
+use crate::rig::{NODE, Rig, Way};
 use crate::support::{bin, db, false_tones, noise, number, sine, spectrum};
 
 const SAMPLES: usize = 4_096;
@@ -69,11 +71,16 @@ fn highest_point(sound: &[f64]) -> f64 {
 
 #[test]
 fn nothing_passes_the_ceiling_not_even_between_samples() {
-    for (profile, most) in [(Profile::render(), 0.05), (Profile::draft(), 0.1)] {
+    for (profile, most, has_slow_stage) in [
+        (Profile::render(), 0.05, false),
+        (Profile::render(), 0.05, true),
+        (Profile::draft(), 0.1, false),
+    ] {
         for hz in [44_100, 192_000] {
             let rate = SampleRate::new(hz).expect("a valid rate");
             let session = Session::new(rate).with_profile(profile.clone());
-            let rig = Rig::<f64>::in_session::<Limiter>(session, Layout::mono());
+            let rig = Rig::<f64>::in_session::<Limiter>(session, Layout::mono())
+                .with(limiter::SLOW_STAGE, has_slow_stage);
             // Parts of the rate. The last two sounds are two tones at once.
             for (one, other) in [
                 (0.021, 0.021),
@@ -127,15 +134,29 @@ fn all_channels_get_the_same_gain() {
     }
 }
 
-/// The gain for a quiet tone after a loud part of a control step at step 20.
-fn gain_after_a_click(rig: &Rig<f64>, steps: usize) -> Vec<f64> {
-    let quiet = |place| 1e-3 * (1.5 + sine(1, 64, place));
+/// A quiet tone that is loud in some steps.
+fn tone_with_loud_parts(steps: usize, loud: &[Range<usize>]) -> Vec<f64> {
     let mut sound: Vec<_> = (0..steps * 32).map(quiet).collect();
     // Its true peaks are a little higher than its samples.
-    sound[20 * 32..20 * 32 + 64].fill(2.0);
-    let heard = rig.run(&[&[sound]]).sound.remove(0);
-    let late = heard[rig.latency()..].iter().enumerate();
+    for part in loud {
+        sound[part.start * 32..part.end * 32].fill(2.0);
+    }
+    sound
+}
+
+fn quiet(place: usize) -> f64 {
+    1e-3 * (1.5 + sine(1, 64, place))
+}
+
+/// The gain that the quiet tone got.
+fn gain_of(heard: &[f64], latency: usize) -> Vec<f64> {
+    let late = heard[latency..].iter().enumerate();
     late.map(|(place, sample)| sample / quiet(place)).collect()
+}
+
+fn gain_with_loud_parts(rig: &Rig<f64>, steps: usize, loud: &[Range<usize>]) -> Vec<f64> {
+    let heard = rig.run(&[&[tone_with_loud_parts(steps, loud)]]);
+    gain_of(&heard.sound[0], rig.latency())
 }
 
 #[test]
@@ -143,7 +164,7 @@ fn the_gain_falls_ahead_of_a_peak_waits_and_rises_with_the_release() {
     let rig = Rig::new::<Limiter>(48_000, Layout::mono())
         .set(limiter::LOOK_AHEAD, Seconds(0.01))
         .with(limiter::RELEASE, Seconds(0.02));
-    let gain = gain_after_a_click(&rig, 1_000);
+    let gain = gain_with_loud_parts(&rig, 1_000, slice::from_ref(&(20..22)));
     let peak = 20 * 32;
     let ms = |ms: usize| 48 * ms;
     // It falls within the 10 ms before, and no earlier.
@@ -161,6 +182,79 @@ fn the_gain_falls_ahead_of_a_peak_waits_and_rises_with_the_release() {
     assert!((kept - 0.368).abs() < 0.05, "{kept}");
     // In the end nothing is left at all.
     assert_eq!(gain[980 * 32], 1.0);
+}
+
+fn with_a_short_release(hz: u32, has_slow_stage: bool) -> Rig<f64> {
+    Rig::new::<Limiter>(hz, Layout::mono())
+        .with(limiter::RELEASE, Seconds(0.02))
+        .with(limiter::SLOW_STAGE, has_slow_stage)
+}
+
+#[test]
+fn the_slow_stage_keeps_the_gain_down_between_dense_peaks() {
+    // A peak every 80 ms for two seconds.
+    let peaks: Vec<_> = (0..25).map(|peak| 100 + peak * 120).collect();
+    let loud: Vec<_> = peaks.iter().map(|peak| *peak..peak + 2).collect();
+    let before_the_last = (peaks[24] - 12) * 32;
+    let [without, with] = [false, true].map(|has_slow_stage| {
+        gain_with_loud_parts(&with_a_short_release(48_000, has_slow_stage), 3_200, &loud)
+            [before_the_last]
+    });
+    assert!(without > 0.95, "{without}");
+    assert!(with < 0.75, "{with}");
+}
+
+#[test]
+fn the_slow_stage_waits_for_a_slow_beat_and_then_lets_go() {
+    // A second of sound, and a tone held for so long that the slow stage has all of its reduction.
+    for (hz, way, seconds) in [
+        (48_000, Way::Whole, 1),
+        (48_000, Way::Whole, 6),
+        (48_000, Way::CutAndSkipped, 1),
+        (96_000, Way::Whole, 1),
+    ] {
+        let rig = with_a_short_release(hz, true).way(way);
+        let ms = |ms: usize| ms * rig.hz() as usize / 1_000;
+        let end = ms(1_000 * seconds);
+        // It fades out, because a sudden end is one more peak.
+        let level = |place: usize| {
+            let faded = number(place.saturating_sub(end)) / number(ms(10));
+            800.0 * math::max(1.0 - faded, 1.0 / 800.0)
+        };
+        let sound = (0..end + ms(3_000)).map(|place| level(place) * quiet(place));
+        let heard = rig.run(&[&[sound.collect::<Vec<_>>()]]).sound.remove(0);
+        let gain = gain_of(&heard, rig.latency());
+        let [waits, lets_go, is_back] = [800, 1_000, 2_000].map(|after| gain[end + ms(after)]);
+        let case = format!("{seconds} s at {hz} Hz, {way:?}: {waits}, {lets_go}, {is_back}");
+        assert!(waits < 0.85, "{case}");
+        // It goes slowly, and not all at once.
+        assert!(lets_go < 0.85, "{case}");
+        assert!(is_back > 0.95, "{case}");
+    }
+}
+
+#[test]
+fn the_slow_stage_lets_a_single_peak_go_with_the_release() {
+    let rig = with_a_short_release(48_000, true);
+    let gain = gain_with_loud_parts(&rig, 1_000, slice::from_ref(&(20..22)));
+    assert!(gain[22 * 32 + 48 * 100] > 0.9);
+}
+
+#[test]
+fn a_slow_stage_that_is_switched_on_again_has_forgotten_what_was_loud() {
+    let rig = with_a_short_release(48_000, true);
+    let sound = tone_with_loud_parts(3_000, slice::from_ref(&(100..1_600)));
+    let heard = rig.run_with(&[&[sound]], |step, time, control| {
+        let is_on = match step {
+            1_500 => false,
+            1_900 => true,
+            _ => return,
+        };
+        let sent = control.send_value(NODE, limiter::SLOW_STAGE, time, is_on);
+        sent.expect("it fits");
+    });
+    let gain = gain_of(&heard.sound[0], rig.latency());
+    assert!(gain[1_950 * 32] > 0.95, "{}", gain[1_950 * 32]);
 }
 
 #[test]
@@ -214,10 +308,11 @@ fn a_ceiling_that_moves_holds_for_what_comes_in() {
 
 #[test]
 fn it_leaves_few_false_tones_and_none_in_bass() {
-    for hz in [44_100, 96_000] {
+    for (hz, has_slow_stage) in [(44_100, false), (96_000, false), (44_100, true)] {
         // The start of a tone is higher than the rest, and has to be forgotten before the end.
-        let rig =
-            Rig::<f64>::new::<Limiter>(hz, Layout::mono()).with(limiter::RELEASE, Seconds(0.01));
+        let rig = Rig::<f64>::new::<Limiter>(hz, Layout::mono())
+            .with(limiter::RELEASE, Seconds(0.01))
+            .with(limiter::SLOW_STAGE, has_slow_stage);
         let latency = rig.latency();
         for hertz in [40.0, 110.0, 5_000.0, 11_025.0, 20_000.0] {
             let bin = bin(hertz / f64::from(hz), SAMPLES);
