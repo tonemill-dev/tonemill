@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod basic;
+mod choices;
 mod common;
 pub mod compressor;
 pub mod delay;
@@ -9,4 +10,5 @@ pub mod equalizer;
 pub mod limiter;
 pub mod reverb;
 pub mod saturation;
+pub mod synthesizer;
 pub mod tools;

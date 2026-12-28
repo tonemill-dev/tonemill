@@ -457,15 +457,7 @@ pub struct TableChoice {
     /// The raised rate.
     hertz: f64,
     step: ControlStep,
-    /// How many control steps a pitch is held, and by how much it sinks with each one after that.
-    holds: usize,
-    sinks: f64,
-    /// The pitch that is held at the start of this step, or 0, and how many steps have passed since
-    /// it was heard.
-    held: f64,
-    passed: usize,
-    /// The highest pitch of this step.
-    heard: f64,
+    pitch: Held,
 }
 
 impl TableChoice {
@@ -479,22 +471,13 @@ impl TableChoice {
     pub fn new(factor: Factor, rate: SampleRate, step: ControlStep) -> Self {
         /// Where the filters of the lowerer pass nothing any more, in parts of Nyquist.
         const STOP: f64 = 2.0 - 20.0 / 22.05;
-        /// Seconds for which a pitch is held, as long as one swing at 5 Hz.
-        const HOLDS: f64 = 0.2;
-        /// Seconds in which it then sinks by an octave.
-        const SINKS: f64 = 0.2;
 
-        let seconds = number(step.samples()) / f64::from(rate.hz());
         let raised = factor.step(step);
         Self {
             hertz: f64::from(rate.hz()) * number(factor.get()),
             highest: 1.0 - 0.5 * STOP / number(factor.get()),
             step: raised.expect("a control step of less than 2^32 samples"),
-            holds: whole(HOLDS / seconds),
-            sinks: math::exp2(-seconds / SINKS),
-            held: 0.0,
-            passed: 0,
-            heard: 0.0,
+            pitch: Held::new(rate, step),
         }
     }
 
@@ -521,6 +504,11 @@ impl TableChoice {
             highest: math::min(hertz / self.hertz, self.highest),
             ..self
         }
+    }
+
+    /// The highest frequency in hertz that a harmonic may have.
+    pub(crate) fn end(&self) -> f64 {
+        self.highest * self.hertz
     }
 
     /// The tables for a control step in which the pitch goes along this line, in cycles for each
@@ -555,51 +543,98 @@ impl TableChoice {
             }
         }
         let highest = limited(highest.into_iter().fold(S::ZERO, math::max).into());
-        self.heard = math::max(self.heard, highest);
+        self.pitch.hear(highest);
         self.line(highest, highest)
     }
 
     /// The tables for a pitch that goes from one value to another, or for the one that is held.
     fn line(&self, start: f64, end: f64) -> TableLine {
-        let start = math::max(self.held, start);
-        let end = math::max(self.sunk(), end);
+        let [held, sunk] = self.pitch.ends();
+        let (start, end) = (math::max(held, start), math::max(sunk, end));
         TableLine {
             pitch: Line::new(start, end, self.step),
             highest: self.highest,
-        }
-    }
-
-    /// The pitch that is held at the end of this step, if no higher one is heard.
-    fn sunk(&self) -> f64 {
-        if self.passed < self.holds {
-            self.held
-        } else {
-            self.held * self.sinks
         }
     }
 }
 
 impl Memory for TableChoice {
     fn reset(&mut self) {
-        self.held = 0.0;
+        self.pitch.reset();
+    }
+
+    fn end_step(&mut self) -> bool {
+        self.pitch.end_step()
+    }
+}
+
+/// The highest value of the last 0.2 seconds, which then sinks slowly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Held {
+    /// How many control steps a value is held, and by how much it sinks with each one after that.
+    holds: usize,
+    sinks: f64,
+    /// The one that is held at the start of this step, or 0, and how many steps have passed since it
+    /// was heard.
+    value: f64,
+    passed: usize,
+    /// The highest one of this step.
+    heard: f64,
+}
+
+impl Held {
+    pub(crate) fn new(rate: SampleRate, step: ControlStep) -> Self {
+        /// Seconds for which a value is held, as long as one swing at 5 Hz.
+        const HOLDS: f64 = 0.2;
+        /// Seconds in which it then sinks by an octave.
+        const SINKS: f64 = 0.2;
+
+        let seconds = number(step.samples()) / f64::from(rate.hz());
+        Self {
+            holds: whole(HOLDS / seconds),
+            sinks: math::exp2(-seconds / SINKS),
+            value: 0.0,
+            passed: 0,
+            heard: 0.0,
+        }
+    }
+
+    pub(crate) fn hear(&mut self, value: f64) {
+        self.heard = math::max(self.heard, value);
+    }
+
+    /// What is held at the start of this step and at its end, if nothing higher is heard in it.
+    pub(crate) fn ends(&self) -> [f64; 2] {
+        let sunk = if self.passed < self.holds {
+            self.value
+        } else {
+            self.value * self.sinks
+        };
+        [self.value, sunk]
+    }
+}
+
+impl Memory for Held {
+    fn reset(&mut self) {
+        self.value = 0.0;
         self.passed = 0;
         self.heard = 0.0;
     }
 
     fn end_step(&mut self) -> bool {
-        let sunk = self.sunk();
+        let [_, sunk] = self.ends();
         // Samples do not meet the peak of each swing exactly.
-        if self.heard > 0.99 * self.held {
+        if self.heard > 0.99 * self.value {
             self.passed = 0;
         } else {
             self.passed = self.passed.saturating_add(1);
         }
-        self.held = math::max(sunk, self.heard);
+        self.value = math::max(sunk, self.heard);
         self.heard = 0.0;
-        if self.held < QUIETEST {
+        if self.value < QUIETEST {
             self.reset();
         }
-        self.held == 0.0
+        self.value == 0.0
     }
 }
 

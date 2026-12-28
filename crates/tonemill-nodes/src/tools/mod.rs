@@ -23,6 +23,7 @@ mod past;
 mod saturation;
 mod tables;
 mod tail;
+mod voice_filter;
 mod voices;
 
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
@@ -35,9 +36,13 @@ pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
 };
 pub use partials::{Partial, Partials, Tone};
-pub use saturation::SoftSaturation;
+pub use saturation::{Bending, SoftSaturation};
+pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};
 pub use tail::Tail;
+pub use voice_filter::{
+    Pass, Slope, VoiceBand, VoiceFilter, VoiceFilterPart, VoiceResponse, VoiceResponseLine,
+};
 pub use voices::{
     GivingWay, Glide, GlideNotes, GlideTime, Playing, Voice, VoiceAction, VoiceMode, Voices,
 };

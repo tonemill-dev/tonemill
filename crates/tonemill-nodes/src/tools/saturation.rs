@@ -37,6 +37,17 @@ impl<S: Sample> Default for SoftSaturation<S> {
     }
 }
 
+/// How [`SoftSaturation::bend`] moves through one control step.
+#[derive(Debug, Clone, Copy)]
+pub struct Bending<S> {
+    /// How far the sound goes into the curve, as a factor.
+    pub drive: Line<S>,
+    /// How loud what comes out of the curve is, as a factor.
+    pub level: Line<S>,
+    /// How much of the sound is bent, from 0 to 1.
+    pub share: Line<S>,
+}
+
 impl<S: Sample> SoftSaturation<S> {
     /// By how many samples the change comes later than the sound.
     pub const LATE: usize = 1;
@@ -87,6 +98,37 @@ impl<S: Sample> SoftSaturation<S> {
             }
         }
         *self = before;
+    }
+
+    /// Whether what is left of the past differs from that of another one by no more than this.
+    pub(crate) fn is_close_to(&self, other: &Self, most: f64) -> bool {
+        let all = |one: &Self| [one.sound, one.driven, one.straight, one.bent].map(Into::into);
+        let mut pairs = all(self).into_iter().zip(all(other));
+        pairs.all(|(one, other): (f64, f64)| (one - other).abs() <= most)
+    }
+
+    /// Replaces a share of the sound by bent sound, for sound that has not gone another way: what
+    /// comes out is `(1 - share) * x + share * level * curve(drive * x)`, one sample late. With a
+    /// share of 0 it is the sound itself.
+    pub fn bend(&mut self, sound: &mut [S], bending: Bending<S>, first: usize) {
+        const LONGEST: usize = 32;
+        let Bending {
+            drive,
+            level,
+            share,
+        } = bending;
+        let mut late = [S::ZERO; LONGEST + 1];
+        let mut shares = [S::ZERO; LONGEST];
+        for (part, sound) in sound.chunks_mut(LONGEST).enumerate() {
+            let place = first + part * LONGEST;
+            late[0] = self.sound;
+            late[1..=sound.len()].copy_from_slice(sound);
+            self.change(sound, drive, level, place);
+            share.write(place, &mut shares[..sound.len()]);
+            for ((sample, late), share) in sound.iter_mut().zip(&late).zip(&shares) {
+                *sample = *late + *share * *sample;
+            }
+        }
     }
 }
 

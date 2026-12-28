@@ -5,7 +5,8 @@ use std::f64::consts::TAU;
 use tonemill_core::profile::Fidelity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 use tonemill_nodes::tools::{
-    ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side, SoftSaturation,
+    Bending, ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
+    SoftSaturation,
 };
 
 use crate::support::{STEP, bin, db, false_tones, noise, number, rate, sine, spectrum, step};
@@ -548,4 +549,32 @@ fn a_factor_raises_rates_and_control_steps() {
     assert_eq!(Factor::X32.rate(rate(1 << 27)), None);
     let longest = ControlStep::new(1 << 31).expect("a power of two");
     assert_eq!(Factor::X2.step(longest), None);
+}
+
+#[test]
+fn a_share_of_the_sound_is_bent_and_the_rest_stays_one_sample_late() {
+    let still = |value: f64| Line::new(value, value, step());
+    let bending = |level: f64, share: f64| Bending {
+        drive: still(3.0),
+        level: still(level),
+        share: still(share),
+    };
+    let sound = noise::<f64>(200);
+    let bent = |level: f64, share: f64| {
+        let mut bent = sound.clone();
+        SoftSaturation::default().bend(&mut bent, bending(level, share), 0);
+        bent
+    };
+    let straight = bent(2.0, 0.0);
+    assert_eq!((straight[0], &straight[1..]), (0.0, &sound[..199]));
+
+    // Half of it is the mean of both.
+    let (whole, half) = (bent(2.0, 1.0), bent(2.0, 0.5));
+    for ((half, whole), straight) in half.iter().zip(&whole).zip(&straight) {
+        assert!((half - 0.5 * (whole + straight)).abs() < 1e-12);
+    }
+    // All of it goes along the curve, here for sound that stands still.
+    let mut constant = [0.5; 8];
+    SoftSaturation::default().bend(&mut constant, bending(2.0, 1.0), 0);
+    assert!((constant[7] - 3.0 / 3.25_f64.sqrt()).abs() < 1e-12);
 }
