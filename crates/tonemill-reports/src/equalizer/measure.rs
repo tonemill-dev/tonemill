@@ -11,8 +11,8 @@ use crate::analog::Analog;
 use crate::report::{Curve, Ink, Settings};
 use crate::rig::{Choice, Decibels, Hand, Hertz, Layout, Plain, Rig, Sample, Seconds};
 use crate::signal::{
-    Complex, db, db_of_power, highest, logarithmic, noise, number, outline, scaled, sine, spectrum,
-    transform_at, whole, whole_cycles,
+    Complex, db, db_of_power, highest, logarithmic, noise, number, outline, samples, scaled, sine,
+    spectrum, transform_at, whole, whole_cycles,
 };
 
 pub(crate) const RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -51,7 +51,7 @@ impl Band {
         }
     }
 
-    fn of(settings: &Settings<'_>) -> Self {
+    pub(crate) fn of(settings: &Settings<'_>) -> Self {
         Self::new(
             kind(settings.choice("kind")),
             settings.number("frequency"),
@@ -176,9 +176,9 @@ fn model(band: Band, value: impl Fn(&Analog, f64) -> f64) -> Curve {
     )
 }
 
-pub(crate) fn bands(settings: &Settings<'_>) -> Vec<Curve> {
-    let rate = rate(settings);
-    let bands = [
+/// Bands as one might set them for a whole mix.
+pub(crate) fn five_bands(settings: &Settings<'_>) -> [(&'static str, Band); 5] {
+    [
         ("Low cut", Band::new(Kind::LowCut12, 30.0, 0.0, 0.707)),
         (
             "Low shelf",
@@ -196,12 +196,22 @@ pub(crate) fn bands(settings: &Settings<'_>) -> Vec<Curve> {
             "High shelf",
             Band::new(Kind::HighShelf, 9_000.0, settings.number("air"), 0.707),
         ),
-    ];
-    let places = places(rate, 3_000.0);
-    let all = (0..).zip(&bands);
-    let rig = all.fold(empty(rate, Layout::mono(), 5), |rig, (place, (_, band))| {
+    ]
+}
+
+pub(crate) fn in_a_row<S: Sample>(bands: &[Band], rate: u32, layout: Layout) -> Rig<S> {
+    let count = u32::try_from(bands.len()).expect("a few bands");
+    let all = (0..).zip(bands);
+    all.fold(empty(rate, layout, count), |rig, (place, band)| {
         band.put(rig, place)
-    });
+    })
+}
+
+pub(crate) fn bands(settings: &Settings<'_>) -> Vec<Curve> {
+    let rate = rate(settings);
+    let bands = five_bands(settings);
+    let places = places(rate, 3_000.0);
+    let rig = in_a_row(&bands.map(|(_, band)| band), rate, Layout::mono());
     let models: Vec<_> = bands.iter().map(|(_, band)| band.model()).collect();
     let sum = |hertz: f64| models.iter().map(|model| model.level(hertz)).sum();
     let mut curves: Vec<_> = bands
@@ -507,11 +517,6 @@ pub(crate) fn group_delay(settings: &Settings<'_>) -> Vec<Curve> {
         delays(&band.alone(rate, Layout::mono()), rate, &places)
     });
     std::iter::once(model).chain(measured).collect()
-}
-
-/// As many samples as a time in milliseconds has.
-fn samples(ms: f64, rate: u32) -> usize {
-    whole(0.001 * ms * f64::from(rate))
 }
 
 /// The time of a sample in milliseconds.

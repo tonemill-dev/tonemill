@@ -12,15 +12,17 @@ use crate::equalizer::REPORT;
 use crate::equalizer::measure::{
     Band, Reaction, burst, gain_over_time, highs, pad, plain_bell, roundings, strongest_other,
 };
-use crate::report::{Settings, fill};
+use crate::music::{self, LOOP, RATE};
+use crate::report::{Settings, fill, playable};
 use crate::rig::{Decibels, Layout, Plain, Rig};
 use crate::signal::{
-    Complex, db, db_of_power, highest, logarithmic, number, scaled, sine, spectrum, transform,
-    whole, whole_cycles,
+    Complex, db, db_of_power, highest, logarithmic, loudness, number, scaled, sine, spectrum,
+    transform, whole, whole_cycles,
 };
 
 const MEASURED: &str = include_str!("../../../docs/reports/equalizer/measured.json");
 const COST: &str = include_str!("../../../docs/reports/equalizer/cost.json");
+const PATH: &str = include_str!("../../../docs/reports/equalizer/path.json");
 const TEXT: &str = include_str!("../../../docs/reports/equalizer/index.html");
 
 /// Gain and phase of a band for a steady sine, once everything has settled.
@@ -308,6 +310,18 @@ fn every_graph_can_be_drawn_and_has_its_place_in_the_text() {
     assert!(COST.contains("\"machine\""));
 }
 
+/// The drawing of the signal path shows on what each parameter acts, so none may be missing.
+#[test]
+fn the_drawing_names_every_parameter() {
+    let rig: Rig<f32> = plain_bell(1_000.0).alone(RATE, Layout::mono());
+    let mut parameters = rig.parameters();
+    parameters.dedup();
+    assert!(parameters.len() > 5, "{parameters:?}");
+    for name in parameters {
+        assert!(PATH.contains(&format!("\"{name}\"")), "{name} is missing");
+    }
+}
+
 #[test]
 fn only_what_a_control_offers_is_measured() {
     let controls = REPORT.graph("magnitude").expect("a graph").controls;
@@ -317,4 +331,87 @@ fn only_what_a_control_offers_is_measured() {
     for wrong in ["q", "q=11", "q=NaN", "kind=tilt", "width=3"] {
         assert!(read(wrong).is_err(), "{wrong}");
     }
+}
+
+/// Sines whose loudness is known from ITU-R BS.1770-5 and EBU Tech 3341, and one in the bass, which
+/// counts less by what the second filter takes away from it: a low cut at 38.135 Hz with a Q of 0.5, which
+/// lets highs through 0.043 dB louder than they were.
+#[test]
+fn loudness_is_that_of_the_standards() {
+    let tone = |hertz: f64, level: f64| -> Vec<f32> {
+        let sine = sine(hertz, RATE, 10 * 48_000).into_iter();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "sound needs no more digits"
+        )]
+        let sine = sine.map(|sample| (math::db_to_gain(level) * sample) as f32);
+        sine.collect()
+    };
+    let one = loudness(&[tone(997.0, 0.0)]);
+    assert!((one + 3.01).abs() < 0.01, "{one}");
+    let both = loudness(&vec![tone(1_000.0, -23.0); 2]);
+    assert!((both + 23.0).abs() < 0.02, "{both}");
+    let bass = loudness(&[tone(40.0, 0.0)]);
+    let share = 38.135 / 40.0;
+    let known = -3.01 - 0.691 + 0.043 - 20.0 * (1.0_f64 + share * share).log10();
+    assert!((bass - known).abs() < 0.03, "{bass}, not {known}");
+}
+
+/// Every comparison, as the page gets it at first.
+#[test]
+fn both_sides_of_a_comparison_fit_each_other() {
+    for comparison in REPORT.comparisons {
+        let name = comparison.name;
+        let sides = (comparison.make)(&Settings::defaults(comparison.controls));
+        for side in &sides {
+            assert_eq!(side.len(), 2, "{name}");
+            assert!(side.iter().all(|channel| channel.len() == LOOP), "{name}");
+            let level = loudness(side);
+            assert!((-32.0..-10.0).contains(&level), "{name}: {level} LUFS");
+        }
+        assert_ne!(sides[0], sides[1], "{name}: nothing to hear");
+        let bytes = playable(&sides);
+        assert_eq!(bytes.len(), 4 * (1 + 4 * LOOP), "{name}");
+        let times = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let after = loudness(&sides[1]) - db(f64::from(times));
+        assert!((after - loudness(&sides[0])).abs() < 1e-3, "{name}");
+        let place = format!("data-comparison=\"{name}\"");
+        assert!(TEXT.contains(&place), "{name} has no place in the text");
+    }
+}
+
+/// Where a loop begins again, it goes on as if it had never ended.
+#[test]
+fn a_loop_has_no_seam() {
+    let steepest = |channel: &[f32]| {
+        let steps = channel.windows(2).map(|two| (two[1] - two[0]).abs());
+        steps.fold(0.0, f32::max)
+    };
+    // The drums begin with a beat, which is a leap of its own.
+    for name in ["bass", "vibraphone", "pad"] {
+        for channel in music::named(name) {
+            let seam = (channel[0] - channel[LOOP - 1]).abs();
+            assert!(seam <= steepest(&channel), "{name}: {seam}");
+        }
+    }
+    for comparison in REPORT.comparisons {
+        let [_, after] = (comparison.make)(&Settings::defaults(comparison.controls));
+        for channel in after {
+            let seam = (channel[0] - channel[LOOP - 1]).abs();
+            assert!(seam <= steepest(&channel), "{}: {seam}", comparison.name);
+        }
+    }
+}
+
+#[test]
+fn a_band_without_gain_gives_the_loop_back() {
+    let comparison = REPORT
+        .comparisons
+        .iter()
+        .find(|one| one.name == "hear-band");
+    let comparison = comparison.expect("one with a band");
+    let gain = [String::from("gain=0")];
+    let settings = Settings::read(comparison.controls, gain).expect("a gain of 0");
+    let [before, after] = (comparison.make)(&settings);
+    assert_eq!(before, after);
 }

@@ -142,6 +142,8 @@ fn neutral() -> Vec<Fact> {
     };
     let latency = empty::<f32>(RATE, Layout::stereo(), 4).latency();
     let first = RATES.map(first).into_iter().flatten().max();
+    let step = empty::<f32>(RATE, Layout::stereo(), 4).step();
+    let control_step = 1_000.0 * number(step) / f64::from(RATE);
     vec![
         ("neutral-samples", thousands(single[0] + double[0])),
         ("neutral-changed", thousands(single[1] + double[1])),
@@ -149,6 +151,7 @@ fn neutral() -> Vec<Fact> {
         ("draft-samples", thousands(all)),
         ("draft-changed", thousands(differing)),
         ("latency", format!("{latency} samples")),
+        ("control-step", format!("{control_step:.2} ms")),
         (
             "latency-measured",
             format!("{} samples", first.expect("a sound")),

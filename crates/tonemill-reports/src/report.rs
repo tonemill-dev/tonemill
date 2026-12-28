@@ -3,11 +3,17 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 
+use tonemill_core::math;
+
+use crate::rig::Sound;
+use crate::signal::loudness;
+
 /// What is measured for one page.
 pub(crate) struct Report {
     /// Also the name of its folder in `docs/reports`.
     pub(crate) name: &'static str,
     pub(crate) graphs: &'static [Graph],
+    pub(crate) comparisons: &'static [Comparison],
     /// The numbers in the text, each with its name there.
     pub(crate) facts: fn() -> Vec<Fact>,
     /// Those that follow from the graphs that measure time.
@@ -24,6 +30,16 @@ pub(crate) struct Graph {
     pub(crate) controls: &'static [Control],
     pub(crate) source: Source,
     pub(crate) measure: fn(&Settings<'_>) -> Vec<Curve>,
+}
+
+/// Two versions of a loop that a reader can listen to. They are made while the page is read.
+pub(crate) struct Comparison {
+    pub(crate) name: &'static str,
+    /// What the versions are called.
+    pub(crate) sides: [&'static str; 2],
+    pub(crate) controls: &'static [Control],
+    /// Both have the same length, two channels and the rate of [`music`](crate::music).
+    pub(crate) make: fn(&Settings<'_>) -> [Sound<f32>; 2],
 }
 
 /// When a graph is measured.
@@ -396,6 +412,21 @@ impl fmt::Display for Control {
     }
 }
 
+/// Two sounds as the player takes them, in numbers of four bytes, the lowest first: how many times the
+/// second one is as loud as the first, then the samples of each channel of the first, and then those
+/// of the second.
+pub(crate) fn playable(sides: &[Sound<f32>; 2]) -> Vec<u8> {
+    let [before, after] = sides.each_ref().map(|side| loudness(side));
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a gain needs no more digits"
+    )]
+    let times = math::db_to_gain(after - before) as f32;
+    let samples = sides.iter().flatten().flatten();
+    let numbers = std::iter::once(&times).chain(samples);
+    numbers.flat_map(|number| number.to_le_bytes()).collect()
+}
+
 /// Lines as a list in JSON.
 pub(crate) fn json(curves: &[Curve]) -> String {
     format!("[\n  {}\n]\n", List(curves, ",\n  "))
@@ -433,10 +464,21 @@ impl Report {
                 )
             })
             .collect();
+        let comparisons = self.comparisons.iter().map(|comparison| {
+            let [before, after] = comparison.sides.map(Text);
+            format!(
+                "    {}: {{\n      \"sides\": [{before}, {after}],\n      \"controls\": [{}]\n    }}",
+                Text(comparison.name),
+                List(comparison.controls, ",\n      "),
+            )
+        });
+        let comparisons: Vec<_> = comparisons.collect();
         format!(
-            "{{\n  \"report\": {},\n  \"graphs\": {{\n{}\n  }},\n  \"curves\": {{\n{}\n  }}\n}}\n",
+            "{{\n  \"report\": {},\n  \"graphs\": {{\n{}\n  }},\n  \
+             \"comparisons\": {{\n{}\n  }},\n  \"curves\": {{\n{}\n  }}\n}}\n",
             Text(self.name),
             List(&graphs, ",\n"),
+            List(&comparisons, ",\n"),
             self.curves(Source::Stored)
         )
     }

@@ -8,7 +8,7 @@ use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
 use tonemill_core::edit::Edit;
 use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
-use tonemill_core::node::{AudioInput, AudioOutput, MakeNode, Session};
+use tonemill_core::node::{AudioInput, AudioOutput, MakeNode, NodeDescription, Session};
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::ValueType;
 use tonemill_core::registry::Registry;
@@ -16,8 +16,8 @@ use tonemill_core::{Audio, AudioMut, Flicks, SampleRate};
 
 pub(crate) use tonemill_core::parameter::{Choice, Key, ParameterType};
 pub(crate) use tonemill_core::profile::Profile;
-pub(crate) use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
-pub(crate) use tonemill_core::{Layout, Sample};
+pub(crate) use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
+pub(crate) use tonemill_core::{Amount, Layout, NoteAction, NoteId, Pitch, Sample};
 
 const NODE: NodeId = NodeId::new(1);
 const SINK: NodeId = NodeId::new(2);
@@ -48,6 +48,13 @@ impl<S: Sample> Hand<'_, S> {
     pub(crate) fn turn<T: ParameterType>(&mut self, key: Key<T>, value: T) {
         let sent = self.control.send_value(NODE, key, self.time, value);
         sent.expect("a value that the node takes, and room in the queue");
+    }
+
+    /// Plays something so many samples into the control step.
+    fn play(&mut self, later: usize, action: NoteAction, rate: SampleRate) {
+        let later = Flicks::from_sample(later as u64, rate);
+        let sent = self.control.send_note(NODE, self.time + later, action);
+        sent.expect("a node that hears notes, and room in the queue");
     }
 }
 
@@ -98,9 +105,21 @@ impl<S: Sample> Rig<S> {
 
     /// The latency that the node reports, in samples.
     pub(crate) fn latency(&self) -> usize {
+        self.describe().latency()
+    }
+
+    /// The names of all parameters.
+    #[cfg(test)]
+    pub(crate) fn parameters(&self) -> Vec<String> {
+        let description = self.describe();
+        let parameters = description.parameters().iter();
+        parameters.map(|one| one.name().to_owned()).collect()
+    }
+
+    fn describe(&self) -> NodeDescription {
         let description =
             (self.types)().describe(&self.spec.type_name, &self.spec.settings, &self.session);
-        description.expect("a node that can be").latency()
+        description.expect("a node that can be")
     }
 
     /// What comes out for a sound at the first input, with silence at the others. It has the length
@@ -118,6 +137,24 @@ impl<S: Sample> Rig<S> {
     ) -> Sound<S> {
         let samples = inputs[0][0].len();
         let mut heard = self.run(inputs, samples, send, |_| false);
+        for channel in &mut heard {
+            channel.truncate(samples);
+        }
+        heard
+    }
+
+    /// What comes out of an instrument that plays these events at their samples, and no more than so
+    /// many samples of it.
+    pub(crate) fn perform(&self, events: &[(usize, NoteAction)], samples: usize) -> Sound<S> {
+        let (step, rate) = (self.step(), self.session.rate());
+        let send = |number: usize, hand: &mut Hand<'_, S>| {
+            for (sample, action) in events {
+                if sample / step == number {
+                    hand.play(sample % step, *action, rate);
+                }
+            }
+        };
+        let mut heard = self.run(&[], samples, send, |_| false);
         for channel in &mut heard {
             channel.truncate(samples);
         }

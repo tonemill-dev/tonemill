@@ -121,6 +121,11 @@ pub(crate) fn whole(value: f64) -> usize {
     (value + 0.5) as usize
 }
 
+/// As many samples as a time in milliseconds has.
+pub(crate) fn samples(ms: f64, rate: u32) -> usize {
+    whole(0.001 * ms * f64::from(rate))
+}
+
 /// A gain as a level in decibels, where nothing is -400.
 pub(crate) fn db(gain: f64) -> f64 {
     math::max(math::gain_to_db(gain), SILENCE)
@@ -271,4 +276,32 @@ pub(crate) fn outline(spectrum: &[f64], rate: u32, from: f64, points: usize) -> 
             (number(bin) * width, db(spectrum[bin]))
         })
         .collect()
+}
+
+/// How loud a sound is, in LUFS: the power of all channels after the two filters of ITU-R BS.1770-5,
+/// which has their numbers for 48 kHz. Its gate, which leaves out rests, is not needed for loops
+/// that never rest.
+pub(crate) fn loudness(sound: &[Vec<f32>]) -> f64 {
+    const HEAD: [f64; 5] = [
+        1.535_124_859_586_97,
+        -2.691_696_189_406_38,
+        1.198_392_810_852_85,
+        -1.690_659_293_182_41,
+        0.732_480_774_215_85,
+    ];
+    const LOWS: [f64; 5] = [1.0, -2.0, 1.0, -1.990_047_454_833_98, 0.990_072_250_366_21];
+    let of_channel = |channel: &Vec<f32>| {
+        let mut states = [[0.0; 2]; 2];
+        let squares = channel.iter().map(|sample| {
+            let mut value = f64::from(*sample);
+            for ([b0, b1, b2, a1, a2], state) in [HEAD, LOWS].into_iter().zip(&mut states) {
+                let out = b0 * value + state[0];
+                *state = [b1 * value - a1 * out + state[1], b2 * value - a2 * out];
+                value = out;
+            }
+            value * value
+        });
+        squares.sum::<f64>() / number(channel.len())
+    };
+    db_of_power(sound.iter().map(of_channel).sum()) - 0.691
 }

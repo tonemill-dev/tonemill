@@ -54,9 +54,36 @@ export interface Curve {
   y: (number | null)[];
 }
 
+/// Two versions of a loop to listen to.
+export interface Comparison {
+  sides: [string, string];
+  controls: Control[];
+}
+
+/// The rate of all that is listened to.
+export const LISTENING_RATE = 48_000;
+
+/// Two versions of a loop, with a left and a right channel each.
+export interface Sounds {
+  /// How many times the second one is as loud as the first.
+  times: number;
+  sides: Float32Array<ArrayBuffer>[][];
+}
+
+/// Takes apart what the program prints for a comparison: numbers of four bytes, the lowest first, as
+/// in the memory of every device that runs a browser.
+export function sounds(printed: Uint8Array<ArrayBuffer>): Sounds {
+  const [times = 1] = new Float32Array(printed.buffer, printed.byteOffset, 1);
+  const samples = new Float32Array(printed.buffer, printed.byteOffset + 4);
+  const length = samples.length / 4;
+  const channel = (index: number) => samples.subarray(index * length, (index + 1) * length);
+  return { times, sides: [[channel(0), channel(1)], [channel(2), channel(3)]] };
+}
+
 export interface Measured {
   report: string;
   graphs: Record<string, Graph>;
+  comparisons: Record<string, Comparison>;
   curves: Record<string, Curve[]>;
 }
 
@@ -65,14 +92,40 @@ export interface Cost {
   curves: Record<string, Curve[]>;
 }
 
+/// How a sound passes through a node, as a drawing. It stands in the folder of a report.
+export interface Path {
+  /// In the order in which they are read aloud.
+  parts: PathPart[];
+  /// From one part to others.
+  edges: { from: string; to: string; kind: EdgeKind }[];
+}
+
+export type EdgeKind = "sound" | "heard" | "steers";
+
+export interface PathPart {
+  name: string;
+  /// Where it stands, as column and row, on a wide page and on a phone.
+  wide: [number, number];
+  narrow: [number, number];
+  title: string;
+  /// What it does. Inputs and outputs have none.
+  text?: string;
+  /// The parameters and settings that act on it.
+  controls?: string[];
+  /// The id of the section that measures it.
+  section?: string;
+  /// Whether it is worked out once for each control step, and not for each sample.
+  isSlow?: boolean;
+}
+
 /// The values of the controls of a graph, by their names.
 export type Values = Record<string, string | number>;
 
-export function defaults(graph: Graph): Values {
-  return Object.fromEntries(graph.controls.map((control) => [control.name, control.default]));
+export function defaults(controls: Control[]): Values {
+  return Object.fromEntries(controls.map((control) => [control.name, control.default]));
 }
 
-/// The arguments with which the program computes the lines of a graph.
-export function request(report: string, graph: string, values: Values): string[] {
-  return [report, graph, ...Object.entries(values).map(([name, value]) => `${name}=${value}`)];
+/// The arguments with which the program computes a graph or a comparison.
+export function request(report: string, name: string, values: Values): string[] {
+  return [report, name, ...Object.entries(values).map(([control, value]) => `${control}=${value}`)];
 }

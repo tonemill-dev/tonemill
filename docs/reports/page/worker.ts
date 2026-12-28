@@ -1,7 +1,6 @@
 /// Runs the program beside the page, so that the page never waits for it.
 
 import address from "../program/bin/tonemill-reports.wasm?url";
-import type { Curve } from "./data.ts";
 import { run } from "./wasi.ts";
 
 export interface Question {
@@ -9,7 +8,7 @@ export interface Question {
   args: string[];
 }
 
-export type Answer = { number: number } & ({ curves: Curve[]; ms: number } | { error: string });
+export type Answer = { number: number } & ({ printed: Uint8Array<ArrayBuffer>; ms: number } | { error: string });
 
 const program = fetch(address)
   .then((answer) => {
@@ -23,10 +22,10 @@ self.onmessage = async ({ data: { number, args } }: MessageEvent<Question>) => {
   try {
     const compiled = await program;
     const begin = performance.now();
-    const curves = JSON.parse(await run(compiled, args)) as Curve[];
-    answer = { number, curves, ms: performance.now() - begin };
+    const printed = await run(compiled, args);
+    answer = { number, printed, ms: performance.now() - begin };
   } catch (error) {
     answer = { number, error: error instanceof Error ? error.message : String(error) };
   }
-  self.postMessage(answer);
+  self.postMessage(answer, { transfer: "printed" in answer ? [answer.printed.buffer] : [] });
 };

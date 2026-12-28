@@ -1,38 +1,19 @@
 /// A graph with its controls, its legend and its values as text.
 
-import type { ChoiceControl, Control, Curve, Graph, NumberControl, Values } from "./data.ts";
-import { defaults } from "./data.ts";
+import { button, element, fillControls } from "./controls.ts";
+import type { Curve, Graph, Values } from "./data.ts";
 import { Plot, color } from "./plot.ts";
-import { share, valueAt, written } from "./scale.ts";
+import { valueAt, written } from "./scale.ts";
 
 type Measure = (values: Values) => Promise<{ curves: Curve[]; note: string }>;
 
-let count = 0;
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  name: K,
-  properties: Partial<Record<string, string | number | boolean>> = {},
-  ...children: (Node | string)[]
-): HTMLElementTagNameMap[K] {
-  const made = document.createElement(name);
-  for (const [key, value] of Object.entries(properties)) {
-    if (value === undefined || value === false) continue;
-    made.setAttribute(key, value === true ? "" : String(value));
-  }
-  made.append(...children);
-  return made;
-}
-
 /// Fills a `<figure>` that has only a caption.
 export function fillFigure(place: HTMLElement, graph: Graph, measure: Measure) {
-  count += 1;
   const id = `graph-${place.dataset.graph}`;
   place.id = id;
   const caption = place.querySelector("figcaption");
   if (!caption) throw new Error(`${id} has no caption`);
   caption.id = `${id}-caption`;
-  const values = defaults(graph);
-  const setters: (() => void)[] = [];
 
   const surface = element("div", { class: "surface" });
   const plot = new Plot(surface, graph);
@@ -52,47 +33,15 @@ export function fillFigure(place: HTMLElement, graph: Graph, measure: Measure) {
   const note = element("p", { class: "note" }, "Not computed yet");
   const table = element("details", { class: "values" }, element("summary", {}, "Values as a table"));
 
-  const button = (text: string, action: () => void) => {
-    const made = element("button", { type: "button" }, text);
-    made.addEventListener("click", action);
-    return made;
-  };
-  const back = button("Back to the settings of the text", () => {
-    Object.assign(values, defaults(graph));
-    for (const set of setters) set();
-    update();
-  });
+  const { part: controls, values, back } = fillControls(id, graph.controls, update);
   const all = button("Show all", () => plot.showAll());
   const closer = button("Zoom in", () => plot.zoom(0.5));
   const further = button("Zoom out", () => plot.zoom(2));
-
-  const controls = element("div", { class: "controls" });
-  for (const control of graph.controls) {
-    const { part, set } = "choices" in control ? choice(id, control, change) : slider(id, control, change);
-    const isIdle = () => {
-      const [other, choices] = control.needs ?? [];
-      return other !== undefined && values[other] !== undefined && !choices?.includes(String(values[other]));
-    };
-    setters.push(() => {
-      set(values[control.name] as never);
-      for (const input of part.querySelectorAll<HTMLInputElement>("input, select")) input.disabled = isIdle();
-      part.classList.toggle("idle", isIdle());
-    });
-    controls.append(part);
-  }
-
-  function change(control: Control, value: string | number) {
-    values[control.name] = value;
-    for (const set of setters) set();
-    update();
-  }
 
   let latest = 0;
   async function update() {
     latest += 1;
     const mine = latest;
-    const first = defaults(graph);
-    back.disabled = Object.entries(first).every(([name, value]) => values[name] === value);
     place.dataset.state = "computing";
     try {
       const result = await measure({ ...values });
@@ -241,8 +190,7 @@ export function fillFigure(place: HTMLElement, graph: Graph, measure: Measure) {
     buttons, summary,
   );
   place.append(note, table);
-  for (const set of setters) set();
-  for (const button of [closer, further, all, back]) button.disabled = true;
+  for (const button of [closer, further, all]) button.disabled = true;
 
   // Only what is close to being seen is computed.
   const seen = new IntersectionObserver((entries) => {
@@ -265,60 +213,4 @@ export function valueNear(curve: Curve, at: number): number | undefined {
   const [from, to] = [y[after - 1], y[after]];
   if (from == null || to == null) return undefined;
   return from + ((to - from) * (at - low)) / (high - low);
-}
-
-interface Part<T> {
-  part: HTMLElement;
-  set: (value: T) => void;
-}
-
-function choice(id: string, control: ChoiceControl, change: (control: Control, value: string) => void): Part<string> {
-  const name = `${id}-${control.name}`;
-  const select = element("select", { id: name },
-    ...control.choices.map((choice) => element("option", { value: choice }, choice)));
-  select.addEventListener("change", () => change(control, select.value));
-  return {
-    part: element("div", { class: "control" }, element("label", { for: name }, control.label), select),
-    set: (value) => {
-      select.value = value;
-    },
-  };
-}
-
-function slider(id: string, control: NumberControl, change: (control: Control, value: number) => void): Part<number> {
-  const STEPS = 400;
-  const name = `${id}-${control.name}`;
-  const range: [number, number] = [control.low, control.high];
-  const rounded = (value: number) => {
-    const digits = control.isLogarithmic ? Number(value.toPrecision(value >= 100 ? 3 : 2)) : Math.round(10 * value) / 10;
-    return Math.max(control.low, Math.min(control.high, digits));
-  };
-  const input = element("input", {
-    id: name, type: "number", step: "any", min: control.low, max: control.high, inputmode: "decimal",
-  });
-  const slide = element("input", {
-    type: "range", min: 0, max: STEPS, step: 1, "aria-label": `${control.label}, slider`,
-  });
-  // The slider stays where it was put. At the place of the rounded value, it would never leave it
-  // in the small steps of the arrow keys.
-  let slidTo: number | undefined;
-  slide.addEventListener("input", () => {
-    slidTo = rounded(valueAt(Number(slide.value) / STEPS, range, control.isLogarithmic));
-    change(control, slidTo);
-  });
-  input.addEventListener("change", () => {
-    const value = input.valueAsNumber;
-    // What is no number goes back to what it was.
-    change(control, Number.isFinite(value) ? Math.max(control.low, Math.min(control.high, value)) : control.default);
-  });
-  return {
-    part: element("div", { class: "control" },
-      element("label", { for: name }, control.label),
-      element("span", { class: "number" }, input, element("span", { class: "unit" }, control.unit)), slide),
-    set: (value) => {
-      input.value = String(value);
-      if (value !== slidTo) slide.value = String(Math.round(STEPS * share(value, range, control.isLogarithmic)));
-      slide.setAttribute("aria-valuetext", `${value} ${control.unit}`.trim());
-    },
-  };
 }

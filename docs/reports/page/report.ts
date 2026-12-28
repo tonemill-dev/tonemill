@@ -1,14 +1,26 @@
-/// Brings the figures of a report to life. A page calls it with what the program has written.
+/// Brings the figures of a report to life. A page calls it with what the program has written, and
+/// with the drawing of its signal path.
 
 import "./style.css";
-import { type Cost, type Curve, type Graph, type Measured, request } from "./data.ts";
+import { type Cost, type Curve, type Graph, type Measured, type Path, request, sounds } from "./data.ts";
+import { fillDiagram } from "./diagram.ts";
 import { compute } from "./engine.ts";
 import { fillFigure } from "./figure.ts";
+import { fillPlayer } from "./player.ts";
 
-export async function show(measured: Measured, cost: Cost) {
+export async function show(measured: Measured, cost: Cost, path: Path) {
   // The numbers of the graphs are drawn, so their font has to be there first.
   await Promise.all([document.fonts.load('12px "B612"'), document.fonts.load('16px "STIX Two Text"')]);
 
+  for (const place of document.querySelectorAll<HTMLElement>("figure[data-path]")) fillDiagram(place, path);
+  for (const place of document.querySelectorAll<HTMLElement>("figure[data-comparison]")) {
+    const name = place.dataset.comparison ?? "";
+    const comparison = measured.comparisons[name];
+    if (!comparison) throw new Error(`The report has no sound called ${name}`);
+    fillPlayer(place, comparison, async (values) =>
+      sounds((await compute(name, request(measured.report, name, values))).printed),
+    );
+  }
   for (const place of document.querySelectorAll<HTMLElement>("figure[data-graph]")) {
     const name = place.dataset.graph ?? "";
     const graph = measured.graphs[name];
@@ -16,7 +28,8 @@ export async function show(measured: Measured, cost: Cost) {
     fillFigure(place, graph, async (values) => {
       const known = stored(graph, name, measured, cost);
       if (known) return known;
-      const { curves, ms } = await compute(name, request(measured.report, name, values));
+      const { printed, ms } = await compute(name, request(measured.report, name, values));
+      const curves = JSON.parse(new TextDecoder().decode(printed)) as Curve[];
       return { curves, note: `Computed on this device in ${Math.max(1, Math.round(ms))} ms.` };
     });
   }

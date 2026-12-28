@@ -1,14 +1,17 @@
 //! The report on the equalizer: its graphs, and the numbers in its text.
 
 mod facts;
+mod listen;
 pub(crate) mod measure;
 
-use crate::report::{Axis, Control, Graph, Report, Source};
+use crate::music;
+use crate::report::{Axis, Comparison, Control, Graph, Report, Source};
 use measure::{FAST, SLOW};
 
 pub(crate) const REPORT: Report = Report {
     name: "equalizer",
     graphs: GRAPHS,
+    comparisons: COMPARISONS,
     facts: facts::all,
     facts_of_cost: facts::of_cost,
 };
@@ -76,18 +79,59 @@ const fn level(low: f64, high: f64) -> Axis {
 /// One band that is hard to get right: close below 20 kHz, at every rate.
 const HIGH_BAND: &[Control] = &[KIND, frequency(12_000.0), gain(12.0), q(1.0)];
 
+/// The gains of several bands together.
+const SHELF: Control = Control::number("shelf", "Low shelf, 120 Hz", "dB", [-18.0, 18.0], 4.0);
+const LOW: Control = Control::number("low", "Bell, 400 Hz", "dB", [-18.0, 18.0], -5.0);
+const HIGH: Control = Control::number("high", "Bell, 3 kHz", "dB", [-18.0, 18.0], 4.0);
+const AIR: Control = Control::number("air", "High shelf, 9 kHz", "dB", [-18.0, 18.0], 6.0);
+
+const COMPARISONS: &[Comparison] = &[
+    Comparison {
+        name: "hear-mix",
+        sides: ["Without", "With five bands"],
+        controls: &[SHELF, LOW, HIGH, AIR],
+        make: listen::mix,
+    },
+    Comparison {
+        name: "hear-band",
+        sides: ["Without", "With the band"],
+        controls: &[
+            Control::choice("sound", "Sound", music::NAMES, "all together"),
+            KIND,
+            frequency(1_000.0),
+            gain(12.0),
+            q(3.0),
+        ],
+        make: listen::one_band,
+    },
+    Comparison {
+        name: "hear-reaction",
+        sides: ["Standing still", "Making room"],
+        controls: &[
+            Control::number("threshold", "Threshold", "dB", [-60.0, 0.0], -40.0),
+            ratio(8.0),
+            attack(3.0),
+            release(120.0),
+        ],
+        make: listen::making_room,
+    },
+    Comparison {
+        name: "hear-leap",
+        sides: ["In a line", "At once"],
+        controls: &[
+            Control::number("gain", "Gain", "dB", [0.0, 18.0], 18.0),
+            Control::number("time", "Length of the line", "ms", [5.0, 250.0], 50.0).logarithmic(),
+        ],
+        make: listen::leap,
+    },
+];
+
 const GRAPHS: &[Graph] = &[
     Graph {
         name: "bands",
         x: HEARD,
         y: level(-18.0, 12.0),
-        controls: &[
-            Control::number("shelf", "Low shelf, 120 Hz", "dB", [-18.0, 18.0], 4.0),
-            Control::number("low", "Bell, 400 Hz", "dB", [-18.0, 18.0], -5.0),
-            Control::number("high", "Bell, 3 kHz", "dB", [-18.0, 18.0], 4.0),
-            Control::number("air", "High shelf, 9 kHz", "dB", [-18.0, 18.0], 6.0),
-            RATE,
-        ],
+        controls: &[SHELF, LOW, HIGH, AIR, RATE],
         source: Source::Live,
         measure: measure::bands,
     },

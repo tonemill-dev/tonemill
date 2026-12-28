@@ -15,7 +15,7 @@ class Exit extends Error {
 }
 
 /// Runs a program once and gives what it printed. What it says about an error is thrown.
-export async function run(program: WebAssembly.Module, args: string[]): Promise<string> {
+export async function run(program: WebAssembly.Module, args: string[]): Promise<Uint8Array<ArrayBuffer>> {
   const words = ["tonemill-reports", ...args].map((word) => new TextEncoder().encode(`${word}\0`));
   const printed: Uint8Array[][] = [[], [], []];
   // Memory moves when it grows, so it is looked up each time.
@@ -63,13 +63,13 @@ export async function run(program: WebAssembly.Module, args: string[]): Promise<
   );
   const instance = await WebAssembly.instantiate(program, { wasi_snapshot_preview1: imports });
 
-  const text = async (file: number) => new Blob(printed[file] as BlobPart[]).text();
+  const all = async (file: number) => new Uint8Array(await new Blob(printed[file] as BlobPart[]).arrayBuffer());
   try {
     (instance.exports._start as () => void)();
   } catch (error) {
     if (!(error instanceof Exit && error.code === 0)) {
-      throw new Error((await text(2)) || String(error));
+      throw new Error(new TextDecoder().decode(await all(2)) || String(error));
     }
   }
-  return text(1);
+  return all(1);
 }

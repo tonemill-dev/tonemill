@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { defaults, request } from "./data.ts";
+import { LISTENING_RATE, defaults, request, sounds } from "./data.ts";
 import { firstView, rulings } from "./scale.ts";
 import { run } from "./wasi.ts";
 
 const folder = new URL("../", import.meta.url);
 const read = (name) => readFileSync(new URL(name, folder));
+const printed = async (args) => new TextDecoder().decode(await run(program, args));
 const program = new WebAssembly.Module(read("program/bin/tonemill-reports.wasm"));
 
 for (const name of globSync("*/measured.json", { cwd: folder })) {
@@ -16,7 +17,7 @@ for (const name of globSync("*/measured.json", { cwd: folder })) {
   for (const [graph, spec] of Object.entries(graphs)) {
     if (spec.source === "timed") continue;
     test(`${report}: ${graph}`, async () => {
-      const lines = curves[graph] ?? JSON.parse(await run(program, request(report, graph, defaults(spec))));
+      const lines = curves[graph] ?? JSON.parse(await printed(request(report, graph, defaults(spec.controls))));
       assert.ok(lines.length > 0);
       const view = firstView(spec.x, spec.y, lines);
       for (const { name: line, x, y } of lines) {
@@ -32,6 +33,54 @@ for (const name of globSync("*/measured.json", { cwd: folder })) {
       }
     });
   }
+}
+
+for (const name of globSync("*/measured.json", { cwd: folder })) {
+  const { report, comparisons } = JSON.parse(read(name));
+  for (const [comparison, spec] of Object.entries(comparisons)) {
+    test(`${report}: ${comparison}`, async () => {
+      const { times, sides } = sounds(await run(program, request(report, comparison, defaults(spec.controls))));
+      assert.ok(times > 0.1 && times < 10, `${times} times as loud`);
+      const all = sides.flat();
+      assert.equal(all.length, 4);
+      for (const channel of all) {
+        assert.equal(channel.length, 4.8 * LISTENING_RATE);
+        assert.ok(channel.every(Number.isFinite));
+        assert.ok(channel.some((sample) => Math.abs(sample) > 0.01), "silence");
+      }
+    });
+  }
+}
+
+for (const name of globSync("*/index.html", { cwd: folder, exclude: ["dist", "node_modules"] })) {
+  const text = String(read(name));
+  const ids = [...text.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id);
+
+  test(`${name} begins with what matters most`, () => {
+    const sections = [...text.matchAll(/<section id="([^"]+)"/g)].map(([, id]) => id);
+    assert.deepEqual(sections.slice(0, 3), ["key", "path", "listen"]);
+    const [, key] = text.split("<section");
+    assert.match(key, /class="key-figures"/);
+    const graphs = key.match(/data-graph=/g) ?? [];
+    assert.ok(graphs.length === 1 || graphs.length === 2, `${graphs.length} graphs`);
+  });
+
+  test(`${name} draws a path that is whole`, () => {
+    const { parts, edges } = JSON.parse(read(name.replace("index.html", "path.json")));
+    const names = parts.map((part) => part.name);
+    for (const { from, to } of edges) {
+      assert.ok(names.includes(from), from);
+      assert.ok(names.includes(to), to);
+    }
+    for (const part of parts) {
+      assert.ok(edges.some(({ from, to }) => [from, to].includes(part.name)), `nothing leads to ${part.name}`);
+      if (part.section) assert.ok(ids.includes(part.section), `${part.section} is no part of the page`);
+    }
+    for (const arrangement of ["wide", "narrow"]) {
+      const places = new Set(parts.map((part) => String(part[arrangement])));
+      assert.equal(places.size, parts.length, `two parts share a place on a ${arrangement} page`);
+    }
+  });
 }
 
 test("what the program says about a mistake reaches the page", async () => {

@@ -179,6 +179,35 @@
       "controls": []
     }
   },
+  "comparisons": {
+    "hear-mix": {
+      "sides": ["Without", "With five bands"],
+      "controls": [{"name": "shelf", "label": "Low shelf, 120 Hz", "unit": "dB", "low": -18, "high": 18, "default": 4, "isLogarithmic": false},
+      {"name": "low", "label": "Bell, 400 Hz", "unit": "dB", "low": -18, "high": 18, "default": -5, "isLogarithmic": false},
+      {"name": "high", "label": "Bell, 3 kHz", "unit": "dB", "low": -18, "high": 18, "default": 4, "isLogarithmic": false},
+      {"name": "air", "label": "High shelf, 9 kHz", "unit": "dB", "low": -18, "high": 18, "default": 6, "isLogarithmic": false}]
+    },
+    "hear-band": {
+      "sides": ["Without", "With the band"],
+      "controls": [{"name": "sound", "label": "Sound", "choices": ["all together", "drums", "bass", "vibraphone", "pad"], "default": "all together"},
+      {"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 1000, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 3, "isLogarithmic": true}]
+    },
+    "hear-reaction": {
+      "sides": ["Standing still", "Making room"],
+      "controls": [{"name": "threshold", "label": "Threshold", "unit": "dB", "low": -60, "high": 0, "default": -40, "isLogarithmic": false},
+      {"name": "ratio", "label": "Ratio", "unit": "", "low": 0.5, "high": 20, "default": 8, "isLogarithmic": true},
+      {"name": "attack", "label": "Attack", "unit": "ms", "low": 1, "high": 500, "default": 3, "isLogarithmic": true},
+      {"name": "release", "label": "Release", "unit": "ms", "low": 10, "high": 1000, "default": 120, "isLogarithmic": true}]
+    },
+    "hear-leap": {
+      "sides": ["In a line", "At once"],
+      "controls": [{"name": "gain", "label": "Gain", "unit": "dB", "low": 0, "high": 18, "default": 18, "isLogarithmic": false},
+      {"name": "time", "label": "Length of the line", "unit": "ms", "low": 5, "high": 250, "default": 50, "isLogarithmic": true}]
+    }
+  },
   "curves": {
     "worst-by-frequency": [
       {"name": "Bells", "ink": ["kind", 0], "x": [1000,1122.18,1259.3,1413.17,1585.83,1779.6,1997.04,2241.05,2514.87,2822.15,3166.97,3553.92,3988.16,4475.45,5022.28,5635.93,6324.56,7097.32,7964.5,8937.65,10029.7,11255.2,12630.4,14173.6,15905.4,17848.8,20029.7,22477,25223.3,28305.2,31763.7,35644.8,40000], "y": [0.142881,0.162466,0.182513,0.202399,0.221413,0.238798,0.253821,0.265844,0.274383,0.279148,0.28003,0.277075,0.270439,0.270609,0.271448,0.267869,0.267073,0.264626,0.263016,0.258117,0.256067,0.242741,0.248938,0.272285,0.298223,0.323552,0.309521,0.101577,0.0577132,0.0587634,0.0571639,0.0586482,0.0587912]},
