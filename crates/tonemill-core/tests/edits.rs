@@ -2754,6 +2754,83 @@ fn nodes_for_notes_that_change_places_do_so_at_the_next_control_step() {
     assert_eq!(differing(&early, &never), (985..992).collect::<Vec<_>>());
 }
 
+#[test]
+fn an_edit_waits_only_for_old_notes_that_would_go_around() {
+    let between = |from: u64, to: u64| {
+        let from = (NodeId::new(from), NOTES_OUT);
+        Edge::new(from, (NodeId::new(to), NOTES))
+    };
+    let gone = |id| Change::RemoveEdge {
+        id: EdgeId::new(id),
+    };
+    // Notes go from 3 to 5 and on to 9, which also hands them to the instrument.
+    let mut graph = two_senders();
+    let chain = [
+        node(9, "harmony"),
+        edge(20, between(3, 5)),
+        edge(21, between(5, 9)),
+        lead(7, notes(9, NOTES_OUT, 4, 1)),
+    ];
+    apply(chain, &mut graph);
+    let applied = |edits: &[(usize, Vec<Change>)]| {
+        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+        for (time, changes) in edits {
+            send(&mut control, at(*time), changes.clone());
+        }
+        Device::new(1000.0).play(&mut audio, 1100);
+        let told = of_edits(control.take_conditions()).into_iter();
+        let applied = told.filter(|(what, ..)| *what == "applied");
+        applied.map(|(.., at)| at).collect::<Vec<_>>()
+    };
+    let back = |from, to| vec![edge(22, between(from, to))];
+    let reversed = |id, from, to| vec![gone(id), edge(22, between(from, to))];
+    // The old edge itself is turned, or the loop also has one that stays.
+    assert_eq!(applied(&[(980, reversed(20, 5, 3))]), [992]);
+    assert_eq!(applied(&[(980, reversed(20, 9, 3))]), [992]);
+    // An edit before it in the same step has taken the edge away, right then or for good.
+    let cut = |time| (time, vec![gone(20)]);
+    assert_eq!(applied(&[cut(970), (980, back(5, 3))]), [970, 992]);
+    assert_eq!(applied(&[cut(960), (980, back(5, 3))]), [960, 980]);
+    assert_eq!(applied(&[cut(900), (980, back(5, 3))]), [900, 980]);
+    // An edge that is taken away before it has given anything is on no loop.
+    let mut turned = vec![gone(23), gone(20)];
+    turned.extend(back(5, 3));
+    let twice = [
+        (980, vec![edge(23, notes(3, SECONDS, 4, 2))]),
+        (980, turned),
+    ];
+    assert_eq!(applied(&twice), [980, 992]);
+    let come_and_go = [
+        cut(900),
+        (980, vec![edge(23, between(3, 5))]),
+        (980, vec![gone(23), edge(22, between(5, 3))]),
+    ];
+    assert_eq!(applied(&come_and_go), [900, 980, 980]);
+}
+
+#[test]
+fn nodes_for_notes_that_have_changed_places_hand_notes_on_at_once() {
+    let hands_on = |from: u64, to: u64| {
+        let from = (NodeId::new(from), NOTES_OUT);
+        Edge::new(from, (NodeId::new(to), NOTES))
+    };
+    let mut before = two_senders();
+    apply([edge(8, hands_on(5, 3))], &mut before);
+    let swap = [lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    let mut after = before.clone();
+    apply(swap.clone(), &mut after);
+    let sent = [(3, 1000, start(1, 60.0)), (3, 1100, end(1))];
+    let expected = play_notes(&after, &[], &sent);
+    assert!(expected.iter().any(|sample| *sample != 0.0));
+    for time in [980, 992] {
+        let edits = [(time, swap.to_vec())];
+        assert_eq!(
+            differing(&play_notes(&before, &edits, &sent), &expected),
+            []
+        );
+    }
+}
+
 /// Gives 1 for each sample, and adds up what all sinks give in their first channel.
 struct Flat {
     first: usize,

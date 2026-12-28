@@ -1279,16 +1279,16 @@ impl<'a> Present<'a> {
         }
     }
 
-    /// The stage of each layer, from the last one to the first. An old edge for notes is needed only
-    /// until the end of the control step, so for them it is that of the next one.
+    /// The stage of each layer at the beginning of the control step, from the last one to the first. An
+    /// old edge for notes is needed only until the end of the step, so for them it is that of the next
+    /// one.
     fn stages<'l>(&self, link: &'l Link) -> impl Iterator<Item = (&'l Layer, Stage)> + use<'l> {
-        let Range { start, end } = self.step;
-        let step = if link.is_for_notes() {
-            end..end + (end - start)
+        let sample = if link.is_for_notes() {
+            self.step.end
         } else {
-            start..end
+            self.step.start
         };
-        link.stages(step, self.length)
+        link.stages(sample..sample + 1, self.length)
     }
 
     fn is_changed(&self, reader: Slot, link: &Link) -> bool {
