@@ -56,14 +56,14 @@ Each of these gets a design of its own, in this order.
 
 | # | Sub-design | Charter | Status |
 |---|---|---|---|
-| 1 | Practices | Agents, lints, conformance tests, READMEs, logging | Draft |
+| 1 | Practices | Agents, lints, conformance tests, READMEs, logging | Approved |
 | 2 | Time and signals | Clock, tempo, meter; sample types, rates, layouts, blocks, control steps | Approved |
 | 3 | Graph | Node contract, edges, groups, schedule, latency, loops, edits, conditions | Approved |
 | 4 | Parameters and CV | Units, descriptions, curves, how CV acts on a parameter | Approved |
 | 5 | State and files | Snapshots, bouncing, audio and MIDI files | Approved |
 | 6 | Effects | Delay, reverb, equalizer, dynamics, saturation, mix; the oversampler | Approved |
 | 7 | Instruments | Notes, chords, voices, harmonics up to Nyquist | Approved |
-| 8 | Example | What it plays, its page and its command line, speed | Draft |
+| 8 | Example | What it plays, its page and its command line, speed | Approved |
 
 ## Principles
 

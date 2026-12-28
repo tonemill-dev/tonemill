@@ -47,6 +47,7 @@ In `crates/tonemill-core/src`:
 | `edit.rs` | Edits of a graph, the check, reasons for refusal |
 | `node.rs` | What a node type declares and what a node does |
 | `registry.rs` | The node types that a graph may name |
+| `layouts.rs` | The layout of each node, from what reaches it |
 | `profile.rs` | Quality profiles |
 | `schedule.rs` | Order, loops, latency, buffers |
 | `fade.rs` | From one schedule to the next |
@@ -69,14 +70,14 @@ In `crates/tonemill-core/src`:
 - A replacement begins with the first values that it brings, and defaults for the rest. A node whose settings change keeps its base values and curves, as [Parameters and CV](04-parameters-and-cv.md) says.
 - Clearing exchanges a node for a fresh one with the same settings, and keeps values as well. So it needs nothing from the author of a node.
 - Removing a node or a group removes the edges that lead to it or from it. Any other edge without an end is a reason for refusal.
-- An application can apply an edit to its own copy of the graph with the same function that the core uses.
+- An application can apply an edit to its own copy of the graph with the same function that the core uses. It checks the graph and finds the layouts, so it needs the node types and the session as well.
 
 ### Which layout a node gets
 
 Most audio inputs count for the layout of the node. An input for another sound, such as a sidechain or the second sound of a product, does not. It finds a layout of its own by the same rules. An output has the layout of the node, or one that a setting chooses.
 
 - The node takes the largest layout that reaches the inputs that count. Mono is smaller than stereo, and stereo is smaller than all others.
-- If its type does not support that one, it takes the next larger one that it does support. A node that needs stereo so gets mono as stereo. A type that supports neither mono nor stereo has to name one layout.
+- If its type does not support that one, it takes the next larger one that it does support. A node that needs stereo so gets mono as stereo. A type without stereo names at most one layout above it, because there would be no telling which of two is meant.
 - If there is none, if two different layouts above stereo meet, or if the type refuses what its inputs got together, the edit is refused. The reason names the node, the edges and their layouts.
 - In a loop, layouts grow until nothing changes any more. This is the smallest solution, and it does not depend on the order in which nodes are looked at.
 - A node that no layout reaches, alone or in a loop without a source, keeps the one that it had. So pulling out the cable before a reverb does not cut its tail. If it had none, it takes the smallest that it supports, so an empty strip changes nothing in a mix.
@@ -124,7 +125,7 @@ Notes reach a node in the order of their times, each exactly once, also when an 
 
 **At the start** the core takes the graph, the node types and the data, and gives its two sides. If it refuses the graph, it gives everything back with the reasons.
 
-**On the control side** a node type is a value, which may hold what its nodes share, such as tables. It lists its settings, for which it needs to know nothing. It turns the plain values from a graph into settings of its author's own type, or refuses them with reasons. From those it says which layouts it supports, describes itself for one of them, a given rate, control step and profile, and makes a node. Only making a node depends on the sample type. It can fail, with a reason, and the edit is then refused. All memory is taken here.
+**On the control side** a node type is a value, which may hold what its nodes share, such as tables. It lists its settings, for which it needs to know nothing. It turns the plain values from a graph into settings of its author's own type, or refuses them with reasons. From those it describes itself for a given rate, control step and profile. The description says which layouts it supports, and of each input and output whether it has the layout of the node, one of its own or a fixed one. Then it makes a node, for the layouts that were found. Only making a node depends on the sample type. It can fail, with a reason, and the edit is then refused. All memory is taken here.
 
 Inputs and outputs are declared with typed keys, as parameters are. When a node is made, it exchanges its keys for places, and a key that was not declared is refused. So nothing can be missing on the audio side.
 
@@ -145,7 +146,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 | Place | The clock, the transport, where the stretch lies in the control step |
 
 - Inputs and several outputs can be used side by side. For tests, a stretch can be made from plain samples.
-- A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does at the beginning of the step, and remembers.
+- A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does in a method of its own, before the first stretch or after the last one. The first sees parameters, CV and the transport, but no sound. The second says whether the node rests.
 - For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. It gives one piece after the other, each with the events at its beginning, and a piece is itself a stretch. So the author writes one loop for sound without changes, and pays nothing for it.
 - A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
 - Nodes are `Send`, and are never used by two threads at once. Node types and shared data are `Send` and `Sync`. Each side of the core can be moved to a thread.
@@ -173,6 +174,7 @@ The application collects them from the control side. Each names what it concerns
 | A profile lengthened a loop | Something came too late, and by how much |
 | Latency lengthens a loop | Notes were dropped |
 | Latency is above a limit that the application chose | A node started again from silence |
+| The tempo brings a time or a rate beyond its range | |
 | An output gave a value that is not a number | A call took longer than its sound lasts |
 | | A source got too few samples |
 

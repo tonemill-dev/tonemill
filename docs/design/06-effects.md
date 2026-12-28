@@ -113,7 +113,7 @@ Harder curves of the saturation promise no limit. Their measured figures stand i
 | Width | From mono, through unchanged, to twice the difference between left and right |
 | Convert | Brings a larger layout into stereo or mono, by the rule in [Time and signals](02-time-and-signals.md) |
 | Split | One output for each channel, named after it. With the setting *pairs*, one stereo output for each pair, and mono for all other channels |
-| Combine | The way back, with inputs of the same names. What is not connected is silent |
+| Combine | The way back, with inputs of the same names and the same setting *pairs*. What is not connected is silent |
 | Multiply | One sound by another, for modulation that is too fast for CV. The second one is mono, for all channels, or in the layout of the first. It has the latency of the oversampler |
 | Meter | Passes sound on unchanged, and gives peak and mean level as CV in decibels |
 | Pure delay | Its time is meant, so it is not reported as latency. In quarter notes it fades from one time to the next while the tempo moves. The delay with echoes glides |
