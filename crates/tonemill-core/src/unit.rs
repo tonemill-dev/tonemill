@@ -1,7 +1,8 @@
 //! Units of parameters and of CV, and numbers that carry one.
 //!
 //! [`Unit`] is a value, for programs that find out while they run what a node has. The other types
-//! are numbers whose unit the compiler knows, so that hertz cannot be taken for decibels:
+//! are numbers whose unit the compiler knows, so that hertz cannot be taken for decibels. [`Time`] and
+//! [`Rate`] are for what can be said in two units.
 //!
 //! ```compile_fail,E0308
 //! use tonemill_core::unit::{Decibels, Hertz};
@@ -243,4 +244,64 @@ quantities! {
     Degrees;
     /// How many times as much, such as a gain.
     Ratio;
+}
+
+/// How long something takes, on the clock or in the music.
+///
+/// It is the type of a parameter that takes both. The node always reads [`Seconds`]: the core turns
+/// quarter notes into them at the tempo of the moment.
+///
+/// ```
+/// use tonemill_core::parameter::{Key, Values};
+/// use tonemill_core::unit::{QuarterNotes, Time};
+///
+/// const TIME: Key<Time> = Key::new("time");
+///
+/// // A dotted eighth, written in two ways.
+/// let one = Values::new().with(TIME, Time::QuarterNotes(0.75));
+/// let other = Values::new().with(TIME, QuarterNotes(0.75).into());
+/// assert_eq!(one, other);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Time {
+    /// In seconds.
+    Seconds(f64),
+    /// In quarter notes.
+    QuarterNotes(f64),
+}
+
+/// How often something repeats, on the clock or in the music.
+///
+/// It is the type of a parameter that takes both. The node reads [`Hertz`], and can ask for the
+/// [length of a cycle](crate::node::Stretch::cycle) in quarter notes if that is what was sent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rate {
+    /// In hertz.
+    Hertz(f64),
+    /// By the length of one cycle in quarter notes. A smaller number is faster.
+    QuarterNotes(f64),
+}
+
+impl From<Seconds> for Time {
+    fn from(time: Seconds) -> Self {
+        Self::Seconds(time.0)
+    }
+}
+
+impl From<QuarterNotes> for Time {
+    fn from(time: QuarterNotes) -> Self {
+        Self::QuarterNotes(time.0)
+    }
+}
+
+impl From<Hertz> for Rate {
+    fn from(rate: Hertz) -> Self {
+        Self::Hertz(rate.0)
+    }
+}
+
+impl From<QuarterNotes> for Rate {
+    fn from(cycle: QuarterNotes) -> Self {
+        Self::QuarterNotes(cycle.0)
+    }
 }

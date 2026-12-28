@@ -5,7 +5,7 @@ use tonemill_core::curve::{Curve, Point, Shape, TimedValue};
 use tonemill_core::live::{Cv, LiveValue};
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Value, ValueErrorKind};
 use tonemill_core::unit::{Decibels, Hertz, Quantity, Ratio, Seconds, Semitones, Unit};
-use tonemill_core::{ControlStep, Flicks, Line};
+use tonemill_core::{ControlStep, Flicks, Line, Meter, SampleRate, Tempo, Transport};
 
 const CUTOFF: Key<Hertz> = Key::new("cutoff");
 const LEVEL: Key<Decibels> = Key::new("level");
@@ -19,6 +19,13 @@ const STEP: u64 = 100;
 
 fn at(time: u64) -> Flicks {
     Flicks::new(time)
+}
+
+/// One that makes no difference to these parameters.
+fn transport() -> Transport {
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let tempo = Tempo::from_bpm(120).expect("not 0");
+    Transport::new(rate, tempo, Meter::new(4, 4).expect("a valid meter"))
 }
 
 /// A parameter as its node plays it, with the descriptions that check what is sent.
@@ -55,14 +62,22 @@ impl Playing {
     fn follow(&mut self, curve: Curve, earliest: u64) -> Option<Curve> {
         let curve = self.parameters.check_curve(self.name(), 0, curve);
         let curve = curve.expect("a curve in the range");
-        self.live.follow(curve, at(earliest))
+        self.live.follow(curve, at(earliest), &transport())
     }
 
     /// Computes a step in which no curve ends, and returns the values before and after it.
     fn step(&mut self, count: u64, cv: Option<Cv>) -> (f64, f64) {
-        assert_eq!(self.live.step(at(count * STEP), cv), None);
+        assert_eq!(self.compute(at(count * STEP), cv), None);
         let reading = self.live.reading();
         (reading.before, reading.now)
+    }
+
+    fn compute(&mut self, end: Flicks, cv: Option<Cv>) -> Option<Curve> {
+        self.live.step(end, &transport(), cv)
+    }
+
+    fn start(&mut self, time: Flicks, cv: Option<Cv>) {
+        self.live.start(time, &transport(), cv);
     }
 
     fn is_still(&self) -> bool {
@@ -108,7 +123,7 @@ fn a_curve_ends_on_its_value_and_comes_back() {
     assert_eq!(live.step(1, None), (200.0, 400.0));
     assert_eq!(live.step(2, None), (400.0, 600.0));
     // It ends within this step, so the last value is there at its end.
-    assert_eq!(live.live.step(at(300), None), Some(curve));
+    assert_eq!(live.compute(at(300), None), Some(curve));
     assert_eq!(live.live.reading().now, 700.0);
     assert_eq!(live.step(4, None), (700.0, 700.0));
     assert!(live.is_still());
@@ -118,7 +133,7 @@ fn a_curve_ends_on_its_value_and_comes_back() {
 fn a_curve_that_ends_with_a_step_ends_in_it() {
     let mut live = cutoff(200.0);
     let _ = live.follow(line(Unit::Hertz, 0, STEP, 300.0), 0);
-    assert!(live.live.step(at(STEP), None).is_some());
+    assert!(live.compute(at(STEP), None).is_some());
     assert_eq!(live.live.reading().now, 300.0);
 }
 
@@ -138,7 +153,7 @@ fn what_is_sent_ends_the_curve_in_progress_from_its_time_on() {
     let ended = live.follow(second.clone(), 100);
     assert_eq!(ended.as_ref(), Some(&first));
     assert_eq!(live.step(2, None), (300.0, 400.0));
-    assert_eq!(live.live.step(at(300), None), Some(second));
+    assert_eq!(live.compute(at(300), None), Some(second));
     assert_eq!(live.live.reading().now, 450.0);
 
     let mut live = start();
@@ -196,13 +211,13 @@ fn an_author_who_says_octaves_gets_octaves() {
 fn cv_that_replaces_hides_the_base_but_does_not_stop_it() {
     let mut live = cutoff(200.0);
     let _ = live.follow(line(Unit::Hertz, 0, 250, 700.0), 0);
-    let replaces = Some(Cv::Replaces(5000.0));
+    let replaces = Some(Cv::Replaces(5000.0, Unit::Hertz));
     assert_eq!(live.step(1, replaces), (200.0, 5000.0));
     assert_eq!(live.step(2, replaces), (5000.0, 5000.0));
     assert!(live.is_still());
     assert_eq!(live.step(2, None), (5000.0, 600.0));
     // The curve comes back also while CV hides it.
-    assert!(live.live.step(at(300), replaces).is_some());
+    assert!(live.compute(at(300), replaces).is_some());
     assert_eq!(live.step(4, None), (5000.0, 700.0));
     assert_eq!(live.step(5, None), (700.0, 700.0));
 }
@@ -213,8 +228,8 @@ fn values_stay_in_the_range_whatever_moves_them() {
     for (count, cv, end) in [
         (1, Cv::Moves(120.0), 20_000.0),
         (2, Cv::Moves(-120.0), 20.0),
-        (3, Cv::Replaces(-5.0), 20.0),
-        (4, Cv::Replaces(f64::INFINITY), 20_000.0),
+        (3, Cv::Replaces(-5.0, Unit::Hertz), 20.0),
+        (4, Cv::Replaces(f64::INFINITY, Unit::Hertz), 20_000.0),
     ] {
         assert_eq!(live.step(count, Some(cv)).1, end, "{cv:?}");
     }
@@ -223,7 +238,10 @@ fn values_stay_in_the_range_whatever_moves_them() {
 #[test]
 fn cv_that_is_not_a_number_does_nothing() {
     let mut live = cutoff(1000.0);
-    for (count, cv) in [(1, Cv::Moves(f64::NAN)), (2, Cv::Replaces(f64::NAN))] {
+    for (count, cv) in [
+        (1, Cv::Moves(f64::NAN)),
+        (2, Cv::Replaces(f64::NAN, Unit::Hertz)),
+    ] {
         assert_eq!(live.step(count, Some(cv)), (1000.0, 1000.0));
     }
 }
@@ -235,7 +253,7 @@ fn a_curve_and_cv_and_the_range_work_together() {
     let octave = Some(Cv::Moves(12.0));
     let values: Vec<_> = (1..5).map(|count| live.step(count, octave).1).collect();
     assert_eq!(values, [6000.0, 10_000.0, 14_000.0, 18_000.0]);
-    assert!(live.live.step(at(500), octave).is_some());
+    assert!(live.compute(at(500), octave).is_some());
     assert_eq!(live.live.reading().now, 20_000.0);
 }
 
@@ -294,7 +312,7 @@ fn a_node_reads_what_was_sent_with_the_type_of_the_key() {
         let mut live = Playing::new(description);
         let _ = live.set(value);
         // CV does nothing here.
-        live.step(1, Some(Cv::Replaces(1.0)));
+        live.step(1, Some(Cv::Replaces(1.0, Unit::Hertz)));
         live.live.reading()
     };
     let wave = Description::choice(WAVE, "", Wave::Sine).expect("different names");
@@ -402,13 +420,17 @@ fn what_was_checked_for_another_parameter_stays_in_the_range() {
     let down = [Point::new(at(500), -0.5, Shape::Exponential)];
     let down = Curve::new_in(Unit::Ratio, at(0), down).expect("a valid curve");
     let down = gain.parameters.check_curve("number", 0, down);
-    let _ = level.live.follow(down.expect("in the range"), at(0));
+    let _ = level
+        .live
+        .follow(down.expect("in the range"), at(0), &transport());
     let (_, now) = level.step(1, None);
     assert!(now <= 6.0, "{now}");
 
     let silent = line(Unit::Decibels, 0, 500, SILENCE);
     let silent = level.parameters.check_curve("number", 0, silent);
-    let _ = gain.live.follow(silent.expect("in the range"), at(0));
+    let _ = gain
+        .live
+        .follow(silent.expect("in the range"), at(0), &transport());
     for count in 1..5 {
         let (_, now) = gain.step(count, None);
         assert!((-1.0..=1.0).contains(&now), "{now}");
@@ -419,17 +441,17 @@ fn what_was_checked_for_another_parameter_stays_in_the_range() {
 fn a_node_that_joins_begins_at_base_and_cv_together() {
     let mut live = cutoff(1000.0);
     let octave = Some(Cv::Moves(12.0));
-    live.live.start(at(0), octave);
+    live.start(at(0), octave);
     assert_eq!(live.step(1, octave), (2000.0, 2000.0));
 
     // Also in the middle of a curve.
     let _ = live.follow(line(Unit::Hertz, 100, 1100, 2000.0), 100);
-    live.live.start(at(600), octave);
+    live.start(at(600), octave);
     assert_eq!(live.step(7, octave), (3000.0, 3200.0));
 
     // Without CV and curve it stands still from the first step on.
     let mut live = cutoff(1000.0);
-    live.live.start(at(0), None);
+    live.start(at(0), None);
     assert_eq!(live.step(1, None), (1000.0, 1000.0));
 }
 
@@ -449,17 +471,21 @@ fn nothing_is_allocated_or_freed_while_playing() {
     let value = live.parameters.check("number", 0, &Hertz(300.0).into());
     let value = value.expect("a possible value");
 
+    let transport = transport();
     let live = &mut live.live;
     let mut back = Vec::with_capacity(4);
     let counted = allocation_counter::measure(|| {
         let [first, second, third] = curves;
-        back.push(live.follow(first, at(0)));
-        back.push(live.step(at(100), Some(Cv::Moves(1.0))));
-        back.push(live.follow(second, at(100)));
-        assert!(live.step(at(200), None).is_none());
-        back.push(live.step(at(300), None));
-        assert!(live.follow(third, at(300)).is_none());
-        assert!(live.step(at(400), Some(Cv::Replaces(50.0))).is_none());
+        back.push(live.follow(first, at(0), &transport));
+        back.push(live.step(at(100), &transport, Some(Cv::Moves(1.0))));
+        back.push(live.follow(second, at(100), &transport));
+        assert!(live.step(at(200), &transport, None).is_none());
+        back.push(live.step(at(300), &transport, None));
+        assert!(live.follow(third, at(300), &transport).is_none());
+        assert!(
+            live.step(at(400), &transport, Some(Cv::Replaces(50.0, Unit::Hertz)))
+                .is_none()
+        );
     });
     assert_eq!((counted.count_total, counted.count_current), (0, 0));
     // The first curve was ended by the second, and that one was over.
@@ -531,7 +557,7 @@ fn play(curves: &[Curve; 2], ends: &[u64], snapshots: bool) -> Vec<(u64, u64)> {
         if snapshots {
             live = live.clone();
         }
-        let _ = live.live.step(at(end), None);
+        let _ = live.compute(at(end), None);
         values.push((end, live.live.reading().now.to_bits()));
         start = end;
     }

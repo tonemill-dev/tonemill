@@ -12,11 +12,11 @@ use crate::live::LiveValue;
 use crate::node::{Channels, Node, NodeDescription, Session, Signal};
 use crate::parameter::Kind;
 use crate::schedule::{
-    Book, BySlot, GAIN, Gathered, HandSize, Hands, Output, Outputs, Plan, Playing, Pool, Role,
-    Room, Running, Schedule, Slot, Slots, Wiring, clusters, describe_gain, order,
+    Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, Output, Outputs, Plan, Playing, Pool,
+    Role, Room, Running, Schedule, Slot, Slots, Wiring, clusters, describe_gain, order,
 };
 use crate::unit::Unit;
-use crate::{AudioBuffer, Flicks, NoteAction, NoteEvent, NoteOrigin, Sample};
+use crate::{AudioBuffer, Flicks, NoteAction, NoteEvent, NoteOrigin, Sample, Transport};
 
 /// How many samples a fade lasts: 5 ms, rounded up to whole control steps.
 pub(crate) fn length(session: &Session) -> u64 {
@@ -284,6 +284,8 @@ pub(crate) struct Names {
 #[derive(Debug, PartialEq)]
 enum SameKind {
     Number(Unit),
+    Time,
+    Rate,
     Whole,
     Choice(Vec<String>),
     Switch,
@@ -300,6 +302,8 @@ impl Names {
     fn add(&mut self, name: &str, place: u32, kind: &Kind) -> Name {
         let kind = match kind {
             Kind::Number(number) => SameKind::Number(number.unit),
+            Kind::Time { .. } => SameKind::Time,
+            Kind::Rate { .. } => SameKind::Rate,
             Kind::Whole { .. } => SameKind::Whole,
             Kind::Choice { names } => SameKind::Choice(names.clone()),
             // No parameter is data.
@@ -1320,8 +1324,8 @@ pub(crate) struct Growth<S> {
     pub(crate) nodes: Vec<Vec<Running<S>>>,
     pub(crate) outputs: Vec<Vec<Outputs<S>>>,
     pub(crate) values: Vec<Vec<Playing>>,
-    /// A longer list for the values that move.
-    pub(crate) moving: Option<Vec<Slot>>,
+    /// Longer lists for the values that move, and for those that wait for another tempo.
+    pub(crate) waiting: Option<[Vec<Slot>; 2]>,
     pub(crate) hands: Option<Hands<S>>,
 }
 
@@ -1424,9 +1428,12 @@ impl<S: Sample> Transition<S> {
         schedule.nodes.grow(&mut growth.nodes);
         memory.values.all.grow(&mut growth.values);
         memory.outputs.grow(&mut growth.outputs);
-        if let Some(moving) = &mut growth.moving {
-            moving.extend_from_slice(&memory.values.moving);
-            std::mem::swap(moving, &mut memory.values.moving);
+        if let Some(longer) = &mut growth.waiting {
+            let own = [&mut memory.values.moving, &mut memory.values.in_music];
+            for (longer, own) in longer.iter_mut().zip(own) {
+                longer.extend_from_slice(own);
+                std::mem::swap(longer, own);
+            }
         }
         if let Some(own) = &mut growth.hands {
             std::mem::swap(own, hands);
@@ -1440,14 +1447,20 @@ impl<S: Sample> Transition<S> {
         hands: &mut Hands<S>,
         start: u64,
         begin: Flicks,
+        transport: &Transport,
     ) {
         self.start = start;
         self.first.exchange(schedule);
         std::mem::swap(&mut schedule.book, &mut self.book);
         let memory = &mut schedule.memory;
+        for (slot, _) in &self.first.values {
+            // Some places are only made empty, which this leaves as they are.
+            let value = &mut memory.values.all[*slot].value;
+            value.start(begin, transport, None);
+        }
         std::mem::swap(&mut memory.buffers, &mut self.buffers);
         for &(from, to) in &self.kept {
-            memory.values.hand_over(from, to, begin);
+            memory.values.hand_over(from, to, begin, transport);
         }
         for &(node, origin) in &self.endings {
             let mut event = NoteEvent::new(start, NoteAction::AllEnd);
@@ -1465,13 +1478,14 @@ impl<S: Sample> Transition<S> {
 impl<S: Sample> Growth<S> {
     fn new(rooms: &mut Rooms, hands: Option<HandSize>, session: &Session) -> Self {
         let (nodes, values) = (rooms.nodes.grown(), rooms.values.grown());
-        // Room for every value, as each can begin to move.
-        let moving = (!values.is_empty()).then(|| Vec::with_capacity(rooms.values.total()));
+        // Room for every value, as each can begin to move, or to wait.
+        let list = || Vec::with_capacity(rooms.values.total());
+        let waiting = (!values.is_empty()).then(|| [list(), list()]);
         Self {
             nodes: segments(&nodes),
             outputs: segments(&nodes),
             values: segments(&values),
-            moving,
+            waiting,
             hands: hands.map(|size| Hands::new(size, session)),
         }
     }
@@ -1484,6 +1498,11 @@ fn segments<T: Default>(sizes: &[u32]) -> Vec<Vec<T>> {
 }
 
 fn running<S: Sample>(part: &Part, role: Role<S>, session: &Session) -> Running<S> {
+    let parameters = part.description.parameters().all_places();
+    let musical = parameters.zip(part.parameters.iter());
+    let musical = musical.filter(|((parameter, _), _)| {
+        matches!(parameter.kind(), Kind::Time { .. } | Kind::Rate { .. })
+    });
     Running {
         id: part.id,
         role,
@@ -1492,6 +1511,7 @@ fn running<S: Sample>(part: &Part, role: Role<S>, session: &Session) -> Running<
         parameters: part.parameters,
         names: Arc::clone(&part.names),
         is_new: true,
+        musical: musical.map(|(_, slot)| slot).collect(),
         ..Running::default()
     }
 }
@@ -1602,12 +1622,18 @@ impl Returned {
             self.conditions
                 .push(Condition::NotesDropped { node, count });
         }
-        if let Some(fault) = running.fault {
+        let mut add = |fault: Option<Fault>, condition: fn(NodeId, Phase) -> Condition| {
+            let Some(fault) = fault else { return };
             let begins = (!fault.is_told).then_some(Phase::Begins);
             let phases = begins.into_iter().chain([Phase::Ends]);
             self.conditions
-                .extend(phases.map(|phase| Condition::NotANumber { node, phase }));
-        }
+                .extend(phases.map(|phase| condition(node, phase)));
+        };
+        add(running.fault, |node, phase| Condition::NotANumber {
+            node,
+            phase,
+        });
+        add(running.held, |node, phase| Condition::Held { node, phase });
         if let Role::Source(Gathered { missing, .. }) = running.role {
             if missing > 0 {
                 self.conditions.push(Condition::SourceTooShort {

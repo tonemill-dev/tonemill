@@ -11,7 +11,9 @@ use crate::live::LiveValue;
 use crate::node::{Channels, Node, Session, Signal};
 use crate::parameter::{Description, Descriptions};
 use crate::unit::Unit;
-use crate::{AudioBuffer, Conversion, Flicks, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample};
+use crate::{
+    AudioBuffer, Conversion, Flicks, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample, Transport,
+};
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
 /// of the node that is heard and the one that hears it.
@@ -458,6 +460,7 @@ impl<S: Sample> Schedule<S> {
                 values: LiveValues {
                     all: Places::new(),
                     moving: Vec::new(),
+                    in_music: Vec::new(),
                 },
                 silence: Silence::new(session),
                 fades: Fades::new(session, edits),
@@ -495,6 +498,10 @@ pub(crate) struct Running<S> {
     pub(crate) dropped: u64,
     /// Set while there are values that are not numbers, and for a second after the last one.
     pub(crate) fault: Option<Fault>,
+    /// The places of its times and rates.
+    pub(crate) musical: Box<[Slot]>,
+    /// Set while the tempo brings one of them beyond its range, and for a second after that.
+    pub(crate) held: Option<Fault>,
 }
 
 /// What is in a place that no node has taken.
@@ -511,16 +518,18 @@ impl<S> Default for Running<S> {
             sent: 0..0,
             dropped: 0,
             fault: None,
+            musical: Box::default(),
+            held: None,
         }
     }
 }
 
-/// Values of a node that are not numbers.
+/// Something that lasts and of which the application is told, such as values that are not numbers.
 #[derive(Debug)]
 pub(crate) struct Fault {
-    /// The first sample of the last control step that had one.
+    /// The first sample of the last control step that had it.
     pub(crate) last: u64,
-    /// Whether the application knows that they began.
+    /// Whether the application knows that it began.
     pub(crate) is_told: bool,
 }
 
@@ -775,6 +784,9 @@ pub(crate) struct LiveValues {
     /// The places of those that have to be computed in the next control step, each once. Those on
     /// which CV acts are not among them, as their nodes compute them.
     pub(crate) moving: Vec<Slot>,
+    /// The places of those that stand still for as long as the tempo does, each once. Some may have
+    /// left the music since.
+    pub(crate) in_music: Vec<Slot>,
 }
 
 impl LiveValues {
@@ -785,12 +797,21 @@ impl LiveValues {
         }
     }
 
+    /// Lets all values that follow the tempo be computed again, as it may be another one.
+    pub(crate) fn wake_in_music(&mut self) {
+        while let Some(place) = self.in_music.pop() {
+            self.all[place].is_in_music = false;
+            self.wake(place);
+        }
+    }
+
     /// Puts other values in some places, and keeps those that were there instead.
     pub(crate) fn exchange(&mut self, others: &mut [(Slot, Playing)]) {
         for (slot, other) in others {
             let place = &mut self.all[*slot];
-            // This belongs to the place, whatever is in it.
+            // These belong to the place, whatever is in it.
             std::mem::swap(&mut place.is_moving, &mut other.is_moving);
+            std::mem::swap(&mut place.is_in_music, &mut other.is_in_music);
             std::mem::swap(place, other);
             if self.all[*slot].is_there {
                 self.wake(*slot);
@@ -799,9 +820,9 @@ impl LiveValues {
     }
 
     /// Lets one value go on where another one is, which stands still from here on.
-    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, time: Flicks) {
+    pub(crate) fn hand_over(&mut self, from: Slot, to: Slot, time: Flicks, transport: &Transport) {
         let mut old = std::mem::replace(&mut self.all[from].value, LiveValue::vacant());
-        self.all[to].value.take_over(&mut old, time);
+        self.all[to].value.take_over(&mut old, time, transport);
         self.all[from].value = old;
         self.wake(from);
     }
@@ -809,12 +830,18 @@ impl LiveValues {
 
 /// A value in its place.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is so whatever the others are"
+)]
 pub(crate) struct Playing {
     pub(crate) value: LiveValue,
     /// Whether CV acts on it, or has until now.
     pub(crate) is_steered: bool,
     /// Whether it is among those that move.
     pub(crate) is_moving: bool,
+    /// Whether it is among those that wait for another tempo.
+    pub(crate) is_in_music: bool,
     /// Whether there is a value at all.
     pub(crate) is_there: bool,
 }
@@ -825,6 +852,7 @@ impl Playing {
             value,
             is_steered,
             is_moving: false,
+            is_in_music: false,
             is_there: true,
         }
     }

@@ -14,7 +14,7 @@ use crate::graph::{
     Target,
 };
 use crate::node::{NodeDescription, Session, Signal};
-use crate::parameter::{CheckedValue, Kind, ValueError, Values, ValuesError};
+use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{self, GAIN};
 use crate::unit::Unit;
@@ -407,7 +407,7 @@ pub enum Refusal {
         /// What its target takes.
         to: Signal,
     },
-    /// An edge leads to a parameter that is not a number, which nothing can move.
+    /// An edge leads to a parameter that is no number, time or rate, which nothing can move.
     NotANumber(EdgeId),
     /// The gain of an edge has another unit, or is more than a sample can hold.
     #[non_exhaustive]
@@ -735,15 +735,17 @@ impl<'a> Ends<'a> {
             Target::Parameter { place, action, .. } => {
                 let parameters = description.parameters();
                 let kind = parameters.get(name).expect("it was found before").kind();
-                let &Kind::Number(kind) = kind else {
-                    return Err(Refusal::NotANumber(id));
-                };
+                let own = kind.numbers().next().ok_or(Refusal::NotANumber(id))?;
                 let (unit, gain_unit) = match action {
-                    CvAction::Replaces => (kind.unit, Unit::Ratio),
-                    CvAction::Moves if from == Signal::Cv(Unit::Plain) => {
-                        (Unit::Plain, kind.moved_by)
+                    CvAction::Replaces => {
+                        let mut units = kind.numbers().map(|number| number.unit);
+                        let same = units.find(|unit| from == Signal::Cv(*unit));
+                        (same.unwrap_or(own.unit), Unit::Ratio)
                     }
-                    CvAction::Moves => (kind.moved_by, Unit::Ratio),
+                    CvAction::Moves if from == Signal::Cv(Unit::Plain) => {
+                        (Unit::Plain, own.moved_by)
+                    }
+                    CvAction::Moves => (own.moved_by, Unit::Ratio),
                 };
                 let to = Signal::Cv(unit);
                 if from != to {

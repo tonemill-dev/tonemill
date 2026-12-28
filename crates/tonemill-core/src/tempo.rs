@@ -69,7 +69,7 @@ impl TempoLine {
     #[expect(clippy::missing_panics_doc, reason = "it lies between two tempos")]
     #[must_use]
     pub fn tempo(self, elapsed: Flicks) -> Tempo {
-        if elapsed >= self.over {
+        if self.has_arrived(elapsed) {
             return self.to;
         }
         let over = i128::from(self.over.get());
@@ -78,6 +78,27 @@ impl TempoLine {
             .ok()
             .and_then(Tempo::from_milli_bpm)
             .expect("a value between two tempos is a tempo")
+    }
+
+    /// How many seconds a quarter note lasts after some time, at the tempo of that moment. It follows
+    /// a tempo that moves without the steps of [`tempo`](Self::tempo).
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "exact below 147 days, and close beyond"
+    )]
+    pub(crate) fn quarter_note(self, elapsed: Flicks) -> f64 {
+        let [from, to] = [self.from, self.to].map(|tempo| f64::from(tempo.milli_bpm()));
+        let milli_bpm = if self.has_arrived(elapsed) {
+            to
+        } else {
+            from + (to - from) * (elapsed.get() as f64 / self.over.get() as f64)
+        };
+        60_000.0 / milli_bpm
+    }
+
+    /// Whether the tempo stands still after some time.
+    pub(crate) fn has_arrived(self, elapsed: Flicks) -> bool {
+        elapsed >= self.over
     }
 
     /// How many steps of a [`Position`] the music moves in this time: the area under the line,

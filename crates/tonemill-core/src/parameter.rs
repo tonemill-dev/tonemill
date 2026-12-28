@@ -9,8 +9,8 @@ use std::ops::RangeInclusive;
 use crate::curve::{Curve, Point};
 use crate::data::{Content, DataId};
 use crate::unit::{
-    AnyQuantity, Decibels, Degrees, Hertz, Octaves, Plain, Quantity, QuarterNotes, Ratio, Seconds,
-    Semitones, Unit,
+    AnyQuantity, Decibels, Degrees, Hertz, Octaves, Plain, Quantity, QuarterNotes, Rate, Ratio,
+    Seconds, Semitones, Time, Unit,
 };
 use crate::{ControlStep, Flicks, Line, Sample};
 
@@ -72,26 +72,35 @@ pub trait Choice: Copy + 'static {
     fn name(self) -> &'static str;
 }
 
-/// The type of a parameter or a setting: a [`Quantity`], a [`WholeNumber`], a switch as `bool`, a
-/// [`Choice`], or a [`DataId`] for a setting.
+/// The type of a parameter or a setting: a [`Quantity`], a [`Time`], a [`Rate`], a [`WholeNumber`], a
+/// switch as `bool`, a [`Choice`], or a [`DataId`] for a setting.
 #[diagnostic::on_unimplemented(
     message = "a parameter or a setting cannot be of type `{Self}`",
-    note = "it is a quantity such as `Hertz`, `i32`, `u32`, `bool`, `DataId`, or an enum that implements `Choice`"
+    note = "it is a quantity such as `Hertz`, `Time`, `Rate`, `i32`, `u32`, `bool`, `DataId`, or an enum that implements `Choice`"
 )]
 pub trait ValueType: sealed::FromValue + Copy + Into<Value> {}
 
 /// The type of a parameter, which is every [`ValueType`] that can change while a node plays.
-pub trait ParameterType: ValueType + sealed::FromBase {}
+pub trait ParameterType: ValueType {
+    /// What a node reads: seconds of a [`Time`], hertz of a [`Rate`], and of all others the type
+    /// itself.
+    type Read: sealed::FromBase + Copy;
+}
 
 /// A whole number: `u32` for what is counted, and `i32` for what can be below zero.
 pub trait WholeNumber: ParameterType + Into<i64> + Into<f64> + sealed::Whole {}
 
 mod sealed {
-    use super::{Value, ValueErrorKind};
+    use super::{Kind, Value, ValueErrorKind};
 
     #[expect(unnameable_types, reason = "a name would let others implement it")]
     pub trait FromValue: Sized {
         fn from_value(value: &Value) -> Result<Self, ValueErrorKind>;
+
+        /// Whether a node can read a parameter of this kind as this type, if its values are right.
+        fn reads(kind: &Kind) -> bool {
+            !matches!(kind, Kind::Time { .. } | Kind::Rate { .. })
+        }
     }
 
     #[expect(unnameable_types, reason = "a name would let others implement it")]
@@ -132,12 +141,57 @@ macro_rules! quantity_values {
         }
 
         impl ValueType for $name {}
-        impl ParameterType for $name {}
+        impl ParameterType for $name {
+            type Read = Self;
+        }
     )*};
 }
 
 quantity_values! {
     Plain Hertz Decibels Seconds QuarterNotes Semitones Octaves Degrees Ratio
+}
+
+macro_rules! values_in_two_units {
+    ($($name:ident: $own:ident;)*) => {$(
+        impl From<$name> for Value {
+            fn from(value: $name) -> Self {
+                match value {
+                    $name::$own(number) => $own(number).into(),
+                    $name::QuarterNotes(number) => QuarterNotes(number).into(),
+                }
+            }
+        }
+
+        impl sealed::FromValue for $name {
+            fn from_value(value: &Value) -> Result<Self, ValueErrorKind> {
+                match *value {
+                    Value::Number { number, unit: $own::UNIT } => Ok(Self::$own(number)),
+                    Value::Number { number, unit: Unit::QuarterNotes } => {
+                        Ok(Self::QuarterNotes(number))
+                    }
+                    Value::Number { unit, .. } => Err(ValueErrorKind::OtherUnit {
+                        expected: [$own::UNIT, Unit::QuarterNotes],
+                        given: unit,
+                    }),
+                    _ => Err(ValueErrorKind::Kind),
+                }
+            }
+
+            fn reads(kind: &Kind) -> bool {
+                matches!(kind, Kind::$name { .. })
+            }
+        }
+
+        impl ValueType for $name {}
+        impl ParameterType for $name {
+            type Read = $own;
+        }
+    )*};
+}
+
+values_in_two_units! {
+    Time: Seconds;
+    Rate: Hertz;
 }
 
 macro_rules! whole_values {
@@ -168,7 +222,9 @@ macro_rules! whole_values {
 
         impl sealed::Whole for $number {}
         impl ValueType for $number {}
-        impl ParameterType for $number {}
+        impl ParameterType for $number {
+            type Read = Self;
+        }
         impl WholeNumber for $number {}
     )*};
 }
@@ -200,7 +256,9 @@ impl sealed::FromBase for bool {
 }
 
 impl ValueType for bool {}
-impl ParameterType for bool {}
+impl ParameterType for bool {
+    type Read = Self;
+}
 
 impl From<DataId> for Value {
     fn from(id: DataId) -> Self {
@@ -251,7 +309,9 @@ impl<C: Choice> sealed::FromBase for C {
 }
 
 impl<C: Choice> ValueType for C {}
-impl<C: Choice> ParameterType for C {}
+impl<C: Choice> ParameterType for C {
+    type Read = C;
+}
 
 /// The name of a parameter or a setting together with its type.
 ///
@@ -404,12 +464,12 @@ impl<T: ParameterType> Key<T> {
     /// Gives the numbers of the audio side the type of this key, which has to be that of the
     /// parameter.
     #[must_use]
-    pub fn read(self, reading: Reading<f64>) -> Reading<T> {
+    pub fn read(self, reading: Reading<f64>) -> Reading<T::Read> {
         Reading::of(reading)
     }
 }
 
-impl<T: ParameterType> Reading<T> {
+impl<T: sealed::FromBase> Reading<T> {
     /// The numbers of the audio side with the type of their parameter.
     pub(crate) fn of(reading: Reading<f64>) -> Self {
         Self {
@@ -510,8 +570,26 @@ pub struct Number {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Kind {
-    /// A number with a unit. It moves along curves and by CV, and all others change at once.
+    /// A number with a unit. It moves along curves and by CV, as a time and a rate do. All others
+    /// change at once.
     Number(Number),
+    /// A time that is sent in seconds or in quarter notes. The node reads seconds.
+    #[non_exhaustive]
+    Time {
+        /// What it is in seconds.
+        seconds: Number,
+        /// What it is in quarter notes.
+        quarter_notes: Number,
+    },
+    /// How often something repeats, sent in hertz or as the length of one cycle in quarter notes. The
+    /// node reads hertz.
+    #[non_exhaustive]
+    Rate {
+        /// What it is in hertz.
+        hertz: Number,
+        /// What the length of one cycle is in quarter notes.
+        quarter_notes: Number,
+    },
     /// A whole number.
     #[non_exhaustive]
     Whole {
@@ -636,23 +714,74 @@ impl Description {
         range: RangeInclusive<f64>,
         default: f64,
     ) -> Result<Self, DescriptionError> {
-        let (low, high) = range.into_inner();
-        if !(unit.takes(low) && high.is_finite() && low <= high) {
-            let kind = DescriptionErrorKind::Range { low, high };
-            return Err(DescriptionError::new(name, kind));
-        }
-        let number = Number {
-            unit,
-            low,
-            high,
-            moved_by: unit.moved_by(),
-            scale: Scale::Linear,
-        };
+        let number = Number::new(unit, name, range)?;
         let default = Value::Number {
             number: default,
             unit,
         };
         Self::new(name, text, Kind::Number(number), default)
+    }
+
+    /// A time, with one range for each unit in which it can be sent. A control for it is linear, and
+    /// it is moved by octaves.
+    ///
+    /// ```
+    /// use tonemill_core::parameter::{Description, Key};
+    /// use tonemill_core::unit::{QuarterNotes, Seconds, Time};
+    ///
+    /// const TIME: Key<Time> = Key::new("time");
+    ///
+    /// let seconds = Seconds(0.001)..=Seconds(2.0);
+    /// let quarter_notes = QuarterNotes(0.125)..=QuarterNotes(8.0);
+    /// let default = Time::QuarterNotes(0.5);
+    /// let time = Description::time(TIME, "Time", seconds, quarter_notes, default)?;
+    /// # Ok::<(), tonemill_core::parameter::DescriptionError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// If a range is empty or endless or begins below zero, or if the default is not in that of its
+    /// unit.
+    pub fn time(
+        key: Key<Time>,
+        text: impl Into<String>,
+        seconds: RangeInclusive<Seconds>,
+        quarter_notes: RangeInclusive<QuarterNotes>,
+        default: Time,
+    ) -> Result<Self, DescriptionError> {
+        let kind = Kind::Time {
+            seconds: Number::from_zero(key.name, seconds)?,
+            quarter_notes: Number::from_zero(key.name, quarter_notes)?,
+        };
+        Self::new(key.name, text, kind, default.into())
+    }
+
+    /// A rate, with a range in hertz and one for the length of a cycle in quarter notes. A control
+    /// for it is linear, and it is moved by octaves: one more is twice the speed in both units.
+    ///
+    /// # Errors
+    ///
+    /// As for [`time`](Self::time), and if a cycle could be as short as nothing.
+    pub fn rate(
+        key: Key<Rate>,
+        text: impl Into<String>,
+        hertz: RangeInclusive<Hertz>,
+        quarter_notes: RangeInclusive<QuarterNotes>,
+        default: Rate,
+    ) -> Result<Self, DescriptionError> {
+        let hertz = Number {
+            moved_by: Unit::Octaves,
+            ..Number::from_zero(key.name, hertz)?
+        };
+        let quarter_notes = Number::from_zero(key.name, quarter_notes)?;
+        if quarter_notes.low <= 0.0 {
+            return Err(quarter_notes.no_range(key.name));
+        }
+        let kind = Kind::Rate {
+            hertz,
+            quarter_notes,
+        };
+        Self::new(key.name, text, kind, default.into())
     }
 
     /// A whole number.
@@ -725,43 +854,58 @@ impl Description {
         }
     }
 
-    /// The same with a logarithmic control.
+    /// The same with a logarithmic control, for a time and a rate in both units.
     ///
     /// # Errors
     ///
-    /// If it is not a number, or if the range does not begin above zero.
-    pub fn logarithmic(mut self) -> Result<Self, DescriptionError> {
-        let number = self.number_mut()?;
-        let low = number.low;
-        if low <= 0.0 {
-            return Err(self.error(DescriptionErrorKind::Logarithm { low }));
-        }
-        number.scale = Scale::Logarithmic;
-        Ok(self)
+    /// If it is not a number, a time or a rate, or if a range does not begin above zero.
+    pub fn logarithmic(self) -> Result<Self, DescriptionError> {
+        self.with_numbers(|number| {
+            let low = number.low;
+            if low <= 0.0 {
+                return Err(DescriptionErrorKind::Logarithm { low });
+            }
+            number.scale = Scale::Logarithmic;
+            Ok(())
+        })
     }
 
-    /// The same, but moved by another unit.
+    /// The same, but moved by another unit. A time and a rate are always moved by octaves.
     ///
     /// # Errors
     ///
     /// If it is not a number, or if this unit [cannot move it](Unit::can_be_moved_by).
-    pub fn moved_by(mut self, by: Unit) -> Result<Self, DescriptionError> {
-        let number = self.number_mut()?;
-        let unit = number.unit;
-        if !unit.can_be_moved_by(by) {
-            return Err(self.error(DescriptionErrorKind::Movement { unit, by }));
-        }
-        number.moved_by = by;
-        Ok(self)
+    pub fn moved_by(self, by: Unit) -> Result<Self, DescriptionError> {
+        self.with_numbers(|number| {
+            let unit = number.unit;
+            if !unit.can_be_moved_by(by) {
+                return Err(DescriptionErrorKind::Movement { unit, by });
+            }
+            number.moved_by = by;
+            Ok(())
+        })
     }
 
-    fn number_mut(&mut self) -> Result<&mut Number, DescriptionError> {
-        match &mut self.kind {
-            Kind::Number(number) => Ok(number),
-            _ => Err(DescriptionError::new(
-                &self.name,
-                DescriptionErrorKind::OnlyForNumbers,
-            )),
+    /// Changes the number in each unit.
+    fn with_numbers(
+        mut self,
+        change: impl Fn(&mut Number) -> Result<(), DescriptionErrorKind>,
+    ) -> Result<Self, DescriptionError> {
+        let changed = match &mut self.kind {
+            Kind::Number(number) => change(number),
+            Kind::Time {
+                seconds: own,
+                quarter_notes,
+            }
+            | Kind::Rate {
+                hertz: own,
+                quarter_notes,
+            } => change(own).and_then(|()| change(quarter_notes)),
+            _ => Err(DescriptionErrorKind::OnlyForNumbers),
+        };
+        match changed {
+            Ok(()) => Ok(self),
+            Err(kind) => Err(self.error(kind)),
         }
     }
 
@@ -836,15 +980,57 @@ impl Description {
 }
 
 impl Kind {
+    /// The numbers that can be sent for it, one for each unit: one for a number, two for a time and a
+    /// rate, and none for all others. The node reads the unit of the first one.
+    ///
+    /// A program that draws a control for a number can draw one for each of them.
+    pub fn numbers(&self) -> impl Iterator<Item = &Number> {
+        let (own, other) = match self {
+            Self::Number(number) => (Some(number), None),
+            Self::Time {
+                seconds: own,
+                quarter_notes,
+            }
+            | Self::Rate {
+                hertz: own,
+                quarter_notes,
+            } => (Some(own), Some(quarter_notes)),
+            _ => (None, None),
+        };
+        own.into_iter().chain(other)
+    }
+
+    /// The number in this unit.
+    fn number_in(&self, given: Unit) -> Result<&Number, ValueErrorKind> {
+        let mut numbers = self.numbers();
+        if let Some(number) = numbers.find(|number| number.unit == given) {
+            return Ok(number);
+        }
+        let mut units = self.numbers().map(|number| number.unit);
+        Err(match (units.next(), units.next()) {
+            (Some(expected), None) => ValueErrorKind::Unit { expected, given },
+            (Some(own), Some(other)) => ValueErrorKind::OtherUnit {
+                expected: [own, other],
+                given,
+            },
+            (None, _) => ValueErrorKind::Kind,
+        })
+    }
+
     /// The lowest and the highest number as which the audio side holds a value. A whole number is
-    /// held as it is, a choice as its place in the list, and a switch as 0 or 1.
+    /// held as it is, a choice as its place in the list, and a switch as 0 or 1. A time is held in
+    /// seconds, and a rate in hertz.
     pub(crate) fn range(&self) -> (f64, f64) {
         #[expect(
             clippy::cast_precision_loss,
             reason = "whole numbers have at most 33 bits, and lists are short"
         )]
         match self {
-            Self::Number(number) => (number.low, number.high),
+            Self::Number(number)
+            | Self::Time {
+                seconds: number, ..
+            }
+            | Self::Rate { hertz: number, .. } => (number.low, number.high),
             Self::Whole { low, high } => (*low as f64, *high as f64),
             Self::Choice { names } => (0.0, names.len().saturating_sub(1) as f64),
             Self::Switch => (0.0, 1.0),
@@ -863,9 +1049,9 @@ impl Kind {
     /// The number as which the audio side holds a value. No parameter is data.
     fn base(&self, value: &Value) -> Result<CheckedValue, ValueErrorKind> {
         let number = match (self, value) {
-            (Self::Number(kind), &Value::Number { number, unit }) => {
-                kind.check_unit(unit)?;
-                number
+            (_, &Value::Number { number, unit }) => {
+                self.number_in(unit)?.check(number)?;
+                return Ok(CheckedValue { number, unit });
             }
             #[expect(clippy::cast_precision_loss, reason = "exact within the range")]
             (Self::Whole { .. }, &Value::Whole(number)) => number as f64,
@@ -877,47 +1063,76 @@ impl Kind {
             (Self::Switch, &Value::Switch(on)) => on.into(),
             _ => return Err(ValueErrorKind::Kind),
         };
-        self.check_range(number)?;
-        Ok(CheckedValue(number))
+        check_range(number, self.range())?;
+        let unit = Unit::Plain;
+        Ok(CheckedValue { number, unit })
     }
 
     fn check_curve(&self, curve: &Curve) -> Result<(), ValueErrorKind> {
-        let Self::Number(kind) = self else {
-            return Err(ValueErrorKind::Curve);
-        };
-        kind.check_unit(curve.unit())?;
+        let kind = self.number_in(curve.unit()).map_err(|error| match error {
+            ValueErrorKind::Kind => ValueErrorKind::Curve,
+            error => error,
+        })?;
         for (point, values) in curve.points().iter().map(Point::values).enumerate() {
             for number in values {
-                self.check_range(number)
-                    .map_err(|_| ValueErrorKind::Point {
-                        point,
-                        number,
-                        low: kind.low,
-                        high: kind.high,
-                    })?;
+                kind.check(number).map_err(|_| ValueErrorKind::Point {
+                    point,
+                    number,
+                    low: kind.low,
+                    high: kind.high,
+                })?;
             }
         }
         Ok(())
     }
+}
 
-    fn check_range(&self, number: f64) -> Result<(), ValueErrorKind> {
-        let (low, high) = self.range();
-        if (low..=high).contains(&number) {
-            Ok(())
-        } else {
-            Err(ValueErrorKind::Range { number, low, high })
-        }
+fn check_range(number: f64, (low, high): (f64, f64)) -> Result<(), ValueErrorKind> {
+    if (low..=high).contains(&number) {
+        Ok(())
+    } else {
+        Err(ValueErrorKind::Range { number, low, high })
     }
 }
 
 impl Number {
-    fn check_unit(&self, given: Unit) -> Result<(), ValueErrorKind> {
-        if given == self.unit {
-            Ok(())
+    /// One with a linear control that is moved by the usual unit. The name is for the error.
+    fn new(unit: Unit, name: &str, range: RangeInclusive<f64>) -> Result<Self, DescriptionError> {
+        let (low, high) = range.into_inner();
+        let number = Self {
+            unit,
+            low,
+            high,
+            moved_by: unit.moved_by(),
+            scale: Scale::Linear,
+        };
+        if unit.takes(low) && high.is_finite() && low <= high {
+            Ok(number)
         } else {
-            let expected = self.unit;
-            Err(ValueErrorKind::Unit { expected, given })
+            Err(number.no_range(name))
         }
+    }
+
+    /// The same for what is never below zero.
+    fn from_zero<Q: Quantity>(
+        name: &str,
+        range: RangeInclusive<Q>,
+    ) -> Result<Self, DescriptionError> {
+        let (low, high) = range.into_inner();
+        let number = Self::new(Q::UNIT, name, low.into()..=high.into())?;
+        if number.low < 0.0 {
+            return Err(number.no_range(name));
+        }
+        Ok(number)
+    }
+
+    fn no_range(&self, name: &str) -> DescriptionError {
+        let (low, high) = (self.low, self.high);
+        DescriptionError::new(name, DescriptionErrorKind::Range { low, high })
+    }
+
+    fn check(&self, number: f64) -> Result<(), ValueErrorKind> {
+        check_range(number, (self.low, self.high))
     }
 }
 
@@ -926,11 +1141,19 @@ impl Number {
 /// The audio side takes only values and curves that were checked, so that no node reads one that
 /// makes no sense.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CheckedValue(f64);
+pub struct CheckedValue {
+    number: f64,
+    /// [`Unit::Plain`] for what is not a number.
+    unit: Unit,
+}
 
 impl CheckedValue {
     pub(crate) const fn get(self) -> f64 {
-        self.0
+        self.number
+    }
+
+    pub(crate) const fn unit(self) -> Unit {
+        self.unit
     }
 }
 
@@ -1049,8 +1272,8 @@ impl Descriptions {
     ///
     /// # Errors
     ///
-    /// If there is no such parameter, if it is not a number or has another unit, or if a point or
-    /// a control point is out of its range.
+    /// If there is no such parameter, if it cannot follow a curve or not one in this unit, or if a
+    /// point or a control point is out of its range.
     pub fn check_curve(
         &self,
         name: &str,
@@ -1068,6 +1291,9 @@ impl Descriptions {
     pub(crate) fn position<T: ValueType>(&self, key: Key<T>) -> Option<usize> {
         let description = self.get(key.name)?;
         T::from_value(description.default_value(key.place)?).ok()?;
+        if !T::reads(description.kind()) {
+            return None;
+        }
         self.position_by_name(key.name, key.place)
     }
 
@@ -1136,7 +1362,7 @@ impl DescriptionError {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum DescriptionErrorKind {
-    /// The range is empty or endless.
+    /// The range is empty or endless. That of a time or a rate can also be too low.
     Range {
         /// Its lowest value.
         low: f64,
@@ -1162,7 +1388,7 @@ pub enum DescriptionErrorKind {
         /// The unit that was to move it.
         by: Unit,
     },
-    /// Only a number has a scale or is moved.
+    /// Only a number, a time and a rate have a scale and are moved.
     OnlyForNumbers,
     /// Two of its choices have this name.
     Choice(String),
@@ -1190,7 +1416,7 @@ impl fmt::Display for DescriptionError {
             ),
             DescriptionErrorKind::Movement { unit, by } => write!(f, "{by} cannot move {unit}"),
             DescriptionErrorKind::OnlyForNumbers => {
-                f.write_str("only a number has a scale or is moved")
+                f.write_str("only a number, a time and a rate have a scale and are moved")
             }
             DescriptionErrorKind::Choice(name) => write!(f, "two choices are called \"{name}\""),
             DescriptionErrorKind::Name => f.write_str("the name appears twice"),
@@ -1288,6 +1514,13 @@ pub enum ValueErrorKind {
         /// The unit of the number.
         given: Unit,
     },
+    /// The number of a time or a rate counts something else.
+    OtherUnit {
+        /// The units of which one belongs there.
+        expected: [Unit; 2],
+        /// The unit of the number.
+        given: Unit,
+    },
     /// The number is out of range, or not a number.
     Range {
         /// The number.
@@ -1301,7 +1534,7 @@ pub enum ValueErrorKind {
     Whole(i64),
     /// There is no choice with this name.
     Choice(String),
-    /// Only a number can follow a curve.
+    /// Only a number, a time and a rate can follow a curve.
     Curve,
     /// A point of a curve, or a control point on the way to it, is out of range.
     Point {
@@ -1324,12 +1557,16 @@ impl fmt::Display for ValueErrorKind {
             Self::Missing => f.write_str("there is no value"),
             Self::Kind => f.write_str("the value is of another kind"),
             Self::Unit { expected, given } => write!(f, "expected {expected} and not {given}"),
+            Self::OtherUnit {
+                expected: [own, other],
+                given,
+            } => write!(f, "expected {own} or {other} and not {given}"),
             Self::Range { number, low, high } => {
                 write!(f, "{number} is not between {low} and {high}")
             }
             Self::Whole(number) => write!(f, "{number} does not fit the type of the key"),
             Self::Choice(name) => write!(f, "there is no choice \"{name}\""),
-            Self::Curve => f.write_str("only a number can follow a curve"),
+            Self::Curve => f.write_str("only a number, a time and a rate can follow a curve"),
             Self::Point {
                 point,
                 number,

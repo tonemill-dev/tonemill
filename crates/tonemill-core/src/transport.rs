@@ -180,6 +180,16 @@ impl Transport {
         self.line.tempo(self.on_line(time))
     }
 
+    /// How many seconds a quarter note lasts at a time, also while the music stands still.
+    pub(crate) fn quarter_note(&self, time: Flicks) -> f64 {
+        self.line.quarter_note(self.on_line(time))
+    }
+
+    /// Whether the tempo stays as it is from a time on.
+    pub(crate) fn has_steady_tempo(&self, time: Flicks) -> bool {
+        self.line.has_arrived(self.on_line(time))
+    }
+
     /// The position of the music at a time.
     #[must_use]
     pub fn position(self, time: Flicks) -> Position {
@@ -298,6 +308,16 @@ pub struct Transports<'a> {
     /// The changes within the stretch, in the order of time and at most one for each sample. One at
     /// the first sample is among them, so that a node learns whether it is a jump.
     pub changes: &'a [TransportChange],
+}
+
+impl Transports<'_> {
+    /// What holds at the last sample.
+    #[must_use]
+    pub fn at_end(&self) -> &Transport {
+        self.changes
+            .last()
+            .map_or(&self.at_start, |last| &last.transport)
+    }
 }
 
 /// The transport during one control step, as the audio side keeps it.

@@ -72,6 +72,15 @@ pub enum Condition {
         /// Whether it begins or is over. It is over after a second without such a value.
         phase: Phase,
     },
+    /// A time or a rate of a node was sent in quarter notes, and the tempo has brought it beyond the
+    /// range that it has in seconds or hertz. It is held at the end of that range.
+    #[non_exhaustive]
+    Held {
+        /// The node.
+        node: NodeId,
+        /// Whether it begins or is over. It is over after a second in which nothing was held.
+        phase: Phase,
+    },
     /// The application brought too few samples for a source, which was silent for the rest.
     #[non_exhaustive]
     SourceTooShort {
@@ -136,19 +145,23 @@ impl Conditions {
     /// Adds a condition to what is there of its kind.
     pub(crate) fn add(&mut self, condition: Condition) {
         use Condition::{
-            EditApplied, EditOver, Late, NotANumber, NotFound, NotesDropped, SourceTooShort,
+            EditApplied, EditOver, Held, Late, NotANumber, NotFound, NotesDropped, SourceTooShort,
         };
 
         // The end of what lasts was not told yet, and it goes on.
-        if let NotANumber {
-            node,
-            phase: Phase::Begins,
-        } = condition
-        {
-            let end = NotANumber {
+        let phase = Phase::Ends;
+        let end = match condition {
+            NotANumber {
                 node,
-                phase: Phase::Ends,
-            };
+                phase: Phase::Begins,
+            } => Some(NotANumber { node, phase }),
+            Held {
+                node,
+                phase: Phase::Begins,
+            } => Some(Held { node, phase }),
+            _ => None,
+        };
+        if let Some(end) = end {
             if let Some(place) = self.0.iter().position(|known| *known == end) {
                 self.0.remove(place);
                 return;
@@ -237,6 +250,9 @@ fn log(condition: Condition) {
         }
         Condition::NotANumber { node, phase } => {
             warn!(%node, ?phase, "an output gives values that are not numbers");
+        }
+        Condition::Held { node, phase } => {
+            warn!(%node, ?phase, "the tempo brings a time or a rate beyond its range");
         }
         Condition::SourceTooShort { source, samples } => {
             warn!(node = %source, samples, "a source got too few samples");

@@ -96,7 +96,7 @@ use crate::parameter::{
 };
 use crate::profile::Profile;
 use crate::schedule::{AudioOut, CvOut, Inputs, Playing, Silence};
-use crate::unit::{AnyQuantity, Quantity, Unit};
+use crate::unit::{AnyQuantity, Quantity, QuarterNotes, Rate, Unit};
 use crate::{
     Audio, AudioBuffer, AudioMut, ControlStep, Flicks, Layout, Line, NoteBuffer, NoteEvent,
     NoteOrigin, Sample, SampleRate, Transport, TransportChange, Transports,
@@ -972,10 +972,23 @@ impl<'a, S: Sample> Stretch<'a, S> {
         self.heard.notes
     }
 
-    /// The value of a parameter in this control step.
+    /// The value of a parameter in this control step. A [`Time`](crate::unit::Time) is read in
+    /// seconds and a [`Rate`] in hertz, whatever was sent.
     #[must_use]
-    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T> {
+    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T::Read> {
         Reading::of(self.number_at(place.index))
+    }
+
+    /// The length of one cycle at the end of this control step, if the rate comes from a length in
+    /// quarter notes and not from hertz.
+    ///
+    /// With it, what repeats can follow the bars: its phase is the
+    /// [position](crate::Transport::position) divided by the length, which is right after every jump.
+    /// CV that moves the rate moves the length as well. It stays within its range in quarter notes,
+    /// also where the tempo brings the rate beyond that in hertz.
+    #[must_use]
+    pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
+        self.heard.parameters[place.index].value.cycle()
     }
 
     /// The value of a parameter that is a number, but whose unit is found out while the program

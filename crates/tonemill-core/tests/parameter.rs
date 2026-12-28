@@ -6,7 +6,9 @@ use tonemill_core::parameter::{
     Choice, Description, DescriptionError, DescriptionErrorKind, Descriptions, Key, Kind, Scale,
     Value, ValueErrorKind, Values,
 };
-use tonemill_core::unit::{Decibels, Hertz, Octaves, Plain, Ratio, Seconds, Unit};
+use tonemill_core::unit::{
+    Decibels, Hertz, Octaves, Plain, QuarterNotes, Rate, Ratio, Seconds, Time, Unit,
+};
 
 const CUTOFF: Key<Hertz> = Key::new("cutoff");
 const LEVEL: Key<Decibels> = Key::new("level");
@@ -15,6 +17,9 @@ const WAVE: Key<Wave> = Key::new("wave");
 const MUTE: Key<bool> = Key::new("mute");
 const ROOM: Key<DataId> = Key::new("room");
 const PARTIALS: Key<DataId> = Key::new("partials");
+
+const TIME: Key<Time> = Key::new("time");
+const RATE: Key<Rate> = Key::new("rate");
 
 const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
 
@@ -73,6 +78,20 @@ fn reverb_settings() -> [Description; 2] {
         Description::data(ROOM, "Room", Content::Sound),
         Description::data(PARTIALS, "Partials", Content::Numbers { meaning }),
     ]
+}
+
+/// Up to 2 seconds or 8 quarter notes, from these ends.
+fn time(seconds: f64, quarter_notes: f64, default: Time) -> Result<Description, DescriptionError> {
+    let seconds = Seconds(seconds)..=Seconds(2.0);
+    let quarter_notes = QuarterNotes(quarter_notes)..=QuarterNotes(8.0);
+    Description::time(TIME, "Time", seconds, quarter_notes, default)
+}
+
+/// Up to 20 Hz, with cycles of up to 8 quarter notes, from these ends.
+fn rate(hertz: f64, quarter_notes: f64) -> Result<Description, DescriptionError> {
+    let hertz = Hertz(hertz)..=Hertz(20.0);
+    let quarter_notes = QuarterNotes(quarter_notes)..=QuarterNotes(8.0);
+    Description::rate(RATE, "Rate", hertz, quarter_notes, Rate::Hertz(1.0))
 }
 
 /// Why a description was refused.
@@ -190,6 +209,88 @@ fn only_numbers_above_zero_have_a_logarithm() {
     let only_for_numbers = DescriptionErrorKind::OnlyForNumbers;
     assert_eq!(wrong(switch.clone().logarithmic()), only_for_numbers);
     assert_eq!(wrong(switch.moved_by(Unit::Plain)), only_for_numbers);
+}
+
+#[test]
+fn a_time_and_a_rate_have_a_range_in_each_unit() {
+    let default = Time::QuarterNotes(0.5);
+    let time = time(0.25, 0.125, default).and_then(Description::logarithmic);
+    let rate = rate(0.5, 0.25);
+    let (time, rate) = (time.expect("above zero"), rate.expect("valid ranges"));
+    let ranges = |description: &Description| {
+        let numbers = description.kind().numbers();
+        let ranges = numbers.map(|number| {
+            assert_eq!(number.moved_by, Unit::Octaves);
+            (number.unit, number.low, number.high, number.scale)
+        });
+        ranges.collect::<Vec<_>>()
+    };
+    let logarithmic = [
+        (Unit::Seconds, 0.25, 2.0, Scale::Logarithmic),
+        (Unit::QuarterNotes, 0.125, 8.0, Scale::Logarithmic),
+    ];
+    assert_eq!(ranges(&time), logarithmic);
+    let linear = [
+        (Unit::Hertz, 0.5, 20.0, Scale::Linear),
+        (Unit::QuarterNotes, 0.25, 8.0, Scale::Linear),
+    ];
+    assert_eq!(ranges(&rate), linear);
+    // A number has one, and what is counted or chosen has none.
+    assert_eq!(cutoff().kind().numbers().count(), 1);
+    let all = synthesizer();
+    let voices = all.get("voices").expect("it is there");
+    assert_eq!(voices.kind().numbers().count(), 0);
+
+    let own = Descriptions::parameters([time.repeated(2)]).expect("one name");
+    let values = Values::new().with(TIME.at(1), Seconds(2.0).into());
+    let values = own.complete(&values).expect("at the end of the range");
+    assert_eq!(values.get(TIME), Ok(default));
+    assert_eq!(values.get(TIME.at(1)), Ok(Time::Seconds(2.0)));
+    let given = Unit::Hertz;
+    let expected = [Unit::Seconds, Unit::QuarterNotes];
+    let wrong = Values::new().with(Key::new("time"), Hertz(1.0));
+    let refused = own.complete(&wrong).expect_err("a time is no frequency");
+    let kind = ValueErrorKind::OtherUnit { expected, given };
+    assert_eq!(refused.errors()[0].kind, kind);
+    assert_eq!(wrong.get(TIME).expect_err("the same").kind, kind);
+    let wrong = Values::new().with(Key::new("time"), true);
+    assert_eq!(
+        wrong.get(TIME).expect_err("on is no time").kind,
+        ValueErrorKind::Kind
+    );
+}
+
+#[test]
+fn a_time_and_a_rate_that_make_no_sense_are_refused() {
+    let default = Time::Seconds(1.0);
+    assert!(time(0.0, 0.0, default).is_ok());
+    let is_range = |result, low, high| {
+        assert_eq!(wrong(result), DescriptionErrorKind::Range { low, high });
+    };
+    is_range(time(-1.0, 0.0, default), -1.0, 2.0);
+    is_range(time(0.0, -1.0, default), -1.0, 8.0);
+    is_range(time(3.0, 0.0, default), 3.0, 2.0);
+    is_range(time(0.0, 9.0, default), 9.0, 8.0);
+    is_range(rate(-1.0, 1.0), -1.0, 20.0);
+    // Something can stand still, but no cycle takes no time.
+    assert!(rate(0.0, 1.0).is_ok());
+    is_range(rate(0.0, 0.0), 0.0, 8.0);
+    for default in [Time::Seconds(2.5), Time::QuarterNotes(8.5)] {
+        let kind = wrong(time(0.0, 0.0, default));
+        assert!(matches!(kind, DescriptionErrorKind::Default { .. }));
+    }
+
+    let low = 0.0;
+    for (seconds, quarter_notes) in [(low, 1.0), (1.0, low)] {
+        let time = time(seconds, quarter_notes, default).expect("valid ranges");
+        let no_logarithm = DescriptionErrorKind::Logarithm { low };
+        assert_eq!(wrong(time.logarithmic()), no_logarithm);
+    }
+    let rate = rate(0.0, 1.0).expect("valid ranges");
+    assert_eq!(rate.clone().moved_by(Unit::Octaves), Ok(rate.clone()));
+    let (unit, by) = (Unit::QuarterNotes, Unit::Semitones);
+    let movement = DescriptionErrorKind::Movement { unit, by };
+    assert_eq!(wrong(rate.moved_by(by)), movement);
 }
 
 #[test]
