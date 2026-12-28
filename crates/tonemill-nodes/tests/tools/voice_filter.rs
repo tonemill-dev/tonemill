@@ -14,7 +14,7 @@ const SLOPES: [Slope; 2] = [Slope::Db12, Slope::Db24];
 
 fn process(filter: &mut VoiceFilter, line: &VoiceResponseLine, first: usize, sound: &mut [f64]) {
     VoiceFilter::process_all(
-        &mut [VoiceFilterPart {
+        [VoiceFilterPart {
             filter,
             line,
             sound,
@@ -99,13 +99,13 @@ fn heard(band: &VoiceBand, rate: SampleRate, seconds: f64, sound: impl Fn(f64) -
     let step = ControlStep::for_rate(rate);
     let mut filter = VoiceFilter::new(rate, step);
     filter.start(band);
-    let mut from = band.response(rate, filter.power());
+    let mut from = band.response(rate, filter.excess());
     let samples = (0..).take_while(|place| number(*place) < seconds * f64::from(rate.hz()));
     let mut sound: Vec<f64> = samples
         .map(|place| sound(number(place) / f64::from(rate.hz())))
         .collect();
     for sound in sound.chunks_exact_mut(step.samples()) {
-        let to = band.response(rate, filter.power());
+        let to = band.response(rate, filter.excess());
         process(
             &mut filter,
             &VoiceResponseLine::new(from, to, 0, step),
@@ -231,16 +231,15 @@ fn filters_side_by_side_are_the_same_to_the_bit() {
         .collect();
     for voices in 0..=9 {
         let mut together = vec![(VoiceFilter::new(hz, step()), noise::<f64>(STEP)); voices];
-        let mut parts: Vec<_> = together
+        let parts = together
             .iter_mut()
             .zip(&lines)
             .map(|((filter, sound), line)| VoiceFilterPart {
                 filter,
                 line,
                 sound,
-            })
-            .collect();
-        VoiceFilter::process_all(&mut parts, 0);
+            });
+        VoiceFilter::process_all(parts, 0);
         assert_eq!(together, alone[..voices], "{voices} voices");
     }
 }

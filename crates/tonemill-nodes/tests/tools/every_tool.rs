@@ -315,9 +315,9 @@ fn check_voice_filters<S: Sample>() -> (String, u64) {
     check("voice filters", &new, |tool, place, sound: &[S], result| {
         let (index, first) = (place / STEP, place % STEP);
         if first == 0 {
-            let power = tool.filters.each_ref().map(VoiceFilter::power);
+            let excess = tool.filters.each_ref().map(VoiceFilter::excess);
             let response =
-                |voice: usize| -> VoiceResponse { band(voice, index).response(hz, power[voice]) };
+                |voice: usize| -> VoiceResponse { band(voice, index).response(hz, excess[voice]) };
             tool.lines = Some(std::array::from_fn(|voice| {
                 let from = tool.lines.map(|lines| lines[voice].at(STEP));
                 let to = response(voice);
@@ -327,14 +327,12 @@ fn check_voice_filters<S: Sample>() -> (String, u64) {
         let lines = tool.lines.expect("set at the start of the step");
         let mut sounds = [sound.to_vec(), sound.to_vec()];
         let parts = tool.filters.iter_mut().zip(&lines).zip(&mut sounds);
-        let mut parts: Vec<_> = parts
-            .map(|((filter, line), sound)| VoiceFilterPart {
-                filter,
-                line,
-                sound,
-            })
-            .collect();
-        VoiceFilter::process_all(&mut parts, first);
+        let parts = parts.map(|((filter, line), sound)| VoiceFilterPart {
+            filter,
+            line,
+            sound,
+        });
+        VoiceFilter::process_all(parts, first);
         result.extend(
             sounds[0]
                 .iter()
@@ -818,11 +816,11 @@ fn tools_of_instruments_take_no_memory_while_they_run() {
             tail.add(3, &sound);
             tail.add_to(&mut sound);
             filter.start(&band);
-            let response = band.response(rate(48_000), filter.power());
+            let response = band.response(rate(48_000), filter.excess());
             let line = VoiceResponseLine::new(response, response, 0, step);
             let (filter, sound) = (&mut filter, &mut sound[..]);
             VoiceFilter::process_all(
-                &mut [VoiceFilterPart {
+                [VoiceFilterPart {
                     filter,
                     line: &line,
                     sound,

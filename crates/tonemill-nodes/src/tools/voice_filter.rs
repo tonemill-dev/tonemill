@@ -58,15 +58,15 @@ pub struct VoiceBand {
 }
 
 impl VoiceBand {
-    /// The filter at a sample rate, while so much [power](VoiceFilter::power) rings in it.
+    /// The filter at a sample rate, while it has so much [excess](VoiceFilter::excess).
     ///
     /// Its curve stays within 0.5 dB of the analog one up to 20 kHz, at rates from 88.2 kHz up.
     #[must_use]
-    pub fn response(&self, rate: SampleRate, power: f64) -> VoiceResponse {
+    pub fn response(&self, rate: SampleRate, excess: f64) -> VoiceResponse {
         let resonance = self.resonance();
         let limit = self.limit() * resonance * resonance;
-        let damping = self.own_damping() + limit * math::max(power - FREE, 0.0);
-        // A bad sample can leave any power.
+        let damping = self.own_damping() + limit * excess;
+        // A bad sample can leave any excess.
         let damping = math::min(damping, 100.0);
         let (first, widest) = match self.slope {
             Slope::Db12 => (PASSING, SQRT_2),
@@ -267,10 +267,8 @@ impl Gains {
 /// });
 /// let mut sounds = [[0.5_f32; 64]; 2];
 /// let parts = filters.iter_mut().zip(&lines).zip(&mut sounds);
-/// let mut parts: Vec<_> = parts
-///     .map(|((filter, line), sound)| VoiceFilterPart { filter, line, sound })
-///     .collect();
-/// VoiceFilter::process_all(&mut parts, 0);
+/// let parts = parts.map(|((filter, line), sound)| VoiceFilterPart { filter, line, sound });
+/// VoiceFilter::process_all(parts, 0);
 ///
 /// // At the end of each control step:
 /// for filter in &mut filters {
@@ -284,6 +282,7 @@ pub struct VoiceFilter {
     /// The power of all samples of this control step, and their number.
     heard: f64,
     samples: f64,
+    /// That of what rings, as the square of its peak.
     power: f64,
     /// How far the power goes toward that of a control step with its end.
     follow: f64,
@@ -326,12 +325,12 @@ impl VoiceFilter {
         self.states[1][0] = self.power.sqrt();
     }
 
-    /// The power of what rings in it, as the square of its peak. The [response](VoiceBand::response)
-    /// of the next control step needs it. For a voice with several channels, that is the highest one
-    /// of them.
+    /// By how much the power of what rings in it exceeds what it may hold freely. The
+    /// [response](VoiceBand::response) of the next control step needs it. For a voice with several
+    /// channels, that is the highest one of them.
     #[must_use]
-    pub const fn power(&self) -> f64 {
-        self.power
+    pub fn excess(&self) -> f64 {
+        math::max(self.power - FREE, 0.0)
     }
 
     /// Filters a stretch of any number of voices, which begins at sample `first` of the control step.
@@ -340,28 +339,27 @@ impl VoiceFilter {
     /// # Panics
     ///
     /// If the sounds are not equally long.
-    pub fn process_all<S: Sample>(parts: &mut [VoiceFilterPart<'_, S>], first: usize) {
-        let mut rest = parts;
-        while !rest.is_empty() {
-            let count = match rest.len() {
-                1 => 1,
-                2 | 3 => 2,
-                _ => 4,
-            };
-            let (parts, later) = rest.split_at_mut(count);
-            match parts {
-                [a] => run([a], first),
-                [a, b] => run([a, b], first),
-                [a, b, c, d] => run([a, b, c, d], first),
-                _ => {}
+    pub fn process_all<'a, S: Sample>(
+        parts: impl IntoIterator<Item = VoiceFilterPart<'a, S>>,
+        first: usize,
+    ) {
+        let mut parts = parts.into_iter().fuse();
+        while let Some(a) = parts.next() {
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(b), Some(c), Some(d)) => run([a, b, c, d], first),
+                (Some(b), Some(c), None) => {
+                    run([a, b], first);
+                    run([c], first);
+                }
+                (Some(b), ..) => run([a, b], first),
+                (None, ..) => run([a], first),
             }
-            rest = later;
         }
     }
 }
 
 /// Filters some voices side by side, by the shortest way that suits all of them.
-fn run<S: Sample, const LANES: usize>(parts: [&mut VoiceFilterPart<'_, S>; LANES], first: usize) {
+fn run<S: Sample, const LANES: usize>(parts: [VoiceFilterPart<'_, S>; LANES], first: usize) {
     let is_steep = parts.iter().any(|part| part.line.is_steep);
     let moves = !parts.iter().all(|part| part.line.is_still());
     match (is_steep, moves) {
@@ -376,7 +374,7 @@ fn run<S: Sample, const LANES: usize>(parts: [&mut VoiceFilterPart<'_, S>; LANES
 type Lanes<const LANES: usize> = [[f64; LANES]; 6];
 
 fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: bool>(
-    parts: [&mut VoiceFilterPart<'_, S>; LANES],
+    parts: [VoiceFilterPart<'_, S>; LANES],
     first: usize,
 ) {
     // The last section is the one that resonates.
@@ -401,7 +399,7 @@ fn run_known<S: Sample, const LANES: usize, const SECTIONS: usize, const MOVES: 
     let samples = parts.first().map_or(0, |part| part.sound.len());
     let mut filters = parts.map(|part| {
         assert_eq!(part.sound.len(), samples, "samples in a channel");
-        (&mut *part.filter, &mut *part.sound)
+        (part.filter, part.sound)
     });
     let mut gains = from;
     for place in 0..samples {
