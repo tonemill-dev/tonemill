@@ -94,7 +94,7 @@ impl Band {
 /// way from one filter to another, no frequency gets louder or quieter than at both of them. Such a
 /// mixture of two stable filters is stable, too.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Power([f64; 3]);
+pub(super) struct Power(pub(super) [f64; 3]);
 
 /// Two ways in which a [`Power`] can move.
 #[derive(Debug, Clone, Copy)]
@@ -107,14 +107,14 @@ struct Ways {
 
 impl Power {
     /// That of `low + band * s + high * s²` for an imaginary `s`.
-    fn new(low: f64, band: f64, high: f64) -> Self {
+    pub(super) fn new(low: f64, band: f64, high: f64) -> Self {
         Self([low * low, band * band - 2.0 * low * high, high * high])
     }
 
     /// That of the poles, or zeros, of an analog filter, brought to where the samples of its answer
     /// to a pulse would have them. At 0 Hz it is 1. `angle` is how far a sample goes at the
     /// frequency of the filter, and `damping` is one over its `q`.
-    fn sampled(angle: f64, damping: f64) -> Self {
+    pub(super) fn sampled(angle: f64, damping: f64) -> Self {
         /// Close below Nyquist. What lies further up would fold back.
         const HIGHEST: f64 = 2.9;
 
@@ -144,7 +144,7 @@ impl Power {
         Self::new(1.0, band / zero, nyquist / zero)
     }
 
-    fn at(self, x: f64) -> f64 {
+    pub(super) fn at(self, x: f64) -> f64 {
         let Self([one, first, second]) = self;
         one + (first + second * x) * x
     }
@@ -399,9 +399,9 @@ fn solve(mut rows: [[f64; 4]; 4], mut target: [f64; 4]) -> [f64; 4] {
 /// on the way than at both ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Response {
-    above: Power,
+    pub(super) above: Power,
     /// Never 0 at 0 Hz.
-    below: Power,
+    pub(super) below: Power,
 }
 
 impl Response {
@@ -608,40 +608,72 @@ fn run<S: Sample, const LANES: usize>(
     }
 }
 
-/// What a [`Response`] means for the two states.
-struct Gains {
-    own: f64,
-    cross: f64,
-    through: f64,
-    /// How much of the sound, of the first and of the second state is in the result.
-    mix: [f64; 3],
+/// What a [`Response`] is made of: its poles, and how much of each part of the sound it passes.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Parts {
+    /// The tangent of half the angle that a sample takes at the frequency of the filter.
+    pub(super) tuning: f64,
+    /// One over its `q`.
+    pub(super) damping: f64,
+    /// The gains far below, at and far above the frequency.
+    pub(super) low: f64,
+    pub(super) band: f64,
+    pub(super) high: f64,
 }
 
-impl Gains {
-    #[inline]
-    fn of(response: &Response) -> Self {
-        let Power([one, first, second]) = response.below;
-        // The square of the tangent of half the angle that a sample takes at the frequency of the
-        // filter.
-        let square = (one / second).sqrt();
-        let tuning = square.sqrt();
-        let to_middle = square / one;
-        let damping = (first * to_middle + 2.0).sqrt();
+/// What a filter multiplies its two states and the sound with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Gains {
+    pub(super) own: f64,
+    pub(super) cross: f64,
+    pub(super) through: f64,
+    /// How much of the sound, of the first and of the second state is in the result.
+    pub(super) mix: [f64; 3],
+}
 
-        // The gains far below, at and far above the frequency.
+impl Parts {
+    #[inline]
+    pub(super) fn of(response: &Response) -> Self {
+        let Power([one, first, second]) = response.below;
+        let square = (one / second).sqrt();
+        let to_middle = square / one;
+
         let Power([low, band, high]) = response.above;
         let low = (low / one).sqrt();
         let high = (high / second).sqrt();
-        let band = math::max(band * to_middle + 2.0 * low * high, 0.0).sqrt();
+        Self {
+            tuning: square.sqrt(),
+            damping: (first * to_middle + 2.0).sqrt(),
+            low,
+            band: math::max(band * to_middle + 2.0 * low * high, 0.0).sqrt(),
+            high,
+        }
+    }
 
+    #[inline]
+    pub(super) fn gains(&self) -> Gains {
+        let Self {
+            tuning,
+            damping,
+            low,
+            band,
+            high,
+        } = *self;
         let own = 1.0 / (1.0 + tuning * (tuning + damping));
         let cross = tuning * own;
-        Self {
+        Gains {
             own,
             cross,
             through: tuning * cross,
             mix: [high, band - high * damping, low - high],
         }
+    }
+}
+
+impl Gains {
+    #[inline]
+    fn of(response: &Response) -> Self {
+        Parts::of(response).gains()
     }
 }
 

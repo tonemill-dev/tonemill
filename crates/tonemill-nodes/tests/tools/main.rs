@@ -11,4 +11,5 @@ mod partials;
 mod support;
 mod tables;
 mod tail;
+mod voice_filter;
 mod voices;

@@ -549,3 +549,28 @@ fn a_factor_raises_rates_and_control_steps() {
     let longest = ControlStep::new(1 << 31).expect("a power of two");
     assert_eq!(Factor::X2.step(longest), None);
 }
+
+#[test]
+fn a_share_of_the_sound_is_bent_and_the_rest_stays_one_sample_late() {
+    let still = |value: f64| Line::new(value, value, step());
+    let sound = noise::<f64>(200);
+    let bent = |level: f64, share: f64| {
+        let mut bent = sound.clone();
+        let shape = [3.0, level, share].map(still);
+        SoftSaturation::default().bend(&mut bent, shape, 0);
+        bent
+    };
+    let straight = bent(2.0, 0.0);
+    assert_eq!((straight[0], &straight[1..]), (0.0, &sound[..199]));
+
+    // Half of it is the mean of both.
+    let (whole, half) = (bent(2.0, 1.0), bent(2.0, 0.5));
+    for ((half, whole), straight) in half.iter().zip(&whole).zip(&straight) {
+        assert!((half - 0.5 * (whole + straight)).abs() < 1e-12);
+    }
+    // All of it goes along the curve, here for sound that stands still.
+    let mut constant = [0.5; 8];
+    let shape = [3.0, 2.0, 1.0].map(still);
+    SoftSaturation::default().bend(&mut constant, shape, 0);
+    assert!((constant[7] - 3.0 / 3.25_f64.sqrt()).abs() < 1e-12);
+}

@@ -88,6 +88,25 @@ impl<S: Sample> SoftSaturation<S> {
         }
         *self = before;
     }
+
+    /// Replaces a share of the sound by bent sound, for sound that has not gone another way: what
+    /// comes out is `(1 - share) * x + share * level * curve(drive * x)`, one sample late. With a
+    /// share of 0 it is the sound itself.
+    pub fn bend(&mut self, sound: &mut [S], [drive, level, share]: [Line<S>; 3], first: usize) {
+        const LONGEST: usize = 32;
+        let mut late = [S::ZERO; LONGEST + 1];
+        let mut shares = [S::ZERO; LONGEST];
+        for (part, sound) in sound.chunks_mut(LONGEST).enumerate() {
+            let place = first + part * LONGEST;
+            late[0] = self.sound;
+            late[1..=sound.len()].copy_from_slice(sound);
+            self.change(sound, drive, level, place);
+            share.write(place, &mut shares[..sound.len()]);
+            for ((sample, late), share) in sound.iter_mut().zip(&late).zip(&shares) {
+                *sample = *late + *share * *sample;
+            }
+        }
+    }
 }
 
 impl<S: Sample> Memory for SoftSaturation<S> {
