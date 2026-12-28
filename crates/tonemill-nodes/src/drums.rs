@@ -6,19 +6,25 @@ use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{
     ControlStep, Layout, Note, NoteAction, NoteEvent, Pitch, Sample, SampleRate, math,
 };
 
+mod kit;
+mod recipe;
+
+pub use self::kit::Sound;
+use self::kit::{PLACE_COUNT, STANDARD_KIT};
+use self::recipe::{Mode, NOISES, Recipe, varied};
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{key_of, level, line, ratio, semitones};
-use crate::strike::{Strike, Strikes, audible, heard, phase, pressed, seconds, tilted};
+use crate::strike::{Strike, Strikes, audible, phase, pressed, seconds, tilted};
 use crate::tools::{
-    Blow, Burst, GivingWay, Memory, Partial, Partials, Playing, Strokes, TIMES, Tone, Voice,
-    VoiceAction, Voices, chance, number, scatter,
+    Blow, Burst, GivingWay, Memory, Partial, Partials, Playing, TIMES, Tone, Voice, VoiceAction,
+    Voices, number, scatter,
 };
 
 /// The name of the type.
@@ -61,583 +67,6 @@ pub const TIMBRE: Key<Ratio> = Key::new("timbre");
 
 /// The most partials of a sound, where each that builds up counts twice.
 const MOST: usize = 128;
-/// The mean level of the partials of a sound at full velocity, before that of its own.
-const LOUD: f64 = 0.11;
-/// The kit of General MIDI, with the MIDI pitch and the sound of each place. It stays as it is when
-/// there are more sounds.
-const STANDARD_KIT: [(u32, Sound); PLACE_COUNT] = [
-    (35, Sound::AcousticBassDrum),
-    (36, Sound::BassDrum),
-    (37, Sound::SideStick),
-    (38, Sound::AcousticSnare),
-    (39, Sound::HandClap),
-    (40, Sound::ElectricSnare),
-    (41, Sound::LowFloorTom),
-    (42, Sound::ClosedHiHat),
-    (43, Sound::HighFloorTom),
-    (44, Sound::PedalHiHat),
-    (45, Sound::LowTom),
-    (46, Sound::OpenHiHat),
-    (47, Sound::LowMidTom),
-    (48, Sound::HighMidTom),
-    (49, Sound::CrashCymbal),
-    (50, Sound::HighTom),
-    (51, Sound::RideCymbal),
-    (52, Sound::ChineseCymbal),
-    (53, Sound::RideBell),
-    (54, Sound::Tambourine),
-    (55, Sound::SplashCymbal),
-    (56, Sound::Cowbell),
-    (57, Sound::SecondCrashCymbal),
-    (58, Sound::Vibraslap),
-    (59, Sound::SecondRideCymbal),
-    (60, Sound::HighBongo),
-    (61, Sound::LowBongo),
-    (62, Sound::MuteHighConga),
-    (63, Sound::OpenHighConga),
-    (64, Sound::LowConga),
-    (65, Sound::HighTimbale),
-    (66, Sound::LowTimbale),
-    (67, Sound::HighAgogo),
-    (68, Sound::LowAgogo),
-    (69, Sound::Cabasa),
-    (70, Sound::Maracas),
-    (71, Sound::ShortWhistle),
-    (72, Sound::LongWhistle),
-    (73, Sound::ShortGuiro),
-    (74, Sound::LongGuiro),
-    (75, Sound::Claves),
-    (76, Sound::HighWoodBlock),
-    (77, Sound::LowWoodBlock),
-    (78, Sound::MuteCuica),
-    (79, Sound::OpenCuica),
-    (80, Sound::MuteTriangle),
-    (81, Sound::OpenTriangle),
-];
-/// Places in a kit, at most.
-const PLACE_COUNT: usize = 47;
-
-macro_rules! sounds {
-    ($($sound:ident, $name:literal, $text:literal, $recipe:expr;)*) => {
-        /// What a place of the kit sounds like, in the order of General MIDI.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        #[non_exhaustive]
-        pub enum Sound {
-            $(#[doc = $text] $sound,)*
-        }
-
-        impl Choice for Sound {
-            const ALL: &'static [Self] = &[$(Self::$sound,)*];
-
-            fn name(self) -> &'static str {
-                match self {
-                    $(Self::$sound => $name,)*
-                }
-            }
-        }
-
-        impl Sound {
-            /// How it is made.
-            const fn recipe(self) -> Recipe {
-                match self {
-                    $(Self::$sound => $recipe,)*
-                }
-            }
-        }
-    };
-}
-
-/// How a sound is made. The modes of a snare drum are measured, and so is that the highs of a cymbal
-/// build up within tens of milliseconds. The ratios of a skin and the even spread of the modes of a
-/// plate are those of theory. The other numbers are chosen for this kit.
-///
-/// It is something that rings, up to two noises, and what moves them.
-#[derive(Debug, Clone, Copy)]
-struct Recipe {
-    body: Body,
-    noises: [Blow; 2],
-    /// Its pitch at the strike as a multiple of that at which it stays, and the time in seconds in
-    /// which 63% of the way there are gone: the skin is stretched by the blow.
-    drop: (f64, f64),
-    /// How often in a second it trills, and how deep.
-    trill: (f64, f64),
-    /// The seconds after which it stops, for what is blown or rubbed.
-    hold: f64,
-    choke_group: u32,
-    pan: f64,
-    /// How far its two halves lie to the left and to the right of that. Every other partial and one
-    /// of the noises belong to each half.
-    width: f64,
-    /// In decibels.
-    level: f64,
-}
-
-/// What rings.
-#[derive(Debug, Clone, Copy)]
-enum Body {
-    /// Nothing but noise.
-    None,
-    /// The frequency in hertz of each partial, its level, and the seconds in which it falls by 60 dB.
-    Partials(&'static [(f64, f64, f64)]),
-    /// A round skin with its lowest frequency, the seconds in which that falls by 60 dB, and the level
-    /// of the others.
-    Skin(f64, f64, f64),
-    /// A plate of metal.
-    Plate(Plate),
-}
-
-/// A plate of metal, with so many partials that none is heard alone.
-#[derive(Debug, Clone, Copy)]
-struct Plate {
-    /// From where to where they lie, in hertz.
-    band: [f64; 2],
-    count: u8,
-    /// The seconds in which the lowest and the highest one fall by 60 dB.
-    seconds: [f64; 2],
-    /// The time in seconds in which 63% of the highest one have built up. The energy of a blow goes
-    /// from the low ones to the high ones.
-    rise: f64,
-    /// Tells it from other plates.
-    key: u64,
-}
-
-/// No noise.
-const NONE: Blow = Blow {
-    band: [1_000.0; 2],
-    rise: 0.0,
-    fall: 0.0,
-    level: 0.0,
-    strokes: Strokes::NONE,
-};
-
-/// What most sounds leave as it is.
-const PLAIN: Recipe = Recipe {
-    body: Body::None,
-    noises: [NONE; 2],
-    drop: (1.0, 1.0),
-    trill: (0.0, 0.0),
-    hold: f64::INFINITY,
-    choke_group: 0,
-    pan: 0.0,
-    width: 0.0,
-    level: 0.0,
-};
-
-/// Noise in a band, with the seconds in which it rises and falls, and its level against that of what
-/// rings.
-const fn noise(low: f64, high: f64, rise: f64, fall: f64, level: f64) -> Blow {
-    Blow {
-        band: [low, high],
-        rise,
-        fall,
-        level,
-        strokes: Strokes::NONE,
-    }
-}
-
-/// The same after so many quick strokes.
-const fn strokes(count: u16, apart: f64, fall: f64, together: f64, last: Blow) -> Blow {
-    Blow {
-        strokes: Strokes {
-            count,
-            apart,
-            fall,
-            together,
-        },
-        ..last
-    }
-}
-
-const fn kick(pitch: f64, seconds: f64, drop: f64, noises: [Blow; 2], level: f64) -> Recipe {
-    let body = Body::Skin(pitch, seconds, 0.3);
-    Recipe {
-        body,
-        noises,
-        drop: (drop, 0.018),
-        level,
-        ..PLAIN
-    }
-}
-
-const fn tom(pitch: f64, pan: f64) -> Recipe {
-    Recipe {
-        body: Body::Skin(pitch, 110.0 / (pitch + 60.0), 0.45),
-        noises: [noise(300.0, 3_500.0, 0.000_2, 0.03, 0.35), NONE],
-        drop: (1.35, 0.03),
-        pan,
-        width: 0.2,
-        level: 2.0,
-        ..PLAIN
-    }
-}
-
-/// A small drum that is played by hand, or a timbale.
-const fn hand_drum(pitch: f64, seconds: f64, slap: f64, pan: f64) -> Recipe {
-    Recipe {
-        body: Body::Skin(pitch, seconds, 0.5),
-        noises: [noise(700.0, 5_000.0, 0.000_2, 0.025, slap), NONE],
-        drop: (1.12, 0.012),
-        pan,
-        width: 0.15,
-        level: 1.0,
-        ..PLAIN
-    }
-}
-
-/// Two plates that meet. All of a hi-hat are the same plates.
-const fn hi_hat(seconds: f64, high_seconds: f64, noises: [Blow; 2], level: f64) -> Recipe {
-    Recipe {
-        body: Body::Plate(Plate {
-            band: [2_600.0, 15_000.0],
-            count: 48,
-            seconds: [seconds, high_seconds],
-            rise: 0.0,
-            key: 42,
-        }),
-        noises,
-        choke_group: 1,
-        pan: -0.3,
-        width: 0.15,
-        level,
-        ..PLAIN
-    }
-}
-
-const fn cymbal(band: [f64; 2], seconds: [f64; 2], rise: f64, key: u64) -> Plate {
-    Plate {
-        band,
-        count: 64,
-        seconds,
-        rise,
-        key,
-    }
-}
-
-const fn crash(plate: Plate, wash: f64, pan: f64) -> Recipe {
-    Recipe {
-        body: Body::Plate(plate),
-        noises: [
-            noise(3_500.0, 15_000.0, 0.012, wash, 0.55),
-            noise(3_500.0, 15_000.0, 0.012, wash, 0.55),
-        ],
-        pan,
-        width: 0.6,
-        level: -1.5,
-        ..PLAIN
-    }
-}
-
-const fn ride(plate: Plate, ping: f64, pan: f64) -> Recipe {
-    Recipe {
-        body: Body::Plate(plate),
-        noises: [
-            noise(3_000.0, 12_000.0, 0.000_2, 0.03, ping),
-            noise(4_000.0, 13_000.0, 0.02, 1.1, 0.12),
-        ],
-        pan,
-        width: 0.15,
-        level: -5.0,
-        ..PLAIN
-    }
-}
-
-/// Something small and hard that rings on a few tones.
-const fn block(partials: &'static [(f64, f64, f64)], knock: f64, pan: f64, level: f64) -> Recipe {
-    Recipe {
-        body: Body::Partials(partials),
-        noises: [noise(1_000.0, 8_000.0, 0.000_1, 0.012, knock), NONE],
-        pan,
-        width: 0.1,
-        level,
-        ..PLAIN
-    }
-}
-
-/// Beads or teeth, which are nothing but noise.
-const fn rattle(noise: Blow, choke_group: u32, pan: f64, level: f64) -> Recipe {
-    Recipe {
-        noises: [noise, NONE],
-        choke_group,
-        pan,
-        level,
-        ..PLAIN
-    }
-}
-
-/// A sound that is blown or rubbed, and so lasts for a time.
-const fn blown(
-    partials: &'static [(f64, f64, f64)],
-    drop: (f64, f64),
-    hold: f64,
-    choke_group: u32,
-    level: f64,
-) -> Recipe {
-    Recipe {
-        body: Body::Partials(partials),
-        drop,
-        hold,
-        choke_group,
-        pan: 0.3,
-        width: 0.1,
-        level,
-        ..PLAIN
-    }
-}
-
-/// The modes of a snare drum, about as T. D. Rossing has measured them: those in which both skins move with or against each other, at 180 and
-/// 330 Hz, and two series above them.
-const SNARE: &[(f64, f64, f64)] = &[
-    (180.0, 1.0, 0.2),
-    (330.0, 0.8, 0.16),
-    (286.0, 0.3, 0.12),
-    (335.0, 0.25, 0.12),
-    (411.0, 0.25, 0.1),
-    (436.0, 0.2, 0.1),
-    (520.0, 0.2, 0.09),
-    (550.0, 0.15, 0.09),
-    (627.0, 0.12, 0.08),
-];
-const ELECTRIC_SNARE: &[(f64, f64, f64)] = &[(205.0, 1.0, 0.16), (370.0, 0.6, 0.12)];
-/// The rim and the shell under a stick that lies on the skin.
-const SIDE_STICK: &[(f64, f64, f64)] = &[
-    (430.0, 0.4, 0.05),
-    (1_050.0, 0.8, 0.05),
-    (1_720.0, 1.0, 0.055),
-    (2_600.0, 0.5, 0.04),
-    (3_900.0, 0.3, 0.03),
-];
-const COWBELL: &[(f64, f64, f64)] = &[
-    (560.0, 1.0, 0.45),
-    (835.0, 0.9, 0.4),
-    (1_610.0, 0.4, 0.2),
-    (2_420.0, 0.4, 0.2),
-    (3_480.0, 0.2, 0.15),
-    (4_700.0, 0.2, 0.12),
-];
-const HIGH_AGOGO: &[(f64, f64, f64)] = &[
-    (1_175.0, 1.0, 0.7),
-    (2_830.0, 0.5, 0.4),
-    (4_410.0, 0.3, 0.25),
-    (6_900.0, 0.2, 0.15),
-];
-const LOW_AGOGO: &[(f64, f64, f64)] = &[
-    (784.0, 1.0, 0.8),
-    (1_890.0, 0.5, 0.45),
-    (2_950.0, 0.3, 0.3),
-    (4_600.0, 0.2, 0.18),
-];
-/// Hard wood, whose overtones are not tuned.
-const CLAVES: &[(f64, f64, f64)] = &[(2_500.0, 1.0, 0.11), (6_890.0, 0.2, 0.04)];
-const HIGH_BLOCK: &[(f64, f64, f64)] = &[
-    (1_180.0, 1.0, 0.09),
-    (1_900.0, 0.4, 0.06),
-    (3_250.0, 0.3, 0.04),
-];
-const LOW_BLOCK: &[(f64, f64, f64)] = &[
-    (790.0, 1.0, 0.11),
-    (1_270.0, 0.4, 0.07),
-    (2_180.0, 0.3, 0.05),
-];
-/// A bent bar of steel, struck so that no tone stands out.
-const TRIANGLE: &[(f64, f64, f64)] = &[
-    (1_620.0, 0.25, 3.5),
-    (2_410.0, 0.3, 3.2),
-    (3_890.0, 0.7, 3.0),
-    (5_230.0, 1.0, 2.8),
-    (6_740.0, 0.6, 2.2),
-    (8_380.0, 0.8, 1.8),
-    (9_910.0, 0.4, 1.4),
-    (12_600.0, 0.4, 1.0),
-    (15_300.0, 0.2, 0.7),
-];
-const MUTE_TRIANGLE: &[(f64, f64, f64)] = &[
-    (1_620.0, 0.25, 0.16),
-    (2_410.0, 0.3, 0.15),
-    (3_890.0, 0.7, 0.14),
-    (5_230.0, 1.0, 0.13),
-    (6_740.0, 0.6, 0.11),
-    (8_380.0, 0.8, 0.09),
-    (9_910.0, 0.4, 0.08),
-    (12_600.0, 0.4, 0.06),
-];
-/// A plate that holds the sound of teeth that rattle.
-const VIBRASLAP: &[(f64, f64, f64)] = &[(2_350.0, 1.0, 0.5), (3_120.0, 0.6, 0.35)];
-/// It does not fall by itself while somebody blows.
-const WHISTLE: &[(f64, f64, f64)] = &[(2_310.0, 1.0, 30.0), (4_620.0, 0.12, 30.0)];
-const CUICA: &[(f64, f64, f64)] = &[
-    (520.0, 1.0, 2.0),
-    (1_040.0, 0.5, 1.5),
-    (1_560.0, 0.35, 1.0),
-    (2_080.0, 0.15, 0.7),
-    (2_600.0, 0.1, 0.5),
-];
-/// Pairs of small discs.
-const JINGLES: Plate = Plate {
-    band: [4_800.0, 14_500.0],
-    count: 32,
-    seconds: [0.35, 0.18],
-    rise: 0.0,
-    key: 54,
-};
-
-/// Wires that lie against the lower skin.
-const WIRES: Blow = noise(1_100.0, 9_500.0, 0.001_2, 0.24, 1.2);
-/// The bead of a stick, or the felt of a beater.
-const STICK: Blow = noise(2_500.0, 12_000.0, 0.000_1, 0.02, 0.5);
-const BEATER: Blow = noise(900.0, 4_500.0, 0.000_3, 0.018, 0.45);
-
-sounds! {
-    AcousticBassDrum, "acoustic bass drum", "A large bass drum.",
-        kick(49.0, 0.75, 1.9, [BEATER, NONE], 4.0);
-    BassDrum, "bass drum", "A tight bass drum.",
-        kick(54.0, 0.42, 3.0, [BEATER, noise(2_500.0, 9_000.0, 0.000_1, 0.008, 0.12)], 3.5);
-    SideStick, "side stick", "A stick on the rim of a snare drum.",
-        block(SIDE_STICK, 0.6, 0.0, 3.0);
-    AcousticSnare, "acoustic snare", "A snare drum with its wires.",
-        Recipe {
-            body: Body::Partials(SNARE),
-            noises: [WIRES, STICK],
-            drop: (1.12, 0.012),
-            width: 0.15,
-            level: 3.5,
-            ..PLAIN
-        };
-    HandClap, "hand clap", "Several hands that clap.",
-        Recipe {
-            noises: [
-                strokes(3, 0.010_5, 0.022, f64::INFINITY, noise(850.0, 3_200.0, 0.000_3, 0.22, 1.1)),
-                strokes(3, 0.011_7, 0.022, f64::INFINITY, noise(900.0, 6_500.0, 0.000_3, 0.16, 0.7)),
-            ],
-            width: 0.35,
-            level: 1.0,
-            ..PLAIN
-        };
-    ElectricSnare, "electric snare", "A snare drum that is short and bright.",
-        Recipe {
-            body: Body::Partials(ELECTRIC_SNARE),
-            noises: [noise(1_600.0, 12_000.0, 0.000_4, 0.3, 1.1), STICK],
-            drop: (1.6, 0.012),
-            width: 0.15,
-            level: 2.0,
-            ..PLAIN
-        };
-    LowFloorTom, "low floor tom", "The lowest tom.", tom(73.0, 0.5);
-    ClosedHiHat, "closed hi-hat", "A hi-hat that is closed.",
-        hi_hat(0.09, 0.06, [noise(7_000.0, 16_000.0, 0.000_1, 0.045, 0.6), NONE], -2.0);
-    HighFloorTom, "high floor tom", "The second lowest tom.", tom(87.0, 0.4);
-    PedalHiHat, "pedal hi-hat", "A hi-hat that is closed with the foot.",
-        hi_hat(0.07, 0.045, [
-            noise(5_000.0, 14_000.0, 0.002, 0.05, 0.4),
-            noise(400.0, 2_500.0, 0.001, 0.03, 0.4),
-        ], -4.5);
-    LowTom, "low tom", "The third lowest tom.", tom(104.0, 0.2);
-    OpenHiHat, "open hi-hat", "A hi-hat that rings until it is closed.",
-        hi_hat(1.1, 0.8, [
-            noise(6_000.0, 16_000.0, 0.000_3, 0.75, 0.45),
-            noise(6_000.0, 16_000.0, 0.000_3, 0.75, 0.45),
-        ], -7.0);
-    LowMidTom, "low-mid tom", "The tom in the middle.", tom(124.0, 0.05);
-    HighMidTom, "high-mid tom", "The second highest tom.", tom(147.0, -0.15);
-    CrashCymbal, "crash cymbal", "A cymbal that is struck hard.",
-        crash(cymbal([310.0, 11_500.0], [3.5, 2.6], 0.03, 49), 2.2, -0.45);
-    HighTom, "high tom", "The highest tom.", tom(175.0, -0.3);
-    RideCymbal, "ride cymbal", "A heavy cymbal, struck with the tip of a stick.",
-        ride(cymbal([420.0, 11_000.0], [4.5, 1.6], 0.01, 51), 0.9, 0.45);
-    ChineseCymbal, "chinese cymbal", "A cymbal with its edge bent up.",
-        crash(cymbal([240.0, 8_500.0], [1.7, 1.3], 0.015, 52), 1.0, 0.55);
-    RideBell, "ride bell", "The dome in the middle of a ride cymbal.",
-        Recipe {
-            body: Body::Partials(&[
-                (690.0, 0.5, 2.6),
-                (1_130.0, 0.6, 2.8),
-                (1_810.0, 0.9, 2.6),
-                (2_670.0, 1.0, 2.4),
-                (3_620.0, 0.8, 2.0),
-                (4_870.0, 0.7, 1.6),
-                (6_300.0, 0.5, 1.2),
-                (8_100.0, 0.4, 0.8),
-            ]),
-            noises: [noise(3_000.0, 12_000.0, 0.000_1, 0.025, 0.4), noise(5_000.0, 13_000.0, 0.02, 1.0, 0.1)],
-            pan: 0.45,
-            width: 0.15,
-            level: -6.0,
-            ..PLAIN
-        };
-    Tambourine, "tambourine", "Pairs of small discs that jingle.",
-        Recipe {
-            body: Body::Plate(JINGLES),
-            noises: [
-                strokes(2, 0.017, 0.03, 0.2, noise(6_000.0, 16_000.0, 0.001, 0.13, 0.8)),
-                NONE,
-            ],
-            pan: 0.2,
-            width: 0.15,
-            level: -6.0,
-            ..PLAIN
-        };
-    SplashCymbal, "splash cymbal", "A small cymbal that is soon silent.",
-        crash(cymbal([620.0, 13_000.0], [1.0, 0.8], 0.008, 55), 0.7, -0.2);
-    Cowbell, "cowbell", "A bell of sheet metal.", block(COWBELL, 0.3, 0.25, -2.0);
-    SecondCrashCymbal, "second crash cymbal", "A larger crash cymbal.",
-        crash(cymbal([250.0, 10_500.0], [4.2, 3.0], 0.04, 57), 2.6, 0.4);
-    Vibraslap, "vibraslap", "Teeth that rattle in a box.",
-        Recipe {
-            body: Body::Partials(VIBRASLAP),
-            noises: [strokes(26, 0.036, 0.03, 1.5, noise(1_900.0, 5_500.0, 0.000_3, 0.03, 1.3)), NONE],
-            pan: -0.3,
-            level: -5.5,
-            ..PLAIN
-        };
-    SecondRideCymbal, "second ride cymbal", "A lighter ride cymbal.",
-        ride(cymbal([510.0, 12_500.0], [3.6, 1.5], 0.008, 59), 0.7, 0.35);
-    HighBongo, "high bongo", "The smaller bongo.", hand_drum(415.0, 0.22, 0.6, -0.25);
-    LowBongo, "low bongo", "The larger bongo.", hand_drum(305.0, 0.28, 0.5, -0.1);
-    MuteHighConga, "mute high conga", "A high conga with the hand left on it.",
-        hand_drum(245.0, 0.09, 1.1, 0.25);
-    OpenHighConga, "open high conga", "A high conga that rings.",
-        hand_drum(232.0, 0.5, 0.35, 0.25);
-    LowConga, "low conga", "A low conga that rings.", hand_drum(172.0, 0.6, 0.3, 0.1);
-    HighTimbale, "high timbale", "A small drum with a shell of metal.",
-        hand_drum(390.0, 0.55, 0.9, 0.3);
-    LowTimbale, "low timbale", "A larger drum with a shell of metal.",
-        hand_drum(275.0, 0.65, 0.8, 0.45);
-    HighAgogo, "high agogo", "The smaller of two bells.", block(HIGH_AGOGO, 0.2, -0.4, -6.0);
-    LowAgogo, "low agogo", "The larger of two bells.", block(LOW_AGOGO, 0.2, -0.4, -5.0);
-    Cabasa, "cabasa", "Beads that are turned around a cylinder.",
-        rattle(noise(5_000.0, 13_000.0, 0.012, 0.09, 1.0), 0, -0.35, 4.0);
-    Maracas, "maracas", "Seeds that are shaken in a shell.",
-        rattle(noise(3_800.0, 11_000.0, 0.005, 0.07, 1.0), 0, 0.4, 3.0);
-    ShortWhistle, "short whistle", "A whistle that is blown for a moment.",
-        Recipe {
-            noises: [noise(1_800.0, 5_000.0, 0.005, 0.5, 0.12), NONE],
-            trill: (38.0, 0.35),
-            ..blown(WHISTLE, (0.94, 0.012), 0.12, 2, -12.0)
-        };
-    LongWhistle, "long whistle", "A whistle that is blown for longer.",
-        Recipe {
-            noises: [noise(1_800.0, 5_000.0, 0.005, 3.0, 0.12), NONE],
-            trill: (38.0, 0.35),
-            ..blown(WHISTLE, (0.94, 0.012), 0.55, 2, -12.0)
-        };
-    ShortGuiro, "short guiro", "A stick that is drawn over teeth, quickly.",
-        rattle(strokes(8, 0.009, 0.012, f64::INFINITY, noise(1_700.0, 6_500.0, 0.000_4, 0.03, 1.4)), 3, -0.4, -3.0);
-    LongGuiro, "long guiro", "A stick that is drawn over teeth, slowly.",
-        rattle(strokes(30, 0.013, 0.016, f64::INFINITY, noise(1_600.0, 6_000.0, 0.000_4, 0.05, 1.3)), 3, -0.4, -3.0);
-    Claves, "claves", "Two sticks of hard wood.", block(CLAVES, 0.15, 0.2, -1.0);
-    HighWoodBlock, "high wood block", "The smaller of two blocks of wood.",
-        block(HIGH_BLOCK, 0.3, 0.35, 2.0);
-    LowWoodBlock, "low wood block", "The larger of two blocks of wood.",
-        block(LOW_BLOCK, 0.3, 0.35, 2.0);
-    MuteCuica, "mute cuica", "A drum whose skin is rubbed, for a moment.",
-        blown(CUICA, (1.25, 0.03), 0.07, 4, -8.0);
-    OpenCuica, "open cuica", "A drum whose skin is rubbed, with a pitch that rises.",
-        blown(CUICA, (0.72, 0.09), 0.26, 4, -8.0);
-    MuteTriangle, "mute triangle", "A triangle that is held.",
-        Recipe { choke_group: 5, ..block(MUTE_TRIANGLE, 0.1, -0.5, -7.0) };
-    OpenTriangle, "open triangle", "A triangle that rings.",
-        Recipe { choke_group: 5, ..block(TRIANGLE, 0.1, -0.5, -14.0) };
-}
-
 /// A drum kit with 47 sounds in the order of General MIDI, or any choice of them.
 ///
 /// Each sound is made of partials that decay, as those of a skin or a plate of metal, and of noise. It
@@ -891,124 +320,6 @@ impl Kit {
     }
 }
 
-/// A partial of a sound.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Mode {
-    hertz: f64,
-    /// How many octaves it is above the middle of the sound, around which the tone tilts.
-    octaves: f64,
-    level: f64,
-    seconds: f64,
-    /// The time in seconds in which 63% of it have built up.
-    rise: f64,
-}
-
-/// The ratios of a round skin: the zeros of the Bessel functions, against the first one.
-const SKIN: [f64; 12] = [
-    1.0, 1.593, 2.136, 2.295, 2.653, 2.917, 3.155, 3.5, 3.598, 3.647, 4.059, 4.132,
-];
-
-impl Recipe {
-    /// Its partials, with their levels at full velocity. Whatever rings, it is about as loud.
-    fn modes(&self) -> Box<[Mode]> {
-        let mut modes = self.body.modes();
-        let loud = modes.iter().map(|mode| mode.level * heard(mode.hertz));
-        let power: f64 = loud.map(|loud| loud * loud).sum();
-        for mode in &mut modes {
-            mode.level *= self.gain() * (2.0 / power).sqrt();
-        }
-        modes.into()
-    }
-
-    /// The mean level at full velocity, of what rings and of a noise with a level of 1.
-    fn gain(&self) -> f64 {
-        LOUD * math::db_to_gain(self.level)
-    }
-
-    /// The age in seconds from which on it moves no more by itself.
-    fn settled(&self, step: f64) -> f64 {
-        /// After this many times the time of a drop, less than 1% of it is left.
-        const OVER: f64 = 5.0;
-
-        let (drop, within) = self.drop;
-        let drops = if (drop - 1.0).abs() > 0.0 {
-            OVER * within
-        } else {
-            0.0
-        };
-        let holds = if self.hold < f64::INFINITY {
-            self.hold + step
-        } else {
-            0.0
-        };
-        let trills = if self.trill.1 > 0.0 {
-            f64::INFINITY
-        } else {
-            0.0
-        };
-        math::max(math::max(drops, holds), trills)
-    }
-}
-
-impl Body {
-    fn modes(&self) -> Vec<Mode> {
-        match *self {
-            Self::None => Vec::new(),
-            Self::Partials(partials) => (partials.iter())
-                .map(|(hertz, level, seconds)| Mode {
-                    hertz: *hertz,
-                    octaves: math::log2(hertz / partials[0].0),
-                    level: *level,
-                    seconds: *seconds,
-                    rise: 0.0,
-                })
-                .collect(),
-            Self::Skin(lowest, seconds, others) => (SKIN.into_iter().enumerate())
-                .map(|(place, ratio)| Mode {
-                    hertz: lowest * ratio,
-                    octaves: math::log2(ratio),
-                    level: if place == 0 {
-                        1.0
-                    } else {
-                        others / number(place + 1).sqrt()
-                    },
-                    seconds: seconds / math::powf(ratio, 1.4),
-                    rise: 0.0,
-                })
-                .collect(),
-            Self::Plate(plate) => plate.modes(),
-        }
-    }
-}
-
-impl Plate {
-    fn modes(&self) -> Vec<Mode> {
-        let mode = |place: u8| {
-            let share = |what: u64| 0.5 + 0.5 * varied(self.key, 3 * u64::from(place) + what);
-            // Each somewhere in a part of the band of its own.
-            let part = (f64::from(place) + share(0)) / f64::from(self.count);
-            let [first, last] = self.seconds;
-            // A plate has about as many modes in each hertz. Here there are somewhat more of the low
-            // ones, which are heard one by one.
-            let [low, high] = self.band;
-            let hertz = low + (high - low) * part * part.sqrt();
-            Mode {
-                hertz,
-                octaves: math::log2(hertz) - 0.5 * math::log2(low * high),
-                level: (0.3 + 0.7 * share(1)) * (1.0 - 0.5 * part),
-                seconds: first * math::powf(last / first, part) * (0.7 + 0.6 * share(2)),
-                rise: self.rise * part * part,
-            }
-        };
-        (0..self.count).map(mode).collect()
-    }
-}
-
-/// A number from -1 to 1 for each thing that varies, which follows from a key.
-fn varied(key: u64, what: u64) -> f64 {
-    chance(scatter(what) ^ key)
-}
-
 /// What the note and the parameters do to a sound.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Touch {
@@ -1041,11 +352,10 @@ struct Moment {
 
 impl Moment {
     fn new(recipe: &Recipe, age: f64, settled: f64) -> Self {
-        let (drop, within) = recipe.drop;
-        let (often, depth) = recipe.trill;
+        let (drop, trill) = (recipe.drop, recipe.trill);
         // Up and down by turns, from its loudest moment on.
-        let trill = if depth > 0.0 {
-            math::cos(TAU * (age * often).fract())
+        let wave = if trill.depth > 0.0 {
+            math::cos(TAU * (age * trill.hertz).fract())
         } else {
             1.0
         };
@@ -1054,9 +364,10 @@ impl Moment {
             ratio: if is_settled {
                 1.0
             } else {
-                (1.0 + (drop - 1.0) * math::exp(-age / within)) * (1.0 + 0.1 * depth * trill)
+                (1.0 + (drop.ratio - 1.0) * math::exp(-age / drop.seconds))
+                    * (1.0 + 0.1 * trill.depth * wave)
             },
-            gain: 1.0 - depth * (0.5 - 0.5 * trill),
+            gain: 1.0 - trill.depth * (0.5 - 0.5 * wave),
         }
     }
 
@@ -1125,8 +436,8 @@ struct Ring<S> {
     place: usize,
     /// Every other partial, so that they can spread between left and right.
     halves: [Partials<S>; 2],
-    /// One noise for each half.
-    bursts: [Burst; 2],
+    /// Every other one belongs to the other half.
+    bursts: [Burst; NOISES],
     /// By how much this strike is higher and brighter, by chance and velocity.
     higher: f64,
     brighter: f64,
@@ -1150,7 +461,7 @@ impl<S: Sample> Ring<S> {
         Self {
             place: 0,
             halves: [(); 2].map(|()| Partials::new(MOST / 2, rate, step)),
-            bursts: [(); 2].map(|()| Burst::new(rate, step)),
+            bursts: [(); NOISES].map(|()| Burst::new(rate, step)),
             higher: 0.0,
             brighter: 0.0,
             step,
@@ -1216,10 +527,11 @@ impl<S: Sample> Ring<S> {
                     }),
             );
         }
+        self.bursts.iter_mut().for_each(Burst::reset);
         for ((burst, blow), other) in self.bursts.iter_mut().zip(recipe.noises).zip(1..) {
             let blow = Blow {
                 level: blow.level * loudness,
-                ..blow
+                ..*blow
             };
             let band = self.touch.band(blow.band);
             burst.strike(scatter(key ^ other), &blow, band);
@@ -1357,12 +669,17 @@ impl<S: Sample> Ring<S> {
         let samples = sides[0].len();
         let [part, noise, gains] = memory.map(|memory| &mut memory[..samples]);
         let [before, now] = self.mix;
-        for (half, (partials, burst)) in self.halves.iter_mut().zip(&mut self.bursts).enumerate() {
+        for (half, partials) in self.halves.iter_mut().enumerate() {
             part.fill(S::ZERO);
             partials.add_to(part);
-            if !burst.is_over() {
-                noise.fill(S::ZERO);
+            noise.fill(S::ZERO);
+            let mut bursts = self.bursts.iter_mut().skip(half).step_by(2);
+            let mut is_noisy = false;
+            for burst in bursts.by_ref().filter(|burst| !burst.is_over()) {
                 burst.add_to(noise);
+                is_noisy = true;
+            }
+            if is_noisy {
                 line([before.noise, now.noise], self.step).write(first, gains);
                 add(part, noise, gains);
             }
@@ -1394,18 +711,16 @@ impl<S: Sample> Strike<S> for Ring<S> {
 
     fn level(&self) -> f64 {
         let [one, other] = self.halves.each_ref().map(Partials::level);
-        let [first, second] = self
-            .bursts
-            .each_ref()
-            .map(|burst| self.mix[1].noise * burst.level());
-        self.mix[1].level * (one * one + other * other + first * first + second * second).sqrt()
+        let noises = self.bursts.iter().map(|burst| {
+            let level = self.mix[1].noise * burst.level();
+            level * level
+        });
+        self.mix[1].level * (one * one + other * other + noises.sum::<f64>()).sqrt()
     }
 
     fn end_step(&mut self) -> bool {
         let [one, other] = &mut self.halves;
-        let [first, second] = &mut self.bursts;
-        let parts: &mut [&mut dyn Memory] = &mut [one, other, first, second];
-        parts.end_step()
+        self.bursts.end_step() & one.end_step() & other.end_step()
     }
 }
 
