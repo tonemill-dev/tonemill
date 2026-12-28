@@ -27,7 +27,9 @@ impl DataId {
 }
 
 /// Something large that nodes only read.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Its [`Debug`](fmt::Debug) says how much it is, and not what.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Data {
     /// A recorded sound, or the room of a reverb.
@@ -35,6 +37,16 @@ pub enum Data {
     /// A list of numbers, such as the partials of a bell. What they mean is a matter between the
     /// application and the node.
     Numbers(Box<[f64]>),
+}
+
+// Derived ones would write out every sample, here and wherever data is part of something.
+impl fmt::Debug for Data {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sound(sound) => sound.fmt(f),
+            Self::Numbers(numbers) => write!(f, "Numbers({})", numbers.len()),
+        }
+    }
 }
 
 /// What data has to hold.
@@ -69,12 +81,23 @@ pub struct Sound {
 }
 
 /// The samples of each channel, in the type in which they came.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Samples {
     /// In `f32`.
     Single(Vec<Box<[f32]>>),
     /// In `f64`.
     Double(Vec<Box<[f64]>>),
+}
+
+impl fmt::Debug for Samples {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, count, length) = match self {
+            Self::Single(channels) => ("f32", channels.len(), channels.first().map(|c| c.len())),
+            Self::Double(channels) => ("f64", channels.len(), channels.first().map(|c| c.len())),
+        };
+        let length = length.unwrap_or(0);
+        write!(f, "Samples({kind}, {count} channels of {length})")
+    }
 }
 
 impl Sound {
@@ -225,13 +248,19 @@ impl DataStore {
         }
     }
 
+    /// Another store with the same data.
+    pub(crate) fn share(&self) -> Self {
+        Self(self.0.clone())
+    }
+
     /// Another handle for the data under an id, for a node that is to read it.
     #[must_use]
     pub fn get(&self, id: DataId) -> Option<DataHandle> {
         self.0.get(&id).cloned()
     }
 
-    /// Frees all data for which there is no other handle, and says how many that were.
+    /// Frees all data for which there is no other handle, and says how many that were. What an edit
+    /// that waits needs stays.
     pub fn free_unused(&mut self) -> usize {
         let before = self.0.len();
         // Nobody can copy a handle that only the store has, so the count cannot rise meanwhile.
@@ -242,21 +271,12 @@ impl DataStore {
 }
 
 /// Data was not taken, because there is other data under its id.
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DataIdError {
     /// The id.
     pub id: DataId,
     /// The data that was not taken.
     pub data: Data,
-}
-
-// A derived one would write out every sample.
-impl fmt::Debug for DataIdError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DataIdError")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
 }
 
 impl fmt::Display for DataIdError {

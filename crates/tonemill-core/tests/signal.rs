@@ -1,7 +1,7 @@
 //! What a node finds in buffers for audio and CV.
 
 use proptest::prelude::*;
-use tonemill_core::{AudioBuffer, ControlStep, CvBuffer, Line, Sample};
+use tonemill_core::{AudioBuffer, ControlStep, Line, Sample, math};
 
 fn step(samples: usize) -> ControlStep {
     ControlStep::new(samples).expect("a power of two")
@@ -94,32 +94,6 @@ fn values<S: Sample>(line: Line<S>, step: usize) -> Vec<S> {
     values
 }
 
-#[test]
-fn cv_goes_in_straight_lines_from_step_to_step_and_block_to_block() {
-    let mut cv = CvBuffer::<f32>::new(2, step(4), 1.0);
-    cv.set(0, 2.0);
-    cv.set(1, 0.0);
-    cv.set(2, 99.0); // There is no such step.
-    assert!(!cv.line(0).is_still());
-    assert_eq!(values(cv.line(0), 4), [1.25, 1.5, 1.75, 2.0]);
-    assert_eq!(values(cv.line(1), 4), [1.5, 1.0, 0.5, 0.0]);
-    assert!(cv.line(2).is_still());
-
-    cv.next_block(2);
-    assert!(cv.line(0).is_still() && cv.line(1).is_still());
-    cv.set(0, 4.0);
-    assert_eq!(values(cv.line(0), 4), [1.0, 2.0, 3.0, 4.0]);
-
-    // A shorter block, so its only value is the last one.
-    cv.next_block(1);
-    assert_eq!((cv.line(0).start(), cv.line(0).end()), (4.0, 4.0));
-
-    // A block has no more steps than there is room for.
-    cv.set(1, 5.0);
-    cv.next_block(3);
-    assert_eq!(cv.line(0).start(), 5.0);
-}
-
 fn check_line<S: Sample>(from: f64, to: f64, power: u32, cut: usize) {
     let length = 1 << power;
     let line = Line::new(S::from_f64(from), S::from_f64(to), step(length));
@@ -148,7 +122,42 @@ fn check_line<S: Sample>(from: f64, to: f64, power: u32, cut: usize) {
     }
 }
 
+/// Heard as a level, it goes in a straight line, so that nothing clicks.
+fn check_silence<S: Sample>(level: f64, cut: usize) {
+    let silence = S::from_f64(f64::NEG_INFINITY);
+    let level = S::from_f64(level);
+    let rises = Line::new(silence, level, step(32));
+    let falls = Line::new(level, silence, step(32));
+    let gain = |level: S| -> f64 { math::db_to_gain(level).into() };
+    let full = gain(level);
+    let ways = values(rises, 32).into_iter().zip(values(falls, 32));
+    for (place, (up, down)) in (1..).zip(ways) {
+        let part = f64::from(place) / 32.0;
+        assert!(
+            (gain(up) - full * part).abs() < full * 1e-5,
+            "{place}: {up:?}"
+        );
+        assert!(
+            (gain(down) - full * (1.0 - part)).abs() < full * 1e-5,
+            "{place}: {down:?}"
+        );
+    }
+    let mut end = vec![S::ZERO; 32 - cut];
+    rises.write(cut, &mut end);
+    assert_eq!(end, values(rises, 32)[cut..]);
+    assert_eq!(
+        values(Line::new(silence, silence, step(32)), 32),
+        [silence; 32]
+    );
+}
+
 proptest! {
+    #[test]
+    fn a_level_comes_out_of_silence_and_goes_there(level in -60.0..20.0_f64, cut in 0..32_usize) {
+        check_silence::<f32>(level, cut);
+        check_silence::<f64>(level, cut);
+    }
+
     #[test]
     fn a_line_ends_on_its_value(
         from in -100.0..100.0_f64,

@@ -11,6 +11,8 @@ categories.workspace = true
 
 [dependencies]
 libm.workspace = true
+rtrb.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 allocation-counter.workspace = true

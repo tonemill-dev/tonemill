@@ -9,10 +9,10 @@ use std::ops::RangeInclusive;
 use crate::curve::{Curve, Point};
 use crate::data::{Content, DataId};
 use crate::unit::{
-    Decibels, Degrees, Hertz, Octaves, Plain, Quantity, QuarterNotes, Ratio, Seconds, Semitones,
-    Unit,
+    AnyQuantity, Decibels, Degrees, Hertz, Octaves, Plain, Quantity, QuarterNotes, Ratio, Seconds,
+    Semitones, Unit,
 };
-use crate::{ControlStep, Line, Sample};
+use crate::{ControlStep, Flicks, Line, Sample};
 
 /// The value of a parameter or a setting, for programs that do not know the node.
 ///
@@ -290,12 +290,6 @@ impl<T> Key<T> {
         }
     }
 
-    /// The key for one place of a parameter that repeats, counted from 0.
-    #[must_use]
-    pub const fn at(self, place: u32) -> Self {
-        Self { place, ..self }
-    }
-
     /// The name.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -308,6 +302,27 @@ impl<T> Key<T> {
         self.place
     }
 }
+
+impl<T: Repeats> Key<T> {
+    /// The key for one place of a parameter that repeats, counted from 0, or for one of the numbers
+    /// of an input that does.
+    #[must_use]
+    pub const fn at(self, place: u32) -> Self {
+        Self { place, ..self }
+    }
+}
+
+/// What can be there several times under one name: a parameter, a setting, or an input that repeats.
+///
+/// An output cannot:
+///
+/// ```compile_fail,E0599
+/// tonemill_core::nodes::source::OUT.at(1);
+/// ```
+pub trait Repeats {}
+
+impl<T: ValueType> Repeats for T {}
+impl Repeats for f64 {}
 
 // Derived ones would ask the same of `T`.
 impl<T> Clone for Key<T> {
@@ -339,6 +354,14 @@ pub struct Reading<T> {
     pub now: T,
 }
 
+impl Reading<f64> {
+    /// A gain that changes nothing.
+    pub(crate) const ONE: Self = Self {
+        before: 1.0,
+        now: 1.0,
+    };
+}
+
 impl<T: PartialEq> Reading<T> {
     /// Whether nothing moves in this step, so that what was computed for the last one still
     /// holds.
@@ -348,8 +371,9 @@ impl<T: PartialEq> Reading<T> {
     }
 }
 
-impl<Q: Quantity> Reading<Q> {
-    /// The line through the control step, in the sample type of the node.
+impl<Q: AnyQuantity> Reading<Q> {
+    /// The line through the control step, in the sample type of the node. A node writes it with
+    /// [`Stretch::write_line`](crate::node::Stretch::write_line).
     ///
     /// Levels become ratios, which are what sound is multiplied by. No line of decibels leads to
     /// silence.
@@ -381,7 +405,14 @@ impl<T: ParameterType> Key<T> {
     /// parameter.
     #[must_use]
     pub fn read(self, reading: Reading<f64>) -> Reading<T> {
-        Reading {
+        Reading::of(reading)
+    }
+}
+
+impl<T: ParameterType> Reading<T> {
+    /// The numbers of the audio side with the type of their parameter.
+    pub(crate) fn of(reading: Reading<f64>) -> Self {
+        Self {
             before: T::from_base(reading.before),
             now: T::from_base(reading.now),
         }
@@ -911,6 +942,16 @@ impl CheckedCurve {
     pub(crate) fn into_curve(self) -> Curve {
         self.0
     }
+
+    /// Lets it stop at a time, unless it does so before.
+    pub(crate) fn end_at(&mut self, time: Flicks) {
+        self.0.end_at(time);
+    }
+
+    /// The time of its first point.
+    pub(crate) fn first_target(&self) -> Option<Flicks> {
+        Some(self.0.points().first()?.time)
+    }
 }
 
 /// The first name that was there before.
@@ -1020,6 +1061,36 @@ impl Descriptions {
             .and_then(|one| one.kind.check_curve(&curve))
             .map_err(|kind| ValueError::new(name, place, kind))?;
         Ok(CheckedCurve(curve))
+    }
+
+    /// Where a parameter is if all places of all parameters are counted from 0. `None` if there is
+    /// none with this name, place and type.
+    pub(crate) fn position<T: ValueType>(&self, key: Key<T>) -> Option<usize> {
+        let description = self.get(key.name)?;
+        T::from_value(description.default_value(key.place)?).ok()?;
+        self.position_by_name(key.name, key.place)
+    }
+
+    /// The same for a number in any unit.
+    pub(crate) fn position_of_number(&self, key: Key<f64>) -> Option<usize> {
+        let Kind::Number(_) = self.get(key.name)?.kind() else {
+            return None;
+        };
+        self.position_by_name(key.name, key.place)
+    }
+
+    /// The same for one whose type is not known.
+    pub(crate) fn position_by_name(&self, name: &str, place: u32) -> Option<usize> {
+        self.find(name, place).ok()?;
+        let before = self.iter().take_while(|one| one.name != name);
+        let places = before.map(Description::places).chain([place]);
+        places.map(|places| usize::try_from(places).ok()).sum()
+    }
+
+    /// Every place of every parameter, in the order of [`position`](Self::position).
+    pub(crate) fn all_places(&self) -> impl Iterator<Item = (&Description, u32)> {
+        self.iter()
+            .flat_map(|one| (0..one.places()).map(move |place| (one, place)))
     }
 
     fn find(&self, name: &str, place: u32) -> Result<&Description, ValueErrorKind> {

@@ -44,6 +44,10 @@ fn all_end(sample: u64) -> NoteEvent {
     NoteEvent::new(sample, NoteAction::AllEnd)
 }
 
+fn input(input: u16, number: u32) -> NoteOrigin {
+    NoteOrigin::Input { input, number }
+}
+
 /// The same event, as the graph hands it to a node.
 fn through(origin: NoteOrigin, mut event: NoteEvent) -> NoteEvent {
     event.origin = origin;
@@ -88,8 +92,9 @@ fn a_note_ends_with_its_own_end_with_that_of_all_and_with_a_second_start() {
 fn a_note_reacts_only_to_events_from_its_own_origin() {
     let origins = [
         NoteOrigin::Application,
-        NoteOrigin::Input(0),
-        NoteOrigin::Input(1),
+        input(0, 0),
+        input(1, 0),
+        input(1, 7),
     ];
     let press = change(50, 7, NoteChange::Pressure(amount(1.0)), 0);
     for from in origins {
@@ -197,8 +202,8 @@ fn ends_that_find_no_room_become_one_that_ends_all() {
 #[test]
 fn what_is_sent_has_no_origin() {
     let mut buffer = NoteBuffer::new(1);
-    buffer.push(through(NoteOrigin::Input(1), start(0, 1)));
-    buffer.push(through(NoteOrigin::Input(1), end(5, 1)));
+    buffer.push(through(input(1, 0), start(0, 1)));
+    buffer.push(through(input(1, 0), end(5, 1)));
     assert_eq!(buffer.events(), [start(0, 1), all_end(5)]);
 }
 

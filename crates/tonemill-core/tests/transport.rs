@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use proptest::prelude::*;
 use tonemill_core::{
     Bars, Beat, ControlStep, Flicks, Meter, Position, SampleRate, Tempo, TempoLine, Transport,
-    TransportBuffer, pieces,
+    TransportBuffer, Transports,
 };
 
 fn bpm(bpm: u32) -> Tempo {
@@ -279,10 +279,15 @@ fn node_clicks(values: &[Transport], step: ControlStep, end: u64) -> Vec<(Beat, 
         while let Some(value) = waiting.next_if(|value| value.since().sample(rate) < next) {
             buffer.change(*value);
         }
-        for piece in pieces(first, step.samples(), buffer.read(0..step.samples()), &[]) {
-            let end = piece.sample + piece.frames.len() as u64;
-            heard.extend(piece.transport.beats(piece.sample..end));
+        let Transports {
+            at_start, changes, ..
+        } = buffer.read(0..step.samples());
+        let (mut begin, mut present) = (first, at_start);
+        for change in changes {
+            heard.extend(present.beats(begin..change.sample));
+            (begin, present) = (change.sample, change.transport);
         }
+        heard.extend(present.beats(begin..next));
     }
     heard.retain(|(_, sample)| *sample < end);
     heard

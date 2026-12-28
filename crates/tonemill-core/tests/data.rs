@@ -1,7 +1,10 @@
 //! What data promises: sounds are whole, and nothing is freed while somebody uses it.
 
-use tonemill_core::SampleRate;
+use tonemill_core::control::Core;
 use tonemill_core::data::{Data, DataId, DataStore, Samples, Sound, SoundError};
+use tonemill_core::node::Session;
+use tonemill_core::registry::Registry;
+use tonemill_core::{Layout, SampleRate};
 
 fn sound(samples: Samples) -> Result<Sound, SoundError> {
     Sound::new(SampleRate::new(48_000).expect("a valid rate"), samples)
@@ -26,6 +29,29 @@ fn a_sound_is_whole() {
     assert_eq!(sound(single), Err(broken));
     let double = Samples::Double(vec![[0.0; 3].into(), [0.0, 0.0, f64::INFINITY].into()]);
     assert_eq!(sound(double), Err(broken));
+}
+
+#[test]
+fn debug_says_what_data_is_and_writes_out_no_sample() {
+    let single = Samples::Single(vec![[0.625; 3].into(), [0.625; 3].into()]);
+    let single = Data::Sound(sound(single).expect("a valid sound"));
+    let double = Samples::Double(vec![[0.625; 5].into()]);
+    let double = Data::Sound(sound(double).expect("a valid sound"));
+    let mut data = DataStore::new();
+    let all = [single, double, Data::Numbers([0.625; 7].into())];
+    for (id, one) in (1..).zip(all) {
+        data.insert(DataId::new(id), one).expect("a free id");
+    }
+    let session = Session::new(
+        SampleRate::new(48_000).expect("a valid rate"),
+        Layout::mono(),
+    );
+    let core = Core::<f32>::new(session, Registry::new()).with_data(data);
+    let text = format!("{core:?}");
+    for expected in ["f32, 2 channels of 3", "f64, 1 channels of 5", "Numbers(7)"] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(!text.contains("0.625"), "{text}");
 }
 
 #[test]

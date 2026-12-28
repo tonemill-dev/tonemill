@@ -1,0 +1,229 @@
+//! What a node finds by its keys, and how it follows lines.
+
+use std::collections::BTreeMap;
+
+use tonemill_core::audio::AudioIo;
+use tonemill_core::control::Core;
+use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
+use tonemill_core::node::{
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvInputs, CvOutput,
+    MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, Place, Placed, Session, Start,
+    Stretch,
+};
+use tonemill_core::nodes::sink;
+use tonemill_core::parameter::{Description, Descriptions, Key, Value, Values};
+use tonemill_core::registry::Registry;
+use tonemill_core::unit::{Decibels, Ratio, Unit};
+use tonemill_core::{Audio, Flicks, Layout, NoteAction, Sample, SampleRate};
+
+const INS: Key<AudioInputs> = Key::new("ins");
+const NOTES: Key<NoteInput> = Key::new("notes");
+const CV: Key<CvInput<Decibels>> = Key::new("cv");
+const CVS: Key<CvInputs<Ratio>> = Key::new("cvs");
+const CV_OUT: Key<CvOutput<Decibels>> = Key::new("cv out");
+const LINES: Key<AudioOutput> = Key::new("lines");
+const BARE: Key<AudioOutput> = Key::new("bare");
+const LEVEL: Key<Decibels> = Key::new("level");
+/// Its unit is found out while the program runs.
+const TUNING: Key<f64> = Key::new("tuning");
+const SWITCH: Key<bool> = Key::new("switch");
+
+const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
+
+/// A node type that has something of everything.
+struct Follower;
+
+impl NodeType for Follower {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "follower"
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        let tuning = Description::number_in(Unit::Semitones, TUNING.name(), "", 0.0..=32.0, 0.0)?;
+        Ok(NodeDescription::new()
+            .with_audio_inputs(INS, Channels::Mono)
+            .with_note_input(NOTES)
+            .with_cv_input(CV)
+            .with_cv_inputs(CVS)
+            .with_cv_output(CV_OUT)
+            .with_audio_output(LINES, Channels::Stereo)
+            .with_audio_output(BARE, Channels::Mono)
+            .with_parameters(Descriptions::parameters([
+                Description::number(LEVEL, "", SILENCE..=Decibels(0.0), SILENCE)?,
+                tuning,
+                Description::switch(SWITCH, "", false),
+            ])?))
+    }
+}
+
+/// `true` if a node of this type can have a place for the key.
+fn finds<T: Placed>(start: &Start<'_>, key: Key<T>) -> bool {
+    match start.place(key) {
+        Ok(_) => true,
+        Err(error) => {
+            assert_eq!(error, NodeError::Undeclared(key.name()));
+            false
+        }
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Follower {
+    type Node = Running<S>;
+
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<Running<S>, NodeError> {
+        // Under the right name and in the right unit, or in any.
+        assert!(finds(start, CV) && finds(start, CV_OUT));
+        assert!(finds(start, Key::<CvInput<f64>>::new("cv")));
+        assert!(!finds(start, Key::<CvInput<Ratio>>::new("cv")));
+        assert!(!finds(start, Key::<CvOutput<Ratio>>::new("cv out")));
+        assert!(!finds(start, Key::<CvInput<Decibels>>::new("cv out")));
+        assert!(!finds(start, Key::<CvInputs<Decibels>>::new("cvs")));
+        // An input that repeats has one place, whatever its numbers.
+        assert!(finds(start, CVS) && !finds(start, CVS.at(1)));
+        assert!(finds(start, INS) && !finds(start, INS.at(1)));
+        // Every number is an `f64`, and nothing else is one.
+        assert!(finds(start, TUNING) && !finds(start, TUNING.at(1)));
+        assert!(finds(start, Key::<f64>::new("level")));
+        assert!(!finds(start, Key::<f64>::new("switch")));
+        assert!(!finds(start, Key::<Ratio>::new("level")));
+        Ok(Running {
+            cv: start.place(CV)?,
+            cv_out: start.place(CV_OUT)?,
+            lines: start.place(LINES)?,
+            bare: start.place(BARE)?,
+            level: start.place(LEVEL)?,
+            tuning: start.place(TUNING)?,
+            values: vec![S::ZERO; start.session().step().samples()],
+        })
+    }
+}
+
+struct Running<S> {
+    cv: Place<CvInput<Decibels>>,
+    cv_out: Place<CvOutput<Decibels>>,
+    lines: Place<AudioOutput>,
+    bare: Place<AudioOutput>,
+    level: Place<Decibels>,
+    tuning: Place<f64>,
+    values: Vec<S>,
+}
+
+/// The first sample at which a sink has faded in.
+const START: u64 = 256;
+
+impl<S: Sample> Node<S> for Running<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+        // Silent until a sink is heard whole, and one step longer. Then it is at 0 dB.
+        let is_early = stretch.sample() < START + 32;
+        stretch.set_cv(self.cv_out, if is_early { SILENCE } else { Decibels(0.0) });
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            let frames = piece.frames();
+            let values = &mut self.values;
+            let untouched = S::from_f64(9.0);
+            values.fill(untouched);
+
+            piece.write_line(piece.parameter(self.level), values);
+            let mut lines = piece.output(self.lines);
+            let [left, _] = lines.channel_array_mut().expect("stereo");
+            left.copy_from_slice(&values[..frames]);
+
+            piece.write_line(piece.cv(self.cv), values);
+            let mut lines = piece.output(self.lines);
+            let [_, right] = lines.channel_array_mut().expect("stereo");
+            right.copy_from_slice(&values[..frames]);
+
+            piece.write_line(piece.number(self.tuning), values);
+            let mut bare = piece.output(self.bare);
+            let [bare] = bare.channel_array_mut().expect("mono");
+            bare.copy_from_slice(&values[..frames]);
+            assert!(values[frames..].iter().all(|value| *value == untouched));
+        }
+        Activity::Sounding
+    }
+}
+
+/// The sound of each sink, one channel after the other.
+struct Speakers(BTreeMap<NodeId, Vec<Vec<f32>>>);
+
+impl AudioIo<f32> for Speakers {
+    fn write(&mut self, sink: NodeId, _: usize, sound: Audio<'_, f32>) {
+        let channels = self.0.entry(sink).or_default();
+        channels.resize(sound.channels().len(), Vec::new());
+        for (all, part) in channels.iter_mut().zip(sound.channels()) {
+            all.extend(part);
+        }
+    }
+}
+
+#[test]
+fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
+    let [first, second, lines, bare] = [1, 2, 3, 4].map(NodeId::new);
+    let mut graph = Graph::default();
+    graph.nodes.insert(first, NodeSpec::new("follower"));
+    graph.nodes.insert(second, NodeSpec::new("follower"));
+    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Channels::Mono);
+    graph.nodes.insert(lines, NodeSpec::new(sink::NAME));
+    graph.nodes.insert(bare, mono);
+    let edges = [
+        Edge::new((first, CV_OUT), (second, CV)),
+        Edge::new((second, LINES), (lines, sink::IN)),
+        Edge::new((second, BARE), (bare, sink::IN)),
+    ];
+    graph.edges = (10..).map(EdgeId::new).zip(edges).collect();
+
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let at = |sample| Flicks::from_sample(sample, rate);
+    let mut types = Registry::new();
+    types.insert(Follower).expect("an unused name");
+    let core = Core::new(Session::new(rate, Layout::stereo()), types);
+    let (mut control, mut audio) = core.start(&graph).expect("a right graph");
+    for sample in [40, 41, 50].map(|sample| START + sample) {
+        let sent = control.send_note(second, at(sample), NoteAction::AllEnd);
+        sent.expect("there is room");
+    }
+    let sent = control.send_value(second, LEVEL, at(START + 32), Decibels(0.0));
+    sent.expect("in the range");
+    let tuning = Value::Number {
+        number: 32.0,
+        unit: Unit::Semitones,
+    };
+    let sent = control.send_value_by_name(second, TUNING.name(), 0, at(START + 32), &tuning);
+    sent.expect("in the range");
+    let mut speakers = Speakers(BTreeMap::new());
+    audio.compute(usize::try_from(START).expect("small"), &mut speakers);
+    speakers.0.clear();
+    audio.compute(96, &mut speakers);
+
+    // In the second control step, each goes in a straight line to its end: levels as ratios, and
+    // the bare number as it is.
+    let way = (0..96_u8).map(|sample| f32::from(sample.saturating_sub(31).min(32)));
+    let way: Vec<_> = way.collect();
+    let ratios: Vec<_> = way.iter().map(|value| value / 32.0).collect();
+    assert_eq!(speakers.0[&lines], [ratios.clone(), ratios]);
+    assert_eq!(speakers.0[&bare], [way]);
+}
+
+#[test]
+fn a_program_can_see_which_inputs_a_node_only_listens_to() {
+    let description = NodeDescription::new()
+        .with_audio_inputs(INS, Channels::Mono)
+        .with_listening_input(Key::<AudioInput>::new("sidechain"), Channels::Mono)
+        .with_listening_inputs(Key::<AudioInputs>::new("others"), Channels::Stereo)
+        .with_note_input(NOTES);
+    let ends = description.inputs();
+    let ends = ends.map(|end| (end.name, end.repeats, end.listens));
+    let expected = [
+        ("ins", true, false),
+        ("sidechain", false, true),
+        ("others", true, true),
+        ("notes", false, false),
+    ];
+    assert_eq!(ends.collect::<Vec<_>>(), expected);
+}

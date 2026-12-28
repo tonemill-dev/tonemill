@@ -1,0 +1,245 @@
+//! What the core reports of what happens while it plays. Nothing of it stops playback.
+
+use std::fmt;
+
+use tracing::{debug, info, warn};
+
+use crate::Flicks;
+use crate::edit::EditNumber;
+use crate::graph::{EdgeId, NodeId};
+
+/// Something that an application may want to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Condition {
+    /// Something that was sent came too late, and applied at the first sample that was not computed
+    /// yet. A curve is late if the first of its targets has passed.
+    #[non_exhaustive]
+    Late {
+        /// What it was sent to.
+        to: Recipient,
+        /// How often it happened.
+        count: u64,
+        /// By how much, at worst.
+        by: Flicks,
+    },
+    /// Something that was sent found no node, parameter or edge that takes it. An edit took that away
+    /// after it was sent.
+    #[non_exhaustive]
+    NotFound {
+        /// What it was sent to.
+        to: Recipient,
+        /// How often it happened.
+        count: u64,
+    },
+    /// An edit has applied.
+    #[non_exhaustive]
+    EditApplied {
+        /// The edit.
+        edit: EditNumber,
+        /// Since when its graph holds.
+        at: Flicks,
+    },
+    /// What an edit took away is no longer heard, and has been freed.
+    #[non_exhaustive]
+    EditOver {
+        /// The edit.
+        edit: EditNumber,
+    },
+    /// The edits that waited from this one on are withdrawn, and others can be sent.
+    #[non_exhaustive]
+    EditsWithdrawn {
+        /// The first one that was to be withdrawn.
+        from: EditNumber,
+        /// The last one of them that had applied before, and so remains with those before it.
+        applied: Option<EditNumber>,
+    },
+    /// A node gave more note events in a control step than an output takes. If the end of a note was
+    /// among them, all notes of the output end.
+    #[non_exhaustive]
+    NotesDropped {
+        /// The node.
+        node: NodeId,
+        /// How many events were dropped.
+        count: u64,
+    },
+    /// An output of a node gives values that are not numbers, or the gain of an edge makes such
+    /// values of what it hears. The core puts 0 in the place of each.
+    #[non_exhaustive]
+    NotANumber {
+        /// The node.
+        node: NodeId,
+        /// Whether it begins or is over. It is over after a second without such a value.
+        phase: Phase,
+    },
+    /// The application brought too few samples for a source, which was silent for the rest.
+    #[non_exhaustive]
+    SourceTooShort {
+        /// The source.
+        source: NodeId,
+        /// How many samples were missing.
+        samples: u64,
+    },
+}
+
+/// Which end of a condition that lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Phase {
+    /// It begins.
+    Begins,
+    /// It is over.
+    Ends,
+}
+
+/// What something can be sent to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Recipient {
+    /// A node: notes, or values and curves of its parameters.
+    Node(NodeId),
+    /// The gain of an edge.
+    Edge(EdgeId),
+    /// The transport.
+    Transport,
+    /// The graph: an edit.
+    Edit(EditNumber),
+}
+
+impl From<NodeId> for Recipient {
+    fn from(id: NodeId) -> Self {
+        Self::Node(id)
+    }
+}
+
+impl From<EdgeId> for Recipient {
+    fn from(id: EdgeId) -> Self {
+        Self::Edge(id)
+    }
+}
+
+impl fmt::Display for Recipient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Node(id) => write!(f, "node {id}"),
+            Self::Edge(id) => write!(f, "edge {id}"),
+            Self::Transport => f.write_str("the transport"),
+            Self::Edit(edit) => write!(f, "edit {edit}"),
+        }
+    }
+}
+
+/// The conditions for which the application has not asked yet, each once.
+#[derive(Debug, Default)]
+pub(crate) struct Conditions(Vec<Condition>);
+
+impl Conditions {
+    /// Adds a condition to what is there of its kind.
+    pub(crate) fn add(&mut self, condition: Condition) {
+        use Condition::{
+            EditApplied, EditOver, Late, NotANumber, NotFound, NotesDropped, SourceTooShort,
+        };
+
+        // The end of what lasts was not told yet, and it goes on.
+        if let NotANumber {
+            node,
+            phase: Phase::Begins,
+        } = condition
+        {
+            let end = NotANumber {
+                node,
+                phase: Phase::Ends,
+            };
+            if let Some(place) = self.0.iter().position(|known| *known == end) {
+                self.0.remove(place);
+                return;
+            }
+        }
+        // Each edit is told once. There can be many until the application asks.
+        let is_of_edit = matches!(condition, EditApplied { .. } | EditOver { .. });
+        let mut known = self.0.iter_mut();
+        let counted = !is_of_edit
+            && known.any(|known| match (known, condition) {
+                (
+                    Late { to, count, by },
+                    Late {
+                        to: other,
+                        count: more,
+                        by: later,
+                    },
+                ) if *to == other => {
+                    *count += more;
+                    *by = later.max(*by);
+                    true
+                }
+                (
+                    NotFound { to, count },
+                    NotFound {
+                        to: other,
+                        count: more,
+                    },
+                ) if *to == other => {
+                    *count += more;
+                    true
+                }
+                (
+                    NotesDropped { node, count },
+                    NotesDropped {
+                        node: other,
+                        count: more,
+                    },
+                ) if *node == other => {
+                    *count += more;
+                    true
+                }
+                (
+                    SourceTooShort { source, samples },
+                    SourceTooShort {
+                        source: other,
+                        samples: more,
+                    },
+                ) if *source == other => {
+                    *samples += more;
+                    true
+                }
+                _ => false,
+            });
+        if counted {
+            debug!(?condition, "again");
+        } else {
+            log(condition);
+            self.0.push(condition);
+        }
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<Condition> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+fn log(condition: Condition) {
+    match condition {
+        Condition::Late { to, by, .. } => {
+            warn!(%to, late_flicks = by.get(), "something came too late");
+        }
+        Condition::NotFound { to, count } => {
+            warn!(%to, count, "something found nobody");
+        }
+        Condition::EditApplied { edit, at } => {
+            debug!(%edit, at_flicks = at.get(), "an edit has applied");
+        }
+        Condition::EditOver { edit } => debug!(%edit, "the fades of an edit are over"),
+        Condition::EditsWithdrawn { from, applied } => {
+            let applied = applied.map(EditNumber::get);
+            info!(%from, applied, "edits are withdrawn");
+        }
+        Condition::NotesDropped { node, count } => {
+            warn!(%node, count, "note events were dropped");
+        }
+        Condition::NotANumber { node, phase } => {
+            warn!(%node, ?phase, "an output gives values that are not numbers");
+        }
+        Condition::SourceTooShort { source, samples } => {
+            warn!(node = %source, samples, "a source got too few samples");
+        }
+    }
+}

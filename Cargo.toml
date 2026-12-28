@@ -16,6 +16,8 @@ tonemill-core = { path = "crates/tonemill-core", version = "0.0.1" }
 
 # Another version may give other bits: the lock file fixes it here, and a digest in the tests notices.
 libm = { version = "0.2.16", default-features = false }
+rtrb = "0.4.1"
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 allocation-counter = "0.8.1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
