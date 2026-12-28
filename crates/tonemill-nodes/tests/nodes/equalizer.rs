@@ -1,5 +1,7 @@
 //! The equalizer: its curves, its defaults, and bands that react to level.
 
+use std::f64::consts::TAU;
+
 use tonemill_core::control::ControlSide;
 use tonemill_core::node::Session;
 use tonemill_core::parameter::{Key, ParameterType};
@@ -510,6 +512,44 @@ fn a_reaction_bends_no_bass() {
     assert!(level < -100.0, "{level} dB");
 }
 
+/// The lowest tone and the shortest times are the hardest for a level that stands still.
+#[test]
+fn a_fast_reaction_bends_not_even_the_lowest_tone() {
+    const HERTZ: f64 = 20.0;
+    for hz in [44_100, 192_000] {
+        let rig = single(hz)
+            .with(equalizer::FREQUENCY, Hertz(HERTZ))
+            .with(equalizer::THRESHOLD, Decibels(-24.0))
+            .with(equalizer::RATIO, Plain(4.0))
+            .with(equalizer::ATTACK, Seconds(0.001))
+            .with(equalizer::RELEASE, Seconds(0.01));
+        let wave = |hertz: f64, place: usize| {
+            math::sin(TAU * (hertz * number(place) / f64::from(hz)).fract())
+        };
+        // A second holds whole cycles of the tone and of all its harmonics.
+        let second = usize::try_from(hz).expect("a small number");
+        let samples = (2 * second).next_multiple_of(rig.step());
+        let sound: Vec<_> = (0..samples).map(|place| 0.5 * wave(HERTZ, place)).collect();
+        let sound = [sound];
+        let heard = rig.run(&[&sound, &sound]).sound.remove(0);
+        let heard = &heard[samples - second..];
+        let level = |hertz: f64| {
+            let sums = heard.iter().enumerate().map(|(place, sample)| {
+                let angle = TAU * (hertz * number(place) / f64::from(hz)).fract();
+                (sample * math::sin(angle), sample * math::cos(angle))
+            });
+            let (sine, cosine) =
+                sums.fold((0.0, 0.0), |sums, one| (sums.0 + one.0, sums.1 + one.1));
+            2.0 * (sine * sine + cosine * cosine).sqrt() / number(second)
+        };
+        let own = level(HERTZ);
+        assert!(own < 0.25, "it reacts");
+        let harmonics = (2..10).map(|harmonic| level(HERTZ * f64::from(harmonic)));
+        let harmonics = db(harmonics.fold(0.0, math::max) / own);
+        assert!(harmonics < -65.0, "at {hz} Hz: {harmonics} dB");
+    }
+}
+
 /// The loudest tick in the pad when one value of a single band changes, at one time or another.
 fn tick_of<T: ParameterType + Copy>(rig: &Rig<f64>, hz: u32, key: Key<T>, value: T) -> f64 {
     let step = rig.step();
@@ -765,7 +805,7 @@ fn a_bell_that_swings_leaves_few_false_tones() {
                 .collect::<Vec<_>>()];
             let heard = rig.run_with(&[&sound, &sound], |step, time, control| {
                 let turn = swings * number(step) / 1_500.0;
-                let octaves = 0.5 * math::sin(std::f64::consts::TAU * turn);
+                let octaves = 0.5 * math::sin(TAU * turn);
                 let hertz = Hertz(hertz * 1.2 * math::exp2(octaves));
                 let sent = control.send_value(NODE, equalizer::FREQUENCY, time, hertz);
                 sent.expect("it fits");

@@ -143,9 +143,12 @@ fn turning_points(count: usize, edge: f64) -> impl Iterator<Item = f64> {
 /// still.
 ///
 /// What turns the copy also delays the bass. So it takes the smoothed squares as well, lowered so
-/// far that their swing stays below the steady level of any tone from 30 Hz up to 30 Hz below
-/// Nyquist, and uses the higher of both. With 5 ms, those are the squares lowered by 1.9 dB. A tone
-/// that begins reaches 63% of its power after so many milliseconds:
+/// far that their swing stays below the steady level of any tone from the lowest one up, and as far
+/// below Nyquist, and uses the higher of both. The lower that tone, the less the squares count, and
+/// the later a bass is heard.
+///
+/// With 5 ms and a lowest tone of 30 Hz, those are the squares lowered by 1.9 dB. A tone that begins
+/// reaches 63% of its power after so many milliseconds:
 ///
 /// | 30 Hz | 60 Hz | 100 Hz | 1 kHz |
 /// |---|---|---|---|
@@ -183,16 +186,14 @@ fn follow(values: &mut [f64; 2], to: [f64; 2], share: f64) {
 
 impl MeanLevel {
     /// A level that has heard only silence, for so many channels. It goes 63% of the way to a
-    /// new level within about `seconds`.
+    /// new level within about `seconds`. The level of a steady tone stands still from `lowest` up,
+    /// in hertz. Below 20 Hz none does.
     #[must_use]
-    pub fn new(channels: usize, rate: SampleRate, seconds: f64) -> Self {
-        /// The lowest tone whose level stands still, in hertz.
-        const LOWEST: f64 = 30.0;
-
+    pub fn new(channels: usize, rate: SampleRate, seconds: f64, lowest: f64) -> Self {
         let hertz = f64::from(rate.hz());
         let share = |seconds: f64| 1.0 - math::exp(-1.0 / (seconds * hertz));
         // The square of a tone swings by all of its mean. This is what both stages leave of it.
-        let angle = TAU * LOWEST * seconds;
+        let angle = TAU * lowest * seconds;
         let swing = 1.0 / (1.0 + angle * angle);
         Self {
             channels,

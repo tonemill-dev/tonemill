@@ -71,6 +71,9 @@ pub const EXTERNAL: Key<bool> = Key::new("external");
 const KNEE: f64 = 6.0;
 /// The time in which a band is switched on or off, or gets another kind.
 const FADE: Seconds = Seconds(0.01);
+/// The lowest tone whose level stands still, in hertz. A band that follows the swing of a lower one
+/// adds harmonics to it.
+const LOWEST_TONE: f64 = 20.0;
 /// The most that a gain and a reaction do together, in decibels.
 const HIGHEST_GAIN: f64 = 36.0;
 /// The highest `q` at which shelves come close to their analog models.
@@ -90,8 +93,8 @@ pub enum Kind {
     /// Takes away what lies below its frequency, by 12 dB for each octave.
     LowCut12,
     /// The same by 24 dB. This and the high cut are two filters each, whose errors add up. From
-    /// 44.1 kHz on, both stay within 0.6 dB of the analog curve up to 20 kHz for a [`Q`] from 0.3 to
-    /// 2, where they let more than -24 dB through.
+    /// 44.1 kHz on, both aim for about 0.5 dB from the analog curve up to 20 kHz for a [`Q`] from
+    /// 0.3 to 2, where they let more than -24 dB through.
     LowCut24,
     /// Takes away what lies above its frequency, by 12 dB for each octave.
     HighCut12,
@@ -131,8 +134,11 @@ impl Choice for Kind {
 ///
 /// A bell or a shelf can react to level. It then listens to the part of the sound that it changes,
 /// as it came into the equalizer, or to another sound. Its gain follows by one control step later.
-/// The harmonics of a bass stay below -115 dB meanwhile, and below -85 dB with the shortest times, in
-/// *draft* as in *render*.
+/// The harmonics that this adds to a single tone from 20 Hz up stay below -65 dB with the attack and
+/// the release at their defaults, and below -40 dB with the shortest ones, in *draft* as in *render*.
+/// That is a tone of 20 Hz at 192 kHz, with the highest `q` and ratio. At 48 kHz and with the `q` at
+/// its default, they stay below -90 and -60 dB. Tones that sound together get more, as with every
+/// effect whose gain moves that fast.
 ///
 /// Bands move without clicks. One that is switched, or gets another kind, fades for 10 ms, while the
 /// old and the new one run side by side. One whose
@@ -749,7 +755,7 @@ impl Ear {
             kind: None,
             stages: Stage::pair(session, channels),
             scales: [1.0; 2],
-            level: MeanLevel::new(channels, session.rate(), MEAN_TIME),
+            level: MeanLevel::new(channels, session.rate(), MEAN_TIME, LOWEST_TONE),
             power: 0.0,
         }
     }

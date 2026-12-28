@@ -344,7 +344,7 @@ fn check_voice_filters<S: Sample>() -> (String, u64) {
 }
 
 fn check_mean_level<S: Sample>() -> (String, u64) {
-    let level = MeanLevel::new(2, rate(44_100), 0.005);
+    let level = MeanLevel::new(2, rate(44_100), 0.005, 30.0);
     check("mean level", &level, |level, _, sound: &[S], result| {
         let quiet: Vec<_> = sound
             .iter()
@@ -754,7 +754,7 @@ fn tools_take_no_memory_while_they_run() {
     let mut saturation = SoftSaturation::default();
     let mut filter = Filter::new(1);
     let mut line = DelayLine::new(100, STEP);
-    let mut mean = MeanLevel::new(1, rate(48_000), 0.005);
+    let mut mean = MeanLevel::new(1, rate(48_000), 0.005, 30.0);
     let mut peak = PeakLevel::new(1, rate(48_000), fidelity);
     let mut true_peak = TruePeak::new(1, fidelity);
 

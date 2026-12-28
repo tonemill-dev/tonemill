@@ -40,11 +40,13 @@ fn power_db(power: f64) -> f64 {
 fn the_mean_level_of_a_steady_tone_stands_still() {
     for hz in RATES {
         let below_nyquist = f64::from(hz) / 2.0 - 30.0;
-        for tone in [30.0, 50.0, 1_000.0, 19_990.0, below_nyquist] {
+        let tones = [30.0, 50.0, 1_000.0, 19_990.0, below_nyquist];
+        let tones = tones.map(|tone| (tone, 30.0));
+        for (tone, lowest) in tones.into_iter().chain([(20.0, 20.0)]) {
             if tone > below_nyquist {
                 continue;
             }
-            let mut mean = MeanLevel::new(1, rate(hz), 0.005);
+            let mut mean = MeanLevel::new(1, rate(hz), 0.005, lowest);
             let levels = of_a_tone(hz, tone, |sound, levels| {
                 let mut stretch = [0.0; STEP];
                 mean.process([sound], &mut stretch);
@@ -69,7 +71,7 @@ fn the_mean_level_is_that_of_the_loudest_channel() {
         });
         let sound: Vec<_> = sound.collect();
         let mut levels = vec![0.0; 640];
-        MeanLevel::new(gains.len(), rate(48_000), 0.005)
+        MeanLevel::new(gains.len(), rate(48_000), 0.005, 30.0)
             .process(sound.iter().map(|channel| &channel[..]), &mut levels);
         levels[639]
     };
@@ -89,7 +91,7 @@ fn a_new_mean_level_is_reached_in_its_time() {
     // At most so many milliseconds until 63%.
     for (tone, limit) in [(1_000.0, 5.6), (30.0, 9.0), (60.0, 7.0), (100.0, 9.5)] {
         for hz in [8_000, 48_000, 192_000] {
-            let mut mean = MeanLevel::new(1, rate(hz), 0.005);
+            let mut mean = MeanLevel::new(1, rate(hz), 0.005, 30.0);
             let sound: Vec<f64> = (0..hz / 10)
                 .map(|place| math::sin(TAU * tone * f64::from(place) / f64::from(hz)))
                 .collect();
@@ -110,7 +112,7 @@ fn the_steady_level_holds_for_any_smoothing() {
     // From almost none, where the squares alone would swing between nothing and twice the mean.
     for seconds in [0.0001, 0.001, 0.02] {
         for tone in [30.0, 200.0] {
-            let mut mean = MeanLevel::new(1, rate(48_000), seconds);
+            let mut mean = MeanLevel::new(1, rate(48_000), seconds, 30.0);
             let levels = of_a_tone(48_000, tone, |sound, levels| {
                 let mut stretch = [0.0; STEP];
                 mean.process([sound], &mut stretch);
@@ -129,7 +131,7 @@ fn the_steady_level_holds_for_any_smoothing() {
 #[should_panic(expected = "a channel is missing")]
 fn a_missing_channel_of_a_mean_level_is_noticed() {
     let sound = [0.0_f32; 8];
-    MeanLevel::new(2, rate(48_000), 0.005).process([&sound[..]], &mut [0.0; 8]);
+    MeanLevel::new(2, rate(48_000), 0.005, 30.0).process([&sound[..]], &mut [0.0; 8]);
 }
 
 #[test]

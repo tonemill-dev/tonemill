@@ -26,6 +26,8 @@ pub const MEAN_TIME: Key<Seconds> = Key::new("mean time");
 pub const FALL: Key<Seconds> = Key::new("fall");
 
 const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
+/// The lowest tone whose mean level stands still, in hertz.
+const LOWEST_TONE: f64 = 30.0;
 
 /// Passes sound on unchanged, and gives its peak and its mean level as CV.
 ///
@@ -110,7 +112,7 @@ impl<S: Sample> MakeNode<S> for Meter {
             mean_output: start.place(MEAN)?,
             fall: start.place(FALL)?,
             peak: S::ZERO,
-            mean: MeanLevel::new(channels, session.rate(), mean_time),
+            mean: MeanLevel::new(channels, session.rate(), mean_time, LOWEST_TONE),
             levels: vec![S::ZERO; session.step().samples()].into(),
         })
     }
