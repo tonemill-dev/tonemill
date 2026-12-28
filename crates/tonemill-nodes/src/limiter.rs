@@ -10,8 +10,8 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Seconds};
 use tonemill_core::{Sample, math};
 
-use crate::common::{Delayed, count, describe_layout, ends_step, samples};
-pub use crate::common::{IN, LAYOUT, OUT};
+use crate::common::{Delayed, activity, count, samples};
+pub use crate::common::{IN, OUT};
 use crate::dynamics::kept;
 use crate::tools::{Memory, TruePeak};
 
@@ -45,7 +45,6 @@ pub struct Limiter;
 /// The settings of a [`Limiter`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     look_ahead: Seconds,
 }
 
@@ -57,10 +56,8 @@ impl Settings {
 
     /// By how many samples the sound is late.
     fn latency(&self, session: &Session) -> usize {
-        // It is the same for any number of channels. A peak lies between two samples, and the gain
-        // has to be down at the first of them.
-        let peaks = TruePeak::<f32>::new(1, session.profile().fidelity());
-        peaks.latency() + self.ahead(session) + 1
+        // A peak lies between two samples, and the gain has to be down at the first of them.
+        TruePeak::<f32>::latency_with(session.profile().fidelity()) + self.ahead(session) + 1
     }
 }
 
@@ -74,15 +71,11 @@ impl NodeType for Limiter {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let times = Seconds(0.000_5)..=Seconds(0.02);
         let look_ahead = Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.005))?;
-        Ok(Descriptions::settings([
-            describe_layout()?,
-            look_ahead.logarithmic()?,
-        ])?)
+        Ok(Descriptions::settings([look_ahead.logarithmic()?])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             look_ahead: settings.get(LOOK_AHEAD)?,
         })
     }
@@ -99,8 +92,8 @@ impl NodeType for Limiter {
             Description::number(RELEASE, "Release", release, Seconds(0.1))?.logarithmic()?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_cv_output(REDUCTION)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(settings.latency(session)))
@@ -108,11 +101,9 @@ impl NodeType for Limiter {
 }
 
 impl<S: Sample> MakeNode<S> for Limiter {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(settings.channels, session);
+        let channels = count(start, IN)?;
         let step = session.step().samples();
         let latency = settings.latency(session);
         let ahead = settings.ahead(session);
@@ -128,7 +119,6 @@ impl<S: Sample> MakeNode<S> for Limiter {
             released: Gain::ONE,
             smooth: Smooth::new(ahead + 1),
             gain: 1.0,
-            is_silent: true,
             highest: vec![S::ZERO; step].into(),
             gains: vec![S::ZERO; step].into(),
         })
@@ -259,7 +249,7 @@ impl Smooth {
 
 /// A [`Limiter`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     reduction: Place<CvOutput<Decibels>>,
@@ -273,7 +263,6 @@ pub struct Running<S> {
     smooth: Smooth,
     /// What came out of it last.
     gain: f64,
-    is_silent: bool,
     /// For each sample of a stretch: the highest point of the wave, and the ceiling, which then
     /// becomes the gain.
     highest: Box<[S]>,
@@ -281,11 +270,7 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        let is_input_silent = stretch.is_silent(self.input);
-        if self.is_silent && is_input_silent {
-            return Activity::Resting;
-        }
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let frames = stretch.frames();
         let input = stretch.input(self.input);
         let highest = &mut self.highest[..frames];
@@ -312,23 +297,19 @@ impl<S: Sample> Node<S> for Running<S> {
             *gain = S::from_f64(self.gain);
         }
 
-        if !self.sound.is_silent() || !is_input_silent {
+        if !self.sound.is_silent() || !stretch.is_silent(self.input) {
             let gains = &self.gains[..frames];
             let mut output = stretch.output(self.output);
             self.sound.process(input, &mut output, gains);
         }
-        if ends_step(stretch) {
-            let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
-            self.is_silent = parts.end_step();
-            // It rises to 1 only when nothing below is left in any memory of the gain.
-            self.is_silent &= self.gain >= 1.0;
-            stretch.set_cv(self.reduction, Decibels(math::gain_to_db(self.gain)));
-        }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        stretch.set_cv(self.reduction, Decibels(math::gain_to_db(self.gain)));
+    }
+
+    fn end_step(&mut self) -> Activity {
+        let parts: &mut [&mut dyn Memory] = &mut [&mut self.sound, &mut self.peaks];
+        // The gain rises to 1 when nothing below is left in any memory of it, or less than the last
+        // digit of an `f64`.
+        activity(parts.end_step() && self.gain >= 1.0)
     }
 }
 

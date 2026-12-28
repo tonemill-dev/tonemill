@@ -3,7 +3,7 @@
 use tonemill_core::node::Session;
 use tonemill_core::profile::{Fidelity, Profile, ProfileError};
 use tonemill_core::unit::Decibels;
-use tonemill_core::{ControlStep, Layout, SampleRate};
+use tonemill_core::{ControlStep, SampleRate};
 
 #[test]
 fn render_makes_no_compromise() {
@@ -30,7 +30,7 @@ fn an_application_changes_single_values() {
     assert_eq!(own.rest_level(), Decibels(0.0));
 
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    let session = Session::new(rate, Layout::mono());
+    let session = Session::new(rate);
     let step = ControlStep::new(8).expect("a power of two");
     assert_eq!(session.clone().with_step(step).step(), step);
     assert_eq!(*session.profile(), Profile::render());

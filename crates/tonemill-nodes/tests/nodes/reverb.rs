@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use tonemill_core::node::Session;
 use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::unit::{Hertz, QuarterNotes, Ratio, Seconds, Time};
-use tonemill_core::{Channel, ControlStep, Layout, Sample, math};
+use tonemill_core::{Channel, ControlStep, Direction, Layout, Sample, math};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
 
@@ -220,9 +220,9 @@ fn a_long_control_step_changes_no_decay() {
 }
 
 fn in_long_steps(hz: u32, step: usize) -> Rig<f64> {
-    let session = Session::new(rate(hz), Layout::stereo());
+    let session = Session::new(rate(hz));
     let step = ControlStep::new(step).expect("a power of two");
-    Rig::in_session::<Reverb>(session.with_step(step))
+    Rig::in_session::<Reverb>(session.with_step(step), Layout::stereo())
 }
 
 /// Many chunks fit into so long a step, and a part of it may end within one.
@@ -526,17 +526,19 @@ fn every_room_is_equally_loud() {
     }
 }
 
+/// A layout with stereo and any number of channels behind.
+fn around(count: usize) -> Layout {
+    let place = |azimuth| Direction::new(azimuth, 0.0);
+    let pair = [30.0, -30.0].map(|azimuth| Channel::front(place(azimuth)));
+    let others = (2..count).map(|index| Channel::at(index.to_string(), place(180.0)));
+    Layout::new(pair.into_iter().chain(others).collect::<Vec<_>>()).expect("different names")
+}
+
 /// No channel is louder than others, and none is like another, however many there are.
 #[test]
 fn every_channel_gets_a_mixture_of_its_own() {
     for count in [2, 6, 12, 24, 64] {
-        let mut channels = vec![Channel::Left, Channel::Right];
-        let other = Channel::Other {
-            left: 0.5,
-            right: 0.5,
-        };
-        channels.resize(count, other);
-        let layout = Layout::new(channels).expect("a left and a right one");
+        let layout = around(count);
         let heard = click(&room(48_000, layout, 0.5, 1.0), 48_000);
         // Beyond 31 channels, two of them can have a half in common.
         let most = if count > 31 { 0.8 } else { 0.25 };
@@ -557,15 +559,8 @@ fn every_channel_gets_a_mixture_of_its_own() {
 /// Wherever a sound comes from, the room gives back all of its power.
 #[test]
 fn every_channel_goes_into_the_room() {
-    let other = Channel::Other {
-        left: 0.5,
-        right: 0.5,
-    };
-    let mut channels = vec![Channel::Left, Channel::Right];
     for count in [5, 64] {
-        channels.resize(count, other);
-        let layout = Layout::new(channels.clone()).expect("a left and a right one");
-        let rig = room(48_000, layout, 0.5, 1.0);
+        let rig = room(48_000, around(count), 0.5, 1.0);
         for channel in [0, 1, 2, 3, 4, 31, 32, 40, 63] {
             if channel < count {
                 let heard = click_in(&rig, channel, 48_000);

@@ -72,8 +72,8 @@ fn nothing_passes_the_ceiling_not_even_between_samples() {
     for (profile, most) in [(Profile::render(), 0.05), (Profile::draft(), 0.1)] {
         for hz in [44_100, 192_000] {
             let rate = SampleRate::new(hz).expect("a valid rate");
-            let session = Session::new(rate, Layout::mono()).with_profile(profile.clone());
-            let rig = Rig::<f64>::in_session::<Limiter>(session);
+            let session = Session::new(rate).with_profile(profile.clone());
+            let rig = Rig::<f64>::in_session::<Limiter>(session, Layout::mono());
             // Parts of the rate. The last two sounds are two tones at once.
             for (one, other) in [
                 (0.021, 0.021),

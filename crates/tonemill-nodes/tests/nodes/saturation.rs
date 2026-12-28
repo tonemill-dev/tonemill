@@ -1,6 +1,6 @@
 //! The saturation: curves, levels and false tones.
 
-use tonemill_core::node::{Channels, Session};
+use tonemill_core::node::Session;
 use tonemill_core::profile::{Fidelity, Profile};
 use tonemill_core::unit::{Decibels, Plain, Ratio};
 use tonemill_core::{Layout, Sample, SampleRate, math};
@@ -35,10 +35,15 @@ fn bent(curve: Curve, drive: f64, bias: f64, sound: f64) -> f64 {
 
 /// A node at 48 kHz that raises the rate only as much as its levels need.
 fn quick() -> Rig<f64> {
+    quick_in(Layout::mono())
+}
+
+fn quick_in(layout: Layout) -> Rig<f64> {
     let rate = SampleRate::new(48_000).expect("a valid rate");
     let profile = Profile::render().with_oversampling(8);
     Rig::in_session::<Saturation>(
-        Session::new(rate, Layout::mono()).with_profile(profile.expect("a factor that can be")),
+        Session::new(rate).with_profile(profile.expect("a factor that can be")),
+        layout,
     )
 }
 
@@ -252,8 +257,7 @@ fn a_bias_leaves_no_tone_of_the_control_steps() {
 fn a_tilt_raises_highs_and_lowers_lows_and_its_opposite_takes_it_back() {
     let level = |hertz: f64, before: f64, after: f64| {
         let tone = bin(hertz / 48_000.0, SAMPLES);
-        let rig = quick()
-            .set(saturation::LAYOUT, Channels::Stereo)
+        let rig = quick_in(Layout::stereo())
             .with(saturation::TILT_BEFORE, Decibels(before))
             .with(saturation::TILT_AFTER, Decibels(after));
         let sound = (0..2 * SAMPLES).map(|place| 0.1 * sine(tone, SAMPLES, place));
@@ -331,11 +335,11 @@ fn the_rate_is_raised_as_far_as_the_profile_allows() {
     let rate = SampleRate::new(48_000).expect("a valid rate");
     for (highest, factor) in factors {
         let profile = Profile::render().with_oversampling(highest);
-        let session = Session::new(rate, Layout::mono());
+        let session = Session::new(rate);
         let session = session.with_profile(profile.expect("a factor that can be"));
         // Each factor has a latency of its own.
         let tool = ChangeOversampler::<f32>::new(factor, Fidelity::Full, 1);
-        let rig = Rig::<f32>::in_session::<Saturation>(session);
+        let rig = Rig::<f32>::in_session::<Saturation>(session, Layout::mono());
         assert_eq!(rig.latency(), tool.latency(), "at most {highest}");
     }
 }

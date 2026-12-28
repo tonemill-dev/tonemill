@@ -14,7 +14,7 @@ use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
 use crate::fade::{Accounts, Fade, Ingredients, Part, Parts, Returned, Touched, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
-use crate::node::{Node, Session, Start};
+use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
@@ -31,7 +31,7 @@ use crate::{Flicks, Meter, NoteAction, Sample, SampleRate, Tempo, Transport};
 /// use tonemill_core::nodes::{sink, source};
 /// use tonemill_core::registry::Registry;
 /// use tonemill_core::unit::Ratio;
-/// use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate};
+/// use tonemill_core::{Audio, AudioMut, Flicks, SampleRate};
 ///
 /// /// Brings a sound of 1 and takes what comes out.
 /// struct Test(Vec<f32>);
@@ -54,7 +54,7 @@ use crate::{Flicks, Meter, NoteAction, Sample, SampleRate, Tempo, Transport};
 /// graph.edges.insert(way, Edge::new((source, source::OUT), (sink, sink::IN)));
 ///
 /// let rate = SampleRate::new(48_000).expect("a valid rate");
-/// let core = Core::new(Session::new(rate, Layout::stereo()), Registry::new());
+/// let core = Core::new(Session::new(rate), Registry::new());
 /// let (mut control, mut audio) = core.start(&graph)?;
 ///
 /// // From the third control step on, the sound goes to half its level within one step.
@@ -88,6 +88,8 @@ struct Workshop<S> {
 struct Made<S> {
     type_name: String,
     settings: Values,
+    description: Arc<NodeDescription>,
+    layouts: NodeLayouts,
     /// A node is not `Sync`, but an error that holds one has to be, so that `?` works with the usual
     /// types for all errors.
     node: std::sync::Mutex<Box<dyn Node<S>>>,
@@ -101,33 +103,47 @@ impl<S> Made<S> {
 }
 
 impl<S: Sample> Workshop<S> {
-    /// Checks a graph and makes those of its nodes that are needed, unless there is one that was
-    /// made of the same.
+    /// Checks a graph, and says how to make each of its nodes.
+    fn check(&self, graph: &Graph) -> Result<(Checked, Vec<Make<S>>), Refusals> {
+        Checked::new(graph, &self.types, &self.session)
+    }
+
+    /// Makes those nodes of a graph that are needed, unless there is one that was made of the same.
     fn make(
         &self,
         graph: &Graph,
+        checked: &Checked,
+        makes: Vec<Make<S>>,
         is_needed: impl Fn(NodeId) -> bool,
         made: &mut BTreeMap<NodeId, Made<S>>,
-    ) -> Result<Checked, Refusals> {
-        let (checked, makes) = Checked::new(graph, &self.types, &self.session)?;
+    ) -> Result<(), Refusals> {
         let index = Index::new(graph);
         let (mut others, mut refusals) = (Vec::new(), Vec::new());
-        for (node, make) in checked.nodes.iter().zip(makes) {
+        for ((node, layouts), make) in checked.nodes.iter().zip(&checked.layouts).zip(makes) {
             let (id, spec) = (node.id, index.nodes[&node.id]);
-            let Make::Node(create) = make else { continue };
+            let Make::Node(author) = make else { continue };
+            // Names in a layout are no part of what makes two of them the same, but the inputs and
+            // outputs of a node can be called after them.
             let is_made = made.get(&id).is_some_and(|made| {
-                made.type_name == spec.type_name && made.settings == spec.settings
+                made.type_name == spec.type_name
+                    && made.settings == spec.settings
+                    && made.layouts == *layouts
+                    && made.description == node.description
             });
             if is_made || !is_needed(id) {
                 continue;
             }
-            match create(&Start::new(&self.session, &node.description, &self.data)) {
-                Ok(node) => others.push((
+            let ends = EndLayouts::new(&node.description, layouts);
+            let start = Start::new(&self.session, ends, &self.data);
+            match author.make(&start) {
+                Ok(made) => others.push((
                     id,
                     Made {
                         type_name: spec.type_name.clone(),
                         settings: spec.settings.clone(),
-                        node: node.into(),
+                        description: Arc::clone(&node.description),
+                        layouts: layouts.clone(),
+                        node: made.into(),
                     },
                 )),
                 Err(error) => {
@@ -138,7 +154,7 @@ impl<S: Sample> Workshop<S> {
         }
         Refusals::unless_empty(refusals)?;
         made.extend(others);
-        Ok(checked)
+        Ok(())
     }
 }
 
@@ -199,10 +215,16 @@ impl<S: Sample> Core<S> {
         clippy::missing_panics_doc,
         reason = "the tempo and the meter are valid"
     )]
-    #[expect(clippy::result_large_err, reason = "both sides are larger still")]
     pub fn start(self, graph: &Graph) -> Result<(ControlSide<S>, AudioSide<S>), StartError<S>> {
-        let mut made = BTreeMap::new();
-        let checked = match self.workshop.make(graph, |_| true, &mut made) {
+        let (mut graph, mut made) = (graph.clone(), BTreeMap::new());
+        let checked = self.workshop.check(&graph).and_then(|(checked, makes)| {
+            checked.keep_layouts(&mut graph);
+            let made = &mut made;
+            self.workshop
+                .make(&graph, &checked, makes, |_| true, made)?;
+            Ok(checked)
+        });
+        let checked = match checked {
             Ok(checked) => checked,
             Err(refusals) => {
                 let core = self;
@@ -215,7 +237,6 @@ impl<S: Sample> Core<S> {
             nodes = checked.nodes.len(),
             edges = checked.edges.len(),
             rate = session.rate().hz(),
-            channels = session.layout().channels().len(),
             step = session.step().samples(),
             "started"
         );
@@ -235,7 +256,7 @@ impl<S: Sample> Core<S> {
             first_not_over: EditNumber::FIRST,
             withdrawing_from: None,
         };
-        let graph = Arc::new(graph.clone());
+        let graph = Arc::new(graph);
         let first = control.transition(graph, &checked, &Touched::default(), made, (None, 0));
         let edits = limits.messages;
         Ok((
@@ -577,7 +598,8 @@ impl<S: Sample> ControlSide<S> {
     /// all that was replaced. An instrument that is replaced 40 times within 5 ms runs 41 times. So
     /// changes that belong together go into one edit.
     ///
-    /// The number says in a [condition](crate::condition::Condition) which edit it is about.
+    /// The [answer](SentEdit) holds the graph that comes of it, for an application that shows or saves
+    /// it.
     ///
     /// ```
     /// # use tonemill_core::audio::AudioIo;
@@ -586,11 +608,11 @@ impl<S: Sample> ControlSide<S> {
     /// # use tonemill_core::node::Session;
     /// # use tonemill_core::nodes::sink;
     /// # use tonemill_core::registry::Registry;
-    /// # use tonemill_core::{Audio, Layout, SampleRate};
+    /// # use tonemill_core::{Audio, SampleRate};
     /// use tonemill_core::edit::{Change, Edit};
     ///
     /// # let rate = SampleRate::new(48_000).expect("a valid rate");
-    /// # let core: Core<f32> = Core::new(Session::new(rate, Layout::stereo()), Registry::new());
+    /// # let core: Core<f32> = Core::new(Session::new(rate), Registry::new());
     /// # let (mut control, _audio) = core.start(&Graph::default())?;
     /// let (id, node) = ("4tdr8vh2n6yjm".parse()?, NodeSpec::new(sink::NAME));
     /// let edit = Edit::new([Change::AddNode { id, node, group: None }]);
@@ -613,7 +635,7 @@ impl<S: Sample> ControlSide<S> {
         &mut self,
         mut edit: PreparedEdit<S>,
         when: impl Into<When>,
-    ) -> Result<EditNumber, EditError<S>> {
+    ) -> Result<SentEdit, EditError<S>> {
         self.collect();
         let place = match self.place_edit(&mut edit, when.into()) {
             Ok(place) => place,
@@ -624,18 +646,24 @@ impl<S: Sample> ControlSide<S> {
             }
         };
         let PreparedEdit {
-            edit,
             graph,
             checked,
+            touched,
+            renewed,
             made,
             ..
         } = edit;
-        let transition = self.transition(graph, &checked, &Touched::by(&edit), made, place);
-        let sent = self.queue.send_edit(transition);
-        sent.expect("there was room, and only this side takes it");
-        let edit = self.last().edit;
-        info!(%edit, nodes = checked.nodes.len(), edges = checked.edges.len(), "accepted");
-        Ok(edit)
+        let sent = Arc::clone(&graph);
+        let transition = self.transition(graph, &checked, &touched, made, place);
+        let taken = self.queue.send_edit(transition);
+        taken.expect("there was room, and only this side takes it");
+        let number = self.last().edit;
+        info!(edit = %number, nodes = checked.nodes.len(), edges = checked.edges.len(), "accepted");
+        Ok(SentEdit {
+            number,
+            graph: sent,
+            renewed,
+        })
     }
 
     /// Takes back the edits that wait, from this one on. They are freed with their nodes, so an
@@ -928,6 +956,8 @@ impl<S: Sample> Preparer<S> {
             base: Arc::clone(&self.graph),
             graph: Arc::clone(&self.graph),
             checked: Checked::default(),
+            touched: Touched::default(),
+            renewed: Vec::new(),
             made: BTreeMap::new(),
         };
         match prepared.fit(&self.workshop, &self.graph) {
@@ -940,6 +970,19 @@ impl<S: Sample> Preparer<S> {
     }
 }
 
+/// What became of an edit that was [sent](ControlSide::send_edit).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SentEdit {
+    /// Says in a [condition](crate::condition::Condition) which edit it is about.
+    pub number: EditNumber,
+    /// The graph from this edit on, with the layouts of its nodes.
+    pub graph: Arc<Graph>,
+    /// The nodes that it exchanges although it does not name them, as in
+    /// [`PreparedEdit::renewed`].
+    pub renewed: Vec<NodeId>,
+}
+
 /// An edit with its nodes, ready to be [sent](ControlSide::send_edit).
 pub struct PreparedEdit<S> {
     /// The core for which its nodes were made.
@@ -950,6 +993,8 @@ pub struct PreparedEdit<S> {
     /// What it makes of that.
     graph: Arc<Graph>,
     checked: Checked,
+    touched: Touched,
+    renewed: Vec<NodeId>,
     made: BTreeMap<NodeId, Made<S>>,
 }
 
@@ -958,6 +1003,16 @@ impl<S> PreparedEdit<S> {
     #[must_use]
     pub const fn edit(&self) -> &Edit {
         &self.edit
+    }
+
+    /// The nodes that it exchanges although it does not name them, because their layouts change. They
+    /// keep their values, and what still rings in them fades out.
+    ///
+    /// If another edit is sent before this one, these can become others, which are then in the
+    /// [answer](SentEdit::renewed).
+    #[must_use]
+    pub fn renewed(&self) -> &[NodeId] {
+        &self.renewed
     }
 
     /// What it changes, without its nodes.
@@ -970,9 +1025,18 @@ impl<S> PreparedEdit<S> {
 impl<S: Sample> PreparedEdit<S> {
     /// Makes it fit a graph. If that is not possible, it stays as it is.
     fn fit(&mut self, workshop: &Workshop<S>, base: &Arc<Graph>) -> Result<(), Refusals> {
-        let graph = self.edit.applied(base)?;
-        let touched = Touched::by(&self.edit);
-        self.checked = workshop.make(&graph, |id| touched.node(id), &mut self.made)?;
+        let mut graph = self.edit.applied(base)?;
+        let (checked, makes) = workshop.check(&graph)?;
+        let mut renewed = checked.keep_layouts(&mut graph);
+        let mut touched = Touched::by(&self.edit);
+        renewed.retain(|id| !touched.node(*id));
+        if !renewed.is_empty() {
+            debug!(nodes = ?renewed, "layouts change");
+        }
+        touched.renew(renewed.iter().copied());
+        let is_needed = |id| touched.node(id);
+        workshop.make(&graph, &checked, makes, is_needed, &mut self.made)?;
+        (self.checked, self.touched, self.renewed) = (checked, touched, renewed);
         self.graph = Arc::new(graph);
         self.base = Arc::clone(base);
         Ok(())

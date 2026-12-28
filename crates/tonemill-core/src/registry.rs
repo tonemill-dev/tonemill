@@ -7,7 +7,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::Sample;
-use crate::node::{MakeNode, Node, NodeDescription, NodeError, NodeType, Session, Start};
+use crate::node::{
+    EndLayouts, MakeNode, Node, NodeDescription, NodeError, NodeType, Session, Start,
+};
 use crate::nodes::{Sink, Source};
 use crate::parameter::{Descriptions, Values, ValuesError};
 
@@ -108,7 +110,7 @@ impl<S: Sample> Registry<S> {
         let settings = settings.map_err(TypeError::Settings)?;
         let ready = Arc::clone(&registered.node_type).read(&settings, session);
         let ready = ready.map_err(TypeError::Node)?;
-        ready.description.check().map_err(TypeError::Node)?;
+        ready.description.check::<S>().map_err(TypeError::Node)?;
         Ok(ready)
     }
 }
@@ -138,10 +140,29 @@ pub(crate) enum Make<S> {
     /// The core gives its input to the application.
     Sink,
     /// By its author.
-    Node(MakeFn<S>),
+    Node(Box<dyn Author<S>>),
 }
 
-type MakeFn<S> = Box<dyn FnOnce(&Start<'_>) -> Result<Box<dyn Node<S>>, NodeError>>;
+/// A node type with settings that it has read.
+pub(crate) trait Author<S> {
+    fn check_layouts(&self, layouts: EndLayouts<'_>) -> Result<(), NodeError>;
+    fn make(&self, start: &Start<'_>) -> Result<Box<dyn Node<S>>, NodeError>;
+}
+
+struct Settled<T: NodeType> {
+    node_type: Arc<T>,
+    settings: T::Settings,
+}
+
+impl<S: Sample, T: MakeNode<S>> Author<S> for Settled<T> {
+    fn check_layouts(&self, layouts: EndLayouts<'_>) -> Result<(), NodeError> {
+        self.node_type.check_layouts(&self.settings, layouts)
+    }
+
+    fn make(&self, start: &Start<'_>) -> Result<Box<dyn Node<S>>, NodeError> {
+        Ok(Box::new(self.node_type.make(&self.settings, start)?))
+    }
+}
 
 /// A node type whose settings the core does not know.
 trait AnyType<S>: Send + Sync {
@@ -157,13 +178,13 @@ impl<S: Sample, T: MakeNode<S>> AnyType<S> for T {
     fn read(self: Arc<Self>, settings: &Values, session: &Session) -> Result<Ready<S>, NodeError> {
         let settings = NodeType::read(&*self, settings)?;
         let description = self.describe(&settings, session)?;
-        let make = move |start: &Start<'_>| {
-            let node: Box<dyn Node<S>> = Box::new(self.make(&settings, start)?);
-            Ok(node)
+        let author = Settled {
+            node_type: self,
+            settings,
         };
         Ok(Ready {
             description,
-            make: Make::Node(Box::new(make)),
+            make: Make::Node(Box::new(author)),
         })
     }
 }

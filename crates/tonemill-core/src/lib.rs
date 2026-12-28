@@ -11,6 +11,7 @@ pub mod edit;
 mod fade;
 pub mod graph;
 mod layout;
+mod layouts;
 pub mod live;
 pub mod math;
 mod meter;
@@ -30,7 +31,8 @@ mod time;
 mod transport;
 pub mod unit;
 
-pub use layout::{Channel, Conversion, Layout, LayoutError};
+pub use layout::{Channel, Conversion, Direction, Layout, LayoutError, Side};
+pub use layouts::Layouts;
 pub use meter::{Bars, Beat, Meter, MeterError};
 pub use note::{
     Amount, Chord, ChordError, Note, NoteAction, NoteBuffer, NoteChange, NoteEvent, NoteId,

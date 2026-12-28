@@ -1,21 +1,21 @@
 //! An effect that evens out levels.
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription,
-    NodeError, NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, CvOutput, MakeNode, Node,
+    NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
 use tonemill_core::{AudioBuffer, Sample, math};
 
-use crate::common::{Delayed, count, cut, describe_layout, ends_step, samples};
-pub use crate::common::{IN, LAYOUT, OUT};
+use crate::common::{Delayed, activity, count, cut, heard, listen, samples};
+pub use crate::common::{IN, OUT};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
 
 /// The name of the type.
 pub const NAME: &str = "compressor";
-/// Another sound that the compressor can listen to, in the same layout.
+/// Another sound that the compressor can listen to, in any layout.
 pub const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
 /// The gain that the reduction takes, in decibels: 0 without any, and below it otherwise. The
 /// make-up gain and the mix are not in it.
@@ -111,7 +111,6 @@ pub struct Compressor;
 /// The settings of a [`Compressor`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     look_ahead: Seconds,
     detector: Detector,
 }
@@ -119,9 +118,11 @@ pub struct Settings {
 impl Settings {
     /// By how many samples the sound is late.
     fn latency(&self, session: &Session) -> usize {
-        // No level is late in another way for more channels.
-        let ear = Ear::<f32>::new(self.detector, 1, session);
-        samples(self.look_ahead, session.rate()) + ear.latency()
+        let of_level = match self.detector {
+            Detector::MeanLevel => 0,
+            Detector::Peaks => PeakLevel::<f32>::latency_with(session.profile().fidelity()),
+        };
+        samples(self.look_ahead, session.rate()) + of_level
     }
 }
 
@@ -135,7 +136,6 @@ impl NodeType for Compressor {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let times = Seconds(0.0)..=Seconds(0.02);
         Ok(Descriptions::settings([
-            describe_layout()?,
             Description::number(LOOK_AHEAD, "Look ahead", times, Seconds(0.0))?,
             Description::choice(DETECTOR, "Detector", Detector::default())?,
         ])?)
@@ -143,7 +143,6 @@ impl NodeType for Compressor {
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             look_ahead: settings.get(LOOK_AHEAD)?,
             detector: settings.get(DETECTOR)?,
         })
@@ -178,9 +177,9 @@ impl NodeType for Compressor {
             time(SLOW_STAGE_RELEASE, "Slow stage release", 0.1, 30.0, 12.0)?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_input(SIDECHAIN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_input(SIDECHAIN, Channels::Own)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_cv_output(REDUCTION)
             .with_parameters(Descriptions::parameters(parameters)?)
             .with_latency(settings.latency(session)))
@@ -188,13 +187,12 @@ impl NodeType for Compressor {
 }
 
 impl<S: Sample> MakeNode<S> for Compressor {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let (channels, step) = (count(settings.channels, session), session.step().samples());
+        let (channels, step) = (count(start, IN)?, session.step().samples());
         let latency = settings.latency(session);
-        let ear = Ear::new(settings.detector, channels, session);
+        let listened = heard(start, SIDECHAIN)?;
+        let ear = Ear::new(settings.detector, listened, session);
         Ok(Running {
             input: start.place(IN)?,
             sidechain: start.place(SIDECHAIN)?,
@@ -216,13 +214,12 @@ impl<S: Sample> MakeNode<S> for Compressor {
             },
             sound: Delayed::new(channels, latency, step),
             low_cut: MovingBand::new(cut(FilterKind::LowCut, 5.0), session.rate(), session.step()),
-            filter: Filter::new(channels),
+            filter: Filter::new(listened),
             levels: vec![S::ZERO; step * ear.levels()].into(),
             ear,
             follower: Follower::default(),
             begun: Begun::default(),
-            is_silent: true,
-            heard: AudioBuffer::new(channels, step),
+            heard: AudioBuffer::new(listened, step),
             gains: vec![S::ZERO; step].into(),
             others: vec![S::ZERO; step].into(),
         })
@@ -244,14 +241,6 @@ impl<S: Sample> Ear<S> {
             Detector::Peaks => {
                 Self::Peaks(PeakLevel::new(channels, rate, session.profile().fidelity()))
             }
-        }
-    }
-
-    /// By how many samples the level is late.
-    fn latency(&self) -> usize {
-        match self {
-            Self::Mean(_) => 0,
-            Self::Peaks(level) => level.latency(),
         }
     }
 
@@ -327,7 +316,7 @@ struct Begun {
 
 /// A [`Compressor`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     sidechain: Place<AudioInput>,
     output: Place<AudioOutput>,
@@ -339,7 +328,6 @@ pub struct Running<S> {
     ear: Ear<S>,
     follower: Follower,
     begun: Begun,
-    is_silent: bool,
     /// For a stretch: what the ear gets, its levels, the gains, and a parameter for each sample.
     heard: AudioBuffer<S>,
     levels: Box<[S]>,
@@ -348,47 +336,6 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Running<S> {
-    /// Works out where the parameters go in a control step.
-    fn begin(&mut self, stretch: &Stretch<'_, S>) {
-        let parameters = &self.parameters;
-        let (level, knee) = (
-            stretch.parameter(parameters.threshold),
-            stretch.parameter(parameters.knee),
-        );
-        let threshold = |level: Decibels, knee: Decibels| Threshold {
-            level: level.0,
-            knee: knee.0,
-        };
-        let thresholds = [
-            threshold(level.before, knee.before),
-            threshold(level.now, knee.now),
-        ];
-        let ratio = stretch.parameter(parameters.ratio);
-        let slopes = [ratio.before, ratio.now].map(|Plain(ratio)| 1.0 - 1.0 / ratio);
-        let [before, now] = thresholds.map(Threshold::quiet);
-
-        #[expect(clippy::cast_precision_loss, reason = "there are one or two")]
-        let rate = f64::from(stretch.session().rate().hz()) * self.ear.levels() as f64;
-        let pace = |place: Place<Seconds>| kept(stretch.parameter(place).now.0, rate);
-        let has_slow_stage = stretch.parameter(parameters.slow_stage).now;
-        let slow = [parameters.slow_attack, parameters.slow_release];
-        self.begun = Begun {
-            pace: Pace {
-                attack: pace(parameters.attack),
-                release: pace(parameters.release),
-                slow: has_slow_stage.then(|| slow.map(pace)),
-            },
-            thresholds,
-            slopes,
-            quiet: math::min(before, now),
-        };
-
-        let hertz = stretch.parameter(parameters.low_cut);
-        let [before, now] =
-            [hertz.before, hertz.now].map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
-        self.low_cut.begin(before, now);
-    }
-
     /// Finds the reduction for each sample of a stretch, as a gain. The stretch begins at sample
     /// `first` of its control step, which has `step` samples.
     #[expect(clippy::cast_precision_loss, reason = "a control step is short")]
@@ -425,24 +372,54 @@ impl<S: Sample> Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let parameters = &self.parameters;
+        let (level, knee) = (
+            controls.parameter(parameters.threshold),
+            controls.parameter(parameters.knee),
+        );
+        let threshold = |level: Decibels, knee: Decibels| Threshold {
+            level: level.0,
+            knee: knee.0,
+        };
+        let thresholds = [
+            threshold(level.before, knee.before),
+            threshold(level.now, knee.now),
+        ];
+        let ratio = controls.parameter(parameters.ratio);
+        let slopes = ratio.map(|Plain(ratio)| 1.0 - 1.0 / ratio);
+        let [before, now] = thresholds.map(Threshold::quiet);
+
+        #[expect(clippy::cast_precision_loss, reason = "there are one or two")]
+        let rate = f64::from(controls.session().rate().hz()) * self.ear.levels() as f64;
+        let pace = |place: Place<Seconds>| kept(controls.parameter(place).now.0, rate);
+        let has_slow_stage = controls.parameter(parameters.slow_stage).now;
+        let slow = [parameters.slow_attack, parameters.slow_release];
+        self.begun = Begun {
+            pace: Pace {
+                attack: pace(parameters.attack),
+                release: pace(parameters.release),
+                slow: has_slow_stage.then(|| slow.map(pace)),
+            },
+            thresholds,
+            slopes: [slopes.before, slopes.now],
+            quiet: math::min(before, now),
+        };
+
+        let hertz = controls.parameter(parameters.low_cut);
+        let cuts = hertz.map(|Hertz(hertz)| cut(FilterKind::LowCut, hertz));
+        self.low_cut.begin(cuts.before, cuts.now);
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let source = if stretch.parameter(self.parameters.external).now {
             self.sidechain
         } else {
             self.input
         };
-        if self.is_silent && stretch.is_silent(self.input) && stretch.is_silent(source) {
-            return Activity::Resting;
-        }
         let (first, frames) = (stretch.offset(), stretch.frames());
-        if first == 0 {
-            self.begin(stretch);
-        }
-
         let mut heard = self.heard.write(0..frames);
-        for (heard, sound) in heard.channels_mut().zip(stretch.input(source).channels()) {
-            heard.copy_from_slice(sound);
-        }
+        listen(&mut heard, stretch.input(source));
         self.filter
             .process(self.low_cut.line(), first, heard.channels_mut());
         let levels = &mut self.levels[..frames * self.ear.levels()];
@@ -465,23 +442,18 @@ impl<S: Sample> Node<S> for Running<S> {
             let mut output = stretch.output(self.output);
             self.sound.process(input, &mut output, gains);
         }
+        let [_, slope] = self.begun.slopes;
+        let reduction = 0.0 - slope * self.follower.heard();
+        stretch.set_cv(self.reduction, Decibels(reduction));
+    }
 
-        if ends_step(stretch) {
-            let parts: &mut [&mut dyn Memory] = &mut [
-                &mut self.sound,
-                &mut self.filter,
-                &mut self.ear,
-                &mut self.follower,
-            ];
-            self.is_silent = parts.end_step();
-            let [_, slope] = self.begun.slopes;
-            let reduction = 0.0 - slope * self.follower.heard();
-            stretch.set_cv(self.reduction, Decibels(reduction));
-        }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+    fn end_step(&mut self) -> Activity {
+        let parts: &mut [&mut dyn Memory] = &mut [
+            &mut self.sound,
+            &mut self.filter,
+            &mut self.ear,
+            &mut self.follower,
+        ];
+        activity(parts.end_step())
     }
 }

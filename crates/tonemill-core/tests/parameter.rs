@@ -1,6 +1,5 @@
 //! What descriptions promise: nothing in them contradicts itself, and only what fits is taken.
 
-use tonemill_core::SampleRate;
 use tonemill_core::data::{Content, Data, DataId, Samples, Sound};
 use tonemill_core::parameter::{
     Choice, Description, DescriptionError, DescriptionErrorKind, Descriptions, Key, Kind, Scale,
@@ -9,6 +8,7 @@ use tonemill_core::parameter::{
 use tonemill_core::unit::{
     Decibels, Hertz, Octaves, Plain, QuarterNotes, Rate, Ratio, Seconds, Semitones, Time, Unit,
 };
+use tonemill_core::{Channel, Direction, Layout, SampleRate};
 
 const CUTOFF: Key<Hertz> = Key::new("cutoff");
 const LEVEL: Key<Decibels> = Key::new("level");
@@ -625,7 +625,7 @@ fn only_a_setting_names_data() {
     let refused = Descriptions::parameters(reverb_settings()).expect_err("data");
     assert_eq!(
         (refused.name.as_str(), refused.kind),
-        ("room", DescriptionErrorKind::DataMoves)
+        ("room", DescriptionErrorKind::OnlyASetting)
     );
     let settings = Descriptions::settings(reverb_settings()).expect("different names");
     let given = Values::new().with(ROOM, DataId::new(7));
@@ -637,6 +637,30 @@ fn only_a_setting_names_data() {
 
     let number = Values::new().with(Key::new("room"), 7_u32);
     let refused = settings.complete(&number).expect_err("a number");
+    assert_eq!(refused.errors()[0].kind, ValueErrorKind::Kind);
+}
+
+#[test]
+fn only_a_setting_names_a_layout() {
+    const LAYOUT: Key<Layout> = Key::new("layout");
+    let layout = || Description::layout(LAYOUT, "Layout", Layout::stereo());
+    let refused = Descriptions::parameters([layout()]).expect_err("a layout");
+    assert_eq!(
+        (refused.name.as_str(), refused.kind),
+        ("layout", DescriptionErrorKind::OnlyASetting)
+    );
+    let settings = Descriptions::settings([layout()]).expect("one name");
+    let complete = |values| settings.complete(&values);
+    let default = complete(Values::new()).expect("nothing is wrong");
+    assert_eq!(default.get(LAYOUT), Ok(Layout::stereo()));
+
+    let front = |azimuth| Channel::front(Direction::new(azimuth, 0.0));
+    let own = Layout::new([front(45.0), front(-45.0)]).expect("a valid layout");
+    let given = complete(Values::new().with(LAYOUT, own.clone())).expect("any layout");
+    assert_eq!(given.get(LAYOUT), Ok(own));
+
+    let number = Values::new().with(Key::new("layout"), 2_u32);
+    let refused = complete(number).expect_err("a number");
     assert_eq!(refused.errors()[0].kind, ValueErrorKind::Kind);
 }
 

@@ -3,7 +3,6 @@
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use tonemill_core::control::ControlSide;
-use tonemill_core::node::Channels;
 use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, Time};
 use tonemill_core::{
@@ -71,7 +70,7 @@ fn places(
 fn a_hundred_repeats_are_the_same_to_the_bit_at_every_rate() {
     for (hz, layout) in [
         (8_000, Layout::stereo()),
-        (44_100, Layout::surround_5_1()),
+        (44_100, Layout::stereo()),
         (192_000, Layout::mono()),
     ] {
         let channels = layout.channels().len();
@@ -155,13 +154,18 @@ fn taps_on_both_sides_take_turns() {
             [(960, half * level), (1_920, 0.5 * half * level)],
         );
     }
-    // All other channels keep their places.
-    let sounds = vec![click(1_000); 6];
-    let heard = rig(Layout::surround_5_1()).run(&[&sounds]).sound;
-    for other in &heard[2..] {
-        assert_eq!(echoes(other), [(480, 1.0), (960, half)]);
+    // Mono has no sides, unless the output is stereo. Then a tap is as loud there as a pan makes it.
+    let heard = rig(Layout::mono()).run(&[&[click(1_000)]]).sound;
+    assert_eq!(heard.len(), 1);
+    assert_eq!(echoes(&heard[0]), [(480, 1.0), (960, half)]);
+    let rig = rig(Layout::mono()).set(delay::OUTPUT_LAYOUT, delay::OutputLayout::Stereo);
+    let heard = rig.run(&[&[click(1_000)]]).sound;
+    assert_eq!(heard.len(), 2);
+    for (heard, (place, level)) in heard.iter().zip([(480, 1.0), (960, half)]) {
+        let heard = echoes(heard);
+        assert_eq!((heard.len(), heard[0].0), (1, place));
+        assert!((heard[0].1 - level * 2.0 * FRAC_1_SQRT_2).abs() < 1e-9);
     }
-    assert_eq!(echoes(&heard[0]).len(), 1);
 }
 
 /// So an engineer finds the places where a pan would put them.
@@ -173,9 +177,7 @@ fn a_tap_places_centred_sound_as_a_pan_does() {
             .with(delay::TIME, Seconds(0.01))
             .with(delay::PAN, Plain(place));
         let tap = tap.run(&[&[sound.clone(), sound.clone()]]).sound;
-        let node = Rig::<f64>::new::<Pan>(48_000, Layout::stereo())
-            .set(pan::LAYOUT, Channels::Mono)
-            .with(pan::PAN, Plain(place));
+        let node = Rig::<f64>::new::<Pan>(48_000, Layout::mono()).with(pan::PAN, Plain(place));
         let node = node.run(&[std::slice::from_ref(&sound)]).sound;
         for (tap, node) in tap.iter().zip(&node) {
             assert!((tap[480] - node[0]).abs() < 1e-9, "at {place}");
@@ -224,13 +226,7 @@ fn a_ping_pong_goes_from_side_to_side() {
             }
         }
     }
-    // All other channels keep their places, and mono has none.
-    let sounds = vec![click(1_000); 6];
-    let heard = rig(Layout::surround_5_1()).run(&[&sounds]).sound;
-    for other in &heard[2..] {
-        assert_eq!(echoes(other), [(480, 1.0), (960, 0.5)]);
-    }
-    assert_eq!(echoes(&heard[1])[0].0, 960);
+    // Mono has no sides.
     let heard = rig(Layout::mono()).run(&[&[click(1_000)]]).sound;
     assert_eq!(echoes(&heard[0]), [(480, 1.0), (960, 0.5)]);
 }
@@ -1288,7 +1284,7 @@ fn the_longest_time_and_the_defaults_fit_each_other() {
 #[test]
 fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
     for (hz, layout, in_notes) in [
-        (8_000, Layout::surround_5_1(), true),
+        (8_000, Layout::stereo(), true),
         (48_000, Layout::stereo(), false),
         (192_000, Layout::mono(), false),
     ] {
@@ -1362,4 +1358,28 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
         });
         assert!(heard[0] == heard[1], "{hz} Hz: cuts change the sound");
     }
+}
+
+/// The time goes to where it no longer is a whole number of samples, while the delay rests or hears
+/// zeros that nobody announces.
+#[test]
+fn what_moves_in_silence_is_the_same_whether_it_rests_or_not() {
+    let mut sound = noise::<f64>(6_000);
+    sound[1_000..5_000].fill(0.0);
+    let heard = [Way::Awake, Way::Whole].map(|way| {
+        let rig = mono()
+            // It rests once so much is silent.
+            .set(delay::LONGEST, Seconds(0.02))
+            .with(delay::TIME, Seconds(0.001))
+            .way(way);
+        run_with(&rig, sound.clone(), |step, at, control| {
+            if (50..140).contains(&step) {
+                let time = Seconds(0.001 + 2e-7 * number(step));
+                control
+                    .send_value(NODE, delay::TIME, at, time.into())
+                    .expect("room");
+            }
+        })
+    });
+    assert!(heard[0] == heard[1], "something is left of the rest");
 }

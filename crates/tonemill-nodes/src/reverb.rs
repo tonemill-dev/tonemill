@@ -3,18 +3,17 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2, TAU};
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semitones, Time};
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Gliding, Latest, carries_low_effects, cut, describe_layout, ends_step, fade, hold, mix,
-    samples, steps_per_second, toward_hertz,
+    Gliding, Latest, activity, cut, fade, hold, mix, samples, steps_per_second, toward_hertz,
 };
-pub use crate::common::{IN, LAYOUT, OUT};
+pub use crate::common::{IN, OUT};
 use crate::tools::{DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number, settle};
 
 /// The name of the type.
@@ -131,30 +130,18 @@ type Lines<S> = [[S; CHUNK]; LINES];
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Reverb;
 
-/// The settings of a [`Reverb`].
-#[derive(Debug, Clone)]
-pub struct Settings {
-    channels: Channels,
-}
-
 impl NodeType for Reverb {
-    type Settings = Settings;
+    type Settings = ();
 
     fn name(&self) -> &'static str {
         NAME
     }
 
-    fn settings(&self) -> Result<Descriptions, NodeError> {
-        Ok(Descriptions::settings([describe_layout()?])?)
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
     }
 
-    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
-        Ok(Settings {
-            channels: settings.get(LAYOUT)?,
-        })
-    }
-
-    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let share = |key, text, default| {
             Description::number(key, text, Ratio(0.0)..=Ratio(1.0), Ratio(default))?
                 .in_steps_of(Ratio(0.01))
@@ -218,18 +205,16 @@ impl NodeType for Reverb {
             share(MIX, "Mix", 1.0)?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Reverb {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let layout = settings.channels.layout(session);
+        let layout = start.layout(IN)?;
         let channels = layout.channels().len();
         let place = |kind, key| -> Result<Cut, NodeError> {
             Ok(Cut {
@@ -261,7 +246,7 @@ impl<S: Sample> MakeNode<S> for Reverb {
                 place(FilterKind::LowCut, LOW_CUT)?,
                 place(FilterKind::HighCut, HIGH_CUT)?,
             ],
-            room: Room::new(&layout, session),
+            room: Room::new(layout, session),
             is_silent: true,
             mix: Gliding::default(),
             memory: Scratch {
@@ -366,7 +351,7 @@ impl Character {
 
 /// A [`Reverb`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     parameters: Parameters,
@@ -384,38 +369,6 @@ pub struct Running<S> {
 struct Scratch<S> {
     sound: AudioBuffer<S>,
     shares: Box<[S]>,
-}
-
-impl<S: Sample> Running<S> {
-    /// Works out where a control step goes.
-    fn begin(&mut self, stretch: &Stretch<'_, S>) {
-        let parameters = &self.parameters;
-        let share = |place: Place<Ratio>| stretch.parameter(place).now.0;
-        let hertz = |place: Place<Hertz>| stretch.parameter(place).now.0;
-        let seconds = |place: Place<Seconds>| stretch.parameter(place).now.0;
-        let wanted = Wanted {
-            character: Character {
-                size: share(parameters.size),
-                decay: seconds(parameters.decay),
-                low_decay: share(parameters.low_decay),
-                high_decay: share(parameters.high_decay),
-                low_crossover: hertz(parameters.low_crossover),
-                high_crossover: hertz(parameters.high_crossover),
-            },
-            pre_delay: stretch.parameter(parameters.pre_delay).now.0,
-            movement: share(parameters.movement),
-            width: share(parameters.width),
-        };
-        // Without any sound left nothing can tick. It also makes no difference then whether the
-        // core left the node out while it was silent and a parameter moved.
-        let pace = (!self.is_silent).then_some(self.pace);
-        self.mix
-            .begin(share(parameters.mix), pace.map(|pace| pace.share));
-        for cut in &mut self.cuts {
-            cut.begin(hertz(cut.frequency), pace);
-        }
-        self.room.begin(&wanted, pace);
-    }
 }
 
 /// A cut in front of the room, which can be off.
@@ -483,13 +436,36 @@ impl Cut {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let parameters = &self.parameters;
+        let share = |place: Place<Ratio>| controls.parameter(place).now.0;
+        let hertz = |place: Place<Hertz>| controls.parameter(place).now.0;
+        let seconds = |place: Place<Seconds>| controls.parameter(place).now.0;
+        let wanted = Wanted {
+            character: Character {
+                size: share(parameters.size),
+                decay: seconds(parameters.decay),
+                low_decay: share(parameters.low_decay),
+                high_decay: share(parameters.high_decay),
+                low_crossover: hertz(parameters.low_crossover),
+                high_crossover: hertz(parameters.high_crossover),
+            },
+            pre_delay: controls.parameter(parameters.pre_delay).now.0,
+            movement: share(parameters.movement),
+            width: share(parameters.width),
+        };
+        // Without any sound left nothing can tick. It also makes no difference then whether the
+        // core left the node out while it was silent and a parameter moved.
+        let pace = (!self.is_silent).then_some(self.pace);
+        self.mix
+            .begin(share(parameters.mix), pace.map(|pace| pace.share));
+        for cut in &mut self.cuts {
+            cut.begin(hertz(cut.frequency), pace);
         }
-        if stretch.offset() == 0 {
-            self.begin(stretch);
-        }
+        self.room.begin(&wanted, pace);
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, step) = (stretch.offset(), stretch.session().step());
         let input = stretch.input(self.input);
         let mut output = stretch.output(self.output);
@@ -503,19 +479,15 @@ impl<S: Sample> Node<S> for Running<S> {
         let shares = &mut self.memory.shares;
         mix(input, &mut output, self.mix, step, first, shares);
         hold(&mut output);
+    }
 
-        if ends_step(stretch) {
-            // The room remembers what came for half a second, and a cut has forgotten it long before.
-            for cut in &mut self.cuts {
-                cut.filter.end_step();
-            }
-            self.is_silent = self.room.end_step();
+    fn end_step(&mut self) -> Activity {
+        // The room remembers what came for half a second, and a cut has forgotten it long before.
+        for cut in &mut self.cuts {
+            cut.filter.end_step();
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        self.is_silent = self.room.end_step();
+        activity(self.is_silent)
     }
 }
 
@@ -782,7 +754,7 @@ impl<S: Sample> Room<S> {
     fn new(layout: &Layout, session: &Session) -> Self {
         let mut channels = 0;
         let seats = layout.channels().iter().map(|channel| {
-            let seat = (!carries_low_effects(*channel)).then_some(channels);
+            let seat = (!channel.is_for_low_effects()).then_some(channels);
             channels += usize::from(seat.is_some());
             seat
         });

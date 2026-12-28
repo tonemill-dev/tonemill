@@ -296,6 +296,12 @@ impl<S: Sample> PeakLevel<S> {
         self.raisers.first().map_or(0, Raiser::latency)
     }
 
+    /// The [latency](Self::latency) of one with this fidelity, without making it.
+    #[must_use]
+    pub fn latency_with(fidelity: Fidelity) -> usize {
+        Raiser::<S>::latency_with(Factor::X2, fidelity, PhaseResponse::Linear)
+    }
+
     /// Fills `levels` with the peak at each sample and halfway to the next one, so there are two
     /// for each sample of the channels.
     ///
@@ -370,10 +376,7 @@ impl<S: Sample> TruePeak<S> {
     /// A meter that has heard only silence, for so many channels.
     #[must_use]
     pub fn new(channels: usize, fidelity: Fidelity) -> Self {
-        let factor = match fidelity {
-            Fidelity::Full => Factor::X8,
-            Fidelity::Reduced => Factor::X4,
-        };
+        let factor = Self::factor(fidelity);
         let wave = Wave {
             raiser: Raiser::new(factor, fidelity, PhaseResponse::Linear),
             points: WithPast::new(2, LONGEST * factor.get()),
@@ -390,6 +393,19 @@ impl<S: Sample> TruePeak<S> {
         self.channels
             .first()
             .map_or(0, |wave| wave.raiser.latency())
+    }
+
+    /// The [latency](Self::latency) of one with this fidelity, without making it.
+    #[must_use]
+    pub fn latency_with(fidelity: Fidelity) -> usize {
+        Raiser::<S>::latency_with(Self::factor(fidelity), fidelity, PhaseResponse::Linear)
+    }
+
+    const fn factor(fidelity: Fidelity) -> Factor {
+        match fidelity {
+            Fidelity::Full => Factor::X8,
+            Fidelity::Reduced => Factor::X4,
+        }
     }
 
     /// Fills `peaks` with the highest point of the wave between the sample before and each sample.

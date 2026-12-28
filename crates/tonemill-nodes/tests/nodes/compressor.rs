@@ -262,6 +262,31 @@ fn it_listens_to_another_sound_when_told_and_with_less_bass() {
     assert_eq!(reduction(cut, &bass), 0.0);
 }
 
+/// The loudest channel counts, so it makes no difference in how many it comes.
+#[test]
+fn it_listens_to_a_sidechain_in_any_layout() {
+    for detector in [Detector::MeanLevel, Detector::Peaks] {
+        let reduction = |layout: Layout, other: Layout| {
+            let (channels, others) = (layout.channels().len(), other.channels().len());
+            let own = vec![tone(1_000.0, -40.0, 12_000); channels];
+            let mut sidechain = vec![vec![0.0; 12_000]; others];
+            sidechain[others - 1] = tone(1_000.0, 0.0, 12_000);
+            let rig = Rig::new::<Compressor>(HZ, layout)
+                .hears(compressor::SIDECHAIN, other)
+                .set(compressor::DETECTOR, detector)
+                .with(compressor::EXTERNAL, true);
+            let heard = rig.run(&[&own, &sidechain]);
+            assert_eq!(heard.sound.len(), channels);
+            heard.cv[0].clone()
+        };
+        let same = reduction(Layout::mono(), Layout::mono());
+        assert!((same.last().expect("a value") + 9.0).abs() < 0.1);
+        assert_eq!(reduction(Layout::mono(), Layout::surround_5_1()), same);
+        assert_eq!(reduction(Layout::stereo(), Layout::mono()), same);
+        assert_eq!(reduction(Layout::surround_5_1(), Layout::stereo()), same);
+    }
+}
+
 #[test]
 fn all_channels_get_the_same_gain() {
     for detector in [Detector::MeanLevel, Detector::Peaks] {
@@ -372,8 +397,8 @@ fn false_tones_stay_below_100_db() {
         .iter()
         .flat_map(|profile| detector.map(|detector| (profile, detector)))
     {
-        let session = Session::new(rate(HZ), Layout::mono()).with_profile(profile.clone());
-        let rig = Rig::in_session::<Compressor>(session)
+        let session = Session::new(rate(HZ)).with_profile(profile.clone());
+        let rig = Rig::in_session::<Compressor>(session, Layout::mono())
             .set(compressor::DETECTOR, detector)
             .with(compressor::RATIO, Plain(4.0))
             .with(compressor::ATTACK, Seconds(0.001));

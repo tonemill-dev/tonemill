@@ -2,14 +2,14 @@
 
 use tonemill_core::Sample;
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{QuarterNotes, Seconds, Time};
 
-pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{count, describe_layout, ends_step, fade, hold, samples};
+pub use crate::common::{IN, OUT};
+use crate::common::{activity, count, fade, hold, samples};
 use crate::tools::{DelayLine, Memory, number};
 
 /// The name of the type.
@@ -38,7 +38,6 @@ pub struct PureDelay;
 /// The settings of a [`PureDelay`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     longest: Seconds,
 }
 
@@ -52,15 +51,11 @@ impl NodeType for PureDelay {
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let range = Seconds(0.001)..=Seconds(60.0);
         let longest = Description::number(LONGEST, "Longest time", range, Seconds(1.0))?;
-        Ok(Descriptions::settings([
-            describe_layout()?,
-            longest.logarithmic()?,
-        ])?)
+        Ok(Descriptions::settings([longest.logarithmic()?])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             longest: settings.get(LONGEST)?,
         })
     }
@@ -71,16 +66,14 @@ impl NodeType for PureDelay {
         let time = Description::time(TIME, "Time", seconds, quarter_notes, Time::Seconds(0.0))?
             .in_steps_of(Seconds(0.001))?;
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters([time])?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for PureDelay {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let (rate, step) = (session.rate(), session.step().samples());
         let line = DelayLine::new(samples(settings.longest, rate), step);
@@ -88,7 +81,7 @@ impl<S: Sample> MakeNode<S> for PureDelay {
             input: start.place(IN)?,
             output: start.place(OUT)?,
             time: start.place(TIME)?,
-            lines: vec![line; count(settings.channels, session)].into(),
+            lines: vec![line; count(start, IN)?].into(),
             is_silent: true,
             place: 0,
             next: 0,
@@ -102,7 +95,7 @@ impl<S: Sample> MakeNode<S> for PureDelay {
 
 /// A [`PureDelay`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     time: Place<Time>,
@@ -120,9 +113,10 @@ pub struct Running<S> {
     shares: Box<[S]>,
 }
 
-impl<S: Sample> Running<S> {
-    /// Chooses the place at the beginning of a control step.
-    fn begin(&mut self, wanted: usize) {
+impl<S: Sample> Node<S> for Running<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let time = controls.parameter(self.time).now;
+        let wanted = samples(time, controls.session().rate());
         if self.is_silent {
             // There is nothing to fade from. It also makes no difference then whether the core left
             // the node out while it was silent and the time moved.
@@ -134,17 +128,8 @@ impl<S: Sample> Running<S> {
             self.faded = 0;
         }
     }
-}
 
-impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
-        }
-        if stretch.offset() == 0 {
-            let time = stretch.parameter(self.time).now;
-            self.begin(samples(time, stretch.session().rate()));
-        }
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let input = stretch.input(self.input);
         let frames = input.frames();
         let mut output = stretch.output(self.output);
@@ -168,16 +153,13 @@ impl<S: Sample> Node<S> for Running<S> {
         if self.next != self.place {
             self.faded += frames;
         }
-        if ends_step(stretch) {
-            if self.faded >= self.fade {
-                self.place = self.next;
-            }
-            self.is_silent = self.lines.end_step();
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if self.faded >= self.fade {
+            self.place = self.next;
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        self.is_silent = self.lines.end_step();
+        activity(self.is_silent)
     }
 }

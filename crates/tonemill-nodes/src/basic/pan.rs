@@ -8,15 +8,15 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Values};
 use tonemill_core::unit::Plain;
-use tonemill_core::{Line, Sample, math};
+use tonemill_core::{Layout, Layouts, Line, Sample, math};
 
-pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{Latest, describe_layout, hold, pair, scale};
+pub use crate::common::{IN, OUT};
+use crate::common::{Latest, count, hold, scale};
 
 /// The name of the type.
 pub const NAME: &str = "pan";
-/// The setting for how loud mono sound is on its way from side to side. It only matters where the
-/// [`LAYOUT`] is mono: stereo sound gets a balance.
+/// The setting for how loud mono sound is on its way from side to side. It means nothing for stereo
+/// sound, which gets a balance.
 pub const LAW: Key<Law> = Key::new("law");
 /// The parameter for the place, from -1 at the left to 1 at the right. It begins in the centre, where
 /// it is neutral with the usual law.
@@ -90,18 +90,15 @@ impl Law {
 ///
 /// Mono sound becomes stereo, along a [`Law`]. Stereo sound gets a balance: the side that it moves
 /// to stays unchanged, and the other one gets quieter, so that sound which is the same on both sides
-/// is heard from the same place as mono sound would be. So mono sound that comes in a stereo layout
-/// is 3 dB quieter at a side than it is through a pan whose [`LAYOUT`] is mono, and in the centre
-/// all laws are the same. A track with mono sound needs that setting. In a larger layout this happens to left and
-/// right, and all other channels pass unchanged. A project in mono has no sides, and nothing
-/// changes.
+/// is heard from the same place as mono sound would be. So mono sound that has become stereo on its
+/// way is 3 dB quieter at a side than it is if it reaches the pan in mono, and in the centre all laws
+/// are the same.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Pan;
 
 /// The settings of a [`Pan`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     law: Law,
 }
 
@@ -114,47 +111,35 @@ impl NodeType for Pan {
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let law = Description::choice(LAW, "Pan law", Law::default())?;
-        Ok(Descriptions::settings([describe_layout()?, law])?)
+        Ok(Descriptions::settings([law])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             law: settings.get(LAW)?,
         })
     }
 
-    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, _: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
         let pan = Description::number(PAN, "Pan", Plain(-1.0)..=Plain(1.0), Plain(0.0))?;
-        let output = match settings.channels {
-            Channels::Mono => Channels::Stereo,
-            other => other,
-        };
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, output)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::Fixed(Layout::stereo()))
+            .with_layouts(Layouts::only([Layout::mono(), Layout::stereo()]))
             .with_parameters(Descriptions::parameters([pan])?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Pan {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let is_mono = settings.channels == Channels::Mono;
-        let sides = if is_mono {
-            Some([0, 1])
-        } else {
-            pair(&settings.channels.layout(session))
-        };
+        let is_mono = count(start, IN)? == 1;
         let gains = vec![S::ZERO; session.step().samples()].into_boxed_slice();
         Ok(Running {
             input: start.place(IN)?,
             output: start.place(OUT)?,
             pan: start.place(PAN)?,
             is_mono,
-            sides,
             law: settings.law,
             latest: Latest::new(Plain(0.0), |pan| settings.law.gains(pan, is_mono)),
             gains: [gains.clone(), gains],
@@ -164,13 +149,11 @@ impl<S: Sample> MakeNode<S> for Pan {
 
 /// A [`Pan`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     pan: Place<Plain>,
     is_mono: bool,
-    /// The places of left and right in the output, if it has them.
-    sides: Option<[usize; 2]>,
     law: Law,
     latest: Latest<Plain, [f64; 2]>,
     /// Those of the left and of the right side, for each sample of a stretch.
@@ -178,15 +161,12 @@ pub struct Running<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        if stretch.is_silent(self.input) {
-            return Activity::Resting;
-        }
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (law, is_mono) = (self.law, self.is_mono);
         let pan = stretch.parameter(self.pan);
-        let [before, now] = self.latest.both(pan, |pan| law.gains(pan, is_mono));
+        let gains = pan.map(|pan| self.latest.get(pan, |pan| law.gains(pan, is_mono)));
         let input = stretch.input(self.input);
-        for ((gains, before), now) in self.gains.iter_mut().zip(before).zip(now) {
+        for ((gains, before), now) in self.gains.iter_mut().zip(gains.before).zip(gains.now) {
             let line = Line::new(
                 S::from_f64(before),
                 S::from_f64(now),
@@ -195,18 +175,15 @@ impl<S: Sample> Node<S> for Running<S> {
             line.write(stretch.offset(), &mut gains[..input.frames()]);
         }
         let mut output = stretch.output(self.output);
-        for (place, output) in output.channels_mut().enumerate() {
+        let outputs = output.channels_mut().zip(&self.gains);
+        for (place, (output, gains)) in outputs.enumerate() {
             let input = input.channel(if self.is_mono { 0 } else { place });
-            let input = input.unwrap_or_default();
-            let side = self
-                .sides
-                .and_then(|sides| sides.iter().position(|side| *side == place));
-            match side {
-                Some(side) => scale(output, input, &self.gains[side]),
-                None => output.copy_from_slice(input),
-            }
+            scale(output, input.unwrap_or_default(), gains);
         }
         hold(&mut output);
+    }
+
+    fn end_step(&mut self) -> Activity {
         // It remembers nothing.
         Activity::Resting
     }

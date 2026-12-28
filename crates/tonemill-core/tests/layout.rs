@@ -1,7 +1,17 @@
 //! What an edge does with sound between layouts, as the design promises it.
 
 use proptest::prelude::*;
-use tonemill_core::{AudioBuffer, Channel, Conversion, Layout, LayoutError, Sample};
+use tonemill_core::{
+    AudioBuffer, Channel, Conversion, Direction, Layout, LayoutError, Sample, Side,
+};
+
+fn at(place: &'static str, azimuth: f64) -> Channel {
+    Channel::at(place, Direction::new(azimuth, 0.0))
+}
+
+fn front(azimuth: f64) -> Channel {
+    Channel::front(Direction::new(azimuth, 0.0))
+}
 
 /// Each channel holds one value, a different one for each.
 fn convert<S: Sample>(from: &Layout, to: &Layout, values: &[f64]) -> Vec<f64> {
@@ -16,7 +26,8 @@ fn convert<S: Sample>(from: &Layout, to: &Layout, values: &[f64]) -> Vec<f64> {
     for channel in all.channels_mut() {
         channel.fill(S::from_f64(99.0));
     }
-    Conversion::new(from, to).apply(input.read(0..FRAMES), &mut all);
+    let conversion = Conversion::new(from, to).expect("one of them is no surround layout");
+    conversion.apply(input.read(0..FRAMES), &mut all);
     let values = output.read(0..FRAMES);
     let values = values.channels().map(|channel| {
         assert!(channel.iter().all(|sample| *sample == channel[0]));
@@ -33,7 +44,11 @@ fn assert_converts(from: &Layout, to: &Layout, values: &[f64], expected: &[f64])
     ] {
         assert_eq!(result.len(), expected.len());
         for (result, expected) in result.iter().zip(expected) {
-            assert!((result - expected).abs() < 1e-6, "{result} for {expected}");
+            let allowed = 1e-6 * (1.0 + expected.abs());
+            assert!(
+                (result - expected).abs() < allowed,
+                "{result} for {expected}"
+            );
         }
     }
 }
@@ -52,13 +67,120 @@ fn stereo_becomes_mono_by_half_of_each_side() {
 
 #[test]
 fn left_and_right_are_found_wherever_they_are() {
-    let other = Channel::Other {
-        left: 0.5,
-        right: 0.25,
-    };
-    let layout = Layout::new([other, Channel::Right, Channel::Left]).expect("a valid layout");
+    let layout = Layout::new([at("rear", 180.0), front(-45.0), front(45.0)]).expect("valid");
+    assert_eq!(layout.pair(), Some([2, 1]));
     assert_converts(&Layout::stereo(), &layout, &[0.3, 0.1], &[0.0, 0.1, 0.3]);
-    assert_converts(&layout, &Layout::stereo(), &[0.8, 0.1, 0.3], &[0.7, 0.3]);
+    let part = 0.8 * 0.5_f64.sqrt();
+    let stereo = [part + 0.3, part + 0.1];
+    assert_converts(&layout, &Layout::stereo(), &[0.8, 0.1, 0.3], &stereo);
+}
+
+/// The angles are the nominal ones of ITU-R BS.2051-3, tables 1, 4, 11 and 12, and the order is that
+/// of WAV files.
+#[test]
+fn channels_of_built_in_layouts_are_where_the_standard_puts_them() {
+    let largest = [
+        ("front left", Some((30.0, 0.0))),
+        ("front right", Some((-30.0, 0.0))),
+        ("centre", Some((0.0, 0.0))),
+        ("low effects", None),
+        ("rear left", Some((135.0, 0.0))),
+        ("rear right", Some((-135.0, 0.0))),
+        ("side left", Some((90.0, 0.0))),
+        ("side right", Some((-90.0, 0.0))),
+        ("top front left", Some((45.0, 30.0))),
+        ("top front right", Some((-45.0, 30.0))),
+        ("top rear left", Some((135.0, 30.0))),
+        ("top rear right", Some((-135.0, 30.0))),
+    ];
+    let mut smallest = largest[..6].to_vec();
+    smallest[4].1 = Some((110.0, 0.0));
+    smallest[5].1 = Some((-110.0, 0.0));
+    for (layout, expected) in [
+        (Layout::mono(), &largest[2..3]),
+        (Layout::stereo(), &largest[..2]),
+        (Layout::surround_5_1(), &smallest),
+        (Layout::surround_7_1(), &largest[..8]),
+        (Layout::surround_7_1_4(), &largest),
+    ] {
+        assert_eq!(layout.channels().len(), expected.len());
+        for (channel, (name, angles)) in layout.channels().iter().zip(expected) {
+            assert_eq!(channel.name(), *name);
+            let place = name.trim_end_matches(" left").trim_end_matches(" right");
+            assert_eq!(channel.place(), place);
+            let direction = angles.map(|(azimuth, elevation)| Direction::new(azimuth, elevation));
+            assert_eq!(channel.direction(), direction);
+            assert_eq!(channel.is_for_low_effects(), angles.is_none());
+            assert_eq!(channel.is_front(), name.starts_with("front"));
+        }
+    }
+}
+
+#[test]
+fn a_direction_says_the_side() {
+    for (azimuth, side) in [
+        (0.0, Side::Middle),
+        (0.1, Side::Left),
+        (90.0, Side::Left),
+        (179.9, Side::Left),
+        (180.0, Side::Middle),
+        (-180.0, Side::Middle),
+        (-179.9, Side::Right),
+        (-0.1, Side::Right),
+    ] {
+        assert_eq!(at("anywhere", azimuth).side(), side, "{azimuth}");
+    }
+    assert_eq!(Channel::low_effects("sub").side(), Side::Middle);
+}
+
+/// A place that two pairs of angles describe is still one place.
+#[test]
+fn layouts_are_the_same_if_places_and_roles_are() {
+    let with = |other: Channel| Layout::new([front(30.0), front(-30.0), other]).expect("valid");
+    let above = |azimuth, elevation| with(Channel::at("one", Direction::new(azimuth, elevation)));
+    assert_eq!(with(at("one", 180.0)), with(at("other", -180.0)));
+    assert_eq!(above(0.0, 90.0), above(70.0, 90.0));
+    assert_eq!(above(70.0, 90.0).channels()[2].side(), Side::Middle);
+    assert_ne!(above(0.0, 90.0), above(0.0, -90.0));
+    assert_ne!(above(0.0, 30.0), above(0.0, 0.0));
+    assert_ne!(above(0.0, 0.0), with(Channel::low_effects("one")));
+    assert_eq!(
+        Layout::new([front(30.0), front(-30.0)]),
+        Ok(Layout::stereo())
+    );
+    assert_ne!(
+        Layout::new([front(-30.0), front(30.0)]),
+        Ok(Layout::stereo())
+    );
+    assert_ne!(
+        Layout::new([front(45.0), front(-45.0)]),
+        Ok(Layout::stereo())
+    );
+}
+
+#[test]
+fn a_layout_shows_its_name_or_all_of_its_channels() {
+    let own = Layout::new([
+        front(45.0),
+        front(-45.0),
+        at("rear", 180.0),
+        Channel::low_effects("sub"),
+        Channel::at("top", Direction::new(-90.0, 30.5)),
+        Channel::at("floor", Direction::new(0.0, -20.0)),
+    ]);
+    let channels = "front left at 45°, front right at -45°, rear at 180°, sub for low effects, \
+                    top right at -90° and 30.5° up, floor at 0° and 20° down";
+    let text = format!("a layout of 6 channels ({channels})");
+    for (layout, text) in [
+        (Layout::mono(), "mono"),
+        (Layout::stereo(), "stereo"),
+        (Layout::surround_5_1(), "5.1"),
+        (Layout::surround_7_1(), "7.1"),
+        (Layout::surround_7_1_4(), "7.1.4"),
+        (own.expect("valid"), &text),
+    ] {
+        assert_eq!(layout.to_string(), text);
+    }
 }
 
 /// Left, right, centre, low effects, and then pairs of left and right.
@@ -87,16 +209,24 @@ fn surround_becomes_stereo_by_the_shares_of_bs_775() {
     }
 }
 
+/// Each channel by its side: 11 on the left, 11 on the right and 11 in the middle.
 #[test]
 fn a_layout_of_35_channels_becomes_stereo() {
-    let mut channels = vec![Channel::Left, Channel::Right];
-    channels.extend((0..33).map(|index| Channel::Other {
-        left: f64::from(index) / 32.0,
-        right: 1.0 - f64::from(index) / 32.0,
-    }));
-    let layout = Layout::new(channels).expect("a valid layout");
-    // The shares of 33 channels add up to 16.5 on each side.
-    assert_converts(&layout, &Layout::stereo(), &[0.5; 35], &[8.75, 8.75]);
+    let mut channels = vec![front(30.0), front(-30.0)];
+    for index in 0..11 {
+        let place = format!("place {index}");
+        let height = f64::from(index);
+        channels.push(Channel::at(
+            format!("{place} behind"),
+            Direction::new(180.0, height),
+        ));
+        for azimuth in [60.0, -60.0] {
+            channels.push(Channel::at(place.clone(), Direction::new(azimuth, height)));
+        }
+    }
+    let layout = Layout::new(channels).expect("valid");
+    let side = 0.5 + 11.0 * 0.5_f64.sqrt();
+    assert_converts(&layout, &Layout::stereo(), &[0.5; 35], &[side, side]);
 }
 
 #[test]
@@ -108,44 +238,83 @@ fn between_equal_layouts_each_channel_stays_as_it_is() {
 
 /// Even where both have a channel in the same place.
 #[test]
-fn between_two_other_layouts_sound_goes_through_stereo() {
-    let (from, to) = (Layout::surround_5_1(), Layout::surround_7_1());
-    let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
-    let stereo = convert::<f64>(&from, &Layout::stereo(), &values);
-    let result = convert::<f64>(&from, &to, &values);
-    assert_eq!(result[..2], stereo);
-    assert_eq!(result[2..], [0.0; 6]);
+fn there_is_no_way_between_two_different_surround_layouts() {
+    let layouts = [Layout::surround_5_1(), Layout::surround_7_1()];
+    for (from, to) in [(0, 1), (1, 0)] {
+        assert_eq!(Conversion::new(&layouts[from], &layouts[to]), None);
+    }
 }
 
 #[test]
 fn a_list_that_is_no_layout_is_refused_with_the_reason() {
-    use Channel::{Left, Right};
-    let refusal = |channels: &[Channel]| Layout::new(channels).expect_err("not a layout");
-    let (endless, one) = (f64::INFINITY, 1.0);
-    let other = |left, right| Channel::Other { left, right };
-    let mut messages = Vec::new();
-    for (channels, error) in [
-        (&[][..], LayoutError::NoLeft),
-        (&[Right], LayoutError::NoLeft),
-        (&[Left], LayoutError::NoRight),
-        (&[Left, Right, Left], LayoutError::SecondLeft(2)),
-        (&[Right, Right, Left], LayoutError::SecondRight(1)),
+    let (left, right) = (front(30.0), front(-30.0));
+    let with = |others: &[Channel]| [&[left.clone(), right.clone()], others].concat();
+    let high = |elevation| Channel::at("high", Direction::new(0.0, elevation));
+    for (channels, error, text) in [
+        (vec![], LayoutError::NoLeft, "left"),
+        (vec![right.clone()], LayoutError::NoLeft, "left"),
+        (vec![left.clone()], LayoutError::NoRight, "right"),
         (
-            &[Left, Right, other(one, endless)],
-            LayoutError::ShareNotFinite(2),
+            with(&[front(20.0)]),
+            LayoutError::SecondLeft(2),
+            "channel 2",
         ),
         (
-            &[Left, Right, other(endless, one)],
-            LayoutError::ShareNotFinite(2),
+            with(&[front(-20.0)]),
+            LayoutError::SecondRight(2),
+            "channel 2",
+        ),
+        (vec![front(0.0)], LayoutError::FrontInTheMiddle(0), "side"),
+        (vec![front(180.0)], LayoutError::FrontInTheMiddle(0), "side"),
+        (
+            with(&[at("far", 180.1)]),
+            LayoutError::Direction(2),
+            "azimuth",
+        ),
+        (
+            with(&[at("far", -180.1)]),
+            LayoutError::Direction(2),
+            "azimuth",
+        ),
+        (
+            with(&[at("none", f64::NAN)]),
+            LayoutError::Direction(2),
+            "azimuth",
+        ),
+        (with(&[high(90.1)]), LayoutError::Direction(2), "elevation"),
+        (with(&[high(-90.1)]), LayoutError::Direction(2), "elevation"),
+        (
+            with(&[high(f64::NAN)]),
+            LayoutError::Direction(2),
+            "elevation",
+        ),
+        // Two on the same side.
+        (
+            with(&[at("rear", 110.0), at("rear", 120.0)]),
+            LayoutError::Name(3),
+            "name",
+        ),
+        // One in the middle has the name of a pair.
+        (with(&[at("front", 0.0)]), LayoutError::Name(2), "name"),
+        (
+            with(&[at("rear", 180.0), at("rear", 110.0)]),
+            LayoutError::Name(3),
+            "name",
+        ),
+        (
+            with(&[at("rear left", 180.0), at("rear", 110.0)]),
+            LayoutError::Name(3),
+            "name",
+        ),
+        (
+            with(&[Channel::low_effects("low"), Channel::low_effects("low")]),
+            LayoutError::Name(3),
+            "name",
         ),
     ] {
-        assert_eq!(refusal(channels), error);
-        messages.push(error.to_string());
+        assert_eq!(Layout::new(channels), Err(error));
+        assert!(error.to_string().contains(text), "{error}");
     }
-    assert!(messages[3].contains("channel 2") && messages[3].contains("left"));
-    assert!(messages[4].contains("channel 1") && messages[4].contains("right"));
-    assert!(messages[5].contains("channel 2"));
-    assert_ne!(messages[1], messages[2]);
 }
 
 proptest! {

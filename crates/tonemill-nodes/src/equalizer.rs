@@ -12,23 +12,23 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
 use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
-pub use crate::common::{IN, LAYOUT, OUT};
+pub use crate::common::{IN, OUT};
 use crate::common::{
-    count, describe_layout, ends_step, hold, samples, steps_per_second, toward_hertz,
+    activity, count, heard, hold, listen, samples, steps_per_second, toward_hertz,
 };
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
 
 /// The name of the type.
 pub const NAME: &str = "equalizer";
-/// Another sound that bands can listen to, in the same layout.
+/// Another sound that bands can listen to, in any layout.
 pub const SIDECHAIN: Key<AudioInput> = Key::new("sidechain");
 /// The setting for the number of bands, from 1 to 32. It begins at 4.
 pub const BANDS: Key<u32> = Key::new("bands");
@@ -144,7 +144,6 @@ pub struct Equalizer;
 /// The settings of an [`Equalizer`].
 #[derive(Debug, Clone)]
 pub struct Settings {
-    channels: Channels,
     bands: u32,
 }
 
@@ -178,12 +177,11 @@ impl NodeType for Equalizer {
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
         let bands = Description::whole(BANDS, "Bands", 1..=32, 4)?;
-        Ok(Descriptions::settings([describe_layout()?, bands])?)
+        Ok(Descriptions::settings([bands])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
-            channels: settings.get(LAYOUT)?,
             bands: settings.get(BANDS)?,
         })
     }
@@ -222,26 +220,25 @@ impl NodeType for Equalizer {
             Description::switch(EXTERNAL, "External", false).repeated(count),
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_input(SIDECHAIN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_input(SIDECHAIN, Channels::Own)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Equalizer {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
-        let channels = count(settings.channels, session);
+        let channels = count(start, IN)?;
+        let listened = heard(start, SIDECHAIN)?;
         let step = session.step().samples();
         let fade = samples(FADE, session.rate()).div_ceil(step);
         let band = |band| -> Result<Band, NodeError> {
             Ok(Band {
                 parameters: Parameters::new(start, band)?,
                 stages: [0, 1].map(|_| Stage::pair(session, channels)),
-                ear: Ear::new(session, channels),
+                ear: Ear::new(session, listened),
                 follower: Follower::default(),
                 fade: Fade {
                     kinds: [None; 2],
@@ -264,8 +261,8 @@ impl<S: Sample> MakeNode<S> for Equalizer {
             bands: (0..settings.bands).map(band).collect::<Result<_, _>>()?,
             is_sound_silent: true,
             is_input_zero: true,
-            is_silent: true,
-            heard: AudioBuffer::new(channels, step),
+            heard: AudioBuffer::new(listened, step),
+            old: AudioBuffer::new(channels, step),
             levels: vec![S::ZERO; step].into(),
         })
     }
@@ -273,7 +270,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
 
 /// An [`Equalizer`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     sidechain: Place<AudioInput>,
     output: Place<AudioOutput>,
@@ -283,25 +280,21 @@ pub struct Running<S> {
     is_sound_silent: bool,
     /// Whether only zeros came in so far in this control step.
     is_input_zero: bool,
-    /// Whether nothing is left anywhere, also of what bands listened to.
-    is_silent: bool,
-    /// For a stretch: what a band listens to, or the sound with its old kind, and a level.
+    /// For a stretch: what a band listens to, the sound with its old kind, and a level.
     heard: AudioBuffer<S>,
+    old: AudioBuffer<S>,
     levels: Box<[S]>,
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        let is_input_silent = stretch.is_silent(self.input);
-        if self.is_silent && is_input_silent && stretch.is_silent(self.sidechain) {
-            return Activity::Resting;
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        for band in &mut self.bands {
+            band.begin(controls, self.is_sound_silent);
         }
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, frames) = (stretch.offset(), stretch.frames());
-        if first == 0 {
-            for band in &mut self.bands {
-                band.begin(stretch, self.is_sound_silent);
-            }
-        }
         let step = stretch.session().step();
         for band in self.bands.iter_mut().filter(|band| band.ear.kind.is_some()) {
             let source = if stretch.parameter(band.parameters.external).now {
@@ -313,7 +306,7 @@ impl<S: Sample> Node<S> for Running<S> {
             band.ear
                 .listen(sound, first, step, heard, &mut self.levels[..frames]);
         }
-        if !self.is_sound_silent || !is_input_silent {
+        if !self.is_sound_silent || !stretch.is_silent(self.input) {
             let input = stretch.input(self.input);
             // Zeros that nobody announces count as silence too, as all of it is a matter of what is
             // heard.
@@ -325,26 +318,22 @@ impl<S: Sample> Node<S> for Running<S> {
                 output.copy_from_slice(input);
             }
             for band in &mut self.bands {
-                let old = self.heard.write(0..frames);
+                let old = self.old.write(0..frames);
                 band.process(&mut output, first, step, old, &mut self.levels[..frames]);
             }
             hold(&mut output);
         }
-        if ends_step(stretch) {
-            self.is_sound_silent = std::mem::replace(&mut self.is_input_zero, true);
-            self.is_silent = true;
-            for band in &mut self.bands {
-                self.is_sound_silent &= band.stages.as_flattened_mut().end_step();
-                let level: &mut [&mut dyn Memory] = &mut [&mut band.ear, &mut band.follower];
-                self.is_silent &= level.end_step();
-            }
-            self.is_silent &= self.is_sound_silent;
+    }
+
+    fn end_step(&mut self) -> Activity {
+        self.is_sound_silent = std::mem::replace(&mut self.is_input_zero, true);
+        let mut are_levels_silent = true;
+        for band in &mut self.bands {
+            self.is_sound_silent &= band.stages.as_flattened_mut().end_step();
+            let level: &mut [&mut dyn Memory] = &mut [&mut band.ear, &mut band.follower];
+            are_levels_silent &= level.end_step();
         }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+        activity(self.is_sound_silent && are_levels_silent)
     }
 }
 
@@ -499,10 +488,10 @@ impl Band {
     ///
     /// Without any sound left, nothing has to fade. It also makes no difference then whether the
     /// core left the node out while it was silent and a parameter moved.
-    fn begin<S: Sample>(&mut self, stretch: &Stretch<'_, S>, is_sound_silent: bool) {
+    fn begin<S: Sample>(&mut self, controls: &Controls<'_, S>, is_sound_silent: bool) {
         let parameters = &self.parameters;
-        let is_on = stretch.parameter(parameters.on).now;
-        let wanted = is_on.then(|| stretch.parameter(parameters.kind).now);
+        let is_on = controls.parameter(parameters.on).now;
+        let wanted = is_on.then(|| controls.parameter(parameters.kind).now);
         if is_sound_silent {
             self.fade.jump(wanted);
             self.stages.as_flattened_mut().reset();
@@ -515,22 +504,22 @@ impl Band {
         let old = self.fade.kinds[1 - self.fade.to].filter(|_| self.shares[0] < 1.0);
 
         // How many decibels are taken away for each one above the threshold.
-        let slope = 1.0 - 1.0 / stretch.parameter(parameters.ratio).now.0;
+        let slope = 1.0 - 1.0 / controls.parameter(parameters.ratio).now.0;
         // A cut has no gain that could react.
         let reacts = |kind: &Kind| slope != 0.0 && Ear::bands(*kind, self.shape).is_some();
         self.ear.open([new, old].into_iter().flatten().find(reacts));
         let reaction = if self.ear.kind.is_some() {
             let threshold = Threshold {
-                level: stretch.parameter(parameters.threshold).now.0,
+                level: controls.parameter(parameters.threshold).now.0,
                 knee: KNEE,
             };
-            let rate = steps_per_second(stretch.session());
+            let rate = steps_per_second(controls.session());
             let pace = Pace {
-                attack: kept(stretch.parameter(parameters.attack).now.0, rate),
-                release: kept(stretch.parameter(parameters.release).now.0, rate),
+                attack: kept(controls.parameter(parameters.attack).now.0, rate),
+                release: kept(controls.parameter(parameters.release).now.0, rate),
                 slow: None,
             };
-            let Decibels(range) = stretch.parameter(parameters.range).now;
+            let Decibels(range) = controls.parameter(parameters.range).now;
             // What lies beyond the range is not even asked for, so nothing of it has to be let go
             // before the release is heard.
             let excess = math::min(threshold.excess(self.ear.power), range / slope.abs());
@@ -541,10 +530,10 @@ impl Band {
             0.0
         };
 
-        let gain = stretch.parameter(parameters.gain).now.0 + reaction;
+        let gain = controls.parameter(parameters.gain).now.0 + reaction;
         let wanted = Shape {
-            hertz: stretch.parameter(parameters.frequency).now.0,
-            q: stretch.parameter(parameters.q).now.0,
+            hertz: controls.parameter(parameters.frequency).now.0,
+            q: controls.parameter(parameters.q).now.0,
             gain: math::clamp(gain, -HIGHEST_GAIN, HIGHEST_GAIN),
         };
         let was_heard = old.is_some() || (new.is_some() && self.shares[0] > 0.0);
@@ -742,9 +731,7 @@ impl Ear {
         mut heard: AudioMut<'_, S>,
         levels: &mut [S],
     ) {
-        for (heard, sound) in heard.channels_mut().zip(sound.channels()) {
-            heard.copy_from_slice(sound);
-        }
+        listen(&mut heard, sound);
         for stage in &mut self.stages {
             stage.process(first, heard.channels_mut());
         }

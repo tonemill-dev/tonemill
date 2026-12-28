@@ -182,6 +182,10 @@ fn the_peak_level_comes_with_its_latency() {
     let place = levels.iter().position(|level| *level >= highest).unwrap();
     // The filters that turn the sound spread what is so short a little.
     assert!((place / 2).abs_diff(60 + peak.latency()) <= 3, "{place}");
+    for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        let peak = PeakLevel::<f64>::new(1, rate(48_000), fidelity);
+        assert_eq!(PeakLevel::<f64>::latency_with(fidelity), peak.latency());
+    }
 }
 
 #[test]
@@ -224,6 +228,7 @@ fn a_true_peak_comes_with_its_latency_from_any_channel() {
         meter.process([&silence[..], &sound[..]], &mut peaks);
         let highest = peaks.into_iter().fold(0.0, math::max);
         assert!(highest > 0.99, "{fidelity:?}: {highest}");
+        assert_eq!(TruePeak::<f64>::latency_with(fidelity), meter.latency());
         // It lies on the border between two samples.
         let place = peaks.iter().position(|peak| *peak >= highest).unwrap();
         assert!(

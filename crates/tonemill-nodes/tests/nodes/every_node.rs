@@ -3,15 +3,14 @@
 
 use std::fmt::Debug;
 
-use tonemill_core::node::{Channels, Session, Signal};
+use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds};
 use tonemill_core::{Flicks, Layout, Sample, SampleRate, Tempo, TempoLine, math};
 use tonemill_nodes::basic::{
-    Gain, Meter, Mix, Multiply, Pan, PureDelay, Width, gain, meter, multiply, multiply::ByLayout,
-    pan, pure_delay,
+    Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, combine, meter,
+    multiply, pan, pure_delay, split,
 };
-
 use tonemill_nodes::compressor::{self, Compressor};
 use tonemill_nodes::delay::{self, Delay};
 use tonemill_nodes::equalizer::{self, Equalizer};
@@ -22,54 +21,58 @@ use tonemill_nodes::saturation::{self, Saturation};
 use crate::rig::{Heard, Rig, Way};
 use crate::support::{noise, sine};
 
-type Case<S> = (&'static str, fn(Session) -> Rig<S>);
+type Case<S> = (&'static str, fn(Session, Layout) -> Rig<S>);
 
 /// Every node, with settings that take other ways through it.
 fn nodes<S: Sample>() -> Vec<Case<S>> {
     vec![
         ("gain", Rig::in_session::<Gain>),
         ("mix", Rig::in_session::<Mix>),
-        ("pan", Rig::in_session::<Pan>),
-        ("pan from mono", |session| {
-            Rig::in_session::<Pan>(session)
-                .set(pan::LAYOUT, Channels::Mono)
-                .set(pan::LAW, pan::Law::Minus4_5)
+        ("pan", |session, layout| {
+            Rig::in_session::<Pan>(session, small(layout))
         }),
-        ("width", Rig::in_session::<Width>),
+        ("pan from mono", |session, _| {
+            Rig::in_session::<Pan>(session, Layout::mono()).set(pan::LAW, pan::Law::Minus4_5)
+        }),
+        ("width", |session, layout| {
+            Rig::in_session::<Width>(session, small(layout))
+        }),
         ("multiply", Rig::in_session::<Multiply>),
-        ("multiply by mono", |session| {
-            Rig::in_session::<Multiply>(session).set(multiply::BY_LAYOUT, ByLayout::Mono)
+        ("multiply by mono", |session, layout| {
+            Rig::in_session::<Multiply>(session, layout).hears(multiply::BY, Layout::mono())
         }),
-        ("meter", |session| {
-            Rig::in_session::<Meter>(session)
+        ("meter", |session, layout| {
+            Rig::in_session::<Meter>(session, layout)
                 .set(meter::MEAN_TIME, Seconds(0.01))
                 .with(meter::FALL, Seconds(0.1))
         }),
-        ("pure delay", |session| {
-            Rig::in_session::<PureDelay>(session).set(pure_delay::LONGEST, Seconds(0.02))
+        ("pure delay", |session, layout| {
+            Rig::in_session::<PureDelay>(session, layout).set(pure_delay::LONGEST, Seconds(0.02))
         }),
         ("saturation", Rig::in_session::<Saturation>),
-        ("compressor", |session| {
-            Rig::in_session::<Compressor>(session).with(compressor::THRESHOLD, Decibels(-30.0))
+        ("compressor", |session, layout| {
+            Rig::in_session::<Compressor>(session, layout)
+                .with(compressor::THRESHOLD, Decibels(-30.0))
         }),
-        ("equalizer", |session| {
-            Rig::in_session::<Equalizer>(session).with(equalizer::THRESHOLD, Decibels(-40.0))
+        ("equalizer", |session, layout| {
+            Rig::in_session::<Equalizer>(session, layout)
+                .with(equalizer::THRESHOLD, Decibels(-40.0))
         }),
-        ("limiter", |session| {
-            Rig::in_session::<Limiter>(session).with(limiter::CEILING, Decibels(-12.0))
+        ("limiter", |session, layout| {
+            Rig::in_session::<Limiter>(session, layout).with(limiter::CEILING, Decibels(-12.0))
         }),
-        ("compressor of peaks", |session| {
-            Rig::in_session::<Compressor>(session)
+        ("compressor of peaks", |session, layout| {
+            Rig::in_session::<Compressor>(session, layout)
                 .set(compressor::DETECTOR, compressor::Detector::Peaks)
                 .set(compressor::LOOK_AHEAD, Seconds(0.003))
                 .with(compressor::THRESHOLD, Decibels(-30.0))
         }),
-        ("reverb", |session| {
-            Rig::in_session::<Reverb>(session).with(reverb::DECAY, Seconds(0.2))
+        ("reverb", |session, layout| {
+            Rig::in_session::<Reverb>(session, layout).with(reverb::DECAY, Seconds(0.2))
         }),
         // With only the original, as long as nothing moves the mix.
-        ("delay", |session| {
-            Rig::in_session::<Delay>(session)
+        ("delay", |session, layout| {
+            Rig::in_session::<Delay>(session, small(layout))
                 .set(delay::TAPS, 2)
                 .set(delay::LONGEST, Seconds(0.02))
                 .with(delay::TIME.at(0), Seconds(0.01))
@@ -77,16 +80,16 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
                 .with(delay::MIX, Ratio(0.0))
         }),
         // Short echoes at first, which are soon forgotten. What moves them takes longer ones as well.
-        ("delay in time with the music", |session| {
-            Rig::in_session::<Delay>(session)
+        ("delay in time with the music", |session, layout| {
+            Rig::in_session::<Delay>(session, small(layout))
                 .set(delay::LONGEST, Seconds(2.0))
                 .with(delay::TIME, QuarterNotes(1.0 / 32.0))
                 .with(delay::MIX, Ratio(0.0))
         }),
         // Faster and faster, so that the place that is read drifts.
-        ("delay while the tempo moves", |session| {
+        ("delay while the tempo moves", |session, layout| {
             let bpm = |bpm| Tempo::from_bpm(bpm).expect("not 0");
-            Rig::in_session::<Delay>(session)
+            Rig::in_session::<Delay>(session, small(layout))
                 .set(delay::LONGEST, Seconds(2.0))
                 .with(delay::TIME, QuarterNotes(1.0 / 32.0))
                 .with(delay::MIX, Ratio(0.0))
@@ -96,14 +99,49 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
                     over: Flicks::from_seconds(1),
                 })
         }),
+        ("delay from mono to stereo", |session, _| {
+            Rig::in_session::<Delay>(session, Layout::mono())
+                .set(delay::OUTPUT_LAYOUT, delay::OutputLayout::Stereo)
+                .set(delay::LONGEST, Seconds(0.05))
+                .with(delay::MIX, Ratio(0.0))
+        }),
+        ("compressor beside stereo", |session, layout| {
+            Rig::in_session::<Compressor>(session, layout)
+                .hears(compressor::SIDECHAIN, Layout::stereo())
+                .with(compressor::THRESHOLD, Decibels(-30.0))
+        }),
+        ("equalizer beside stereo", |session, layout| {
+            Rig::in_session::<Equalizer>(session, layout)
+                .hears(equalizer::SIDECHAIN, Layout::stereo())
+                .with(equalizer::THRESHOLD, Decibels(-40.0))
+        }),
+        ("convert", Rig::in_session::<Convert>),
+        ("split", |session, _| {
+            Rig::in_session::<Split>(session, Layout::surround_5_1())
+                .set(split::LAYOUT, Layout::surround_5_1())
+        }),
+        ("combine", |session, layout| {
+            Rig::in_session::<Combine>(session, layout)
+                .set(combine::LAYOUT, Layout::surround_5_1())
+                .set(combine::PAIRS, true)
+        }),
     ]
 }
 
-/// Sessions that differ in everything that a session has.
-fn sessions() -> [Session; 4] {
+/// The layout for a node that takes nothing larger than stereo.
+fn small(layout: Layout) -> Layout {
+    if layout == Layout::mono() {
+        layout
+    } else {
+        Layout::stereo()
+    }
+}
+
+/// Sessions that differ in everything that a session has, each with the layout of the sound.
+fn sessions() -> [(Session, Layout); 4] {
     let session = |hz, layout, profile| {
         let rate = SampleRate::new(hz).expect("a valid rate");
-        Session::new(rate, layout).with_profile(profile)
+        (Session::new(rate).with_profile(profile), layout)
     };
     // A lower factor of oversampling takes less time, and the highest one is there as well.
     let render = |factor| {
@@ -168,12 +206,12 @@ fn bits<S: Sample>(heard: &Heard<S>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
 
 /// Parts that are cut, and steps that are left out while a node rests, change no bit, while all
 /// parameters move and jump.
-fn check_ways<S: Sample>(sessions: &[Session]) {
+fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
     for (name, make) in nodes::<S>() {
-        for session in sessions {
+        for (session, layout) in sessions {
             let what = format!("{name} at {} Hz", session.rate().hz());
             let steps = enough(name, 192);
-            let rig = |way| make(session.clone()).moved().way(way);
+            let rig = |way| make(session.clone(), layout.clone()).moved().way(way);
             let sounds = sounds(&rig(Way::Whole), steps);
             let inputs = slices(&sounds);
             let whole = rig(Way::Whole).run(&inputs);
@@ -262,11 +300,10 @@ fn nothing_rests_before_all_is_forgotten() {
             .with(saturation::BIAS, Plain(0.5)),
         _ => rig,
     };
-    let [_, session, ..] = sessions();
-    let session = Session::new(session.rate(), Layout::mono()).with_profile(Profile::draft());
+    let [_, (session, _), ..] = sessions();
     // What a bias adds lasts longer than all the rest. Without it, the tilts are the last.
-    let tilted: Case<f64> = ("saturation with tilts", |session| {
-        Rig::in_session::<Saturation>(session)
+    let tilted: Case<f64> = ("saturation with tilts", |session, layout| {
+        Rig::in_session::<Saturation>(session, layout)
             .with(saturation::DRIVE, Decibels(12.0))
             .with(saturation::TILT_BEFORE, Decibels(9.0))
             .with(saturation::TILT_AFTER, Decibels(9.0))
@@ -276,7 +313,7 @@ fn nothing_rests_before_all_is_forgotten() {
         // A level is gone after about a second, and a room later.
         let longest = if name == "reverb" { 4_000 } else { 1_800 };
         for (level, pause) in [(0.02, 9), (0.02, 90), (1.0, 40), (1.0, 300), (1.0, longest)] {
-            let rig = |way| slowly(name, make(session.clone())).way(way);
+            let rig = |way| slowly(name, make(session.clone(), Layout::mono())).way(way);
             let step = rig(Way::Whole).step();
             let mut sound = noise::<f64>((40 + pause) * step);
             for sample in &mut sound[..20 * step] {
@@ -292,16 +329,35 @@ fn nothing_rests_before_all_is_forgotten() {
     }
 }
 
+/// In a loop, sound can begin with any stretch of a control step. A node that rests hears nothing of
+/// those before it.
+#[test]
+fn sound_can_begin_in_the_middle_of_a_step() {
+    let [_, (session, _), ..] = sessions();
+    for (name, make) in nodes::<f64>() {
+        let rig = |way| make(session.clone(), Layout::mono()).moved().way(way);
+        let step = rig(Way::Whole).step();
+        let all = noise::<f64>(300 * step);
+        let mut sound = vec![0.0; all.len()];
+        // A node forgets what came before within this time, or is not called anew.
+        for first in (3..300).step_by(33) {
+            let begin = first * step + step / 2 + first / 33;
+            sound[begin..begin + step].copy_from_slice(&all[begin..begin + step]);
+        }
+        check_rest(name, rig, &sound);
+    }
+}
+
 /// After a peak that is hardly above the ceiling, the lowest gain is soon back at 1, and the smooth
 /// one within the look ahead. The node must not rest in between, as the reduction shows it. Sound
 /// begins here at every time around it.
 #[test]
 fn a_limiter_does_not_rest_before_its_smooth_gain_is_back() {
-    let [_, session, ..] = sessions();
-    let session = Session::new(session.rate(), Layout::mono()).with_profile(Profile::draft());
+    let [_, (session, _), ..] = sessions();
     for pause in (20..140).step_by(3) {
         let rig = |way| {
-            let rig = Rig::<f64>::in_session::<Limiter>(session.clone()).way(way);
+            let rig = Rig::<f64>::in_session::<Limiter>(session.clone(), Layout::mono());
+            let rig = rig.way(way);
             rig.with(limiter::CEILING, Decibels(0.0))
                 .with(limiter::RELEASE, Seconds(0.01))
         };
@@ -313,20 +369,28 @@ fn a_limiter_does_not_rest_before_its_smooth_gain_is_back() {
     }
 }
 
+/// Which layouts a node takes from what reaches it is a promise.
 #[test]
-fn every_node_takes_the_layout_that_it_is_given() {
-    let [_, stereo, ..] = sessions();
+fn every_node_supports_the_layouts_that_it_says() {
+    let [_, (session, stereo), ..] = sessions();
+    let wide = Layout::surround_7_1();
     for (name, make) in nodes::<f32>() {
-        // All nodes share this name.
-        let rig = make(stereo.clone()).set(gain::LAYOUT, Channels::Mono);
+        let rig = make(session.clone(), stereo.clone());
         let description = rig.description();
-        for end in description.inputs().chain(description.outputs()) {
-            let is_wide =
-                matches!(end.signal, Signal::Audio(channels) if channels != Channels::Mono);
-            // Mono sound becomes stereo in a pan.
-            let may_be = name.starts_with("pan") && end.name == pan::OUT.name();
-            assert!(!is_wide || may_be, "{name}: {}", end.name);
-        }
+        let layouts = [&Layout::mono(), &stereo, &Layout::surround_5_1(), &wide];
+        let expected = match name {
+            "width" | "delay from mono to stereo" => [false, true, false, false],
+            "pan"
+            | "pan from mono"
+            | "delay"
+            | "delay in time with the music"
+            | "delay while the tempo moves" => [true, true, false, false],
+            // What their setting says.
+            "split" | "combine" => [false, false, true, false],
+            _ => [true; 4],
+        };
+        let supported = layouts.map(|layout| description.layouts().contains(layout));
+        assert_eq!(supported, expected, "{name}");
     }
 }
 
@@ -334,8 +398,8 @@ fn every_node_takes_the_layout_that_it_is_given() {
 #[test]
 fn jumps_of_parameters_leave_no_step() {
     for (name, make) in nodes::<f64>() {
-        for session in &sessions()[1..3] {
-            let rig = make(session.clone()).moved();
+        for (session, layout) in &sessions()[1..3] {
+            let rig = make(session.clone(), layout.clone()).moved();
             let samples = 256 * rig.step();
             let sound = |input: usize, channel: usize| {
                 let bin = 1 + input + channel;
@@ -349,7 +413,7 @@ fn jumps_of_parameters_leave_no_step() {
             let sounds: Vec<Vec<_>> = sounds.collect();
             let most = match name {
                 // The shortest attack goes a fifth of its way within a sample.
-                "compressor" | "compressor of peaks" => 0.2,
+                name if name.starts_with("compressor") => 0.2,
                 _ => 0.1,
             };
             for channel in rig.run(&slices(&sounds)).sound {
@@ -364,14 +428,15 @@ fn jumps_of_parameters_leave_no_step() {
     }
 }
 
-/// A digest of what each node gives in `f32`, in 5.1 and in *render*, while everything moves. CI
+/// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
+/// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 18] = [
+const DIGESTS: [&str; 24] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
-    "pan: 858B0106C6C9184A",
+    "pan: E251508D6DE726D4",
     "pan from mono: 942700777D44630B",
-    "width: EEA613C6092DF7A6",
+    "width: F5DA7908E6C088C8",
     "multiply: 17698E391BC745AE",
     "multiply by mono: 2B32F1EC180C923F",
     "meter: A0157B5F01F4EA6D",
@@ -382,16 +447,22 @@ const DIGESTS: [&str; 18] = [
     "limiter: 6062F08E214550C2",
     "compressor of peaks: F6A9E2B2190E6C99",
     "reverb: E24E3FA6214113A4",
-    "delay: DEEAEACFABB85954",
-    "delay in time with the music: 0A5013118E6E366B",
-    "delay while the tempo moves: 5329F90C1AA711EB",
+    "delay: A016BAC566B50AD7",
+    "delay in time with the music: C53296966FF87F3A",
+    "delay while the tempo moves: 66972BA7A78BDB03",
+    "delay from mono to stereo: C38EBC47DE2E874F",
+    "compressor beside stereo: DDD727B886A01133",
+    "equalizer beside stereo: 0018A4841659F906",
+    "convert: 600074D4739EF0C0",
+    "split: 90D29610D6373C2E",
+    "combine: 425301F193BF9371",
 ];
 
 #[test]
 fn every_platform_gives_the_same_bits() {
-    let [session, ..] = sessions();
+    let [(session, layout), ..] = sessions();
     let digests = nodes::<f32>().into_iter().map(|(name, make)| {
-        let rig = make(session.clone()).moved();
+        let rig = make(session.clone(), layout.clone()).moved();
         let sounds = sounds(&rig, enough(name, 96));
         let (sound, cv) = bits(&rig.run(&slices(&sounds)));
         // FNV-1a.
@@ -410,8 +481,8 @@ fn every_platform_gives_the_same_bits() {
 #[test]
 fn nothing_takes_memory() {
     for (name, make) in nodes::<f32>() {
-        let [session, ..] = sessions();
-        let rig = make(session).moved();
+        let [(session, layout), ..] = sessions();
+        let rig = make(session, layout).moved();
         let sounds = sounds(&rig, enough(name, 64));
         let mut taken = (0, 0);
         let measure = |compute: &mut dyn FnMut()| {
@@ -426,11 +497,11 @@ fn nothing_takes_memory() {
 /// The largest samples there are, one alone, and a passage of them. The rig looks whether all that
 /// comes out are numbers.
 fn check_largest<S: Sample>(largest: S) {
-    let [_, session, ..] = sessions();
+    let [_, (session, layout), ..] = sessions();
     for (name, make) in nodes::<S>() {
         for is_moved in [false, true] {
             let rig = || {
-                let rig = make(session.clone());
+                let rig = make(session.clone(), layout.clone());
                 if is_moved { rig.moved() } else { rig }
             };
             let step = rig().step();
@@ -465,9 +536,9 @@ fn the_largest_samples_leave_numbers_in_f64() {
 fn every_node_works_at_8_khz() {
     let rate = SampleRate::new(8_000).expect("a valid rate");
     for profile in [Profile::render(), Profile::draft()] {
-        let session = Session::new(rate, Layout::stereo()).with_profile(profile);
+        let session = Session::new(rate).with_profile(profile);
         for (name, make) in nodes::<f32>() {
-            let mut rig = make(session.clone());
+            let mut rig = make(session.clone(), Layout::stereo());
             if name == "reverb" {
                 rig = rig.with(reverb::MIX, Ratio(0.0));
             }
@@ -508,7 +579,9 @@ fn every_node_works_at_8_khz() {
                 }
             }
             // It also holds while everything moves.
-            make(session.clone()).moved().run(&slices(&sounds));
+            make(session.clone(), Layout::stereo())
+                .moved()
+                .run(&slices(&sounds));
         }
     }
 }
@@ -524,8 +597,8 @@ fn check_forgotten<S: Sample>(all: &[S]) {
             if is_slow && loud.into() > 1e39 {
                 continue;
             }
-            let [_, session, ..] = sessions();
-            let rig = make(session);
+            let [_, (session, layout), ..] = sessions();
+            let rig = make(session, layout);
             let steps = 9_000;
             let mut sounds = sounds(&rig, steps);
             for channel in sounds.iter_mut().flatten() {

@@ -1,10 +1,10 @@
 //! What data promises: sounds are whole, and nothing is freed while somebody uses it.
 
+use tonemill_core::SampleRate;
 use tonemill_core::control::Core;
 use tonemill_core::data::{Data, DataId, DataStore, Samples, Sound, SoundError};
 use tonemill_core::node::Session;
 use tonemill_core::registry::Registry;
-use tonemill_core::{Layout, SampleRate};
 
 fn sound(samples: Samples) -> Result<Sound, SoundError> {
     Sound::new(SampleRate::new(48_000).expect("a valid rate"), samples)
@@ -42,10 +42,7 @@ fn debug_says_what_data_is_and_writes_out_no_sample() {
     for (id, one) in (1..).zip(all) {
         data.insert(DataId::new(id), one).expect("a free id");
     }
-    let session = Session::new(
-        SampleRate::new(48_000).expect("a valid rate"),
-        Layout::mono(),
-    );
+    let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
     let core = Core::<f32>::new(session, Registry::new()).with_data(data);
     let text = format!("{core:?}");
     for expected in ["f32, 2 channels of 3", "f64, 1 channels of 5", "Numbers(7)"] {

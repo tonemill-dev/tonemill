@@ -1,20 +1,24 @@
 //! What a node finds by its keys, and how it follows lines.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tonemill_core::audio::AudioIo;
-use tonemill_core::control::Core;
+use tonemill_core::control::{Core, When};
 use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use tonemill_core::node::{
-    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvInputs, CvOutput,
-    MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, Place, Placed, Session, Start,
-    Stretch,
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, Controls, CvInput, CvInputs,
+    CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, Place, Placed,
+    Session, Start, Stretch,
 };
-use tonemill_core::nodes::sink;
+use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Value, Values};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Rate, Ratio, Seconds, Time, Unit};
-use tonemill_core::{Audio, Flicks, Layout, NoteAction, Sample, SampleRate};
+use tonemill_core::{
+    Audio, AudioMut, Flicks, Layout, Meter, NoteAction, Sample, SampleRate, Tempo, Transport,
+};
 
 const INS: Key<AudioInputs> = Key::new("ins");
 const NOTES: Key<NoteInput> = Key::new("notes");
@@ -50,13 +54,13 @@ impl NodeType for Follower {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         let tuning = Description::number_in(Unit::Semitones, TUNING.name(), "", 0.0..=32.0, 0.0)?;
         Ok(NodeDescription::new()
-            .with_audio_inputs(INS, Channels::Mono)
+            .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
             .with_note_input(NOTES)
             .with_cv_input(CV)
             .with_cv_inputs(CVS)
-            .with_cv_output(CV_OUT)
-            .with_audio_output(LINES, Channels::Stereo)
-            .with_audio_output(BARE, Channels::Mono)
+            .with_cv_output_from(CV_OUT, SILENCE)
+            .with_audio_output(LINES, Channels::Fixed(Layout::stereo()))
+            .with_audio_output(BARE, Channels::Fixed(Layout::mono()))
             .with_parameters(Descriptions::parameters([
                 Description::number(LEVEL, "", SILENCE..=Decibels(0.0), SILENCE)?,
                 tuning,
@@ -85,16 +89,14 @@ fn finds<T: Placed>(start: &Start<'_>, key: Key<T>) -> bool {
     match start.place(key) {
         Ok(_) => true,
         Err(error) => {
-            assert_eq!(error, NodeError::Undeclared(key.name()));
+            assert_eq!(error, NodeError::Undeclared(key.name().into()));
             false
         }
     }
 }
 
 impl<S: Sample> MakeNode<S> for Follower {
-    type Node = Running<S>;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         // Under the right name and in the right unit, or in any.
         assert!(finds(start, CV) && finds(start, CV_OUT));
         assert!(finds(start, Key::<CvInput<f64>>::new("cv")));
@@ -105,6 +107,18 @@ impl<S: Sample> MakeNode<S> for Follower {
         // An input that repeats has one place, whatever its numbers.
         assert!(finds(start, CVS) && !finds(start, CVS.at(1)));
         assert!(finds(start, INS) && !finds(start, INS.at(1)));
+        let layout = |key| start.layout(key).map(ToString::to_string);
+        assert_eq!(layout(LINES).as_deref(), Ok("stereo"));
+        assert_eq!(layout(BARE).as_deref(), Ok("mono"));
+        assert_eq!(start.layout(INS), Ok(&Layout::mono()));
+        let undeclared = NodeError::Undeclared("ins".into());
+        assert_eq!(layout(Key::new("ins")), Err(undeclared.clone()));
+        let single = Key::<AudioInput>::new("ins");
+        assert_eq!(start.layout(single), Err(undeclared));
+        // A name can also be found out while the program runs.
+        assert!(start.place_named::<AudioInputs>(INS.name()).is_ok());
+        let missing = start.place_named::<AudioInput>(INS.name()).map(drop);
+        assert_eq!(missing, Err(NodeError::Undeclared(INS.name().into())));
         // Every number is an `f64`, and nothing else is one.
         assert!(finds(start, TUNING) && !finds(start, TUNING.at(1)));
         assert!(finds(start, Key::<f64>::new("level")));
@@ -143,10 +157,11 @@ struct Running<S> {
 const START: u64 = 256;
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        // Silent until a sink is heard whole, and one step longer. Then it is at 0 dB.
-        let is_early = stretch.sample() < START + 32;
-        stretch.set_cv(self.cv_out, if is_early { SILENCE } else { Decibels(0.0) });
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        // It stays where it began until a sink is heard whole, and one step longer.
+        if stretch.sample() >= START + 32 {
+            stretch.set_cv(self.cv_out, Decibels(0.0));
+        }
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
             let frames = piece.frames();
@@ -170,7 +185,6 @@ impl<S: Sample> Node<S> for Running<S> {
             bare.copy_from_slice(&values[..frames]);
             assert!(values[frames..].iter().all(|value| *value == untouched));
         }
-        Activity::Sounding
     }
 }
 
@@ -193,7 +207,7 @@ fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
     let mut graph = Graph::default();
     graph.nodes.insert(first, NodeSpec::new("follower"));
     graph.nodes.insert(second, NodeSpec::new("follower"));
-    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Channels::Mono);
+    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Layout::mono());
     graph.nodes.insert(lines, NodeSpec::new(sink::NAME));
     graph.nodes.insert(bare, mono);
     let edges = [
@@ -207,7 +221,7 @@ fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
     let at = |sample| Flicks::from_sample(sample, rate);
     let mut types = Registry::new();
     types.insert(Follower).expect("an unused name");
-    let core = Core::new(Session::new(rate, Layout::stereo()), types);
+    let core = Core::new(Session::new(rate), types);
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
     for sample in [40, 41, 50].map(|sample| START + sample) {
         let sent = control.send_note(second, at(sample), NoteAction::AllEnd);
@@ -235,15 +249,178 @@ fn a_node_follows_lines_wherever_notes_cut_its_stretch() {
     assert_eq!(speakers.0[&bare], [way]);
 }
 
+/// Gives the number of control steps that have ended.
+struct Steps {
+    /// How many have begun.
+    begun: Arc<AtomicU64>,
+    /// What it says at the end of each.
+    activity: Activity,
+}
+
+impl NodeType for Steps {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "steps"
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new()
+            .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
+            .with_note_input(NOTES)
+            .with_audio_output(BARE, Channels::Fixed(Layout::mono())))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Steps {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(StepsNode {
+            output: start.place(BARE)?,
+            begun: Arc::clone(&self.begun),
+            activity: self.activity,
+            begins_at: None,
+            frames: 0,
+            step: start.session().step().samples(),
+            ended: 0,
+        })
+    }
+}
+
+struct StepsNode {
+    output: Place<AudioOutput>,
+    begun: Arc<AtomicU64>,
+    activity: Activity,
+    /// The first sample of the step that has begun.
+    begins_at: Option<u64>,
+    /// Those since the last step ended.
+    frames: usize,
+    step: usize,
+    ended: u16,
+}
+
+impl<S: Sample> Node<S> for StepsNode {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        assert_eq!(self.begins_at.replace(controls.sample()), None);
+        self.begun.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        assert_eq!(self.begins_at, Some(stretch.sample()));
+        self.frames += stretch.frames();
+        for channel in stretch.output(self.output).channels_mut() {
+            channel.fill(S::from_f64(self.ended.into()));
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        assert_eq!(self.frames, self.step);
+        self.begins_at = None;
+        self.frames = 0;
+        self.ended += 1;
+        self.activity
+    }
+}
+
+/// A core with such a node between a source and a sink, and how many steps it began.
+fn counting(activity: Activity) -> (Core<f32>, Graph, Arc<AtomicU64>) {
+    let [steps, bare, sound] = [1, 2, 3].map(NodeId::new);
+    let mut graph = Graph::default();
+    graph.nodes.insert(steps, NodeSpec::new("steps"));
+    let mono = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, Layout::mono());
+    graph.nodes.insert(bare, mono);
+    let mono = NodeSpec::new(source::NAME).with_setting(source::LAYOUT, Layout::mono());
+    graph.nodes.insert(sound, mono);
+    let edges = [
+        Edge::new((steps, BARE), (bare, sink::IN)),
+        Edge::new((sound, source::OUT), (steps, INS.at(0))),
+    ];
+    graph.edges = (10..).map(EdgeId::new).zip(edges).collect();
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let (mut types, begun) = (Registry::new(), Arc::default());
+    let counting = Steps {
+        begun: Arc::clone(&begun),
+        activity,
+    };
+    types.insert(counting).expect("an unused name");
+    (Core::new(Session::new(rate), types), graph, begun)
+}
+
+#[test]
+fn each_control_step_begins_and_ends_once_around_all_of_it() {
+    let (core, graph, begun) = counting(Activity::Sounding);
+    let (_control, mut audio) = core.start(&graph).expect("a right graph");
+    let (bare, mut speakers) = (NodeId::new(2), Speakers(BTreeMap::new()));
+    // Whatever the application asks for.
+    for frames in [500, 1, 40, 259] {
+        audio.compute(frames, &mut speakers);
+    }
+    // The steps from the one on in which the sink is heard whole.
+    let steps = speakers.0[&bare][0].chunks(32).zip(0_u16..).skip(9);
+    for (heard, step) in steps {
+        assert_eq!(heard, [f32::from(step); 32]);
+    }
+    assert_eq!(begun.load(Ordering::Relaxed), 800 / 32);
+}
+
+/// A device that has sound for the source, or none.
+struct Player(bool);
+
+impl AudioIo<f32> for Player {
+    fn read(&mut self, _: NodeId, _: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+        if self.0 { sound.frames() } else { 0 }
+    }
+
+    fn write(&mut self, _: NodeId, _: usize, _: Audio<'_, f32>) {}
+}
+
+#[test]
+fn a_node_that_rests_is_only_called_when_something_reaches_it() {
+    let (core, graph, begun) = counting(Activity::Resting);
+    let (mut control, mut audio) = core.start(&graph).expect("a right graph");
+    let steps = NodeId::new(1);
+    let mut called = Vec::new();
+    for step in 0..12 {
+        match step {
+            6 => {
+                let sent = control.send_note(steps, When::Now, NoteAction::AllEnd);
+                sent.expect("room");
+            }
+            9 => {
+                let rate = SampleRate::new(48_000).expect("a valid rate");
+                let tempo = Tempo::from_bpm(100).expect("not 0");
+                let transport = Transport::new(rate, tempo, Meter::new(3, 4).expect("valid"));
+                control.send_transport(transport).expect("room");
+            }
+            _ => {}
+        }
+        // The source gives it a control step later.
+        audio.compute(32, &mut Player(step == 2));
+        let times = begun.swap(0, Ordering::Relaxed);
+        called.extend((0..times).map(|_| step));
+    }
+    // At first, nobody knows whether it rests.
+    assert_eq!(called, [0, 3, 6, 9]);
+}
+
 #[test]
 fn a_program_can_see_which_inputs_a_node_only_listens_to() {
     let description = NodeDescription::new()
-        .with_audio_inputs(INS, Channels::Mono)
-        .with_listening_input(Key::<AudioInput>::new("sidechain"), Channels::Mono)
-        .with_listening_inputs(Key::<AudioInputs>::new("others"), Channels::Stereo)
+        .with_audio_inputs(INS, Channels::Fixed(Layout::mono()))
+        .with_listening_input(
+            Key::<AudioInput>::new("sidechain"),
+            Channels::Fixed(Layout::mono()),
+        )
+        .with_listening_inputs(
+            Key::<AudioInputs>::new("others"),
+            Channels::Fixed(Layout::stereo()),
+        )
         .with_note_input(NOTES);
     let ends = description.inputs();
-    let ends = ends.map(|end| (end.name, end.repeats, end.listens));
+    let ends = ends.map(|end| (&*end.name, end.repeats, end.listens));
     let expected = [
         ("ins", true, false),
         ("sidechain", false, true),

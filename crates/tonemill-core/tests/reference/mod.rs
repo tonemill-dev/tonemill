@@ -4,19 +4,25 @@
 //! away: a node that an edit replaces stays beside the next one, and fades are computed sample by
 //! sample.
 
+mod layouts;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+use layouts::layout_of;
+pub(crate) use layouts::layouts_of;
 
 use tonemill_core::curve::Curve;
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Owner, Target};
 use tonemill_core::live::{Cv, LiveValue};
-use tonemill_core::node::{Channels, NodeDescription, Session, Signal};
+use tonemill_core::node::{NodeDescription, NodeLayouts, Session, Signal};
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Reading, Value};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, QuarterNotes, Unit};
 use tonemill_core::{
-    AudioBuffer, Conversion, Flicks, NoteAction, NoteEvent, NoteOrigin, Sample, Transport, math,
+    AudioBuffer, Conversion, Flicks, Layout, NoteAction, NoteEvent, NoteOrigin, Sample, Transport,
+    math,
 };
 
 use crate::simple::{self, Voices};
@@ -147,6 +153,7 @@ struct Player<S> {
     id: NodeId,
     type_name: String,
     description: NodeDescription,
+    layouts: NodeLayouts,
     parameters: BTreeMap<String, Moving>,
     voices: Voices,
     /// What was sent to it for this control step.
@@ -393,7 +400,8 @@ impl<S: Sample> Reference<'_, S> {
             }
             What::Edit(edit) => {
                 let mut graph = world.graph.clone();
-                edit.apply(&mut graph).expect("it was accepted");
+                let applied = edit.apply(&mut graph, self.types, self.session);
+                applied.expect("it was accepted");
                 self.enter(world, graph, edit, step);
                 true
             }
@@ -410,7 +418,7 @@ impl<S: Sample> Reference<'_, S> {
     }
 
     /// Goes on with another graph.
-    fn enter(&self, world: &mut World<S>, graph: Graph, edit: &Edit, step: usize) {
+    fn enter(&self, world: &mut World<S>, mut graph: Graph, edit: &Edit, step: usize) {
         let (mut replaced, mut renewed) = (BTreeSet::new(), BTreeSet::new());
         let mut edges = BTreeSet::new();
         for change in &edit.changes {
@@ -431,12 +439,42 @@ impl<S: Sample> Reference<'_, S> {
 
         let transport = self.present(world);
         let old = std::mem::take(&mut world.nodes);
+        let descriptions = graph.nodes.iter().map(|(&id, spec)| {
+            let types = self.types;
+            let description = types.describe(&spec.type_name, &spec.settings, self.session);
+            (id, description.expect("the graph makes sense"))
+        });
+        let descriptions: BTreeMap<_, _> = descriptions.collect();
+        // The core has told the graph already, but this is to find the same without it.
+        let before = |id: &NodeId| {
+            let before = world.graph.nodes.get(id).filter(|_| !replaced.contains(id));
+            before.and_then(|spec| spec.layouts.clone())
+        };
+        let nodes = graph.nodes.iter_mut();
+        let told: Vec<_> = nodes
+            .map(|(id, spec)| std::mem::replace(&mut spec.layouts, before(id)))
+            .collect();
+        let layouts = layouts_of(&graph, &descriptions).expect("the graph makes sense");
+        for ((spec, (id, layouts)), told) in graph.nodes.values_mut().zip(&layouts).zip(told) {
+            assert!(
+                told.is_none_or(|told| told == *layouts),
+                "node {id}: {layouts:?}"
+            );
+            if spec
+                .layouts
+                .as_ref()
+                .is_some_and(|before| before != layouts)
+            {
+                renewed.insert(*id);
+            }
+            spec.layouts = Some(layouts.clone());
+        }
         let mut fresh = BTreeSet::new();
-        for (&id, spec) in &graph.nodes {
-            let description = self
-                .types
-                .describe(&spec.type_name, &spec.settings, self.session);
-            let description = description.expect("the graph makes sense");
+        for ((&id, spec), (description, layouts)) in graph
+            .nodes
+            .iter()
+            .zip(descriptions.into_values().zip(layouts.into_values()))
+        {
             let before = old.get(&id).copied();
             let is_touched = replaced.contains(&id) || renewed.contains(&id);
             let is_end = [source::NAME, sink::NAME].contains(&spec.type_name.as_str());
@@ -450,7 +488,7 @@ impl<S: Sample> Reference<'_, S> {
             let player = stays.unwrap_or_else(|| {
                 fresh.insert(id);
                 let since = (step, transport, self.begin(step));
-                let mut player = new_player(id, spec, description, since);
+                let mut player = new_player(id, spec, (description, layouts), since);
                 if let Some(before) = before.filter(|_| !replaced.contains(&id)) {
                     self.hand_over(&mut world.players[before], &mut player, step);
                 }
@@ -764,7 +802,7 @@ impl<S: Sample> Reference<'_, S> {
         number: u32,
         step: usize,
     ) -> Sound<S> {
-        let to = channels_of(&world.players[player].description, input).layout(self.session);
+        let to = layout_at(&world.players[player], input);
         let mut sum = vec![vec![S::ZERO; self.step()]; to.channels().len()];
         for (layer, begin) in self.heard(world, player, input, number, step) {
             let (from, given, gain) = match &layer.way {
@@ -777,9 +815,9 @@ impl<S: Sample> Reference<'_, S> {
                 } => {
                     let from = &world.players[*player];
                     let given = from.given.as_ref().expect("it comes before");
-                    let channels = channels_of(&from.description, output);
+                    let layout = layout_at(from, output);
                     (
-                        Some(channels),
+                        Some(layout),
                         given.audio[output.as_str()].clone(),
                         Some(*gain),
                     )
@@ -792,7 +830,7 @@ impl<S: Sample> Reference<'_, S> {
                 for (channel, given) in output.write(all.clone()).channels_mut().zip(&given) {
                     channel.copy_from_slice(given);
                 }
-                let conversion = Conversion::new(&from.layout(self.session), &to);
+                let conversion = Conversion::new(from, to).expect("it fits");
                 conversion.apply(output.read(all.clone()), &mut sound.write(all.clone()));
             }
             let gain = gain.map(|gain| world.gains[gain].1.reading);
@@ -949,8 +987,8 @@ impl<S: Sample> Reference<'_, S> {
             sink::NAME => {}
             source::NAME => {
                 // What the application brought a control step earlier.
-                let channels = channels_of(&own.description, "out").layout(self.session);
-                let sound = self.fill(channels.channels().len(), |channel, at| {
+                let layout = layout_at(own, "out");
+                let sound = self.fill(layout.channels().len(), |channel, at| {
                     let was_there = step > own.born;
                     let sample = (first + at).checked_sub(self.step()).filter(|_| was_there);
                     sample.map_or(S::ZERO, |sample| {
@@ -968,8 +1006,8 @@ impl<S: Sample> Reference<'_, S> {
                 given.audio.insert("out", sound);
             }
             "mix" => {
-                let channels = channels_of(&own.description, "ins").layout(self.session);
-                let mut sum = self.fill(channels.channels().len(), |_, _| S::ZERO);
+                let layout = layout_at(own, "ins");
+                let mut sum = self.fill(layout.channels().len(), |_, _| S::ZERO);
                 for number in numbers("ins") {
                     let sound = self.sound(world, player, "ins", number, step);
                     for (sum, sound) in sum.iter_mut().flatten().zip(sound.iter().flatten()) {
@@ -1083,7 +1121,8 @@ impl<S: Sample> Reference<'_, S> {
             let quieter = S::ONE - sidechain[0][waves.len()];
             waves.push(S::from_f64(voices.at(at as u64)) * quieter);
         }
-        self.fill(2, |channel, at| {
+        let layout = layout_at(&world.players[player], "out");
+        self.fill(layout.channels().len(), |channel, at| {
             if channel == 0 {
                 self.on_line(pitch, at) * waves[at]
             } else {
@@ -1181,7 +1220,7 @@ fn signal_at<S>(player: &Player<S>, name: &str) -> Option<Signal> {
 fn new_player<S: Sample>(
     id: NodeId,
     spec: &NodeSpec,
-    description: NodeDescription,
+    (description, layouts): (NodeDescription, NodeLayouts),
     (born, transport, begin): (usize, Transport, Flicks),
 ) -> Player<S> {
     let own = description.parameters();
@@ -1206,6 +1245,7 @@ fn new_player<S: Sample>(
         last: None,
         given: None,
         description,
+        layouts,
     }
 }
 
@@ -1253,12 +1293,12 @@ fn node_of(owner: Owner) -> NodeId {
     }
 }
 
-fn channels_of(description: &NodeDescription, name: &str) -> Channels {
-    let mut ends = description.inputs().chain(description.outputs());
-    match ends.find(|end| end.name == name).map(|end| end.signal) {
-        Some(Signal::Audio(channels)) => channels,
-        other => panic!("{name} carries {other:?}"),
-    }
+/// The layout of an input or an output.
+fn layout_at<'a, S>(player: &'a Player<S>, name: &str) -> &'a Layout {
+    let ends = &player.description;
+    let mut ends = ends.inputs().chain(ends.outputs());
+    let end = ends.find(|end| end.name == name && end.signal == Signal::Audio);
+    layout_of(end.expect("it carries sound"), &player.layouts)
 }
 
 /// Whether a node would begin in the middle of a sound.
@@ -1266,7 +1306,7 @@ fn hears_old_sound<S: Sample>(world: &World<S>, id: NodeId, fresh: &BTreeSet<Nod
     let own = &world.players[world.nodes[&id]];
     let mut edges = edges_to(&world.graph, id);
     let is_old = |edge: &Edge| {
-        let is_sound = matches!(signal_at(own, &edge.to.end().name), Some(Signal::Audio(_)));
+        let is_sound = matches!(signal_at(own, &edge.to.end().name), Some(Signal::Audio));
         is_sound && !fresh.contains(&node_of(edge.from.of))
     };
     own.type_name != sink::NAME && !at_once(world, id, fresh) && edges.any(is_old)
@@ -1306,7 +1346,7 @@ fn changes_at<S: Sample>(
     let places: BTreeSet<_> = own.links.keys().chain(ways.keys()).cloned().collect();
     let mut changes = Vec::new();
     for place in places {
-        let is_audio = matches!(signal_at(own, &place.0), Some(Signal::Audio(_)));
+        let is_audio = matches!(signal_at(own, &place.0), Some(Signal::Audio));
         let (way, from) = match ways.remove(&place) {
             Some((way, from)) => (way, Some(from)),
             None => (Way::Nothing, None),
@@ -1360,7 +1400,7 @@ fn at_once<S: Sample>(world: &World<S>, id: NodeId, fresh: &BTreeSet<NodeId>) ->
         let mut inputs = player.description.inputs();
         let is_heard = inputs.any(|input| {
             let is_it = matches!(&edge.to, Target::Input { end, .. } if end.name == input.name);
-            is_it && matches!(input.signal, Signal::Audio(_)) && !input.listens
+            is_it && input.signal == Signal::Audio && !input.listens
         });
         if is_heard && !from_new {
             return false;
@@ -1394,7 +1434,10 @@ fn unit_behind<S>(world: &World<S>, way: &Way) -> Unit {
         panic!("nothing leads there");
     };
     let mut outputs = world.players[*player].description.outputs();
-    match outputs.find(|own| own.name == output).map(|own| own.signal) {
+    match outputs
+        .find(|own| own.name == *output)
+        .map(|own| own.signal)
+    {
         Some(Signal::Cv(unit)) => unit,
         other => panic!("{output} carries {other:?}"),
     }

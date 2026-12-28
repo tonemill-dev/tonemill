@@ -7,13 +7,13 @@
 //! An effect with one parameter:
 //!
 //! ```
+//! use tonemill_core::Sample;
 //! use tonemill_core::node::{
 //!     Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
 //!     NodeType, Place, Session, Start, Stretch,
 //! };
 //! use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 //! use tonemill_core::unit::Decibels;
-//! use tonemill_core::{Sample, math};
 //!
 //! pub const IN: Key<AudioInput> = Key::new("in");
 //! pub const OUT: Key<AudioOutput> = Key::new("out");
@@ -37,16 +37,14 @@
 //!         let range = Decibels(f64::NEG_INFINITY)..=Decibels(12.0);
 //!         let level = Description::number(LEVEL, "Level", range, Decibels(0.0))?;
 //!         Ok(NodeDescription::new()
-//!             .with_audio_input(IN, Channels::Project)
-//!             .with_audio_output(OUT, Channels::Project)
+//!             .with_audio_input(IN, Channels::OfNode)
+//!             .with_audio_output(OUT, Channels::OfNode)
 //!             .with_parameters(Descriptions::parameters([level])?))
 //!     }
 //! }
 //!
 //! impl<S: Sample> MakeNode<S> for Level {
-//!     type Node = Running<S>;
-//!
-//!     fn make(&self, (): &(), start: &Start<'_>) -> Result<Running<S>, NodeError> {
+//!     fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
 //!         Ok(Running {
 //!             gains: vec![S::ZERO; start.session().step().samples()],
 //!             input: start.place(IN)?,
@@ -56,8 +54,7 @@
 //!     }
 //! }
 //!
-//! #[derive(Debug)]
-//! pub struct Running<S> {
+//! struct Running<S> {
 //!     input: Place<AudioInput>,
 //!     output: Place<AudioOutput>,
 //!     level: Place<Decibels>,
@@ -66,10 +63,7 @@
 //! }
 //!
 //! impl<S: Sample> Node<S> for Running<S> {
-//!     fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-//!         if stretch.is_silent(self.input) {
-//!             return Activity::Resting;
-//!         }
+//!     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
 //!         let input = stretch.input(self.input);
 //!         stretch.write_line(stretch.parameter(self.level), &mut self.gains);
 //!         for (output, input) in stretch.output(self.output).channels_mut().zip(input.channels()) {
@@ -77,13 +71,19 @@
 //!                 *output = *input * *gain;
 //!             }
 //!         }
-//!         Activity::Sounding
+//!     }
+//!
+//!     fn end_step(&mut self) -> Activity {
+//!         // It remembers nothing, so it stays silent until sound comes again, and is not called.
+//!         Activity::Resting
 //!     }
 //! }
 //! ```
 //!
 //! An instrument takes its stretch in [pieces](Stretch::pieces), between which notes begin and end.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
@@ -91,15 +91,14 @@ use std::marker::PhantomData;
 
 use crate::data::{DataHandle, DataId, DataStore};
 use crate::parameter::{
-    Choice, DescriptionError, Descriptions, Key, ParameterType, Reading, Repeats, ValueError,
-    Values,
+    DescriptionError, Descriptions, Key, ParameterType, Reading, Repeats, ValueError, Values,
 };
 use crate::profile::Profile;
-use crate::schedule::{AudioOut, CvOut, Inputs, Playing, Silence};
+use crate::schedule::{AudioOut, CvOut, Inputs, Playing};
 use crate::unit::{AnyQuantity, Quantity, QuarterNotes, Rate, Unit};
 use crate::{
-    Audio, AudioBuffer, AudioMut, ControlStep, Flicks, Layout, Line, NoteBuffer, NoteEvent,
-    NoteOrigin, Sample, SampleRate, Transport, TransportChange, Transports,
+    Audio, AudioBuffer, AudioMut, ControlStep, Flicks, Layout, Layouts, Line, NoteBuffer,
+    NoteEvent, NoteOrigin, Sample, SampleRate, Transport, TransportChange, Transports,
 };
 
 /// A kind of node, such as an equalizer or a synthesizer.
@@ -141,36 +140,65 @@ pub trait NodeType: Send + Sync + 'static {
         settings: &Self::Settings,
         session: &Session,
     ) -> Result<NodeDescription, NodeError>;
+
+    /// Whether a node works with what its inputs got. This is for a node that supports each of
+    /// these layouts, but not all of them together.
+    ///
+    /// # Errors
+    ///
+    /// If it does not, with the reason.
+    #[expect(unused_variables, reason = "their names are for authors")]
+    fn check_layouts(
+        &self,
+        settings: &Self::Settings,
+        layouts: EndLayouts<'_>,
+    ) -> Result<(), NodeError> {
+        Ok(())
+    }
 }
 
 /// Makes the nodes of a [`NodeType`] for a sample type.
 ///
 /// It is a trait of its own because everything else is the same in `f32` and in `f64`.
 pub trait MakeNode<S: Sample>: NodeType {
-    /// The node.
-    type Node: Node<S>;
-
     /// Makes a node, with all the memory that it will ever need. It exchanges its keys for places
     /// here.
     ///
     /// # Errors
     ///
     /// If the node cannot be made, as when data is missing.
-    fn make(&self, settings: &Self::Settings, start: &Start<'_>) -> Result<Self::Node, NodeError>;
+    fn make(&self, settings: &Self::Settings, start: &Start<'_>)
+    -> Result<impl Node<S>, NodeError>;
 }
 
 /// What runs in a graph.
 pub trait Node<S: Sample>: Send + 'static {
+    /// Begins a control step, before the first of its stretches. What a node does once for each step
+    /// has its place here, such as to work out where its parameters lead.
+    ///
+    /// The core leaves out the steps in which a node [rests](Activity::Resting), so the last one that
+    /// a node has seen can be long ago.
+    #[expect(unused_variables, reason = "their names are for authors")]
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {}
+
     /// Computes the outputs for one stretch.
     ///
     /// It runs on the audio side, where nothing may allocate, free, wait or panic. The samples have
     /// to be the same however a control step is cut into stretches.
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity;
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>);
+
+    /// Ends a control step, after all of its stretches. Here a node forgets what is no longer heard,
+    /// so that it makes no difference how the step was cut.
+    ///
+    /// A node that never says [`Activity::Resting`] works as well, but is computed in silence too.
+    fn end_step(&mut self) -> Activity {
+        Activity::Sounding
+    }
 }
 
-/// Whether a node has something to do after a stretch.
+/// Whether a node has something to do after a control step.
 ///
-/// It says nothing of the stretch itself: what the node wrote to its outputs is heard, and an output
+/// It says nothing of the step itself: what the node wrote to its outputs is heard, and an output
 /// that it did not ask for is silent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use]
@@ -180,6 +208,9 @@ pub enum Activity {
     /// Until sound, a note or a change of the transport reaches it, its audio outputs are silent and
     /// its state does not move. Its CV outputs stay where they are, so a node whose CV still moves is
     /// [`Sounding`](Self::Sounding).
+    ///
+    /// So the core does not call it until then. A node that remembers nothing always rests, and is
+    /// called in every step in which one of these reaches it.
     Resting,
 }
 
@@ -187,19 +218,17 @@ pub enum Activity {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     rate: SampleRate,
-    layout: Layout,
     step: ControlStep,
     profile: Profile,
 }
 
 impl Session {
-    /// A session with this rate and the layout of the project. It has the
-    /// [usual control step](ControlStep::for_rate) and the profile *render*.
+    /// A session with this rate, the [usual control step](ControlStep::for_rate) and the profile
+    /// *render*.
     #[must_use]
-    pub fn new(rate: SampleRate, layout: Layout) -> Self {
+    pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
-            layout,
             step: ControlStep::for_rate(rate),
             profile: Profile::render(),
         }
@@ -223,12 +252,6 @@ impl Session {
         self.rate
     }
 
-    /// The layout of the project.
-    #[must_use]
-    pub const fn layout(&self) -> &Layout {
-        &self.layout
-    }
-
     /// The control step.
     #[must_use]
     pub const fn step(&self) -> ControlStep {
@@ -242,56 +265,76 @@ impl Session {
     }
 }
 
-/// The layout of an audio input or output.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+/// How an audio input or output comes to its layout.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Channels {
-    /// One channel.
-    Mono,
-    /// Left and right.
-    Stereo,
-    /// Whatever the application chose for its project.
-    #[default]
-    Project,
+    /// It has the layout of the node. That is the largest one that reaches any such input, or the
+    /// next larger one that the node [supports](NodeDescription::with_layouts). An output can only
+    /// have it if there is such an input.
+    OfNode,
+    /// The input takes what reaches it, and that means nothing for the node. This is for another
+    /// sound, such as that of a sidechain. An output cannot have it.
+    Own,
+    /// It always has this one. Only sound that fits into it can lead to such an input. The output of a
+    /// node that no sound reaches, such as an instrument, has to have it.
+    Fixed(Layout),
 }
 
-impl Channels {
-    /// The layout in this session.
-    #[must_use]
-    pub fn layout(self, session: &Session) -> Layout {
-        match self {
-            Self::Mono => Layout::mono(),
-            Self::Stereo => Layout::stereo(),
-            Self::Project => session.layout.clone(),
+/// The layouts that a node got.
+///
+/// A [graph](crate::graph::NodeSpec::layouts) holds them, so that a node keeps its layout when
+/// nothing reaches it any more.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeLayouts {
+    /// The one of the node.
+    pub node: Layout,
+    /// Those of the inputs that have one of their [own](Channels::Own), by name.
+    pub inputs: BTreeMap<String, Layout>,
+}
+
+impl NodeLayouts {
+    /// That of an input or an output. `None` if it carries no sound.
+    pub(crate) fn of<'a>(&'a self, end: &'a EndDescription) -> Option<&'a Layout> {
+        match end.channels.as_ref()? {
+            Channels::OfNode => Some(&self.node),
+            Channels::Own => self.inputs.get(&*end.name),
+            Channels::Fixed(layout) => Some(layout),
+        }
+    }
+}
+
+/// The layouts that the inputs and outputs of a node got, for its author.
+#[derive(Debug, Clone, Copy)]
+pub struct EndLayouts<'a> {
+    description: &'a NodeDescription,
+    layouts: &'a NodeLayouts,
+}
+
+impl<'a> EndLayouts<'a> {
+    pub(crate) const fn new(description: &'a NodeDescription, layouts: &'a NodeLayouts) -> Self {
+        Self {
+            description,
+            layouts,
         }
     }
 
-    pub(crate) fn count(self, session: &Session) -> usize {
-        match self {
-            Self::Mono => 1,
-            Self::Stereo => 2,
-            Self::Project => session.layout.channels().len(),
-        }
-    }
-}
-
-/// For nodes whose layout is a setting.
-impl Choice for Channels {
-    const ALL: &'static [Self] = &[Self::Mono, Self::Stereo, Self::Project];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Mono => "mono",
-            Self::Stereo => "stereo",
-            Self::Project => "project",
-        }
+    /// That of an input or an output for sound.
+    ///
+    /// # Errors
+    ///
+    /// If the description has nothing with this name and this type.
+    pub fn of<T: AudioKey>(&self, key: Key<T>) -> Result<&'a Layout, NodeError> {
+        let place = T::place(key, self.description);
+        let layout = place.and_then(|place| self.layouts.of(T::end(place, self.description)));
+        layout.ok_or(NodeError::Undeclared(key.name().into()))
     }
 }
 
 /// What an input or an output carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Signal {
-    /// Sound in this layout.
-    Audio(Channels),
+    /// Sound.
+    Audio,
     /// A value in this unit for each control step.
     Cv(Unit),
     /// Notes and chords.
@@ -303,15 +346,7 @@ impl Signal {
     pub(crate) const fn unit(self) -> Option<Unit> {
         match self {
             Self::Cv(unit) => Some(unit),
-            Self::Audio(_) | Self::Notes => None,
-        }
-    }
-
-    /// The layout of sound.
-    pub(crate) const fn channels(self) -> Option<Channels> {
-        match self {
-            Self::Audio(channels) => Some(channels),
-            Self::Cv(_) | Self::Notes => None,
+            Self::Audio | Self::Notes => None,
         }
     }
 }
@@ -319,7 +354,7 @@ impl Signal {
 impl fmt::Display for Signal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Audio(_) => f.write_str("audio"),
+            Self::Audio => f.write_str("audio"),
             Self::Cv(unit) => write!(f, "CV in {unit}"),
             Self::Notes => f.write_str("notes"),
         }
@@ -338,10 +373,14 @@ macro_rules! ends {
         impl $(<$unit: AnyQuantity>)? $key for $name $(<$unit>)? {}
         impl $(<$unit: AnyQuantity>)? sealed::Placed for $name $(<$unit>)? {
             fn place(key: Key<Self>, description: &NodeDescription) -> Option<usize> {
+                // A node asks for all numbers of an input at once.
+                (key.place() == 0).then(|| <Self as sealed::End>::find(key.name(), description))?
+            }
+        }
+        impl $(<$unit: AnyQuantity>)? sealed::End for $name $(<$unit>)? {
+            fn find(name: &str, description: &NodeDescription) -> Option<usize> {
                 description.$list.iter().find_map(|(at, end)| {
-                    let fits = end.name == key.name()
-                        // A node asks for all numbers of an input at once.
-                        && key.place() == 0
+                    let fits = end.name == name
                         && matches!(end.signal, $signal $(if $fits)?)
                         && end.repeats == $repeats;
                     fits.then_some(*at)
@@ -359,24 +398,40 @@ pub trait InputKey: Placed {}
 /// A [`Key`] with one of these names an output: [`AudioOutput`], [`CvOutput`] or [`NoteOutput`].
 pub trait OutputKey: Placed {}
 
+/// A [`Key`] with one of these names an input or an output for sound: [`AudioInput`],
+/// [`AudioInputs`] or [`AudioOutput`].
+pub trait AudioKey: Placed + sealed::Audio {}
+
 /// What a node can exchange a [`Key`] of for a [`Place`]: an input, an output or a parameter.
 pub trait Placed: sealed::Placed {}
 
 mod sealed {
-    use super::{Key, NodeDescription};
+    use super::{EndDescription, Key, NodeDescription};
 
     #[expect(unnameable_types, reason = "a name would let others implement it")]
     pub trait Placed: Sized {
         /// Where the description has it. `None` if it is not there, or something else.
         fn place(key: Key<Self>, description: &NodeDescription) -> Option<usize>;
     }
+
+    #[expect(unnameable_types, reason = "a name would let others implement it")]
+    pub trait End: Sized {
+        /// The same for an input or an output, whose name can be found out while the program runs.
+        fn find(name: &str, description: &NodeDescription) -> Option<usize>;
+    }
+
+    #[expect(unnameable_types, reason = "a name would let others implement it")]
+    pub trait Audio {
+        /// The one at a place that was found.
+        fn end(place: usize, description: &NodeDescription) -> &EndDescription;
+    }
 }
 
 ends! {
     /// Names an input for sound.
-    AudioInput: InputKey inputs Signal::Audio(_), false;
+    AudioInput: InputKey inputs Signal::Audio, false;
     /// Names an input for sound that repeats as often as needed.
-    AudioInputs: InputKey inputs Signal::Audio(_), true;
+    AudioInputs: InputKey inputs Signal::Audio, true;
     /// Names an input for CV in a unit, as in `Key<CvInput<Hertz>>`, or in any with `f64`.
     CvInput<Q>: InputKey inputs Signal::Cv(unit) if Q::counts(unit), false;
     /// Names an input for CV that repeats as often as needed.
@@ -386,11 +441,32 @@ ends! {
     /// Names an input for notes that repeats as often as needed.
     NoteInputs: InputKey inputs Signal::Notes, true;
     /// Names an output for sound.
-    AudioOutput: OutputKey outputs Signal::Audio(_), false;
+    AudioOutput: OutputKey outputs Signal::Audio, false;
     /// Names an output for CV in a unit, as in `Key<CvOutput<Decibels>>`, or in any with `f64`.
     CvOutput<Q>: OutputKey outputs Signal::Cv(unit) if Q::counts(unit), false;
     /// Names an output for notes.
     NoteOutput: OutputKey outputs Signal::Notes, false;
+}
+
+impl AudioKey for AudioInput {}
+impl sealed::Audio for AudioInput {
+    fn end(place: usize, description: &NodeDescription) -> &EndDescription {
+        description.audio_input(place)
+    }
+}
+
+impl AudioKey for AudioInputs {}
+impl sealed::Audio for AudioInputs {
+    fn end(place: usize, description: &NodeDescription) -> &EndDescription {
+        description.audio_input(place)
+    }
+}
+
+impl AudioKey for AudioOutput {}
+impl sealed::Audio for AudioOutput {
+    fn end(place: usize, description: &NodeDescription) -> &EndDescription {
+        description.audio_output(place)
+    }
 }
 
 impl Repeats for AudioInputs {}
@@ -461,18 +537,22 @@ impl Place<NoteInputs> {
 }
 
 /// An input or an output, as its type declares it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EndDescription {
     /// The permanent name.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// What it carries.
     pub signal: Signal,
+    /// How it comes to its layout. `None` if it carries no sound.
+    pub channels: Option<Channels>,
     /// Whether it repeats as often as needed, as only an input can.
     pub repeats: bool,
     /// Whether the node only listens to it, as a compressor does to a sidechain: sound at this input
     /// alone leaves the node silent.
     pub listens: bool,
+    /// The value at which CV begins, before the node has set any. It is 0 for all other signals.
+    pub first: f64,
 }
 
 /// What a node has, for given settings.
@@ -484,6 +564,7 @@ pub struct NodeDescription {
     outputs: Vec<(usize, EndDescription)>,
     parameters: Descriptions,
     latency: usize,
+    layouts: Layouts,
 }
 
 impl NodeDescription {
@@ -496,13 +577,23 @@ impl NodeDescription {
     /// The same with an input for sound.
     #[must_use]
     pub fn with_audio_input(self, key: Key<AudioInput>, channels: Channels) -> Self {
-        self.with_input(key.name(), Signal::Audio(channels), false)
+        self.with_audio_input_named(key.name(), channels)
+    }
+
+    /// The same with an input for sound whose name is found out while the program runs.
+    #[must_use]
+    pub fn with_audio_input_named(
+        self,
+        name: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_input(name.into(), Signal::Audio, Some(channels), false)
     }
 
     /// The same with an input for sound that repeats as often as needed.
     #[must_use]
     pub fn with_audio_inputs(self, key: Key<AudioInputs>, channels: Channels) -> Self {
-        self.with_input(key.name(), Signal::Audio(channels), true)
+        self.with_input(key.name().into(), Signal::Audio, Some(channels), true)
     }
 
     /// The same with an input for sound to which the node only
@@ -522,68 +613,95 @@ impl NodeDescription {
     /// The same with an input for CV.
     #[must_use]
     pub fn with_cv_input<Q: Quantity>(self, key: Key<CvInput<Q>>) -> Self {
-        self.with_input(key.name(), Signal::Cv(Q::UNIT), false)
+        self.with_input(key.name().into(), Signal::Cv(Q::UNIT), None, false)
     }
 
     /// The same with an input for CV whose unit is found out while the program runs.
     #[must_use]
     pub fn with_cv_input_in(self, unit: Unit, key: Key<CvInput<f64>>) -> Self {
-        self.with_input(key.name(), Signal::Cv(unit), false)
+        self.with_input(key.name().into(), Signal::Cv(unit), None, false)
     }
 
     /// The same with an input for CV that repeats as often as needed.
     #[must_use]
     pub fn with_cv_inputs<Q: Quantity>(self, key: Key<CvInputs<Q>>) -> Self {
-        self.with_input(key.name(), Signal::Cv(Q::UNIT), true)
+        self.with_input(key.name().into(), Signal::Cv(Q::UNIT), None, true)
     }
 
     /// The same with an input for CV that repeats, and whose unit is found out while the program
     /// runs.
     #[must_use]
     pub fn with_cv_inputs_in(self, unit: Unit, key: Key<CvInputs<f64>>) -> Self {
-        self.with_input(key.name(), Signal::Cv(unit), true)
+        self.with_input(key.name().into(), Signal::Cv(unit), None, true)
     }
 
     /// The same with an input for notes. An application can send notes to every node that has one.
     #[must_use]
     pub fn with_note_input(self, key: Key<NoteInput>) -> Self {
-        self.with_input(key.name(), Signal::Notes, false)
+        self.with_input(key.name().into(), Signal::Notes, None, false)
     }
 
     /// The same with an input for notes that repeats as often as needed.
     #[must_use]
     pub fn with_note_inputs(self, key: Key<NoteInputs>) -> Self {
-        self.with_input(key.name(), Signal::Notes, true)
+        self.with_input(key.name().into(), Signal::Notes, None, true)
     }
 
     /// The same with an output for sound.
     #[must_use]
     pub fn with_audio_output(self, key: Key<AudioOutput>, channels: Channels) -> Self {
-        self.with_output(key.name(), Signal::Audio(channels))
+        self.with_audio_output_named(key.name(), channels)
     }
 
-    /// The same with an output for CV.
+    /// The same with an output for sound whose name is found out while the program runs.
+    #[must_use]
+    pub fn with_audio_output_named(
+        self,
+        name: impl Into<Cow<'static, str>>,
+        channels: Channels,
+    ) -> Self {
+        self.with_output(name.into(), Signal::Audio, Some(channels))
+    }
+
+    /// The same with an output for CV, which begins at 0.
     #[must_use]
     pub fn with_cv_output<Q: Quantity>(self, key: Key<CvOutput<Q>>) -> Self {
-        self.with_output(key.name(), Signal::Cv(Q::UNIT))
+        self.with_cv_output_from(key, Q::from(0.0))
+    }
+
+    /// The same with an output for CV that begins at this value. In decibels 0 is full level, so a
+    /// node that shows one begins at minus infinity.
+    #[must_use]
+    pub fn with_cv_output_from<Q: Quantity>(self, key: Key<CvOutput<Q>>, first: Q) -> Self {
+        let mut described = self.with_output(key.name().into(), Signal::Cv(Q::UNIT), None);
+        if let Some((_, end)) = described.outputs.last_mut() {
+            end.first = first.into();
+        }
+        described
     }
 
     /// The same with an output for CV whose unit is found out while the program runs.
     #[must_use]
     pub fn with_cv_output_in(self, unit: Unit, key: Key<CvOutput<f64>>) -> Self {
-        self.with_output(key.name(), Signal::Cv(unit))
+        self.with_output(key.name().into(), Signal::Cv(unit), None)
     }
 
     /// The same with an output for notes.
     #[must_use]
     pub fn with_note_output(self, key: Key<NoteOutput>) -> Self {
-        self.with_output(key.name(), Signal::Notes)
+        self.with_output(key.name().into(), Signal::Notes, None)
     }
 
     /// The same with these parameters.
     #[must_use]
     pub fn with_parameters(self, parameters: Descriptions) -> Self {
         Self { parameters, ..self }
+    }
+
+    /// The same for a node that supports these layouts, and not [every one](Layouts::every).
+    #[must_use]
+    pub fn with_layouts(self, layouts: Layouts) -> Self {
+        Self { layouts, ..self }
     }
 
     /// The same for a node whose sound comes so many samples later than what it hears.
@@ -600,25 +718,40 @@ impl NodeDescription {
         self
     }
 
-    fn with_input(mut self, name: &'static str, signal: Signal, repeats: bool) -> Self {
+    fn with_input(
+        mut self,
+        name: Cow<'static, str>,
+        signal: Signal,
+        channels: Option<Channels>,
+        repeats: bool,
+    ) -> Self {
         let place = count(self.inputs(), signal);
         let end = EndDescription {
             name,
             signal,
+            channels,
             repeats,
             listens: false,
+            first: 0.0,
         };
         self.inputs.push((place, end));
         self
     }
 
-    fn with_output(mut self, name: &'static str, signal: Signal) -> Self {
+    fn with_output(
+        mut self,
+        name: Cow<'static, str>,
+        signal: Signal,
+        channels: Option<Channels>,
+    ) -> Self {
         let place = count(self.outputs(), signal);
         let end = EndDescription {
             name,
             signal,
+            channels,
             repeats: false,
             listens: false,
+            first: 0.0,
         };
         self.outputs.push((place, end));
         self
@@ -640,6 +773,12 @@ impl NodeDescription {
         &self.parameters
     }
 
+    /// The layouts that it supports.
+    #[must_use]
+    pub const fn layouts(&self) -> &Layouts {
+        &self.layouts
+    }
+
     /// How many samples later than what it hears its sound comes.
     #[must_use]
     pub const fn latency(&self) -> usize {
@@ -652,8 +791,21 @@ impl NodeDescription {
 
     /// Whether the node only listens to an input, by its place among those for audio.
     pub(crate) fn only_listens(&self, input: usize) -> bool {
-        let mut audio = self.inputs().filter(|end| end.signal.channels().is_some());
-        audio.nth(input).is_some_and(|end| end.listens)
+        self.audio_input(input).listens
+    }
+
+    /// An input for sound, by its place among those.
+    pub(crate) fn audio_input(&self, input: usize) -> &EndDescription {
+        let mut audio = self.inputs().filter(|end| end.signal == Signal::Audio);
+        audio.nth(input).expect("only its own places are asked for")
+    }
+
+    /// An output for sound, by its place among those.
+    pub(crate) fn audio_output(&self, output: usize) -> &EndDescription {
+        let mut audio = self.outputs().filter(|end| end.signal == Signal::Audio);
+        audio
+            .nth(output)
+            .expect("only its own places are asked for")
     }
 
     /// The input with this name, and its place among those that carry the same.
@@ -666,19 +818,35 @@ impl NodeDescription {
         self.outputs.iter().find(|(_, end)| end.name == name)
     }
 
-    /// Finds two inputs or two outputs with the same name.
-    pub(crate) fn check(&self) -> Result<(), NodeError> {
+    /// Finds what makes no sense: two inputs or two outputs with the same name, CV that begins at
+    /// what is no value, and layouts that say too little.
+    pub(crate) fn check<S: Sample>(&self) -> Result<(), NodeError> {
         for ends in [&self.inputs, &self.outputs] {
             for (index, (_, end)) in ends.iter().enumerate() {
                 if ends[..index]
                     .iter()
                     .any(|(_, other)| other.name == end.name)
                 {
-                    return Err(NodeError::Twice(end.name));
+                    return Err(NodeError::Twice(end.name.clone()));
                 }
             }
         }
-        Ok(())
+        let of_node = Some(Channels::OfNode);
+        let has_layout = self.inputs().any(|end| end.channels == of_node);
+        for end in self.outputs() {
+            let takes = |unit: Unit| unit.takes(S::from_f64(end.first).into());
+            if !end.signal.unit().is_none_or(takes) {
+                return Err(NodeError::First(end.name.clone()));
+            }
+            if end.channels == Some(Channels::Own) || (end.channels == of_node && !has_layout) {
+                return Err(NodeError::OutputLayout(end.name.clone()));
+            }
+        }
+        if self.layouts.is_clear() {
+            Ok(())
+        } else {
+            Err(NodeError::Layouts)
+        }
     }
 }
 
@@ -698,14 +866,62 @@ pub enum NodeError {
     /// A description of a setting or a parameter makes no sense.
     Description(DescriptionError),
     /// Two inputs or two outputs have this name.
-    Twice(&'static str),
+    Twice(Cow<'static, str>),
     /// The node asked for the place of something with this name and type that its description does
     /// not have.
-    Undeclared(&'static str),
+    Undeclared(Cow<'static, str>),
+    /// The CV output with this name begins at what is no value in its unit.
+    First(Cow<'static, str>),
+    /// The output with this name is to have a layout of its [own](Channels::Own), or that of a
+    /// [node](Channels::OfNode) that has no input for it.
+    OutputLayout(Cow<'static, str>),
+    /// The type supports no layout, or it does not support stereo but several larger ones, so that
+    /// nobody could say which of them takes the place of stereo.
+    Layouts,
+    /// The author does not take a setting, although its value fits the description.
+    /// [`refused`](Self::refused) makes one of these.
+    Refused {
+        /// The name of the setting.
+        setting: &'static str,
+        /// Its place, for one that repeats.
+        place: u32,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// Nobody handed over the data with this id.
     Data(DataId),
-    /// A reason of the author's own.
+    /// A reason of the author's own, for something that is no setting.
     Other(String),
+}
+
+impl NodeError {
+    /// Refuses a setting, for settings that do not go together.
+    ///
+    /// ```
+    /// use tonemill_core::node::NodeError;
+    /// use tonemill_core::parameter::Key;
+    ///
+    /// const SHORTEST: Key<u32> = Key::new("shortest");
+    ///
+    /// fn check(shortest: u32, longest: u32) -> Result<(), NodeError> {
+    ///     if shortest > longest {
+    ///         let reason = format!("{shortest} is longer than the longest, {longest}");
+    ///         return Err(NodeError::refused(SHORTEST, reason));
+    ///     }
+    ///     Ok(())
+    /// }
+    ///
+    /// let error = check(3, 2).expect_err("3 is more than 2").to_string();
+    /// assert_eq!(error, "\"shortest\", place 0: 3 is longer than the longest, 2");
+    /// ```
+    #[must_use]
+    pub fn refused<T>(setting: Key<T>, reason: impl Into<String>) -> Self {
+        Self::Refused {
+            setting: setting.name(),
+            place: setting.place(),
+            reason: reason.into(),
+        }
+    }
 }
 
 impl fmt::Display for NodeError {
@@ -725,6 +941,21 @@ impl fmt::Display for NodeError {
                     "the node uses \"{name}\", which its type does not declare"
                 )
             }
+            Self::First(name) => {
+                write!(f, "the CV output \"{name}\" begins at what is no value")
+            }
+            Self::OutputLayout(name) => {
+                write!(
+                    f,
+                    "the output \"{name}\" has a layout that no input gives it"
+                )
+            }
+            Self::Layouts => f.write_str("the type does not name one layout for sound in stereo"),
+            Self::Refused {
+                setting,
+                place,
+                reason,
+            } => write!(f, "\"{setting}\", place {place}: {reason}"),
             Self::Data(id) => write!(f, "there is no data with the id {}", id.get()),
             Self::Other(reason) => f.write_str(reason),
         }
@@ -757,19 +988,19 @@ impl From<DescriptionError> for NodeError {
 #[derive(Debug)]
 pub struct Start<'a> {
     session: &'a Session,
-    description: &'a NodeDescription,
+    ends: EndLayouts<'a>,
     data: &'a DataStore,
 }
 
 impl<'a> Start<'a> {
     pub(crate) const fn new(
         session: &'a Session,
-        description: &'a NodeDescription,
+        ends: EndLayouts<'a>,
         data: &'a DataStore,
     ) -> Self {
         Self {
             session,
-            description,
+            ends,
             data,
         }
     }
@@ -780,6 +1011,15 @@ impl<'a> Start<'a> {
         self.session
     }
 
+    /// The layout that an input or an output for sound got.
+    ///
+    /// # Errors
+    ///
+    /// If the description has nothing with this name and this type.
+    pub fn layout<T: AudioKey>(&self, key: Key<T>) -> Result<&'a Layout, NodeError> {
+        self.ends.of(key)
+    }
+
     /// The place of an input, an output or a parameter. An input that repeats has one place for all
     /// its numbers.
     ///
@@ -787,9 +1027,23 @@ impl<'a> Start<'a> {
     ///
     /// If the description has nothing with this name and this type.
     pub fn place<T: Placed>(&self, key: Key<T>) -> Result<Place<T>, NodeError> {
-        let index = T::place(key, self.description).ok_or(NodeError::Undeclared(key.name()))?;
+        let index =
+            T::place(key, self.ends.description).ok_or(NodeError::Undeclared(key.name().into()))?;
         Ok(Place {
             index,
+            kind: PhantomData,
+        })
+    }
+
+    /// The place of an input or an output whose name was found out while the program runs.
+    ///
+    /// # Errors
+    ///
+    /// As for [`place`](Self::place).
+    pub fn place_named<T: sealed::End>(&self, name: &str) -> Result<Place<T>, NodeError> {
+        let index = T::find(name, self.ends.description);
+        Ok(Place {
+            index: index.ok_or_else(|| NodeError::Undeclared(name.to_owned().into()))?,
             kind: PhantomData,
         })
     }
@@ -815,56 +1069,24 @@ pub struct Stretch<'a, S> {
     notes: &'a mut [NoteBuffer],
 }
 
-/// What a node only reads. All parts of a stretch share it.
+/// What moves a node, but for sound and notes: its parameters, CV and the transport.
+///
+/// It is that of a whole control step in [`Node::begin_step`], and that of a stretch if it comes from
+/// [there](Stretch::controls).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Heard<'a, S> {
-    pub(crate) session: &'a Session,
-    pub(crate) inputs: &'a Inputs<S>,
-    pub(crate) buffers: &'a [AudioBuffer<S>],
-    pub(crate) silence: &'a Silence<S>,
-    pub(crate) parameters: &'a [Playing],
-    /// Those of the stretch.
-    pub(crate) notes: &'a [NoteEvent],
-    /// The one at the first sample of the stretch.
-    pub(crate) transport: &'a Transport,
-    /// Those of the stretch.
-    pub(crate) changes: &'a [TransportChange],
-    /// The sample of the clock at which the control step begins.
-    pub(crate) step_start: u64,
-    /// The first sample of the stretch, counted from there.
-    pub(crate) offset: usize,
-    pub(crate) frames: usize,
+pub struct Controls<'a, S> {
+    heard: Heard<'a, S>,
 }
 
-impl<'a, S: Sample> Stretch<'a, S> {
-    pub(crate) const fn new(
-        heard: Heard<'a, S>,
-        audio: &'a mut [AudioOut<S>],
-        cv: &'a mut [CvOut<S>],
-        notes: &'a mut [NoteBuffer],
-    ) -> Self {
-        Self {
-            heard,
-            audio,
-            cv,
-            notes,
-        }
-    }
-
-    /// Samples in the stretch.
+impl<'a, S: Sample> Controls<'a, S> {
+    /// What holds for the whole session.
     #[must_use]
-    pub const fn frames(&self) -> usize {
-        self.heard.frames
+    pub const fn session(&self) -> &'a Session {
+        self.heard.session
     }
 
-    /// Where the stretch begins in its control step. What a node does once for each step, it does
-    /// where this is 0.
-    #[must_use]
-    pub const fn offset(&self) -> usize {
-        self.heard.offset
-    }
-
-    /// The sample of the clock at which it begins.
+    /// The first sample for which this holds, on the clock: that at which the control step begins, or
+    /// the stretch.
     #[must_use]
     pub const fn sample(&self) -> u64 {
         self.heard
@@ -872,71 +1094,14 @@ impl<'a, S: Sample> Stretch<'a, S> {
             .saturating_add(self.heard.offset as u64)
     }
 
-    /// The time of its first sample.
-    #[must_use]
-    pub fn time(&self) -> Flicks {
-        Flicks::from_sample(self.sample(), self.heard.session.rate)
-    }
-
-    /// What holds for the whole session.
-    #[must_use]
-    pub const fn session(&self) -> &'a Session {
-        self.heard.session
-    }
-
-    /// The transport at its first sample.
-    #[must_use]
-    pub const fn transport(&self) -> Transport {
-        *self.heard.transport
-    }
-
-    /// The transport at its first sample, and all changes in it.
+    /// The transport at that sample, and all changes from there to the end of the control step, or of
+    /// the stretch.
     #[must_use]
     pub const fn transports(&self) -> Transports<'a> {
         Transports {
             at_start: *self.heard.transport,
             changes: self.heard.changes,
         }
-    }
-
-    /// Whether the music jumps at the first sample.
-    #[must_use]
-    pub fn begins_with_jump(&self) -> bool {
-        let change = self.heard.changes.first();
-        change.is_some_and(|change| change.is_jump && change.sample == self.sample())
-    }
-
-    /// The sound of an input. All of it is zero if the input is silent.
-    #[must_use]
-    pub fn input(&self, place: Place<AudioInput>) -> Audio<'a, S> {
-        let input = &self.heard.inputs.audio[place.index];
-        let buffer = input.edges.last().and_then(|edge| edge.heard);
-        self.heard.sound(buffer.map_or_else(
-            || self.heard.silence.of(input.channels),
-            |buffer| &self.heard.buffers[buffer],
-        ))
-    }
-
-    /// Whether an input is known to be silent, so that a node can leave out the work.
-    #[must_use]
-    pub fn is_silent(&self, place: Place<AudioInput>) -> bool {
-        let input = &self.heard.inputs.audio[place.index];
-        input.edges.last().is_none_or(|edge| edge.heard.is_none())
-    }
-
-    /// The inputs that sound, of one that repeats, each with its number and in the order of these.
-    ///
-    /// A node keeps nothing for a single one of them, as they come and go.
-    pub fn sounding(
-        &self,
-        place: Place<AudioInputs>,
-    ) -> impl Iterator<Item = (u32, Audio<'a, S>)> + use<'a, S> {
-        let heard = self.heard;
-        let edges = heard.inputs.audio[place.index].edges.iter();
-        edges.filter_map(move |edge| {
-            let buffer = &heard.buffers[edge.heard?];
-            Some((edge.number, heard.sound(buffer)))
-        })
     }
 
     /// The value of a CV input in this control step. Without an edge it is 0.
@@ -961,15 +1126,6 @@ impl<'a, S: Sample> Stretch<'a, S> {
     ) -> impl Iterator<Item = (u32, Reading<Q>)> + use<'a, S, Q> {
         let edges = self.heard.inputs.cv[place.index].iter();
         edges.filter_map(|edge| Some((edge.number, read(edge.heard?))))
-    }
-
-    /// What reaches the node of notes, in the order of time. At the same sample, what the
-    /// application sent comes first, and then one input after the other.
-    ///
-    /// Notes from different [origins](NoteEvent::origin) have nothing to do with each other.
-    #[must_use]
-    pub const fn notes(&self) -> &'a [NoteEvent] {
-        self.heard.notes
     }
 
     /// The value of a parameter in this control step. A [`Time`](crate::unit::Time) is read in
@@ -1006,6 +1162,169 @@ impl<'a, S: Sample> Stretch<'a, S> {
 
     fn number_at(&self, index: usize) -> Reading<f64> {
         self.heard.parameters[index].value.reading()
+    }
+}
+
+/// What a node only reads. All parts of a stretch share it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Heard<'a, S> {
+    pub(crate) session: &'a Session,
+    pub(crate) inputs: &'a Inputs<S>,
+    pub(crate) buffers: &'a [AudioBuffer<S>],
+    pub(crate) parameters: &'a [Playing],
+    /// Those of the stretch.
+    pub(crate) notes: &'a [NoteEvent],
+    /// The one at the first sample of the stretch.
+    pub(crate) transport: &'a Transport,
+    /// Those of the stretch.
+    pub(crate) changes: &'a [TransportChange],
+    /// The sample of the clock at which the control step begins.
+    pub(crate) step_start: u64,
+    /// The first sample of the stretch, counted from there.
+    pub(crate) offset: usize,
+    pub(crate) frames: usize,
+}
+
+impl<'a, S: Sample> Stretch<'a, S> {
+    pub(crate) const fn new(
+        heard: Heard<'a, S>,
+        audio: &'a mut [AudioOut<S>],
+        cv: &'a mut [CvOut<S>],
+        notes: &'a mut [NoteBuffer],
+    ) -> Self {
+        Self {
+            heard,
+            audio,
+            cv,
+            notes,
+        }
+    }
+
+    /// Samples in the stretch.
+    #[must_use]
+    pub const fn frames(&self) -> usize {
+        self.heard.frames
+    }
+
+    /// Where the stretch begins in its control step.
+    #[must_use]
+    pub const fn offset(&self) -> usize {
+        self.heard.offset
+    }
+
+    /// The sample of the clock at which it begins.
+    #[must_use]
+    pub const fn sample(&self) -> u64 {
+        self.controls().sample()
+    }
+
+    /// The time of its first sample.
+    #[must_use]
+    pub fn time(&self) -> Flicks {
+        Flicks::from_sample(self.sample(), self.heard.session.rate)
+    }
+
+    /// What holds for the whole session.
+    #[must_use]
+    pub const fn session(&self) -> &'a Session {
+        self.heard.session
+    }
+
+    /// The transport at its first sample.
+    #[must_use]
+    pub const fn transport(&self) -> Transport {
+        *self.heard.transport
+    }
+
+    /// The transport at its first sample, and all changes in it.
+    #[must_use]
+    pub const fn transports(&self) -> Transports<'a> {
+        self.controls().transports()
+    }
+
+    /// Whether the music jumps at the first sample.
+    #[must_use]
+    pub fn begins_with_jump(&self) -> bool {
+        let change = self.heard.changes.first();
+        change.is_some_and(|change| change.is_jump && change.sample == self.sample())
+    }
+
+    /// The part of it that is neither sound nor notes.
+    #[must_use]
+    pub const fn controls(&self) -> Controls<'a, S> {
+        self.heard.controls()
+    }
+
+    /// The value of a CV input, as [`Controls::cv`] gives it.
+    #[must_use]
+    pub fn cv<Q: AnyQuantity>(&self, place: Place<CvInput<Q>>) -> Reading<Q> {
+        self.controls().cv(place)
+    }
+
+    /// The values of a CV input that repeats, as [`Controls::cvs`] gives them.
+    pub fn cvs<Q: AnyQuantity>(
+        &self,
+        place: Place<CvInputs<Q>>,
+    ) -> impl Iterator<Item = (u32, Reading<Q>)> + use<'a, S, Q> {
+        self.controls().cvs(place)
+    }
+
+    /// The value of a parameter, as [`Controls::parameter`] gives it.
+    #[must_use]
+    pub fn parameter<T: ParameterType>(&self, place: Place<T>) -> Reading<T::Read> {
+        self.controls().parameter(place)
+    }
+
+    /// The length of one cycle, as [`Controls::cycle`] gives it.
+    #[must_use]
+    pub fn cycle(&self, place: Place<Rate>) -> Option<QuarterNotes> {
+        self.controls().cycle(place)
+    }
+
+    /// The value of a parameter, as [`Controls::number`] gives it.
+    #[must_use]
+    pub fn number(&self, place: Place<f64>) -> Reading<f64> {
+        self.controls().number(place)
+    }
+
+    /// The sound of an input. All of it is zero if the input is silent.
+    #[must_use]
+    pub fn input(&self, place: Place<AudioInput>) -> Audio<'a, S> {
+        let input = &self.heard.inputs.audio[place.index];
+        let buffer = input.edges.last().and_then(|edge| edge.heard);
+        self.heard
+            .sound(buffer.map_or(&*input.silence, |buffer| &self.heard.buffers[buffer]))
+    }
+
+    /// Whether an input is known to be silent, so that a node can leave out the work.
+    #[must_use]
+    pub fn is_silent(&self, place: Place<AudioInput>) -> bool {
+        let input = &self.heard.inputs.audio[place.index];
+        input.edges.last().is_none_or(|edge| edge.heard.is_none())
+    }
+
+    /// The inputs that sound, of one that repeats, each with its number and in the order of these.
+    ///
+    /// A node keeps nothing for a single one of them, as they come and go.
+    pub fn sounding(
+        &self,
+        place: Place<AudioInputs>,
+    ) -> impl Iterator<Item = (u32, Audio<'a, S>)> + use<'a, S> {
+        let heard = self.heard;
+        let edges = heard.inputs.audio[place.index].edges.iter();
+        edges.filter_map(move |edge| {
+            let buffer = &heard.buffers[edge.heard?];
+            Some((edge.number, heard.sound(buffer)))
+        })
+    }
+
+    /// What reaches the node of notes, in the order of time. At the same sample, what the
+    /// application sent comes first, and then one input after the other.
+    ///
+    /// Notes from different [origins](NoteEvent::origin) have nothing to do with each other.
+    #[must_use]
+    pub const fn notes(&self) -> &'a [NoteEvent] {
+        self.heard.notes
     }
 
     /// Writes the way of a parameter or of CV through this stretch, with one value for each sample.
@@ -1068,14 +1387,16 @@ impl<'a, S: Sample> Stretch<'a, S> {
     /// piece. So a node needs only one loop, for sound that nothing interrupts:
     ///
     /// ```
-    /// # use tonemill_core::node::{Activity, AudioOutput, NoteInput, Place, Stretch};
+    /// # use tonemill_core::node::{Activity, AudioOutput, Node, Place, Stretch};
     /// # use tonemill_core::{NoteEvent, Sample};
     /// # struct Instrument { output: Place<AudioOutput> }
     /// # impl Instrument {
     /// # fn hear(&mut self, _: &NoteEvent) {}
     /// # fn sing<S>(&mut self, _: &mut [S]) {}
     /// # fn sounds(&self) -> bool { true }
-    /// fn compute<S: Sample>(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    /// # }
+    /// # impl<S: Sample> Node<S> for Instrument {
+    /// fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
     ///     let mut pieces = stretch.pieces();
     ///     while let Some(mut piece) = pieces.next_piece() {
     ///         for event in piece.notes() {
@@ -1085,6 +1406,9 @@ impl<'a, S: Sample> Stretch<'a, S> {
     ///             self.sing(channel);
     ///         }
     ///     }
+    /// }
+    ///
+    /// fn end_step(&mut self) -> Activity {
     ///     if self.sounds() { Activity::Sounding } else { Activity::Resting }
     /// }
     /// # }
@@ -1104,6 +1428,16 @@ fn read<S: Sample, Q: AnyQuantity>(line: Line<S>) -> Reading<Q> {
 }
 
 impl<'a, S: Sample> Heard<'a, S> {
+    pub(crate) const fn controls(&self) -> Controls<'a, S> {
+        Controls { heard: *self }
+    }
+
+    /// Whether anything is there that ends the rest of a node.
+    pub(crate) fn wakes(&self) -> bool {
+        let mut edges = self.inputs.audio.iter().flat_map(|input| &input.edges);
+        !self.notes.is_empty() || !self.changes.is_empty() || edges.any(|edge| edge.heard.is_some())
+    }
+
     fn sound(&self, buffer: &'a AudioBuffer<S>) -> Audio<'a, S> {
         buffer.read(self.offset..self.offset + self.frames)
     }

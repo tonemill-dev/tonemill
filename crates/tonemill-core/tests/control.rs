@@ -20,8 +20,8 @@ use tonemill_core::data::{Content, Data, DataHandle, DataId, DataStore};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{Edge, EdgeId, End, Graph, Group, GroupId, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node,
-    NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
+    AudioInput, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
@@ -55,14 +55,19 @@ fn core() -> Core<f32> {
     types.insert(Player).expect("an unused name");
     types.insert(Count).expect("an unused name");
     types.insert(Sum).expect("an unused name");
-    Core::new(Session::new(rate(), Layout::mono()), types)
+    Core::new(Session::new(rate()), types)
+}
+
+/// A node with a setting for its layout.
+fn mono(type_name: &str) -> NodeSpec {
+    NodeSpec::new(type_name).with_setting(sink::LAYOUT, Layout::mono())
 }
 
 /// A node that leads to the sink.
 fn alone(id: NodeId, spec: NodeSpec, out: Key<AudioOutput>) -> Graph {
     let mut graph = Graph::default();
     graph.nodes.insert(id, spec);
-    graph.nodes.insert(SINK, NodeSpec::new(sink::NAME));
+    graph.nodes.insert(SINK, mono(sink::NAME));
     graph
         .edges
         .insert(WAY, Edge::new((id, out), (SINK, sink::IN)));
@@ -70,11 +75,11 @@ fn alone(id: NodeId, spec: NodeSpec, out: Key<AudioOutput>) -> Graph {
 }
 
 fn voice() -> Graph {
-    alone(VOICE, NodeSpec::new("tone"), OUT)
+    alone(VOICE, mono("tone"), OUT)
 }
 
 fn microphone() -> Graph {
-    alone(SOURCE, NodeSpec::new(source::NAME), source::OUT)
+    alone(SOURCE, mono(source::NAME), source::OUT)
 }
 
 /// A device that brings sound and takes what comes out.
@@ -472,7 +477,7 @@ impl NodeType for Faulty {
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_output(OUT, Channels::Mono)
+            .with_audio_output(OUT, Channels::Fixed(Layout::mono()))
             .with_cv_output(PLAIN_CV_OUT)
             .with_cv_output(LOUDNESS))
     }
@@ -481,9 +486,7 @@ impl NodeType for Faulty {
 const LOUDNESS: Key<CvOutput<Decibels>> = Key::new("loudness");
 
 impl<S: Sample> MakeNode<S> for Faulty {
-    type Node = FaultyNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<FaultyNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(FaultyNode {
             sound: start.place(OUT)?,
             cv: start.place(PLAIN_CV_OUT)?,
@@ -499,7 +502,7 @@ struct FaultyNode {
 }
 
 impl<S: Sample> Node<S> for FaultyNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let samples = stretch.sample()..;
         for channel in stretch.output(self.sound).channels_mut() {
             for (sample, at) in channel.iter_mut().zip(samples.clone()) {
@@ -511,7 +514,6 @@ impl<S: Sample> Node<S> for FaultyNode {
         stretch.set_cv(self.loudness, Decibels(f64::NEG_INFINITY));
         let is_wrong = stretch.sample() == 200_000 / 32 * 32;
         stretch.set_cv(self.cv, Plain(if is_wrong { f64::NAN } else { 0.5 }));
-        Activity::Sounding
     }
 }
 
@@ -567,7 +569,7 @@ impl AudioIo<f32> for HalfDevice {
 #[test]
 fn a_fault_is_told_later_if_there_is_no_room() {
     let mut graph = microphone();
-    graph.nodes.insert(OTHER, NodeSpec::new(source::NAME));
+    graph.nodes.insert(OTHER, mono(source::NAME));
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     // A source without sound tells of it in every step, so that no room is left.
     audio.compute(32 * 1000, &mut HalfDevice(0.5));
@@ -613,7 +615,7 @@ fn a_device_gets_only_numbers() {
 fn a_node_that_goes_says_what_it_had_no_room_for() {
     let mut graph = microphone();
     graph.nodes.insert(VOICE, NodeSpec::new("faulty"));
-    graph.nodes.insert(OTHER, NodeSpec::new(source::NAME));
+    graph.nodes.insert(OTHER, mono(source::NAME));
     let harmony = NodeId::new(77);
     graph.nodes.insert(harmony, NodeSpec::new("harmony"));
     let core = core().with_note_events(1);
@@ -679,17 +681,15 @@ impl NodeType for Sum {
 
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
-            .with_audio_input(IN, Channels::Mono)
+            .with_audio_input(IN, Channels::Fixed(Layout::mono()))
             .with_cv_input(PLAIN_CV)
             .with_cv_input(SUM_LEVEL)
-            .with_audio_output(OUT, Channels::Mono))
+            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Sum {
-    type Node = SumNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<SumNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(SumNode {
             input: start.place(IN)?,
             cv: start.place(PLAIN_CV)?,
@@ -709,7 +709,7 @@ struct SumNode {
 }
 
 impl<S: Sample> Node<S> for SumNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         self.sum *= 0.5;
         for sample in stretch.input(self.input).channels().flatten() {
             self.sum += (*sample).into();
@@ -721,7 +721,6 @@ impl<S: Sample> Node<S> for SumNode {
         sound
             .channels_mut()
             .for_each(|channel| channel.fill(output));
-        Activity::Sounding
     }
 }
 
@@ -739,7 +738,7 @@ fn a_gain_brings_no_node_what_is_not_a_number() {
         let wave = NodeSpec::new("wave").with_value(HEIGHT, Ratio(2.0));
         graph.nodes.insert(SINK, wave.with_value(DEPTH, Ratio(2.0)));
         graph.nodes.insert(VOICE, NodeSpec::new("faulty"));
-        graph.nodes.insert(SOURCE, NodeSpec::new(source::NAME));
+        graph.nodes.insert(SOURCE, mono(source::NAME));
         graph.nodes.insert(OTHER, NodeSpec::new("sum"));
         graph
             .edges
@@ -765,7 +764,7 @@ fn a_gain_brings_no_node_what_is_not_a_number() {
 #[test]
 fn a_source_with_too_few_samples_is_silent_and_reported() {
     let mut graph = microphone();
-    graph.nodes.insert(OTHER, NodeSpec::new(source::NAME));
+    graph.nodes.insert(OTHER, mono(source::NAME));
     let (mut control, mut audio) = core().start(&graph).expect("a right graph");
     let mut device = Device::new();
     // A source is heard one control step later than all else.
@@ -866,14 +865,12 @@ impl NodeType for Player {
     }
 
     fn describe(&self, _: &DataId, _: &Session) -> Result<NodeDescription, NodeError> {
-        Ok(NodeDescription::new().with_audio_output(OUT, Channels::Mono))
+        Ok(NodeDescription::new().with_audio_output(OUT, Channels::Fixed(Layout::mono())))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Player {
-    type Node = PlayerNode;
-
-    fn make(&self, sound: &DataId, start: &Start<'_>) -> Result<PlayerNode, NodeError> {
+    fn make(&self, sound: &DataId, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(PlayerNode {
             out: start.place(OUT)?,
             sound: start.data(*sound)?,
@@ -887,16 +884,15 @@ struct PlayerNode {
 }
 
 impl<S: Sample> Node<S> for PlayerNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let Data::Numbers(numbers) = &*self.sound else {
-            return Activity::Resting;
+            return;
         };
         let mut output = stretch.output(self.out);
         let [output] = output.channel_array_mut().expect("mono");
         for (sample, number) in output.iter_mut().zip(numbers.iter().cycle()) {
             *sample = S::from_f64(*number);
         }
-        Activity::Sounding
     }
 }
 
@@ -954,14 +950,12 @@ impl NodeType for Count {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
             .with_note_input(NOTES)
-            .with_audio_output(OUT, Channels::Mono))
+            .with_audio_output(OUT, Channels::Fixed(Layout::mono())))
     }
 }
 
 impl<S: Sample> MakeNode<S> for Count {
-    type Node = CountNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<CountNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let out = start.place(OUT)?;
         Ok(CountNode { out, next: 0 })
     }
@@ -973,7 +967,7 @@ struct CountNode {
 }
 
 impl<S: Sample> Node<S> for CountNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, notes) = (stretch.sample(), stretch.notes());
         let mut output = stretch.output(self.out);
         output.silence();
@@ -986,7 +980,6 @@ impl<S: Sample> Node<S> for CountNode {
                 output[place] += S::from_f64(velocity.get());
             }
         }
-        Activity::Sounding
     }
 }
 

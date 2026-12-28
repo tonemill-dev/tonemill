@@ -587,7 +587,6 @@ impl<S: Sample> Running<S> {
             session: step.session,
             inputs: &self.wiring.inputs,
             buffers: &memory.buffers,
-            silence: &memory.silence,
             parameters: memory.values.all.all(self.parameters),
             notes: &hands.notes,
             transport: &step.transports.at_start,
@@ -596,9 +595,11 @@ impl<S: Sample> Running<S> {
             offset: 0,
             frames: step.session.step().samples(),
         };
-        // Skipping a node that rests would only save its time, so what it answers changes nothing.
-        let (Activity::Sounding | Activity::Resting) =
+        if !self.rests || heard.wakes() {
+            node.begin_step(&heard.controls());
             node.compute(&mut Stretch::new(heard, audio, cv, notes));
+            self.rests = node.end_step() == Activity::Resting;
+        }
 
         let mut is_right = true;
         for output in audio {
@@ -651,11 +652,10 @@ fn note_fault<S: Sample>(
 
 impl<S: Sample> Memory<S> {
     /// The sound that a sink has for the application.
-    fn sound_of(&self, sink: &Running<S>, frames: Range<usize>) -> Audio<'_, S> {
+    fn sound_of<'a>(&'a self, sink: &'a Running<S>, frames: Range<usize>) -> Audio<'a, S> {
         let input = &sink.wiring.inputs.audio[0];
         let buffer = input.edges.last().and_then(|edge| edge.heard);
-        let silence = || self.silence.of(input.channels);
-        let sound = buffer.map_or_else(silence, |buffer| &self.buffers[buffer]);
+        let sound = buffer.map_or(&*input.silence, |buffer| &self.buffers[buffer]);
         sound.read(frames)
     }
 

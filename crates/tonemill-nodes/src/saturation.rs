@@ -3,15 +3,15 @@
 use std::f64::consts::TAU;
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioOutput, Channels, MakeNode, Node, NodeDescription, NodeError,
-    NodeType, Place, Session, Start, Stretch,
+    Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
+    NodeError, NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Reading, Values};
 use tonemill_core::unit::{Decibels, Plain, Ratio};
 use tonemill_core::{AudioMut, ControlStep, Line, Sample, math};
 
-pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{Latest, count, describe_layout, ends_step, hold};
+pub use crate::common::{IN, OUT};
+use crate::common::{Latest, activity, count, hold};
 use crate::tools::{
     Band, ChangeOversampler, DelayLine, Factor, Filter, FilterKind, Memory, MovingBand, QUIETEST,
     SoftSaturation, settle,
@@ -178,34 +178,18 @@ impl Polynomial {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Saturation;
 
-/// The settings of a [`Saturation`].
-#[derive(Debug, Clone)]
-pub struct Settings {
-    channels: Channels,
-}
-
 impl NodeType for Saturation {
-    type Settings = Settings;
+    type Settings = ();
 
     fn name(&self) -> &'static str {
         NAME
     }
 
-    fn settings(&self) -> Result<Descriptions, NodeError> {
-        Ok(Descriptions::settings([describe_layout()?])?)
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
     }
 
-    fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
-        Ok(Settings {
-            channels: settings.get(LAYOUT)?,
-        })
-    }
-
-    fn describe(
-        &self,
-        settings: &Settings,
-        session: &Session,
-    ) -> Result<NodeDescription, NodeError> {
+    fn describe(&self, (): &(), session: &Session) -> Result<NodeDescription, NodeError> {
         let drive = Decibels(0.0)..=Decibels(24.0);
         let tilt = Decibels(-12.0)..=Decibels(12.0);
         let parameters = [
@@ -218,10 +202,10 @@ impl NodeType for Saturation {
             Description::number(MIX, "Mix", Ratio(0.0)..=Ratio(1.0), Ratio(1.0))?,
         ];
         Ok(NodeDescription::new()
-            .with_audio_input(IN, settings.channels)
-            .with_audio_output(OUT, settings.channels)
+            .with_audio_input(IN, Channels::OfNode)
+            .with_audio_output(OUT, Channels::OfNode)
             .with_parameters(Descriptions::parameters(parameters)?)
-            .with_latency(oversampler::<f32>(session).latency()))
+            .with_latency(latency::<f32>(session)))
     }
 }
 
@@ -230,22 +214,25 @@ fn oversampler<S: Sample>(session: &Session) -> ChangeOversampler<S> {
     ChangeOversampler::new(factor(session), profile.fidelity(), late)
 }
 
+fn latency<S: Sample>(session: &Session) -> usize {
+    let (profile, late) = (session.profile(), SoftSaturation::<S>::LATE);
+    ChangeOversampler::<S>::latency_with(factor(session), profile.fidelity(), late)
+}
+
 /// As much as the profile allows.
 fn factor(session: &Session) -> Factor {
     Factor::at_most(session.profile().oversampling())
 }
 
 impl<S: Sample> MakeNode<S> for Saturation {
-    type Node = Running<S>;
-
-    fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<Running<S>, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let session = start.session();
         let factor = factor(session);
         let step = factor.step(session.step());
         let step = step.ok_or_else(|| NodeError::Other("the control step is too long".into()))?;
         let raised = step.samples();
-        let count = count(settings.channels, session);
-        let latency = oversampler::<S>(session).latency();
+        let count = count(start, IN)?;
+        let latency = latency::<S>(session);
         let channel = Channel {
             oversampler: oversampler(session),
             bent: [Bender::new(Curve::Soft); 2],
@@ -347,7 +334,7 @@ struct Begun<S> {
 
 /// A [`Saturation`] in a graph.
 #[derive(Debug)]
-pub struct Running<S> {
+struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
     drive: Place<Decibels>,
@@ -392,61 +379,6 @@ struct Channel<S> {
 }
 
 impl<S: Sample> Running<S> {
-    /// Works out where the parameters go in a control step.
-    fn begin(&mut self, stretch: &Stretch<'_, S>) {
-        let (drive, bias) = (stretch.parameter(self.drive), stretch.parameter(self.bias));
-        let curve = stretch.parameter(self.curve);
-        let keeps = stretch.parameter(self.keep_level);
-        let shapes = self.shape.both(
-            Reading {
-                before: (drive.before, bias.before, curve.before, keeps.before),
-                now: (drive.now, bias.now, curve.now, keeps.now),
-            },
-            Shape::new,
-        );
-        let step = self.begun.step;
-        let line = |value: fn(&Shape) -> f64| {
-            let [before, now] = [&shapes[0], &shapes[1]].map(|shape| S::from_f64(value(shape)));
-            Line::new(before, now, step)
-        };
-        if !self.begun.has_bias {
-            self.resting[0] = Bender::new(curve.before);
-        }
-        self.begun = Begun {
-            step,
-            drive: line(|shape| shape.drive),
-            bias: line(|shape| shape.bias),
-            level: line(|shape| shape.level),
-            share: line(|shape| shape.share),
-            is_changing: !curve.is_still(),
-            has_bias: bias
-                != Reading {
-                    before: Plain(0.0),
-                    now: Plain(0.0),
-                },
-        };
-
-        let begun = &self.begun;
-        if self.is_silent {
-            // As if it had heard silence for long, at the values that the parameters had until now.
-            // So nothing depends on whether the core left the node out.
-            self.resting[0] = begun.settled(curve.before, [S::ZERO; 2]);
-            for channel in &mut self.channels {
-                channel.bent[0] = self.resting[0];
-            }
-        }
-        if begun.is_changing {
-            self.resting = [begun.settled(curve.now, [S::ZERO; 2]), self.resting[0]];
-            for channel in &mut self.channels {
-                let new = begun.settled(curve.now, channel.latest);
-                channel.bent = [new, channel.bent[0]];
-            }
-        }
-        for tilt in &mut self.tilts {
-            tilt.begin(stretch);
-        }
-    }
-
     /// Computes what all channels share in a stretch that begins at raised sample `first`.
     fn prepare(&mut self, first: usize, raised: usize) {
         let begun = &self.begun;
@@ -492,13 +424,62 @@ impl<S: Sample> Begun<S> {
 }
 
 impl<S: Sample> Node<S> for Running<S> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        if self.is_silent && stretch.is_silent(self.input) {
-            return Activity::Resting;
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        let (drive, bias) = (
+            controls.parameter(self.drive),
+            controls.parameter(self.bias),
+        );
+        let curve = controls.parameter(self.curve);
+        let keeps = controls.parameter(self.keep_level);
+        let wanted = Reading {
+            before: (drive.before, bias.before, curve.before, keeps.before),
+            now: (drive.now, bias.now, curve.now, keeps.now),
+        };
+        let shapes = wanted.map(|wanted| self.shape.get(wanted, Shape::new));
+        let step = self.begun.step;
+        let line = |value: fn(&Shape) -> f64| {
+            let ends = shapes.map(|shape| S::from_f64(value(&shape)));
+            Line::new(ends.before, ends.now, step)
+        };
+        if !self.begun.has_bias {
+            self.resting[0] = Bender::new(curve.before);
         }
-        if stretch.offset() == 0 {
-            self.begin(stretch);
+        self.begun = Begun {
+            step,
+            drive: line(|shape| shape.drive),
+            bias: line(|shape| shape.bias),
+            level: line(|shape| shape.level),
+            share: line(|shape| shape.share),
+            is_changing: !curve.is_still(),
+            has_bias: bias
+                != Reading {
+                    before: Plain(0.0),
+                    now: Plain(0.0),
+                },
+        };
+
+        let begun = &self.begun;
+        if self.is_silent {
+            // As if it had heard silence for long, at the values that the parameters had until now.
+            // So nothing depends on whether the core left the node out.
+            self.resting[0] = begun.settled(curve.before, [S::ZERO; 2]);
+            for channel in &mut self.channels {
+                channel.bent[0] = self.resting[0];
+            }
         }
+        if begun.is_changing {
+            self.resting = [begun.settled(curve.now, [S::ZERO; 2]), self.resting[0]];
+            for channel in &mut self.channels {
+                let new = begun.settled(curve.now, channel.latest);
+                channel.bent = [new, channel.bent[0]];
+            }
+        }
+        for tilt in &mut self.tilts {
+            tilt.begin(controls);
+        }
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, frames) = (stretch.offset(), stretch.frames());
         let raised = frames * self.factor;
         self.prepare(first * self.factor, raised);
@@ -544,17 +525,13 @@ impl<S: Sample> Node<S> for Running<S> {
             line.advance(frames);
         }
         hold(&mut output);
+    }
 
-        if ends_step(stretch) {
-            self.resting.iter_mut().for_each(Bender::end_step);
-            // Each of them has to end its step.
-            self.is_silent = self.channels.end_step() & self.tilts.end_step() & self.dry.end_step();
-        }
-        if self.is_silent {
-            Activity::Resting
-        } else {
-            Activity::Sounding
-        }
+    fn end_step(&mut self) -> Activity {
+        self.resting.iter_mut().for_each(Bender::end_step);
+        // Each of them has to end its step.
+        self.is_silent = self.channels.end_step() & self.tilts.end_step() & self.dry.end_step();
+        activity(self.is_silent)
     }
 }
 
@@ -662,7 +639,7 @@ impl<S: Sample> Memory for Channel<S> {
         self.constant = [0.0; 2];
     }
 
-    /// What was bent last does not count, as it follows from the latest samples.
+    /// What was bent last does not as it follows from the latest samples.
     fn end_step(&mut self) -> bool {
         self.bent.iter_mut().for_each(Bender::end_step);
         self.oversampler.end_step()
@@ -679,7 +656,7 @@ struct Tilt {
     band: MovingBand,
     filter: Filter,
     gain: Latest<Decibels, f64>,
-    gains: [f64; 2],
+    gains: Reading<f64>,
 }
 
 impl Tilt {
@@ -690,7 +667,10 @@ impl Tilt {
             band: MovingBand::new(Self::shelf(Decibels(0.0)), session.rate(), session.step()),
             filter: Filter::new(channels),
             gain: Latest::new(Decibels(0.0), Self::half),
-            gains: [1.0; 2],
+            gains: Reading {
+                before: 1.0,
+                now: 1.0,
+            },
         }
     }
 
@@ -707,9 +687,9 @@ impl Tilt {
         math::db_to_gain(-0.5 * tilt)
     }
 
-    fn begin<S: Sample>(&mut self, stretch: &Stretch<'_, S>) {
-        let tilt = stretch.parameter(self.place);
-        self.gains = self.gain.both(tilt, Self::half);
+    fn begin<S: Sample>(&mut self, controls: &Controls<'_, S>) {
+        let tilt = controls.parameter(self.place);
+        self.gains = tilt.map(|tilt| self.gain.get(tilt, Self::half));
         self.band
             .begin(Self::shelf(tilt.before), Self::shelf(tilt.now));
     }
@@ -718,8 +698,7 @@ impl Tilt {
     fn process<S: Sample>(&mut self, sound: &mut AudioMut<'_, S>, first: usize, gains: &mut [S]) {
         let line = self.band.line();
         self.filter.process(line, first, sound.channels_mut());
-        let [before, now] = self.gains.map(S::from_f64);
-        Line::new(before, now, self.step).write(first, gains);
+        self.gains.line(self.step).write(first, gains);
         for channel in sound.channels_mut() {
             for (sample, gain) in channel.iter_mut().zip(&*gains) {
                 *sample *= *gain;

@@ -9,11 +9,12 @@ use crate::condition::ParameterNumber;
 use crate::fade::{Arrival, Coming, Fade, Fades, Layer, LinkPlace, Name, Part, PartKind, Parts};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::LiveValue;
-use crate::node::{Channels, Node, Session, Signal};
+use crate::node::{Node, Session, Signal};
 use crate::parameter::{Description, Descriptions};
 use crate::unit::Unit;
 use crate::{
-    AudioBuffer, Conversion, Flicks, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample, Transport,
+    AudioBuffer, Conversion, Flicks, Layout, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample,
+    Transport,
 };
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
@@ -464,7 +465,6 @@ impl<S: Sample> Schedule<S> {
                     in_music: Vec::new(),
                     were_held: false,
                 },
-                silence: Silence::new(session),
                 fades: Fades::new(session, edits),
             },
         }
@@ -479,7 +479,6 @@ pub(crate) struct Memory<S> {
     pub(crate) outputs: Places<Outputs<S>>,
     /// The parameters of all nodes and the gains of all edges.
     pub(crate) values: LiveValues,
-    pub(crate) silence: Silence<S>,
     pub(crate) fades: Fades<S>,
 }
 
@@ -494,6 +493,8 @@ pub(crate) struct Running<S> {
     pub(crate) names: Arc<[Name]>,
     /// Whether it has not run yet.
     pub(crate) is_new: bool,
+    /// Whether it does nothing until something reaches it.
+    pub(crate) rests: bool,
     /// The notes that were sent to it for the present control step.
     pub(crate) sent: Range<usize>,
     /// Note events that found no room, and of which the application was not told yet.
@@ -525,6 +526,7 @@ impl<S> Default for Running<S> {
             parameters: Slots::default(),
             names: Arc::default(),
             is_new: false,
+            rests: false,
             sent: 0..0,
             dropped: 0,
             fault: None,
@@ -560,9 +562,9 @@ pub(crate) struct Gathered<S> {
 }
 
 impl<S: Sample> Gathered<S> {
-    pub(crate) fn new(channels: Channels, session: &Session) -> Self {
+    pub(crate) fn new(layout: &Layout, session: &Session) -> Self {
         Self {
-            buffer: buffer(channels, session),
+            buffer: buffer(layout.channels().len(), session),
             sounds: false,
             missing: 0,
         }
@@ -597,7 +599,7 @@ impl<S> Default for Wiring<S> {
 /// The inputs of a node.
 #[derive(Debug)]
 pub(crate) struct Inputs<S> {
-    pub(crate) audio: Vec<AudioIn>,
+    pub(crate) audio: Vec<AudioIn<S>>,
     /// For each input its edges, in the order of their numbers. Of several with the same number, the
     /// last one says what is heard.
     pub(crate) cv: Vec<Vec<CvEdge<S>>>,
@@ -606,8 +608,9 @@ pub(crate) struct Inputs<S> {
 }
 
 #[derive(Debug)]
-pub(crate) struct AudioIn {
-    pub(crate) channels: Channels,
+pub(crate) struct AudioIn<S> {
+    /// What the reader hears if nothing sounds. Inputs with the same number of channels share it.
+    pub(crate) silence: Arc<AudioBuffer<S>>,
     /// In the order of their numbers. While one edge takes the place of another, both are there with
     /// the same number, the oldest first. The last one says what is heard.
     pub(crate) edges: Vec<AudioEdge>,
@@ -703,12 +706,13 @@ impl<S> Default for Outputs<S> {
 impl<S: Sample> Outputs<S> {
     pub(crate) fn new(part: &Part, note_events: usize, session: &Session) -> Self {
         let mut outputs = Self::default();
+        for layout in part.audio_outputs() {
+            outputs.audio.push(AudioOut::new(layout));
+        }
         for output in part.description.outputs() {
             match output.signal {
-                Signal::Audio(channels) => {
-                    outputs.audio.push(AudioOut::new(channels, session));
-                }
-                Signal::Cv(unit) => outputs.cv.push(CvOut::new(unit, session)),
+                Signal::Audio => {}
+                Signal::Cv(unit) => outputs.cv.push(CvOut::new(unit, output.first, session)),
                 Signal::Notes => outputs.notes.push(NoteBuffer::new(note_events)),
             }
         }
@@ -738,10 +742,10 @@ pub(crate) struct AudioOut<S> {
 }
 
 impl<S: Sample> AudioOut<S> {
-    fn new(channels: Channels, session: &Session) -> Self {
+    fn new(layout: &Layout) -> Self {
         Self {
             buffer: 0,
-            taken: AudioBuffer::new(channels.count(session), 1),
+            taken: AudioBuffer::new(layout.channels().len(), 1),
             asked: false,
             silent: true,
         }
@@ -756,35 +760,16 @@ pub(crate) struct CvOut<S> {
 }
 
 impl<S: Sample> CvOut<S> {
-    pub(crate) fn new(unit: Unit, session: &Session) -> Self {
-        let line = Line::new(S::ZERO, S::ZERO, session.step());
+    pub(crate) fn new(unit: Unit, first: f64, session: &Session) -> Self {
+        let first = S::from_f64(first);
+        let line = Line::new(first, first, session.step());
         Self { line, unit }
     }
 }
 
-/// What a silent input reads.
-#[derive(Debug)]
-pub(crate) struct Silence<S>([AudioBuffer<S>; 3]);
-
-impl<S: Sample> Silence<S> {
-    pub(crate) fn new(session: &Session) -> Self {
-        let all = [Channels::Mono, Channels::Stereo, Channels::Project];
-        Self(all.map(|channels| buffer(channels, session)))
-    }
-
-    pub(crate) const fn of(&self, channels: Channels) -> &AudioBuffer<S> {
-        let [mono, stereo, project] = &self.0;
-        match channels {
-            Channels::Mono => mono,
-            Channels::Stereo => stereo,
-            Channels::Project => project,
-        }
-    }
-}
-
 /// Silence for one control step.
-fn buffer<S: Sample>(channels: Channels, session: &Session) -> AudioBuffer<S> {
-    AudioBuffer::new(channels.count(session), session.step().samples())
+fn buffer<S: Sample>(channels: usize, session: &Session) -> AudioBuffer<S> {
+    AudioBuffer::new(channels, session.step().samples())
 }
 
 /// Values, and which of them move.
@@ -964,6 +949,8 @@ pub(crate) struct Pool<'a, S> {
     channels: Vec<usize>,
     /// By their number of channels.
     free: BTreeMap<usize, Vec<usize>>,
+    /// For inputs that hear nothing, by their number of channels.
+    silence: BTreeMap<usize, Arc<AudioBuffer<S>>>,
 }
 
 impl<'a, S: Sample> Pool<'a, S> {
@@ -973,17 +960,24 @@ impl<'a, S: Sample> Pool<'a, S> {
             buffers: Vec::new(),
             channels: Vec::new(),
             free: BTreeMap::new(),
+            silence: BTreeMap::new(),
         }
     }
 
-    fn take(&mut self, channels: Channels) -> usize {
-        let count = channels.count(self.session);
-        let free = self.free.get_mut(&count).and_then(Vec::pop);
+    fn take(&mut self, layout: &Layout) -> usize {
+        let channels = layout.channels().len();
+        let free = self.free.get_mut(&channels).and_then(Vec::pop);
         free.unwrap_or_else(|| {
             self.buffers.push(buffer(channels, self.session));
-            self.channels.push(count);
+            self.channels.push(channels);
             self.buffers.len() - 1
         })
+    }
+
+    fn silence(&mut self, layout: &Layout) -> Arc<AudioBuffer<S>> {
+        let channels = layout.channels().len();
+        let silence = self.silence.entry(channels);
+        Arc::clone(silence.or_insert_with(|| Arc::new(buffer(channels, self.session))))
     }
 
     fn release(&mut self, buffer: usize) {
@@ -1037,21 +1031,21 @@ impl Plan {
                 buffers: plan.buffers.len(),
             });
             match part.kind {
-                PartKind::Source(_) => plan.sources.push(slot),
-                PartKind::Sink(_) => plan.sinks.push(slot),
+                PartKind::Source => plan.sources.push(slot),
+                PartKind::Sink => plan.sinks.push(slot),
                 PartKind::Node => {}
             }
             let own = plan.buffers.len();
             plan.buffers
-                .extend(part.sound_layers().map(|channels| pool.take(channels)));
+                .extend(part.sound_layers().map(|layout| pool.take(layout)));
             let mut over = own..plan.buffers.len();
-            if let PartKind::Sink(_) = part.kind {
+            if part.kind == PartKind::Sink {
                 // The application takes its sound after the whole step.
                 over = 0..0;
             }
             let mut unread = Vec::new();
-            for (channels, place) in part.audio_outputs().zip(0..) {
-                let buffer = pool.take(channels);
+            for (layout, place) in part.audio_outputs().zip(0..) {
+                let buffer = pool.take(layout);
                 plan.buffers.push(buffer);
                 let output = &mut outputs.get_mut(slot).expect("it was added")[place];
                 output.buffer = buffer;
@@ -1084,44 +1078,46 @@ impl Plan {
 
 impl<S: Sample> Wiring<S> {
     /// What the audio side needs of the links of a node.
-    pub(crate) fn new(part: &Part, session: &Session) -> Self {
+    pub(crate) fn new(part: &Part, pool: &mut Pool<'_, S>) -> Self {
         let mut wiring = Self {
             leaves: part.leaves.map(|leaves| leaves.fade),
             ..Self::default()
         };
+        for layout in part.audio_inputs() {
+            wiring.inputs.audio.push(AudioIn {
+                silence: pool.silence(layout),
+                edges: Vec::new(),
+                is_fading: false,
+            });
+        }
         for input in part.description.inputs() {
-            match input.signal {
-                Signal::Audio(channels) => wiring.inputs.audio.push(AudioIn {
-                    channels,
-                    edges: Vec::new(),
-                    is_fading: false,
-                }),
-                Signal::Cv(_) => wiring.inputs.cv.push(Vec::new()),
-                Signal::Notes => {}
+            if let Signal::Cv(_) = input.signal {
+                wiring.inputs.cv.push(Vec::new());
             }
         }
         for link in &part.links {
             for layer in &link.layers {
-                wiring.add(part, link.place, layer, session);
+                wiring.add(part, link.place, layer);
             }
         }
         wiring
     }
 
-    fn add(&mut self, part: &Part, place: LinkPlace, layer: &Layer, session: &Session) {
+    fn add(&mut self, part: &Part, place: LinkPlace, layer: &Layer) {
         let (way, coming) = (layer.way.as_ref(), layer.coming);
         let arrival = Arrival::new(coming);
         match place {
             LinkPlace::Audio { input, number } => {
+                let to = part.audio_inputs().nth(input);
+                let to = to.expect("the link leads to one");
                 let input = &mut self.inputs.audio[input];
-                let to = input.channels.layout(session);
                 let way = way.map(|way| {
-                    let conversion = Conversion::new(&way.channels().layout(session), &to);
+                    let conversion = Conversion::new(way.layout(), to);
+                    let conversion = conversion.expect("its sound fits into the input");
                     AudioWay {
                         from: way.from,
                         gain: way.gain,
-                        may_share: conversion.is_unchanged()
-                            && !matches!(part.kind, PartKind::Sink(_)),
+                        may_share: conversion.is_unchanged() && part.kind != PartKind::Sink,
                         conversion,
                     }
                 });

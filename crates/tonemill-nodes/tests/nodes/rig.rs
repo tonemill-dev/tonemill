@@ -10,11 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
+use tonemill_core::edit::{Edit, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::{
-    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvOutput, MakeNode, Node,
-    NodeDescription, NodeError, NodeType, NoteInput, NoteOutput, Place, Session, Signal, Start,
-    Stretch,
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, Controls, CvInput, CvOutput,
+    EndLayouts, MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteOutput, Place,
+    Session, Signal, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::{Descriptions, Key, Kind, ParameterType, Value, ValueType, Values};
@@ -49,13 +50,18 @@ pub(crate) enum Way {
     /// Once for each control step.
     #[default]
     Whole,
-    /// For parts of control steps, and not while it rests and no sound reaches it.
+    /// For parts of control steps, as in a loop: while it rests, from the part on in which sound
+    /// begins.
     CutAndSkipped,
 }
 
 /// A graph around one node.
 pub(crate) struct Rig<S> {
     session: Session,
+    /// That of each sound for which nothing else is said.
+    layout: Layout,
+    /// Those of single inputs, by name.
+    others: Vec<(&'static str, Layout)>,
     spec: NodeSpec,
     way: Way,
     is_moved: bool,
@@ -67,7 +73,7 @@ pub(crate) struct Rig<S> {
 
 /// What came out of a graph.
 pub(crate) struct Heard<S> {
-    /// The channels of the sound. Each sample has the place of the one that went into the node at
+    /// The channels of the sound, of all outputs for it. Each sample has the place of the one that went into the node at
     /// the same time.
     pub(crate) sound: Vec<Vec<S>>,
     /// The CV outputs in the order of their description, each with its value at the end of every
@@ -102,12 +108,14 @@ impl<S: Sample> Rig<S> {
     /// A node with everything at its default, in *render*.
     pub(crate) fn new<T: MakeNode<S> + Default>(hz: u32, layout: Layout) -> Self {
         let rate = SampleRate::new(hz).expect("a valid rate");
-        Self::in_session::<T>(Session::new(rate, layout))
+        Self::in_session::<T>(Session::new(rate), layout)
     }
 
-    pub(crate) fn in_session<T: MakeNode<S> + Default>(session: Session) -> Self {
+    pub(crate) fn in_session<T: MakeNode<S> + Default>(session: Session, layout: Layout) -> Self {
         Self {
             session,
+            layout,
+            others: Vec::new(),
             spec: NodeSpec::new(T::default().name()),
             way: Way::Whole,
             is_moved: false,
@@ -125,6 +133,12 @@ impl<S: Sample> Rig<S> {
     pub(crate) fn with<T: ParameterType>(self, key: Key<T>, value: impl Into<T>) -> Self {
         let spec = self.spec.with_value(key, value.into());
         Self { spec, ..self }
+    }
+
+    /// Lets one input hear sound in another layout.
+    pub(crate) fn hears(mut self, input: Key<AudioInput>, layout: Layout) -> Self {
+        self.others.push((input.name(), layout));
+        self
     }
 
     pub(crate) fn way(self, way: Way) -> Self {
@@ -169,53 +183,85 @@ impl<S: Sample> Rig<S> {
     /// The channels of each sound that the node hears. An input that repeats does so three times.
     pub(crate) fn inputs(&self) -> Vec<usize> {
         let inputs = self.audio_inputs().into_iter();
-        let count = |channels: Channels| channels.layout(&self.session).channels().len();
-        inputs.map(|(_, _, channels)| count(channels)).collect()
+        inputs
+            .map(|(_, _, layout)| layout.channels().len())
+            .collect()
     }
 
     /// The name, the number and the layout of each of them.
-    fn audio_inputs(&self) -> Vec<(&'static str, u32, Channels)> {
+    fn audio_inputs(&self) -> Vec<(String, u32, Layout)> {
         let description = self.description();
-        let audio = description.inputs().filter_map(|end| match end.signal {
-            Signal::Audio(channels) => Some((end.name, end.repeats, channels)),
-            _ => None,
-        });
+        let audio = description
+            .inputs()
+            .filter(|end| end.signal == Signal::Audio);
         audio
-            .flat_map(|(name, repeats, channels)| {
-                let numbers = 0..if repeats { 3 } else { 1 };
-                numbers.map(move |number| (name, number, channels))
+            .flat_map(|end| {
+                let mut others = self.others.iter();
+                let layout = match &end.channels {
+                    Some(Channels::Fixed(layout)) => layout,
+                    _ => others
+                        .find(|(name, _)| *name == end.name)
+                        .map_or(&self.layout, |(_, layout)| layout),
+                };
+                let numbers = 0..if end.repeats { 3 } else { 1 };
+                numbers.map(|number| (end.name.to_string(), number, layout.clone()))
             })
             .collect()
     }
 
-    /// The node with sources, sinks and what moves it. Adds the types of these.
-    fn graph(&self, description: &NodeDescription, types: &mut Registry<S>) -> Graph {
+    /// Whether the node takes sound in these layouts.
+    pub(crate) fn is_possible(&self) -> bool {
+        let mut types = Registry::new();
+        (self.insert)(&mut types, self.way, Arc::default());
+        self.fed(&types).is_ok()
+    }
+
+    /// The node with its sources, and the edges between them.
+    fn fed(&self, types: &Registry<S>) -> Result<(Graph, Vec<Edge>), Refusals> {
         let mut graph = Graph::default();
         graph.nodes.insert(NODE, self.spec.clone());
         let mut edges = Vec::new();
-        for ((name, number, channels), id) in self.audio_inputs().into_iter().zip(FIRST_SOURCE..) {
+        for ((name, number, layout), id) in self.audio_inputs().into_iter().zip(FIRST_SOURCE..) {
             let id = NodeId::new(id);
-            let source = NodeSpec::new(source::NAME).with_setting(source::LAYOUT, channels);
+            let source = NodeSpec::new(source::NAME).with_setting(source::LAYOUT, layout);
             graph.nodes.insert(id, source);
             let end = End::new(NODE, name);
             edges.push(Edge::new((id, source::OUT), Target::Input { end, number }));
         }
+        graph.edges = (1_000..).map(EdgeId::new).zip(edges.clone()).collect();
+        Edit::default().apply(&mut graph, types, &self.session)?;
+        Ok((graph, edges))
+    }
+
+    /// The node with sources, sinks and what moves it, and how many channels each sink has. Adds the
+    /// types of these.
+    fn graph(&self, description: &NodeDescription, types: &mut Registry<S>) -> (Graph, Vec<usize>) {
+        let (mut graph, mut edges) = self.fed(types).expect("layouts that fit");
+        let layouts = graph.nodes[&NODE].layouts.clone();
+        let of_node = layouts.expect("the edit adds them").node;
+        let mut counts = Vec::new();
         for (end, number) in description.outputs().zip(0..) {
-            let mut from = End::new(NODE, end.name);
-            let channels = match end.signal {
-                Signal::Audio(channels) => channels,
+            let mut from = End::new(NODE, end.name.clone());
+            let layout = match end.signal {
+                Signal::Audio => match &end.channels {
+                    Some(Channels::Fixed(layout)) => layout.clone(),
+                    _ => of_node.clone(),
+                },
                 Signal::Cv(unit) => {
-                    types.insert(CvReader(end.name, unit)).expect("a new name");
+                    // The few names live as long as the test.
+                    let name: &str = String::leak(end.name.to_string());
+                    types.insert(CvReader(name, unit)).expect("a new name");
                     let reader = NodeId::new(FIRST_READER + number);
-                    graph.nodes.insert(reader, NodeSpec::new(end.name));
+                    graph.nodes.insert(reader, NodeSpec::new(name));
                     edges.push(Edge::new(from, (reader, READ)));
                     from = (reader, READ_OUT).into();
-                    Channels::Mono
+                    Layout::mono()
                 }
                 Signal::Notes => panic!("no effect gives notes"),
             };
             let sink = NodeId::new(FIRST_SINK + number);
-            let spec = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, channels);
+            counts.push(layout.channels().len());
+            let spec = NodeSpec::new(sink::NAME).with_setting(sink::LAYOUT, layout);
             graph.nodes.insert(sink, spec);
             edges.push(Edge::new(from, (sink, sink::IN)));
         }
@@ -238,7 +284,7 @@ impl<S: Sample> Rig<S> {
         types.insert(Chance { moved, begin }).expect("a new name");
         graph.nodes.insert(CHANCE, NodeSpec::new("chance"));
         graph.edges = (1_000..).map(EdgeId::new).zip(edges).collect();
-        graph
+        (graph, counts)
     }
 
     /// Lets the node hear these sounds, one for each audio input.
@@ -273,7 +319,7 @@ impl<S: Sample> Rig<S> {
         let awake = Arc::new(AtomicU64::new(0));
         let mut types = Registry::new();
         (self.insert)(&mut types, self.way, Arc::clone(&awake));
-        let graph = self.graph(&description, &mut types);
+        let (graph, counts) = self.graph(&description, &mut types);
 
         let core = Core::new(self.session.clone(), types);
         let (mut control, mut audio) = core.start(&graph).expect("a graph that is right");
@@ -282,10 +328,9 @@ impl<S: Sample> Rig<S> {
             inputs,
             step,
             place: None,
-            outputs: vec![Vec::new(); description.outputs().count()],
+            outputs: vec![Vec::new(); counts.len()],
         };
-        for sound in &mut device.outputs {
-            let channels = self.session.layout().channels().len().max(2);
+        for (sound, channels) in device.outputs.iter_mut().zip(counts) {
             sound.extend((0..channels).map(|_| Vec::with_capacity(samples + (lead + 1) * step)));
         }
         // The source gives everything one control step later.
@@ -307,8 +352,10 @@ impl<S: Sample> Rig<S> {
             measure(&mut || audio.compute(step, &mut device));
         }
         let mut outputs = device.outputs.into_iter();
-        let mut sound = outputs.next().expect("a sound");
-        sound.retain(|channel| !channel.is_empty());
+        let mut ends = description.outputs();
+        let sounds = ends.position(|end| end.signal != Signal::Audio);
+        let sounds = outputs.by_ref().take(sounds.unwrap_or(usize::MAX));
+        let mut sound: Vec<_> = sounds.flatten().collect();
         for channel in &mut sound {
             channel.drain(..(lead + 1) * step);
         }
@@ -496,9 +543,7 @@ impl NodeType for Chance {
 }
 
 impl<S: Sample> MakeNode<S> for Chance {
-    type Node = ChanceNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<ChanceNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let outputs = self.moved.iter().map(|one| {
             let place = start.place(Key::<CvOutput<f64>>::new(one.output))?;
             Ok((place, one.low, one.high))
@@ -518,7 +563,7 @@ struct ChanceNode {
 }
 
 impl<S: Sample> Node<S> for ChanceNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let samples = stretch.session().step().samples();
         let sample = usize::try_from(stretch.sample()).expect("a small number");
         let step = sample.saturating_sub(self.begin) / samples;
@@ -544,7 +589,6 @@ impl<S: Sample> Node<S> for ChanceNode {
             let event = NoteEvent::new((sample + place) as u64, NoteAction::AllEnd);
             stretch.send_note(self.cuts, event);
         }
-        Activity::Sounding
     }
 }
 
@@ -580,14 +624,12 @@ impl NodeType for CvReader {
     fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
         Ok(NodeDescription::new()
             .with_cv_input_in(self.1, READ)
-            .with_audio_output(READ_OUT, Channels::Mono))
+            .with_audio_output(READ_OUT, Channels::Fixed(Layout::mono())))
     }
 }
 
 impl<S: Sample> MakeNode<S> for CvReader {
-    type Node = CvReaderNode;
-
-    fn make(&self, (): &(), start: &Start<'_>) -> Result<CvReaderNode, NodeError> {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(CvReaderNode(start.place(READ)?, start.place(READ_OUT)?))
     }
 }
@@ -595,7 +637,7 @@ impl<S: Sample> MakeNode<S> for CvReader {
 struct CvReaderNode(Place<CvInput<f64>>, Place<AudioOutput>);
 
 impl<S: Sample> Node<S> for CvReaderNode {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let value = stretch.cv(self.0).now;
         let value = if value == f64::NEG_INFINITY {
             SILENCE
@@ -605,7 +647,6 @@ impl<S: Sample> Node<S> for CvReaderNode {
         for channel in stretch.output(self.1).channels_mut() {
             channel.fill(S::from_f64(value));
         }
-        Activity::Sounding
     }
 }
 
@@ -632,6 +673,14 @@ impl<T: NodeType> NodeType for Within<T> {
         self.inner.read(settings)
     }
 
+    fn check_layouts(
+        &self,
+        settings: &T::Settings,
+        layouts: EndLayouts<'_>,
+    ) -> Result<(), NodeError> {
+        self.inner.check_layouts(settings, layouts)
+    }
+
     fn describe(
         &self,
         settings: &T::Settings,
@@ -646,19 +695,13 @@ impl<T: NodeType> NodeType for Within<T> {
 }
 
 impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Within<T> {
-    type Node = WithinNode<T::Node>;
-
-    fn make(
-        &self,
-        settings: &T::Settings,
-        start: &Start<'_>,
-    ) -> Result<WithinNode<T::Node>, NodeError> {
+    fn make(&self, settings: &T::Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let description = self.describe(settings, start.session())?;
         let (mut inputs, mut repeated) = (Vec::new(), Vec::new());
         for end in description.inputs() {
             match end.signal {
-                Signal::Audio(_) if end.repeats => repeated.push(start.place(Key::new(end.name))?),
-                Signal::Audio(_) => inputs.push(start.place(Key::new(end.name))?),
+                Signal::Audio if end.repeats => repeated.push(start.place_named(&end.name)?),
+                Signal::Audio => inputs.push(start.place_named(&end.name)?),
                 _ => {}
             }
         }
@@ -668,6 +711,8 @@ impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Within<T> {
             inner: self.inner.make(settings, start)?,
             way: self.way,
             rests: false,
+            has_begun: false,
+            end: 0,
             awake: Arc::clone(&self.awake),
         })
     }
@@ -679,31 +724,57 @@ struct WithinNode<N> {
     repeated: Vec<Place<AudioInputs>>,
     way: Way,
     rests: bool,
+    /// Whether it was called in this control step.
+    has_begun: bool,
+    /// The end of the latest stretch that it computed.
+    end: u64,
     awake: Arc<AtomicU64>,
 }
 
+impl<N> WithinNode<N> {
+    /// Whether anything but zeros comes in.
+    fn hears<S: Sample>(&self, stretch: &Stretch<'_, S>) -> bool {
+        let single = self.inputs.iter().map(|input| stretch.input(*input));
+        let repeated = self.repeated.iter();
+        let repeated = repeated.flat_map(|inputs| stretch.sounding(*inputs));
+        let mut sounds = single.chain(repeated.map(|(_, sound)| sound));
+        sounds.any(|sound| sound.channels().flatten().any(|sample| *sample != S::ZERO))
+    }
+
+    fn call<S: Sample>(&mut self, stretch: &mut Stretch<'_, S>, step: &Controls<'_, S>)
+    where
+        N: Node<S>,
+    {
+        if !std::mem::replace(&mut self.has_begun, true) {
+            self.inner.begin_step(step);
+        }
+        self.inner.compute(stretch);
+        self.end = stretch.sample() + stretch.frames() as u64;
+    }
+}
+
 impl<S: Sample, N: Node<S>> Node<S> for WithinNode<N> {
-    fn compute(&mut self, stretch: &mut Stretch<'_, S>) -> Activity {
-        let mut repeated = self.repeated.iter();
-        let is_silent = self.inputs.iter().all(|input| stretch.is_silent(*input))
-            && repeated.all(|inputs| stretch.sounding(*inputs).next().is_none());
-        if self.way == Way::CutAndSkipped && self.rests && is_silent {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let step = stretch.controls();
+        if self.way != Way::CutAndSkipped {
+            return self.call(stretch, &step);
+        }
+        let mut pieces = stretch.pieces();
+        while let Some(mut piece) = pieces.next_piece() {
+            if self.has_begun || !self.rests || self.hears(&piece) {
+                self.call(&mut piece, &step);
+            }
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if !std::mem::take(&mut self.has_begun) {
             return Activity::Resting;
         }
-        let activity = if self.way == Way::CutAndSkipped {
-            let mut activity = Activity::Resting;
-            let mut pieces = stretch.pieces();
-            while let Some(mut piece) = pieces.next_piece() {
-                activity = self.inner.compute(&mut piece);
-            }
-            activity
-        } else {
-            self.inner.compute(stretch)
-        };
+        let activity = self.inner.end_step();
         self.rests = activity == Activity::Resting;
         if !self.rests {
-            let end = stretch.sample() + stretch.frames() as u64;
-            self.awake.store(end, Ordering::Relaxed);
+            self.awake.store(self.end, Ordering::Relaxed);
         }
         activity
     }

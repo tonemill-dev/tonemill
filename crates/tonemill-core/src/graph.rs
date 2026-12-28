@@ -22,7 +22,7 @@ use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
 
-use crate::node::{InputKey, OutputKey};
+use crate::node::{InputKey, NodeLayouts, OutputKey};
 use crate::parameter::{Key, ParameterType, Value, ValueType, Values};
 use crate::unit::Ratio;
 
@@ -49,6 +49,9 @@ pub struct NodeSpec {
     pub settings: Values,
     /// The first values of its parameters. What is missing takes its default.
     pub values: Values,
+    /// The layouts that it got when the graph was [checked last](crate::edit::Edit::apply), and
+    /// which it keeps when nothing reaches it any more. A saved graph needs them to sound the same.
+    pub layouts: Option<NodeLayouts>,
     /// Whatever the application or a person wants to say of it, in Markdown.
     pub text: String,
 }
@@ -61,6 +64,7 @@ impl NodeSpec {
             type_name: type_name.into(),
             settings: Values::new(),
             values: Values::new(),
+            layouts: None,
             text: String::new(),
         }
     }

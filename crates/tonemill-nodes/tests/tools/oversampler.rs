@@ -65,6 +65,11 @@ fn it_delays_by_whole_samples_and_changes_no_level() {
     for (factor, fidelity, latency) in ALL {
         let mut oversampler = Oversampler::<f64>::new(factor, fidelity, PhaseResponse::Linear);
         assert_eq!(oversampler.latency(), latency);
+        for phase in [PhaseResponse::Linear, PhaseResponse::Minimum] {
+            let oversampler = Oversampler::<f64>::new(factor, fidelity, phase);
+            let without_one = Oversampler::<f64>::latency_with(factor, fidelity, phase);
+            assert_eq!(without_one, oversampler.latency());
+        }
         let mut sound = [0.0; 1024];
         sound[0] = 1.0;
         oversampler.process(&mut sound, |_, _| {});
@@ -451,6 +456,11 @@ fn what_is_not_changed_passes_bit_for_bit() {
             let original = sound.clone();
             let mut oversampler = ChangeOversampler::new(factor, fidelity, 0);
             assert_eq!(oversampler.latency(), latency);
+            for late in [0, 1, 100] {
+                let oversampler = ChangeOversampler::<S>::new(factor, fidelity, late);
+                let without_one = ChangeOversampler::<S>::latency_with(factor, fidelity, late);
+                assert_eq!(without_one, oversampler.latency());
+            }
             oversampler.process(&mut sound, |_, raised| raised.fill(S::ZERO));
             let bits = |sound: &[S]| -> Vec<u64> {
                 sound

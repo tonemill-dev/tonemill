@@ -360,6 +360,41 @@ fn a_band_reacts_to_another_sound_when_told() {
 }
 
 #[test]
+fn a_band_reacts_to_a_sidechain_in_any_layout() {
+    let samples = 2 * SAMPLES;
+    let make = |channels: usize, level: f64| {
+        let place = bin(1_000.0 / 48_000.0, SAMPLES);
+        let tone = (0..samples).map(|index| level * sine(place, SAMPLES, index));
+        // Only the last channel is loud.
+        let mut sound = vec![vec![0.0; samples]; channels];
+        sound[channels - 1] = tone.collect::<Vec<_>>();
+        sound
+    };
+    let heard = |layout: Layout, other: Layout| {
+        let channels = layout.channels().len();
+        let own = make(channels, 0.01);
+        let sidechain = make(other.channels().len(), 0.5);
+        let rig = Rig::<f64>::new::<Equalizer>(48_000, layout)
+            .hears(equalizer::SIDECHAIN, other)
+            .set(equalizer::BANDS, 1)
+            .with(equalizer::FREQUENCY, Hertz(1_000.0))
+            .with(equalizer::THRESHOLD, Decibels(-40.0))
+            .with(equalizer::RATIO, Plain(4.0))
+            .with(equalizer::EXTERNAL, true);
+        let mut heard = rig.run(&[&own, &sidechain]).sound;
+        assert_eq!(heard.len(), channels);
+        heard.remove(channels - 1)
+    };
+    let same = heard(Layout::mono(), Layout::mono());
+    let loudest = same[SAMPLES..]
+        .iter()
+        .fold(0.0, |most, one| math::max(one.abs(), most));
+    assert!(loudest < 0.005, "{loudest}");
+    assert_eq!(heard(Layout::mono(), Layout::surround_5_1()), same);
+    assert_eq!(heard(Layout::stereo(), Layout::mono()), same);
+}
+
+#[test]
 fn false_tones_stay_below_100_db() {
     for hz in [44_100, 192_000] {
         for hertz in [50.0, 1_000.0, 19_000.0] {
@@ -378,9 +413,9 @@ fn false_tones_stay_below_100_db() {
 /// As people mix while they listen in *draft*, a band must not bend bass there either.
 #[test]
 fn a_reaction_bends_no_bass() {
-    let session = Session::new(rate(48_000), Layout::mono()).with_profile(Profile::draft());
+    let session = Session::new(rate(48_000)).with_profile(Profile::draft());
     let tone = bin(40.0 / 48_000.0, SAMPLES);
-    let rig = Rig::<f64>::in_session::<Equalizer>(session)
+    let rig = Rig::<f64>::in_session::<Equalizer>(session, Layout::mono())
         .set(equalizer::BANDS, 1)
         .with(equalizer::FREQUENCY, Hertz(40.0))
         .with(equalizer::THRESHOLD, Decibels(-18.0))

@@ -2,12 +2,10 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use tonemill_core::node::{AudioInput, AudioOutput, Channels, Session, Stretch};
-use tonemill_core::parameter::{Description, DescriptionError, Key, Reading};
+use tonemill_core::node::{Activity, AudioInput, AudioKey, AudioOutput, NodeError, Session, Start};
+use tonemill_core::parameter::Key;
 use tonemill_core::unit::Seconds;
-use tonemill_core::{
-    Audio, AudioMut, Channel, ControlStep, Layout, Line, Sample, SampleRate, math,
-};
+use tonemill_core::{Audio, AudioMut, ControlStep, Line, Sample, SampleRate, math};
 
 use crate::tools::{Band, DelayLine, FilterKind, Memory};
 
@@ -15,31 +13,27 @@ use crate::tools::{Band, DelayLine, FilterKind, Memory};
 pub const IN: Key<AudioInput> = Key::new("in");
 /// The sound that it gives.
 pub const OUT: Key<AudioOutput> = Key::new("out");
-/// The setting for its layout, which is that of the project unless a graph says otherwise.
-pub const LAYOUT: Key<Channels> = Key::new("layout");
 
-pub(crate) fn describe_layout() -> Result<Description, DescriptionError> {
-    Description::choice(LAYOUT, "Layout", Channels::Project)
+/// How many channels an input or an output of a node got.
+pub(crate) fn count<T: AudioKey>(start: &Start<'_>, key: Key<T>) -> Result<usize, NodeError> {
+    Ok(start.layout(key)?.channels().len())
 }
 
-/// How many channels a layout has in this session.
-pub(crate) fn count(channels: Channels, session: &Session) -> usize {
-    channels.layout(session).channels().len()
+/// How many channels a node listens to that can hear either its own sound or that of a sidechain,
+/// which has a layout of its own.
+pub(crate) fn heard(start: &Start<'_>, sidechain: Key<AudioInput>) -> Result<usize, NodeError> {
+    Ok(count(start, IN)?.max(count(start, sidechain)?))
 }
 
-/// The places of left and right. Mono has none.
-pub(crate) fn pair(layout: &Layout) -> Option<[usize; 2]> {
-    let place = |wanted| layout.channels().iter().position(|one| *one == wanted);
-    Some([place(Channel::Left)?, place(Channel::Right)?])
-}
-
-/// Whether a channel is one for low effects.
-///
-/// Players make it 10 dB louder than the others, so only what was made for it may go there. It is the
-/// only channel that a mix to stereo leaves out.
-pub(crate) fn carries_low_effects(channel: Channel) -> bool {
-    let (left, right) = channel.shares();
-    is(left, 0.0) && is(right, 0.0)
+/// Copies what such a node listens to. Channels that are left over hear silence, so the loudest one
+/// stays the same.
+pub(crate) fn listen<S: Sample>(heard: &mut AudioMut<'_, S>, sound: Audio<'_, S>) {
+    for (place, heard) in heard.channels_mut().enumerate() {
+        match sound.channel(place) {
+            Some(sound) => heard.copy_from_slice(sound),
+            None => heard.fill(S::ZERO),
+        }
+    }
 }
 
 /// The samples that come closest to a time.
@@ -58,9 +52,13 @@ pub(crate) fn steps_per_second(session: &Session) -> f64 {
     f64::from(session.rate().hz()) / session.step().samples() as f64
 }
 
-/// Whether this stretch is the last one of its control step.
-pub(crate) fn ends_step<S: Sample>(stretch: &Stretch<'_, S>) -> bool {
-    stretch.offset() + stretch.frames() == stretch.session().step().samples()
+/// What a node says at the end of a control step that left nothing but silence, or something else.
+pub(crate) const fn activity(is_silent: bool) -> Activity {
+    if is_silent {
+        Activity::Resting
+    } else {
+        Activity::Sounding
+    }
 }
 
 /// Fills a channel with another one behind a gain for each sample.
@@ -187,29 +185,18 @@ pub(crate) const fn cut(kind: FilterKind, hertz: f64) -> Band {
 /// Where two such sounds cancelled each other, nothing is known of what is left, and it becomes 0.
 /// A tool forgets them with the end of the control step.
 pub(crate) fn hold<S: Sample>(sound: &mut AudioMut<'_, S>) {
-    let largest = largest::<S>();
     for channel in sound.channels_mut() {
         for sample in channel {
-            *sample = if sample.abs() <= largest {
+            *sample = if sample.abs() <= S::MAX {
                 *sample
             } else if *sample > S::ZERO {
-                largest
+                S::MAX
             } else if *sample < S::ZERO {
-                -largest
+                -S::MAX
             } else {
                 S::ZERO
             };
         }
-    }
-}
-
-/// The largest number of a type.
-pub(crate) fn largest<S: Sample>() -> S {
-    let largest = S::from_f64(f64::MAX);
-    if largest.into().is_finite() {
-        largest
-    } else {
-        S::from_f64(f32::MAX.into())
     }
 }
 
@@ -294,10 +281,5 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
             *self = Self::new(key, compute);
         }
         self.value
-    }
-
-    /// The results for the value of the step before and for that of this one.
-    pub(crate) fn both(&mut self, reading: Reading<K>, compute: impl Fn(K) -> V) -> [V; 2] {
-        [reading.before, reading.now].map(|key| self.get(key, &compute))
     }
 }
