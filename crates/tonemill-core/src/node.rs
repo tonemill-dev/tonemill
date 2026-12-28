@@ -101,6 +101,7 @@ use crate::parameter::{
     DescriptionError, Descriptions, Key, Name, ParameterType, Reading, Repeats, ValueError, Values,
     is_blank,
 };
+use crate::preset::Preset;
 use crate::profile::Profile;
 use crate::schedule::{AudioOut, CvOut, Inputs, Playing};
 use crate::unit::{AnyQuantity, Quantity, QuarterNotes, Rate, Unit};
@@ -169,6 +170,16 @@ pub trait NodeType: Send + Sync + 'static {
         layouts: EndLayouts<'_>,
     ) -> Result<(), NodeError> {
         Ok(())
+    }
+
+    /// Values that are good places to start from. There are none unless a type says so.
+    ///
+    /// Their names are as permanent as those of parameters, and it is up to the type that no two are
+    /// the same. Their values may change, as a graph has a copy of them.
+    ///
+    /// The list is made each time and takes memory, so the audio side never asks for it.
+    fn presets(&self) -> Vec<Preset> {
+        Vec::new()
     }
 }
 
