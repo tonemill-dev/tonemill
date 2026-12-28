@@ -34,6 +34,9 @@ const SAMPLES: usize = 3072;
 const FIVE_MS: u64 = Flicks::PER_SECOND / 200;
 /// How long a source has sound.
 const SOURCE: u64 = 1400;
+/// For how many samples after that the device has too little. The core tells it of every source in each
+/// control step, and more of that would leave no room for other conditions in one long call.
+const MISSED: u64 = 400;
 
 /// Numbers from which a graph and everything that happens to it follow.
 #[derive(Debug, Clone)]
@@ -849,17 +852,21 @@ impl<S: Sample> Device<S> {
 impl<S: Sample> AudioIo<S> for Device<S> {
     fn read(&mut self, source: NodeId, first: usize, sound: &mut AudioMut<'_, S>) -> usize {
         let first = (self.first + first) as u64;
+        let is_silent = first >= SOURCE + MISSED;
         for (channel, samples) in sound.channels_mut().enumerate() {
             for (sample, at) in samples.iter_mut().zip(first..) {
                 // What lies behind the end is not to be heard.
-                let is_there = at < SOURCE;
-                let value = if is_there {
-                    sound_of_source(source, channel, at)
-                } else {
+                let is_missed = !is_silent && at >= SOURCE;
+                let value = if is_missed {
                     99.0
+                } else {
+                    sound_of_source(source, channel, at)
                 };
                 *sample = S::from_f64(value);
             }
+        }
+        if is_silent {
+            return sound.frames();
         }
         usize::try_from(SOURCE.saturating_sub(first)).expect("a short sound")
     }
