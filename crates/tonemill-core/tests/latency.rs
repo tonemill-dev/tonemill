@@ -1677,3 +1677,107 @@ fn an_edit_that_is_withdrawn_moves_no_playhead() {
     audio.compute(1500, &mut shown);
     assert_eq!(control.heard_at(at(2000)), at(2000 - STEP - 1));
 }
+
+/// What is on its way is heard to its end, though the latency is 0 without a sink.
+#[test]
+fn a_playhead_goes_on_with_the_sound_until_the_last_sink_has_faded_out() {
+    let start = graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(By::MoreThanAFade)),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(11, way(LATE, SINK)),
+    ]);
+    let (mut control, mut audio) = core().start(&start).expect("a right graph");
+    let long = samples(control.latency());
+    let gone = Change::RemoveNode {
+        id: NodeId::new(SINK),
+    };
+    assert_eq!(send(&mut control, 2000, vec![gone]), Flicks::ZERO);
+    let mut shown = Shown::default();
+    audio.compute(4000, &mut shown);
+    let fades = 2000 + long;
+    let sounds = shown.ramp.iter().enumerate();
+    for (sample, sound) in sounds.take(fades + FADE).skip(long + FADE) {
+        let heard = control.heard_at(at(sample));
+        assert_eq!(heard, at(sample - long));
+        // It gets quieter from there on.
+        if sample < fades {
+            assert_eq!((sample, *sound), (sample, ramp(sample - long)));
+        }
+    }
+    assert_eq!(control.heard_at(at(fades + 2 * FADE)), at(fades + 2 * FADE));
+}
+
+/// Sends an edit while the audio side computes one long call, as another thread can.
+struct SendsMeanwhile {
+    control: ControlSide<f32>,
+    shown: Shown,
+    /// It is sent once so many samples are there.
+    edit: Option<(usize, Vec<Change>)>,
+}
+
+impl AudioIo<f32> for SendsMeanwhile {
+    fn read(&mut self, node: NodeId, first: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+        self.shown.read(node, first, sound)
+    }
+
+    fn write(&mut self, sink: NodeId, first: usize, sound: Audio<'_, f32>) {
+        self.shown.write(sink, first, sound);
+        let is_due = |edit: &mut (usize, _)| edit.0 <= self.shown.ramp.len();
+        if let Some((sent, changes)) = self.edit.take_if(is_due) {
+            send(&mut self.control, sent, changes);
+        }
+    }
+}
+
+/// The audio side takes in what was sent when it is called. So an edit that is sent during a long
+/// call applies later than the answer said.
+#[test]
+fn a_playhead_waits_for_an_edit_that_applies_later_than_it_was_told() {
+    let [short, long] = [By::One, By::MoreThanAFade].map(|by| STEP + by.samples());
+    let call = 3000;
+    for (from, to, lags) in [
+        (By::One, By::MoreThanAFade, [short, long]),
+        (By::MoreThanAFade, By::One, [long, short]),
+    ] {
+        let (control, mut audio) = core().start(&places_behind(from)).expect("a right graph");
+        let changes = [LATE, PLACES].map(|id| Change::ChangeSettings {
+            id: NodeId::new(id),
+            settings: late(to).settings,
+        });
+        let mut device = SendsMeanwhile {
+            control,
+            shown: Shown::default(),
+            edit: Some((2000, changes.into())),
+        };
+        for _ in 0..2 {
+            audio.compute(call, &mut device);
+            device.shown.first += call;
+        }
+        let SendsMeanwhile {
+            mut control, shown, ..
+        } = device;
+        let applied = control.take_conditions().into_iter().find_map(|condition| {
+            let Condition::EditApplied { at, .. } = condition else {
+                return None;
+            };
+            Some(samples(at))
+        });
+        // The first control step that begins after the call, and one more for its nodes.
+        let applied = applied.expect("it applied");
+        assert!((call..call + 2 * STEP).contains(&applied), "{applied}");
+        let fades = applied + lags[1];
+        let rises = lags[1].saturating_sub(lags[0]);
+        let sounds = shown.ramp.iter().enumerate();
+        for (sample, sound) in sounds.take(fades + 2 * FADE + long).skip(2 * FADE + long) {
+            let lag = match sample {
+                _ if sample < fades => lags[0],
+                _ if sample >= fades + FADE + rises => lags[1],
+                _ => continue,
+            };
+            let heard = (control.heard_at(at(sample)), *sound);
+            assert_eq!(heard, (at(sample - lag), ramp(sample - lag)));
+        }
+    }
+}

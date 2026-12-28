@@ -19,7 +19,7 @@ use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::heard::Heard;
 use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
-use crate::parts::{Accounts, Fade, Part, Parts};
+use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{GAIN, HandSize, describe_gain};
@@ -1089,7 +1089,14 @@ impl<S: Sample> ControlSide<S> {
             .states
             .back()
             .is_some_and(|last| last.latency == latency);
-        let heard_after = (!is_same).then(|| latency.sample(session.rate()) + gap);
+        let mut nodes = fitted.checked.nodes.iter();
+        let heard_after = if nodes.any(|node| node.kind == PartKind::Sink) {
+            latency.sample(session.rate()) + gap
+        } else {
+            // What is on its way to the sinks that go is heard as before.
+            fades.end
+        };
+        let heard_after = (!is_same).then_some(heard_after);
         if edited.fade != fade {
             debug!(edit = %number, "waits for the next control step, as old notes go the other way");
             moment.sample = edited.fade.sample;
