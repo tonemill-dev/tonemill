@@ -59,6 +59,7 @@ impl Heard {
     }
 
     /// Up to which sample the music has been heard at one of the clock. 0 before any has come through.
+    /// For a time that is forgotten, it is off by no more than the latency has changed since.
     pub(crate) fn at(&self, sample: u64) -> u64 {
         let nexts = self.latencies.iter().skip(1);
         let ends = nexts.map(|next| self.end(*next)).chain([u64::MAX]);
@@ -83,6 +84,10 @@ impl Heard {
             if self.at(from) < self.end(next).saturating_sub(first.samples) {
                 self.latencies.push_front(first);
                 return;
+            }
+            // The first one that is known counts for all times before as well.
+            if let Some(next) = self.latencies.front_mut().filter(|next| next.begin <= from) {
+                next.begin = 0;
             }
         }
     }

@@ -42,6 +42,15 @@ proptest! {
     }
 }
 
+/// The first latency that is still known counts for all times before.
+#[test]
+fn a_time_of_which_nothing_is_known_any_more_is_not_that_of_the_start() {
+    let mut heard = heard(30);
+    heard.change(1000, 10, 900);
+    heard.change(3 * BACK, 20, 3 * BACK - 50);
+    assert_eq!(heard.at(500), 490);
+}
+
 #[test]
 fn many_changes_take_no_more_room_than_those_of_the_last_minute() {
     let mut heard = heard(0);
