@@ -111,6 +111,11 @@ pub(crate) fn number(count: usize) -> f64 {
     count as f64
 }
 
+/// The time of a sample in milliseconds.
+pub(crate) fn ms(sample: usize, rate: u32) -> f64 {
+    1_000.0 * number(sample) / f64::from(rate)
+}
+
 /// The nearest whole number of samples, steps or cycles.
 #[expect(
     clippy::cast_possible_truncation,

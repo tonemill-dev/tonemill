@@ -1,4 +1,5 @@
 {
+  "grounds": { "step": "worked out once per control step" },
   "parts": [
     { "name": "in", "wide": [0, 0], "narrow": [0, 0], "title": "in" },
     { "name": "sidechain", "wide": [0, 1], "narrow": [1, 0], "title": "sidechain" },
@@ -16,15 +17,15 @@
     },
     {
       "name": "reaction", "wide": [3, 2], "narrow": [1, 4], "title": "Reaction",
-      "text": "how many decibels up or down", "controls": ["threshold", "ratio", "range"], "section": "reaction", "isSlow": true
+      "text": "how many decibels up or down", "controls": ["threshold", "ratio", "range"], "section": "reaction", "ground": "step"
     },
     {
       "name": "follower", "wide": [4, 2], "narrow": [1, 5], "title": "Follower",
-      "text": "takes its time to get there", "controls": ["attack", "release"], "section": "attack", "isSlow": true
+      "text": "takes its time to get there", "controls": ["attack", "release"], "section": "attack", "ground": "step"
     },
     {
       "name": "values", "wide": [5, 2], "narrow": [1, 6], "title": "Filter values",
-      "text": "fitted to the analog curve", "controls": ["kind", "frequency", "gain", "q"], "section": "curves", "isSlow": true
+      "text": "fitted to the analog curve", "controls": ["kind", "frequency", "gain", "q"], "section": "curves", "ground": "step"
     },
     {
       "name": "filter", "wide": [5, 0], "narrow": [0, 6], "title": "Filter",

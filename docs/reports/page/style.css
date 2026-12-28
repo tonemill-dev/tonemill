@@ -254,6 +254,17 @@ thead th {
   font-size: inherit;
 }
 
+[data-terms] {
+  max-width: none;
+  columns: 24rem;
+  column-gap: 2.4rem;
+  font-size: 0.92rem;
+}
+
+[data-terms] li {
+  break-inside: avoid;
+}
+
 /* Contents */
 
 nav {
@@ -372,9 +383,22 @@ nav a {
   stroke: var(--ink);
 }
 
-.slow {
+.ground-0,
+.ground-1,
+.ground-2 {
   fill: var(--faint-ruling);
   stroke: var(--strong-ruling);
+}
+
+.ground-1,
+.ground-2 {
+  fill: var(--paper);
+  stroke: var(--zero);
+  stroke-dasharray: 6 4;
+}
+
+.ground-2 {
+  stroke-dasharray: 1.5 3;
 }
 
 .knob {
@@ -393,6 +417,12 @@ nav a {
   stroke-width: 1.25;
 }
 
+.edge.notes {
+  stroke: var(--kind-5);
+  stroke-width: 2;
+  stroke-dasharray: 1.5 3;
+}
+
 .edge.steers {
   stroke: var(--kind-1);
   stroke-width: 2;
@@ -405,6 +435,10 @@ nav a {
 
 .head.steers {
   fill: var(--kind-1);
+}
+
+.head.notes {
+  fill: var(--kind-5);
 }
 
 .keys {
@@ -618,6 +652,10 @@ button:disabled {
   text-align: right;
 }
 
+.drawing {
+  container-type: inline-size;
+}
+
 .plot {
   touch-action: pan-y;
 }
@@ -625,9 +663,11 @@ button:disabled {
 /* As high as the drawing will be, so that nothing moves when it appears. */
 .surface {
   width: 100%;
-  min-height: 270px;
-  aspect-ratio: 1 / 0.56;
-  max-height: 430px;
+  height: calc(var(--shape) * clamp(480px, 100cqw, 768px));
+}
+
+.plot .axis {
+  margin-top: 0.5rem;
 }
 
 .surface .u-select {
@@ -686,7 +726,12 @@ button:disabled {
   color: var(--quiet-ink);
 }
 
+.legend .value span + span {
+  display: block;
+}
+
 .legend .value {
+  text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -697,6 +742,72 @@ button:disabled {
 
 .legend [aria-pressed="false"] .key {
   opacity: 0.35;
+}
+
+/* Poles and zeros */
+
+.beside {
+  margin-top: 1rem;
+}
+
+.beside .points {
+  margin: 0.5rem 0;
+  padding: 0 0 0 0.4rem;
+  color: var(--quiet-ink);
+  font-size: 0.74rem;
+  line-height: 1.35;
+  list-style: none;
+}
+
+.points li {
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  gap: 0.5rem;
+  margin-bottom: 0.2rem;
+}
+
+.beside button[aria-pressed="true"]:not(:disabled) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--page);
+}
+
+.plane {
+  max-width: 260px;
+}
+
+.plane svg {
+  display: block;
+  width: 100%;
+  font: 11px var(--label);
+}
+
+.plane text {
+  fill: var(--quiet-ink);
+}
+
+.ground {
+  fill: var(--paper);
+}
+
+.ruling {
+  stroke: var(--strong-ruling);
+}
+
+.circle {
+  fill: none;
+  stroke: var(--zero);
+  stroke-width: 1.5;
+}
+
+.point {
+  fill: none;
+  stroke: var(--kind-0);
+  stroke-width: 2;
+}
+
+.here {
+  fill: var(--ink);
 }
 
 .buttons {

@@ -3,6 +3,7 @@
 
 import { element } from "./controls.ts";
 import type { EdgeKind, Path, PathPart } from "./data.ts";
+import { drawn } from "./svg.ts";
 
 /// Below this width in pixels, the arrangement for phones is drawn.
 const NARROW = 700;
@@ -13,13 +14,12 @@ const LINE = 16;
 const PADDING = 9;
 const GAP = 26;
 
-const KEYS: [EdgeKind | "slow" | "knob", string][] = [
-  ["sound", "sound that comes out"],
-  ["heard", "sound that a band listens to"],
-  ["steers", "numbers that steer"],
-  ["slow", "worked out once per control step"],
-  ["knob", "controls that act here"],
-];
+const KINDS: Record<EdgeKind, string> = {
+  sound: "sound that comes out",
+  heard: "sound that is only listened to",
+  steers: "numbers that steer",
+  notes: "notes",
+};
 
 interface Box {
   part: PathPart;
@@ -32,20 +32,20 @@ interface Box {
   controls: string[];
 }
 
-function drawn(name: string, properties: Record<string, string | number>, ...children: (Node | string)[]) {
-  const made = document.createElementNS("http://www.w3.org/2000/svg", name);
-  for (const [key, value] of Object.entries(properties)) made.setAttribute(key, String(value));
-  made.append(...children);
-  return made;
-}
-
 /// Fills a `<figure>` that has only a caption.
 export function fillDiagram(place: HTMLElement, path: Path) {
   const caption = place.querySelector("figcaption");
   if (!caption) throw new Error("The diagram has no caption");
   caption.id = "path-caption";
   const surface = element("div", { class: "path" });
-  const keys = KEYS.map(([kind, text]) => element("li", {}, key(kind), text));
+  const kinds = Object.entries(KINDS).filter(([kind]) => path.edges.some((edge) => edge.kind === kind));
+  const keys = [
+    ...kinds.map(([kind, text]) => [drawn("path", { class: `edge ${kind}`, d: "M0 7H26" }), text] as const),
+    ...Object.values(path.grounds ?? {}).map((text, index) =>
+      [drawn("rect", { class: `ground-${index}`, x: 1, y: 1, width: 24, height: 12 }), text] as const),
+    ...(path.parts.some((part) => part.controls) ? [[knob(13, 7), "controls that act here"] as const] : []),
+  ].map(([sign, text]) =>
+    element("li", {}, drawn("svg", { width: 26, height: 14, "aria-hidden": "true" }, sign), text));
   const list = path.parts.map((part) => element("li", {}, ...inWords(path, part)));
   place.prepend(surface, element("ul", { class: "keys" }, ...keys));
   place.append(element("details", { class: "values" }, element("summary", {}, "The diagram as text"),
@@ -61,19 +61,13 @@ export function fillDiagram(place: HTMLElement, path: Path) {
   }).observe(surface);
 }
 
-function key(kind: string): SVGElement {
-  const sign = kind === "slow"
-    ? drawn("rect", { class: "slow", x: 1, y: 1, width: 24, height: 12 })
-    : kind === "knob" ? knob(13, 7) : drawn("path", { class: `edge ${kind}`, d: "M0 7H26" });
-  return drawn("svg", { width: 26, height: 14, "aria-hidden": "true" }, sign);
-}
-
 /// How it goes on after a part, for those who do not see it.
 function onward(path: Path, part: PathPart): string {
   const title = (name: string) => path.parts.find((part) => part.name === name)?.title ?? name;
+  const ground = path.grounds?.[part.ground ?? ""];
   const next = path.edges.filter(({ from }) => from === part.name).map(({ to }) => title(to));
   return [
-    ...(part.isSlow ? ["Once per control step."] : []),
+    ...(ground ? [`${ground[0]?.toUpperCase()}${ground.slice(1)}.`] : []),
     ...(next.length > 0 ? [`Goes to: ${next.join(", ")}.`] : ["The end of the path."]),
   ].join(" ");
 }
@@ -92,18 +86,18 @@ function draw(path: Path, width: number): SVGElement {
     width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-labelledby": "path-caption",
   });
 
-  const slow = [...boxes.values()].filter(({ part }) => part.isSlow);
-  if (slow.length > 0) {
+  for (const [index, name] of Object.keys(path.grounds ?? {}).entries()) {
+    const own = [...boxes.values()].filter(({ part }) => part.ground === name);
     const margin = GAP / 2 - 2;
-    const left = Math.max(0.5, Math.min(...slow.map((box) => box.left)) - margin);
-    const top = Math.min(...slow.map((box) => box.top)) - margin;
-    const right = Math.min(width - 0.5, Math.max(...slow.map((box) => box.left + box.width)) + margin);
-    const bottom = Math.max(...slow.map((box) => box.top + box.height)) + margin;
-    svg.append(drawn("rect", { class: "slow", x: left, y: top, width: right - left, height: bottom - top }));
+    const left = Math.max(0.5, Math.min(...own.map((box) => box.left)) - margin);
+    const top = Math.min(...own.map((box) => box.top)) - margin;
+    const right = Math.min(width - 0.5, Math.max(...own.map((box) => box.left + box.width)) + margin);
+    const bottom = Math.max(...own.map((box) => box.top + box.height)) + margin;
+    svg.append(drawn("rect", { class: `ground-${index}`, x: left, y: top, width: right - left, height: bottom - top }));
   }
   const several = (name: string) => path.edges.filter(({ from }) => from === name).length > 1;
   // Sound that goes on is drawn last, over what branches off.
-  const order: EdgeKind[] = ["heard", "steers", "sound"];
+  const order: EdgeKind[] = ["heard", "steers", "notes", "sound"];
   for (const edge of path.edges.toSorted((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))) {
     const [from, to] = [boxes.get(edge.from), boxes.get(edge.to)];
     if (!from || !to) throw new Error(`No part is called ${from ? edge.to : edge.from}`);
@@ -174,7 +168,7 @@ function line(from: Box, to: Box, kind: EdgeKind, isWide: boolean, isBranch: boo
   return [
     drawn("path", { class: `edge ${kind}`, d: `M${points.map((point) => point.join(" ")).join("L")}` }),
     drawn("path", { class: `head ${kind}`, d: head }),
-    ...(hasCorner && isBranch ? [drawn("circle", { class: "head sound", cx: corner[0] ?? 0, cy: corner[1] ?? 0, r: 3.5 })] : []),
+    ...(hasCorner && isBranch ? [drawn("circle", { class: `head ${kind}`, cx: corner[0] ?? 0, cy: corner[1] ?? 0, r: 3.5 })] : []),
   ];
 }
 

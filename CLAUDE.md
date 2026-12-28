@@ -33,9 +33,10 @@ CI runs the same, and the tests on ARM as well. The tests in WASM need `wasmtime
 cargo fmt --all -- --check
 cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
 ! grep --line-number 'tonemill[-_]' examples/*/Cargo.toml
+cmp crates/tonemill-core/clippy.toml crates/tonemill-reports/clippy.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test --workspace --locked --target wasm32-wasip1
+cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build --workspace --locked --target wasm32-unknown-unknown
 cargo package --workspace --exclude piece --exclude tonemill-reports --locked

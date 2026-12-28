@@ -12,7 +12,9 @@ use tonemill_core::node::{AudioInput, AudioOutput, MakeNode, NodeDescription, Se
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::ValueType;
 use tonemill_core::registry::Registry;
-use tonemill_core::{Audio, AudioMut, Flicks, SampleRate};
+use tonemill_core::{Audio, AudioMut, Flicks, SampleRate, math};
+
+use crate::hidden::Hidden;
 
 pub(crate) use tonemill_core::parameter::{Choice, Key, ParameterType};
 pub(crate) use tonemill_core::profile::Profile;
@@ -32,7 +34,10 @@ pub(crate) struct Rig<S> {
     /// That of the node and of all that it hears.
     layout: Layout,
     spec: NodeSpec,
+    /// The type of the node, with its latency hidden.
     types: fn() -> Registry<S>,
+    /// The same as it describes itself.
+    described: fn() -> Registry<S>,
     /// The inputs of the node, each fed by a source of its own.
     inputs: Vec<Key<AudioInput>>,
     output: Key<AudioOutput>,
@@ -51,16 +56,16 @@ impl<S: Sample> Hand<'_, S> {
     }
 
     /// Plays something so many samples into the control step.
-    fn play(&mut self, later: usize, action: NoteAction, rate: SampleRate) {
+    pub(crate) fn play(&mut self, later: usize, action: NoteAction, rate: SampleRate) {
         let later = Flicks::from_sample(later as u64, rate);
         let sent = self.control.send_note(NODE, self.time + later, action);
         sent.expect("a node that hears notes, and room in the queue");
     }
 }
 
-fn types<S: Sample, T: MakeNode<S> + Default>() -> Registry<S> {
+fn only<S: Sample>(node: impl MakeNode<S>) -> Registry<S> {
     let mut types = Registry::new();
-    types.insert(T::default()).expect("the only type");
+    types.insert(node).expect("the only type");
     types
 }
 
@@ -77,7 +82,8 @@ impl<S: Sample> Rig<S> {
             session: Session::new(rate),
             layout,
             spec: NodeSpec::new(T::default().name()),
-            types: types::<S, T>,
+            types: || only(Hidden(T::default())),
+            described: || only(T::default()),
             inputs: inputs.to_vec(),
             output,
         }
@@ -96,6 +102,14 @@ impl<S: Sample> Rig<S> {
     pub(crate) fn with<T: ParameterType>(self, key: Key<T>, value: T) -> Self {
         let spec = self.spec.with_value(key, value);
         Self { spec, ..self }
+    }
+
+    pub(crate) const fn rate(&self) -> u32 {
+        self.session.rate().hz()
+    }
+
+    pub(crate) fn channels(&self) -> usize {
+        self.layout.channels().len()
     }
 
     /// The samples of a control step.
@@ -118,12 +132,13 @@ impl<S: Sample> Rig<S> {
 
     fn describe(&self) -> NodeDescription {
         let description =
-            (self.types)().describe(&self.spec.type_name, &self.spec.settings, &self.session);
+            (self.described)().describe(&self.spec.type_name, &self.spec.settings, &self.session);
         description.expect("a node that can be")
     }
 
     /// What comes out for a sound at the first input, with silence at the others. It has the length
-    /// of what went in.
+    /// of what went in, and no latency: sound that comes late is moved back by as much as the node
+    /// says.
     pub(crate) fn play(&self, sound: &[Vec<S>]) -> Sound<S> {
         self.play_moving(&[sound], |_, _| {})
     }
@@ -136,58 +151,85 @@ impl<S: Sample> Rig<S> {
         send: impl FnMut(usize, &mut Hand<'_, S>),
     ) -> Sound<S> {
         let samples = inputs[0][0].len();
-        let mut heard = self.run(inputs, samples, send, |_| false);
-        for channel in &mut heard {
-            channel.truncate(samples);
-        }
-        heard
+        self.lined_up(inputs, samples, send)
     }
 
     /// What comes out of an instrument that plays these events at their samples, and no more than so
     /// many samples of it.
     pub(crate) fn perform(&self, events: &[(usize, NoteAction)], samples: usize) -> Sound<S> {
         let (step, rate) = (self.step(), self.session.rate());
-        let send = |number: usize, hand: &mut Hand<'_, S>| {
+        self.lined_up(&[], samples, |number, hand| {
             for (sample, action) in events {
                 if sample / step == number {
                     hand.play(sample % step, *action, rate);
                 }
             }
-        };
-        let mut heard = self.run(&[], samples, send, |_| false);
+        })
+    }
+
+    fn lined_up(
+        &self,
+        inputs: &[&[Vec<S>]],
+        samples: usize,
+        send: impl FnMut(usize, &mut Hand<'_, S>),
+    ) -> Sound<S> {
+        let latency = self.latency();
+        let mut heard = self.run(inputs, latency + samples, send, |_| false);
         for channel in &mut heard {
+            channel.drain(..latency);
             channel.truncate(samples);
         }
         heard
     }
 
-    /// The answer to one sample at full scale, until it has fallen to -160 dB.
-    pub(crate) fn impulse_response(&self) -> Vec<f64> {
+    /// The answer of the first channel to one sample at full scale, until it has fallen to -160 dB
+    /// and stayed there for `quiet_for` samples. A node that repeats a sound later needs more than
+    /// the time until then. Like all that comes out, it has no latency.
+    ///
+    /// The sample is played at -60 dB, so that a node that bends or holds back loud sound does not.
+    pub(crate) fn impulse_response(&self, quiet_for: usize) -> Vec<f64> {
+        let mut answer = self.answer(quiet_for);
+        answer.drain(..self.latency());
+        answer
+    }
+
+    /// The latency as it is found: the place of the loudest sample in the answer to a single one.
+    /// This holds for a node that lets the sound itself through before anything louder.
+    pub(crate) fn latency_found(&self) -> usize {
+        let answer = self.answer(self.latency() + 512).into_iter().enumerate();
+        let loudest = answer.max_by(|(_, one), (_, other)| one.abs().total_cmp(&other.abs()));
+        loudest.expect("it was heard").0
+    }
+
+    fn answer(&self, quiet_for: usize) -> Vec<f64> {
         const QUIET: f64 = 1e-8;
         const LONGEST: usize = 1 << 22;
-        let channels = self.layout.channels().len();
-        let impulse = vec![vec![S::ONE]; channels];
+        /// About -60 dB, and exact in both sample types.
+        const LEVEL: f64 = 1.0 / 1_024.0;
+        let latency = self.latency();
+        let impulse = vec![vec![S::from_f64(LEVEL)]; self.channels()];
         let (mut seen, mut highest, mut loud) = (0, 0.0, 0);
-        let mut heard = self.run(
-            &[&impulse],
-            LONGEST,
-            |_, _| {},
-            |heard| {
-                for sample in &heard[seen..] {
-                    let level = (*sample).into().abs();
-                    seen += 1;
-                    if level > highest {
-                        highest = level;
-                    }
-                    if level > QUIET * highest {
-                        loud = seen;
-                    }
+        let is_done = |heard: &[S]| {
+            for sample in &heard[seen..] {
+                let level = (*sample).into().abs();
+                seen += 1;
+                highest = math::max(highest, level);
+                if level > QUIET * highest {
+                    loud = seen;
                 }
-                // A slow oscillation is quiet for a moment at each turn.
-                seen > loud + loud / 2 + 512
-            },
+            }
+            // A slow oscillation is quiet for a moment at each turn.
+            seen > latency + loud + loud / 2 + quiet_for
+        };
+        let samples = latency + LONGEST;
+        let mut heard = self.run(&[&impulse], samples, |_, _| {}, is_done);
+        let heard = heard.swap_remove(0).into_iter();
+        let heard: Vec<_> = heard.map(|sample| sample.into() / LEVEL).collect();
+        assert!(
+            heard.iter().any(|sample| *sample != 0.0),
+            "nothing came out within {quiet_for} samples"
         );
-        heard.swap_remove(0).into_iter().map(Into::into).collect()
+        heard
     }
 
     /// Plays up to so many samples, unless `is_done` says after a control step that what came out of
@@ -204,7 +246,7 @@ impl<S: Sample> Rig<S> {
         let graph = self.graph(&types);
         let core = Core::new(self.session.clone(), types);
         let (mut control, mut audio) = core.start(&graph).expect("a graph that is right");
-        let channels = self.layout.channels().len();
+        let channels = self.channels();
         let mut device = Device {
             inputs,
             step,

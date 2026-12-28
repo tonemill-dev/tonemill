@@ -5,13 +5,20 @@ use tonemill_nodes::equalizer::{self, Kind};
 
 use super::SWINGS;
 use super::measure::{
-    ATTACKS, Band, COUNTS, FAMILIES, LEAPS, Miss, RATES, REACTING, Reaction, beating, burst, cost,
-    delays, easing, empty, gain_over_time, is_promised, leaping, plain_bell, roundings, searched,
-    static_levels, strongest_other, swinging, wanted_reaction,
+    Band, COUNTS, FAMILIES, LEAPS, Miss, PACES, REACTING, REST, Reaction, added, easing, empty,
+    far_raised, gain_over_time, is_promised, leaping, plain_bell, repeated, searched,
+    static_levels, swinging, wanted_reaction,
 };
-use crate::report::{Fact, Settings};
+use crate::measure::{
+    RATES, SHORT, burst, compared, delays, gains, hard_noise, pad, play_tones, power, roundings,
+    unchanged,
+};
+use crate::report::{Curve, Fact};
 use crate::rig::{Choice, Decibels, Layout, Profile, Rig, Sample};
-use crate::signal::{Complex, db, db_of_power, highest, logarithmic, noise, number, scaled, sine};
+use crate::signal::{Complex, db, highest, logarithmic, ms, number, scaled, sine};
+use crate::text::{
+    at_most, kilohertz, level, milliseconds, percent, signed, thousands, whole_level,
+};
 
 const RATE: u32 = 48_000;
 
@@ -31,82 +38,9 @@ pub(super) fn all() -> Vec<Fact> {
     facts
 }
 
-/// With a true minus sign.
-fn signed(value: f64, digits: usize) -> String {
-    let text = format!("{:.digits$}", value.abs());
-    let is_zero = text.bytes().all(|digit| matches!(digit, b'0' | b'.'));
-    if value < 0.0 && !is_zero {
-        format!("−{text}")
-    } else {
-        text
-    }
-}
-
-fn level(value: f64) -> String {
-    format!("{} dB", signed(value, 0))
-}
-
-/// Up to the next hundredth, as a limit has to be.
-fn at_most(value: f64) -> String {
-    format!("{} dB", signed((value * 100.0).ceil() / 100.0, 2))
-}
-
-fn thousands(count: usize) -> String {
-    let digits = count.to_string();
-    let mut text = String::new();
-    for (place, digit) in digits.chars().enumerate() {
-        if place > 0 && (digits.len() - place) % 3 == 0 {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
-
-/// Noise for each channel, with numbers in between that are easily lost: a negative zero, one that
-/// is close to the smallest, and one above full scale.
-fn hard_noise<S: Sample>(channels: usize, samples: usize) -> Vec<Vec<S>> {
-    let channel = |channel: u32| {
-        let sound = noise(channel + 1, samples).into_iter().enumerate();
-        let sound = sound.map(|(place, sample)| match place % 101 {
-            10 => -0.0,
-            20 => 1e-42,
-            30 => 7.3 * sample,
-            _ => sample,
-        });
-        sound.map(S::from_f64).collect()
-    };
-    (0..).map(channel).take(channels).collect()
-}
-
-/// How many samples there are, and how many of them differ in any bit.
-fn compared<S: Sample>(one: &[Vec<S>], other: &[Vec<S>]) -> [usize; 2] {
-    let bits = |sample: &S| -> u64 { (*sample).into().to_bits() };
-    let pairs = one.iter().flatten().zip(other.iter().flatten());
-    pairs.fold([0, 0], |[all, differing], (one, other)| {
-        [all + 1, differing + usize::from(bits(one) != bits(other))]
-    })
-}
-
-fn unchanged<S: Sample>() -> [usize; 2] {
-    let mut sum = [0, 0];
-    for rate in RATES {
-        for layout in [
-            Layout::mono(),
-            Layout::stereo(),
-            Layout::surround_5_1(),
-            Layout::surround_7_1_4(),
-        ] {
-            let sound = hard_noise::<S>(layout.channels().len(), 9_600);
-            let [all, differing] = compared(&empty(rate, layout, 4).play(&sound), &sound);
-            sum = [sum[0] + all, sum[1] + differing];
-        }
-    }
-    sum
-}
-
 fn neutral() -> Vec<Fact> {
-    let [single, double] = [unchanged::<f32>(), unchanged::<f64>()];
+    let single = unchanged(|rate, layout| empty::<f32>(rate, layout, 4));
+    let double = unchanged(|rate, layout| empty::<f64>(rate, layout, 4));
 
     // One band goes up by 12 dB and comes back.
     let rig = Band::new(Kind::Bell, 1_000.0, 12.0, 1.0).alone::<f32>(RATE, Layout::mono());
@@ -120,42 +54,32 @@ fn neutral() -> Vec<Fact> {
     let mut pairs = heard[0].iter().zip(&sound[0]);
     let last = pairs.rposition(|(one, other)| one.to_bits() != other.to_bits());
     let last = last.expect("it did something");
-    let back = 1_000.0 * number(last + 1 - begin * rig.step()) / f64::from(RATE);
+    let back = ms(last + 1 - begin * rig.step(), RATE);
 
     // Everything at work, in both profiles.
     let busy = |profile| {
-        let reaction = Reaction {
-            threshold: -40.0,
-            ratio: 4.0,
-            attack: 1.0,
-            release: 50.0,
-        };
+        let reaction = Reaction::new(4.0, 1.0, 50.0);
         let rig = reaction.put(plain_bell(1_000.0).alone::<f32>(RATE, Layout::stereo()));
         rig.profile(profile).play(&hard_noise(2, 48_000))
     };
     let [all, differing] = compared(&busy(Profile::draft()), &busy(Profile::render()));
 
-    let first = |rate| {
-        let heard = plain_bell(1_000.0).alone::<f64>(rate, Layout::mono());
-        let heard = heard.impulse_response();
-        heard.iter().position(|sample| *sample != 0.0)
-    };
-    let latency = empty::<f32>(RATE, Layout::stereo(), 4).latency();
-    let first = RATES.map(first).into_iter().flatten().max();
-    let step = empty::<f32>(RATE, Layout::stereo(), 4).step();
-    let control_step = 1_000.0 * number(step) / f64::from(RATE);
+    let found = RATES.map(|rate| {
+        plain_bell(1_000.0)
+            .alone::<f64>(rate, Layout::mono())
+            .latency_found()
+    });
+    let found = found.into_iter().max().expect("some rates");
+    let rig = empty::<f32>(RATE, Layout::stereo(), 4);
     vec![
         ("neutral-samples", thousands(single[0] + double[0])),
         ("neutral-changed", thousands(single[1] + double[1])),
         ("neutral-again", format!("{back:.1} ms")),
         ("draft-samples", thousands(all)),
         ("draft-changed", thousands(differing)),
-        ("latency", format!("{latency} samples")),
-        ("control-step", format!("{control_step:.2} ms")),
-        (
-            "latency-measured",
-            format!("{} samples", first.expect("a sound")),
-        ),
+        ("latency", format!("{} samples", rig.latency())),
+        ("control-step", format!("{:.2} ms", ms(rig.step(), RATE))),
+        ("latency-measured", format!("{found} samples")),
     ]
 }
 
@@ -217,20 +141,21 @@ fn curves() -> Vec<Fact> {
         let misses = promised().filter(move |miss| miss.band.kind == kind);
         at_most(worst(misses, |miss| miss.difference).difference)
     };
+    let raised = far_raised();
+    let raised = |up_to: f64| {
+        let misses = raised.iter().filter(|miss| miss.band.gain.abs() <= up_to);
+        at_most(worst(misses, |miss| miss.difference).difference)
+    };
     facts.extend([
+        ("raised-24", raised(24.0)),
+        ("raised-36", raised(36.0)),
         ("searched", thousands(all().count())),
         ("worst", at_most(most.difference)),
         ("worst-kind", most.band.kind.name().to_owned()),
-        (
-            "worst-band",
-            format!("{:.1} kHz", most.band.hertz / 1_000.0),
-        ),
-        (
-            "worst-rate",
-            format!("{} kHz", f64::from(most.rate) / 1_000.0),
-        ),
+        ("worst-band", kilohertz(most.band.hertz, 1)),
+        ("worst-rate", kilohertz(f64::from(most.rate), 0)),
         ("worst-q", format!("{:.1}", most.band.q)),
-        ("worst-at", format!("{:.1} kHz", most.at / 1_000.0)),
+        ("worst-at", kilohertz(most.at, 1)),
         ("gentle-low-cut", of_kind(Kind::LowCut12)),
         ("steep-low-cut", of_kind(Kind::LowCut24)),
         ("gentle-high-cut", of_kind(Kind::HighCut12)),
@@ -279,7 +204,7 @@ fn phase() -> Vec<Fact> {
         format!("{}°", signed(degrees, 0))
     };
     let low = Band::new(Kind::Bell, 100.0, 12.0, 1.0);
-    let late = RATES.map(|rate| delays(&low.alone(rate, Layout::mono()), rate, &[100.0])[0].1);
+    let late = RATES.map(|rate| delays(&low.alone(rate, Layout::mono()), SHORT, &[100.0])[0].1);
     let analog = 1_000.0 * low.model().group_delay(100.0);
     let differences = late.map(|ms| (ms - analog).abs());
     vec![
@@ -294,21 +219,27 @@ fn phase() -> Vec<Fact> {
     ]
 }
 
-/// When a band has done 63% of what it does in the end.
-fn reached(hertz: f64, attack: f64) -> f64 {
-    let reaction = Reaction {
-        threshold: -24.0,
-        ratio: 4.0,
-        attack,
-        release: 150.0,
-    };
-    let begin = 200.0;
-    let side = burst(hertz, RATE, [begin, begin + 600.0, begin + 600.0]);
+/// When a band has done 63% of what it does in the end, after a loud tone begins and after it ends.
+fn reached(hertz: f64, [attack, release]: [f64; 2]) -> [f64; 2] {
+    const BEGIN: f64 = 200.0;
+    const END: f64 = 800.0;
+    let side = burst(hertz, RATE, [BEGIN, END, 2.0 * END]);
     let band = Band::new(Kind::Bell, hertz, 0.0, 1.0);
-    let levels = gain_over_time(band, reaction, RATE, hertz, &side);
-    let end = levels[levels.len() - 1];
-    let place = levels.iter().position(|level| *level <= 0.632 * end);
-    1_000.0 * number(place.expect("it gets there")) / f64::from(RATE) - begin
+    let levels = gain_over_time(
+        band,
+        Reaction::new(4.0, attack, release),
+        RATE,
+        hertz,
+        &side,
+    );
+    let turn = crate::signal::samples(END, RATE);
+    let end = levels[turn - 1];
+    let down = levels.iter().position(|level| *level <= 0.632 * end);
+    let up = levels[turn..]
+        .iter()
+        .position(|level| *level >= 0.368 * end);
+    let [down, up] = [down, up].map(|place| ms(place.expect("it gets there"), RATE));
+    [down - BEGIN, up]
 }
 
 fn reaction() -> Vec<Fact> {
@@ -323,18 +254,19 @@ fn reaction() -> Vec<Fact> {
             miss = math::max(miss, highest(differences));
         }
     }
-    let ms = |value: f64| format!("{value:.0} ms");
-    let [low, bass, middle, high] = REACTING.map(|hertz| ms(reached(hertz, 10.0)));
-    let [low_fast, _, middle_fast, _] = REACTING.map(|hertz| ms(reached(hertz, 1.0)));
-    vec![
-        ("static-difference", format!("{miss:.3} dB")),
-        ("attack-50", low),
-        ("attack-200", bass),
-        ("attack-1000", middle),
-        ("attack-8000", high),
-        ("fast-attack-50", low_fast),
-        ("fast-attack-1000", middle_fast),
-    ]
+    let usual = REACTING.map(|hertz| reached(hertz, [10.0, 150.0]).map(milliseconds));
+    let [low, bass, middle, high] = usual;
+    let short = [50.0, 1_000.0].map(|hertz| reached(hertz, [1.0, 10.0]).map(milliseconds));
+    let [low_short, middle_short] = short;
+    let mut facts = vec![("static-difference", format!("{miss:.3} dB"))];
+    let mut add = |names: [&'static str; 2], times| facts.extend(names.into_iter().zip(times));
+    add(["attack-50", "release-50"], low);
+    add(["attack-200", "release-200"], bass);
+    add(["attack-1000", "release-1000"], middle);
+    add(["attack-8000", "release-8000"], high);
+    add(["fast-attack-50", "fast-release-50"], low_short);
+    add(["fast-attack-1000", "fast-release-1000"], middle_short);
+    facts
 }
 
 /// The strongest tone more than 1 kHz away from the one that was played.
@@ -350,127 +282,125 @@ fn movement() -> Vec<Fact> {
         let band = Band::new(Kind::Bell, 1.2 * tone, 12.0, 2.0);
         level(far(&swinging(band, RATE, tone, 1.0, times), RATE, tone))
     };
+    let hard_swing = |octaves| {
+        let band = Band::new(Kind::Bell, 1_200.0, 18.0, 10.0);
+        level(far(
+            &swinging(band, RATE, 1_000.0, octaves, SWINGS[1]),
+            RATE,
+            1_000.0,
+        ))
+    };
     // At sixteen moments, which lie somewhere else in the waves of the sound each time.
     let loudest = |heard: &dyn Fn(usize) -> Vec<f64>| {
         let peaks = (0..16).map(|moment| {
             let heard = heard(150 + 3 * moment);
             highest(heard[4_000..].iter().map(|sample| sample.abs()))
         });
-        format!("{} dBFS", signed(db(highest(peaks)), 0))
+        db(highest(peaks))
     };
+    let written = |level: f64| format!("{} dBFS", signed(level, 0));
     let leaps = LEAPS.map(|leap| loudest(&|before| leaping(leap, RATE, before, 100)));
     let eased = loudest(&|before| easing(RATE, before, 50.0));
-    let [frequency, q, kind, off, shelf] = leaps;
+    let [frequency, q, kind, off, shelf] = leaps.map(written);
+    // The shelf is neutral until it leaps, so the sound is as loud as it came in.
+    let before = db(highest(pad(RATE, 48_000).iter().map(|sample| sample.abs())));
     vec![
         ("swing-slow", swing(1_000.0, SWINGS[0])),
         ("swing-fast", swing(1_000.0, SWINGS[1])),
         ("swing-fast-5k", swing(5_000.0, SWINGS[1])),
+        ("swing-hard", hard_swing(1.0)),
+        ("swing-hardest", hard_swing(4.0)),
         ("leap-frequency", frequency),
         ("leap-q", q),
         ("leap-kind", kind),
         ("leap-off", off),
         ("leap-shelf", shelf),
-        ("eased-shelf", eased),
+        ("leap-shelf-below", level(before - leaps[4])),
+        ("leap-sound", written(before)),
+        ("eased-shelf", written(eased)),
     ]
+}
+
+/// The most that is added to one of some tones between 20 Hz and 20 kHz, at the hardest rates.
+fn at_rest<S: Sample>() -> f64 {
+    let tones = logarithmic(20.0, 20_000.0, 11);
+    highest([44_100, 192_000].iter().flat_map(|rate| {
+        tones.iter().map(|tone| {
+            let rig: Rig<S> = plain_bell(*tone).alone(*rate, Layout::mono());
+            added(&rig, *tone, false, REST)[1]
+        })
+    }))
+}
+
+/// What a band that reacts adds to one tone, to a bass note with an overtone, and to two tones that
+/// beat, for each of the [`PACES`].
+fn reacting(pace: [f64; 2]) -> [f64; 3] {
+    let reaction = Reaction::new(4.0, pace[0], pace[1]);
+    let rig = |band: Band| -> Rig<f64> { reaction.put(band.alone(RATE, Layout::mono())) };
+    let one = logarithmic(20.0, 20_000.0, 31).into_iter();
+    let one = one.map(|tone| {
+        let bell = plain_bell(tone);
+        added(&rig(bell), tone, false, reaction.settled(bell))[1]
+    });
+    let shelf = Band::new(Kind::LowShelf, 150.0, 0.0, 0.707);
+    let bass = added(&rig(shelf), 50.0, true, reaction.settled(shelf))[1];
+    let two = [(1_000.0, -12.0), (1_050.0, -12.0)];
+    let bell = plain_bell(1_000.0);
+    let two = play_tones(&rig(bell), &two, reaction.settled(bell));
+    [highest(one), bass, two.added()]
 }
 
 fn other_tones() -> Vec<Fact> {
-    let reaction = |attack| Reaction {
-        threshold: -24.0,
-        ratio: 4.0,
-        attack,
-        release: 150.0,
+    const NAMES: [[&str; 3]; PACES.len()] = [
+        ["tone-1-10", "bass-1-10", "beat-1-10"],
+        ["tone-1-150", "bass-1-150", "beat-1-150"],
+        ["tone-10-150", "bass-10-150", "beat-10-150"],
+        ["tone-50-500", "bass-50-500", "beat-50-500"],
+    ];
+    let mut facts = vec![
+        ("rest-f32", level(at_rest::<f32>())),
+        ("rest-f64", level(at_rest::<f64>())),
+    ];
+    for (names, pace) in NAMES.iter().zip(PACES) {
+        facts.extend(names.iter().copied().zip(reacting(pace).map(level)));
+    }
+    // The further a tone lies above the threshold, the more is added, until the range holds the gain.
+    let hardest = |[attack, release]: [f64; 2]| {
+        let band = Band::new(Kind::Bell, 20.0, 0.0, 10.0);
+        let all = [-43.0, -42.0, -24.0, -6.0].map(|threshold| {
+            let reaction = Reaction {
+                threshold,
+                ..Reaction::new(20.0, attack, release)
+            };
+            let rig: Rig<f64> = reaction.put(band.alone(192_000, Layout::mono()));
+            added(&rig, 20.0, false, reaction.settled(band))[1]
+        });
+        level(highest(all))
     };
-    let tones = logarithmic(20.0, 20_000.0, 31);
-    let still_single = highest([44_100, 192_000].iter().flat_map(|rate| {
-        tones.iter().map(|tone| {
-            let rig: Rig<f32> = plain_bell(*tone).alone(*rate, Layout::mono());
-            strongest_other(&rig, *rate, *tone, 700.0)
-        })
-    }));
-    let still_double = highest([44_100, 192_000].iter().flat_map(|rate| {
-        tones.iter().map(|tone| {
-            let rig: Rig<f64> = plain_bell(*tone).alone(*rate, Layout::mono());
-            strongest_other(&rig, *rate, *tone, 700.0)
-        })
-    }));
-    let reacting = |attack: f64, tone: f64| {
-        let reaction = reaction(attack);
-        let rig: Rig<f64> = reaction.put(plain_bell(tone).alone(RATE, Layout::mono()));
-        strongest_other(&rig, RATE, tone, reaction.settled())
-    };
-    let from_30 = logarithmic(30.0, 20_000.0, 29);
-    let beats = ATTACKS.map(|attack| {
-        let reaction = reaction(attack);
-        let rig = reaction.put(plain_bell(1_000.0).alone(RATE, Layout::mono()));
-        let mut spectrum = beating(&rig, RATE, 50.0, reaction.settled());
-        // The two tones are the strongest, and all others lie beside them.
-        spectrum.sort_by(f64::total_cmp);
-        let [.., other, tone, _] = spectrum[..] else {
-            unreachable!("a spectrum has many values")
-        };
-        level(db(other / tone))
-    });
-    let [beat_fast, beat, beat_slow] = beats;
-    vec![
-        ("rest-f32", level(still_single)),
-        ("rest-f64", level(still_double)),
-        ("harmonics-20", level(reacting(1.0, 20.0))),
-        ("harmonics-20-slow", level(reacting(10.0, 20.0))),
-        (
-            "harmonics",
-            level(highest(from_30.iter().map(|tone| reacting(1.0, *tone)))),
-        ),
-        (
-            "harmonics-slow",
-            level(highest(from_30.iter().map(|tone| reacting(10.0, *tone)))),
-        ),
-        ("beat-fast", beat_fast),
-        ("beat", beat),
-        ("beat-slow", beat_slow),
-    ]
-}
-
-/// The level of a sound as a whole, against a sine at full scale.
-fn whole_level(sound: &[f64]) -> String {
-    let power = sound.iter().map(|sample| sample * sample).sum::<f64>() / number(sound.len());
-    format!("{} dBFS", signed(db_of_power(2.0 * power), 0))
+    facts.push(("hardest-short", hardest(PACES[0])));
+    facts.push(("hardest", hardest(PACES[2])));
+    facts
 }
 
 fn noises() -> Vec<Fact> {
-    let band = |hertz| Band::new(Kind::Bell, hertz, 12.0, 1.0);
-    let [single, once, double] = roundings(band(50.0), 1, RATE);
-    let [eight, ..] = roundings(band(50.0), 8, RATE);
-    let [.., hard] = roundings(Band::new(Kind::Bell, 20.0, 12.0, 1.0), 1, 192_000);
+    let of = |hertz, bands, rate| {
+        let band = Band::new(Kind::Bell, hertz, 12.0, 1.0);
+        roundings(&repeated(band, bands, rate), &repeated(band, bands, rate))
+    };
+    let [single, once, double] = of(50.0, 1, RATE);
+    let [eight, ..] = of(50.0, 8, RATE);
+    let [.., hard] = of(20.0, 1, 192_000);
     assert_eq!(single, once, "one band rounds once");
     vec![
-        ("noise-f32", whole_level(&single)),
-        ("noise-f32-eight", whole_level(&eight)),
-        ("noise-f64", whole_level(&double)),
-        ("noise-f64-hard", whole_level(&hard)),
+        ("noise-f32", whole_level(power(&single))),
+        ("noise-f32-eight", whole_level(power(&eight))),
+        ("noise-f64", whole_level(power(&double))),
+        ("noise-f64-hard", whole_level(power(&hard))),
     ]
 }
 
-/// What comes out of each channel against what went in, at the end of a sound.
-fn gains(rig: &Rig<f64>, sound: &[Vec<f64>]) -> Vec<f64> {
-    let heard = rig.play(sound);
-    let power = |sound: &[f64]| -> f64 {
-        let end = &sound[sound.len() - 4_800..];
-        end.iter().map(|sample| sample * sample).sum()
-    };
-    let pairs = heard.iter().zip(sound);
-    pairs
-        .map(|(heard, sound)| db_of_power(power(heard) / power(sound)))
-        .collect()
-}
-
 fn layouts() -> Vec<Fact> {
-    let reaction = Reaction {
-        threshold: -24.0,
-        ratio: 4.0,
-        attack: 10.0,
-        release: 150.0,
-    };
+    let reaction = Reaction::new(4.0, 10.0, 150.0);
     let tone = sine(1_000.0, RATE, 48_000);
     let bell = Band::new(Kind::Bell, 1_000.0, 0.0, 1.0);
     let stereo = reaction.put(bell.alone(RATE, Layout::stereo()));
@@ -502,17 +432,13 @@ fn layouts() -> Vec<Fact> {
     ]
 }
 
-pub(super) fn of_cost() -> Vec<Fact> {
-    let lines = cost(&Settings::defaults(&[]));
+pub(super) fn of_cost(lines: &[Curve]) -> Vec<Fact> {
     let share = |line: usize, count: usize| lines[line].points[count].1;
     let last = COUNTS.len() - 1;
-    let percent = |value: f64| {
-        let digits = if value < 0.1 { 3 } else { 2 };
-        format!("{value:.digits$}%")
-    };
     let each = |line| (share(line, last) - share(line, 0)) / f64::from(COUNTS[last] - COUNTS[0]);
     vec![
         ("cost-four", percent(share(0, 2))),
+        ("cost-four-reacting", percent(share(1, 2))),
         ("cost-most", percent(share(0, last))),
         ("cost-reacting", format!("{:.1}", each(1) / each(0))),
         ("cost-moving", format!("{:.1}", each(2) / each(0))),

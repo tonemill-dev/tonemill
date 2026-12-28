@@ -5,19 +5,23 @@ use std::fmt::{self, Write};
 
 use tonemill_core::math;
 
-use crate::rig::Sound;
+use crate::rig::{Rig, Sound};
 use crate::signal::loudness;
 
 /// What is measured for one page.
 pub(crate) struct Report {
     /// Also the name of its folder in `docs/reports`.
     pub(crate) name: &'static str,
+    /// The node, whose parameters the drawing of the path has to show.
+    #[cfg_attr(not(test), expect(dead_code, reason = "a test compares them"))]
+    pub(crate) node: fn() -> Rig<f32>,
+    /// The first one is measured while the page is read.
     pub(crate) graphs: &'static [Graph],
     pub(crate) comparisons: &'static [Comparison],
     /// The numbers in the text, each with its name there.
     pub(crate) facts: fn() -> Vec<Fact>,
-    /// Those that follow from the graphs that measure time.
-    pub(crate) facts_of_cost: fn() -> Vec<Fact>,
+    /// Those that follow from the graph `cost`, whose lines it gets.
+    pub(crate) facts_of_cost: fn(&[Curve]) -> Vec<Fact>,
 }
 
 /// The name of a number in a text, and how it is written there.
@@ -27,9 +31,81 @@ pub(crate) struct Graph {
     pub(crate) name: &'static str,
     pub(crate) x: Axis,
     pub(crate) y: Axis,
+    /// The axis of a second part below the first one, with the same `x`, controls and cursor.
+    pub(crate) below: Option<Axis>,
+    /// Whether poles and zeros are drawn beside it.
+    pub(crate) has_plane: bool,
     pub(crate) controls: &'static [Control],
     pub(crate) source: Source,
     pub(crate) measure: fn(&Settings<'_>) -> Vec<Curve>,
+}
+
+impl Graph {
+    /// One that is measured while somebody reads the page.
+    pub(crate) const fn live(
+        name: &'static str,
+        x: Axis,
+        y: Axis,
+        controls: &'static [Control],
+        measure: fn(&Settings<'_>) -> Vec<Curve>,
+    ) -> Self {
+        Self {
+            name,
+            x,
+            y,
+            below: None,
+            has_plane: false,
+            controls,
+            source: Source::Live,
+            measure,
+        }
+    }
+
+    /// One that is measured ahead of time, because it takes long. So nobody can change it.
+    pub(crate) const fn stored(
+        name: &'static str,
+        x: Axis,
+        y: Axis,
+        measure: fn(&Settings<'_>) -> Vec<Curve>,
+    ) -> Self {
+        Self {
+            source: Source::Stored,
+            ..Self::live(name, x, y, &[], measure)
+        }
+    }
+
+    /// The one that shows how much time a node takes. Every report has at most one.
+    pub(crate) const fn cost(x: Axis, measure: fn(&Settings<'_>) -> Vec<Curve>) -> Self {
+        let y = Axis::new("Share of one processor core", "%", 0.05, 10.0).logarithmic();
+        Self {
+            source: Source::Timed,
+            ..Self::live("cost", x, y, &[], measure)
+        }
+    }
+
+    /// Gain and phase of a filter with one frequency axis, as a Bode plot. `measure` gives the lines
+    /// of [`bode`](crate::measure::bode).
+    pub(crate) const fn bode(
+        name: &'static str,
+        gain: Axis,
+        controls: &'static [Control],
+        measure: fn(&Settings<'_>) -> Vec<Curve>,
+    ) -> Self {
+        Self {
+            below: Some(Axis::new("Phase", "°", -90.0, 90.0)),
+            ..Self::live(name, Axis::frequency(), gain, controls, measure)
+        }
+    }
+
+    /// Draws poles and zeros beside it, as [`Section::curves`](crate::poles::Section::curves) gives
+    /// them. The angle of the cursor there follows from the rate, so
+    /// [`RATE`](crate::measure::RATE) has to be among the controls.
+    pub(crate) const fn with_plane(self) -> Self {
+        Self {
+            has_plane: true,
+            ..self
+        }
+    }
 }
 
 /// Two versions of a loop that a reader can listen to. They are made while the page is read.
@@ -47,12 +123,13 @@ pub(crate) struct Comparison {
 pub(crate) enum Source {
     /// While somebody reads the page.
     Live,
-    /// Ahead of time, because it takes long. It gives the same on every machine.
+    /// Ahead of time. It gives the same on every machine.
     Stored,
     /// Ahead of time, on one machine: it measures time.
     Timed,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Axis {
     pub(crate) label: &'static str,
     pub(crate) unit: &'static str,
@@ -74,6 +151,12 @@ impl Axis {
             is_logarithmic: false,
             is_fixed: false,
         }
+    }
+
+    /// The frequencies of sound, up to the highest that any rate can have. All reports draw them
+    /// alike, so that their graphs can be compared.
+    pub(crate) const fn frequency() -> Self {
+        Self::new("Frequency", "Hz", 20.0, 96_000.0).logarithmic()
     }
 
     pub(crate) const fn logarithmic(self) -> Self {
@@ -243,9 +326,23 @@ impl<'a> Settings<'a> {
 /// A line in a graph.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Curve {
+    /// Lines with the same name are one entry of the legend.
     pub(crate) name: String,
     pub(crate) ink: Ink,
+    pub(crate) place: Place,
     pub(crate) points: Vec<(f64, f64)>,
+}
+
+/// The part of a figure to which a line belongs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Graph,
+    /// The second graph, below the first one.
+    Below,
+    /// Points in the plane beside them. They are given by their distances from 1, to the right and
+    /// upwards, because those of low frequencies are too close to it for a few digits.
+    Poles,
+    Zeros,
 }
 
 /// What the color of a line means. The page chooses the color.
@@ -255,7 +352,7 @@ pub(crate) enum Ink {
     Model,
     /// Something that only helps to understand another line.
     Part,
-    /// One of several things without an order, always the same one in a report.
+    /// One of up to six things without an order, always the same one in a report.
     Kind(usize),
     /// A place in an order, from 0, and how many there are.
     Rank(usize, usize),
@@ -272,12 +369,13 @@ impl Curve {
         Self {
             name: name.into(),
             ink,
+            place: Place::Graph,
             points: points.into_iter().collect(),
         }
     }
 
-    pub(crate) fn model(points: impl IntoIterator<Item = (f64, f64)>) -> Self {
-        Self::new("Analog model", Ink::Model, points)
+    pub(crate) fn at(self, place: Place) -> Self {
+        Self { place, ..self }
     }
 }
 
@@ -321,6 +419,17 @@ impl fmt::Display for Ink {
     }
 }
 
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Graph => "\"graph\"",
+            Self::Below => "\"below\"",
+            Self::Poles => "\"poles\"",
+            Self::Zeros => "\"zeros\"",
+        })
+    }
+}
+
 /// A line as JSON, with six digits for each number.
 impl fmt::Display for Curve {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -339,9 +448,10 @@ impl fmt::Display for Curve {
         };
         write!(
             f,
-            "{{\"name\": {}, \"ink\": {}, \"x\": [{}], \"y\": [{}]}}",
+            "{{\"name\": {}, \"ink\": {}, \"place\": {}, \"x\": [{}], \"y\": [{}]}}",
             Text(&self.name),
             self.ink,
+            self.place,
             numbers(&mut self.points.iter().map(|(x, _)| *x)),
             numbers(&mut self.points.iter().map(|(_, y)| *y)),
         )
@@ -432,37 +542,50 @@ pub(crate) fn json(curves: &[Curve]) -> String {
     format!("[\n  {}\n]\n", List(curves, ",\n  "))
 }
 
+/// A short mark of a text, by the method FNV-1a. Texts that differ have different ones.
+pub(crate) fn digest(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+impl fmt::Display for Graph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let source = match self.source {
+            Source::Live => "live",
+            Source::Stored => "stored",
+            Source::Timed => "timed",
+        };
+        write!(
+            f,
+            "{{\n      \"source\": \"{source}\",\n      \"x\": {},\n      \"y\": {},\n",
+            self.x, self.y
+        )?;
+        if let Some(below) = &self.below {
+            writeln!(f, "      \"below\": {below},")?;
+        }
+        write!(
+            f,
+            "      \"hasPlane\": {},\n      \"controls\": [{}]\n    }}",
+            self.has_plane,
+            List(self.controls, ",\n      ")
+        )
+    }
+}
+
 impl Report {
     pub(crate) fn graph(&self, name: &str) -> Option<&'static Graph> {
         self.graphs.iter().find(|graph| graph.name == name)
     }
 
-    fn from(&self, source: Source) -> impl Iterator<Item = &'static Graph> {
-        let graphs = self.graphs.iter();
-        graphs.filter(move |graph| graph.source == source)
-    }
-
-    /// What the page has to know before it computes anything: all graphs, and the lines of those
-    /// that are measured ahead of time and give the same everywhere.
+    /// What the page has to know before it computes anything: all graphs and sounds, and the lines of
+    /// the graphs that are stored. The digest of the first graph lets a test compare what the program
+    /// gives in WASM.
     pub(crate) fn measured(&self) -> String {
-        let graphs: Vec<_> = self
-            .graphs
-            .iter()
-            .map(|graph| {
-                let controls = List(graph.controls, ",\n      ");
-                let source = match graph.source {
-                    Source::Live => "live",
-                    Source::Stored => "stored",
-                    Source::Timed => "timed",
-                };
-                format!(
-                    "    {}: {{\n      \"source\": \"{source}\",\n      \"x\": {},\n      \
-                     \"y\": {},\n      \"controls\": [{controls}]\n    }}",
-                    Text(graph.name),
-                    graph.x,
-                    graph.y,
-                )
-            })
+        let graphs = self.graphs.iter();
+        let graphs: Vec<_> = graphs
+            .map(|graph| format!("    {}: {graph}", Text(graph.name)))
             .collect();
         let comparisons = self.comparisons.iter().map(|comparison| {
             let [before, after] = comparison.sides.map(Text);
@@ -473,36 +596,43 @@ impl Report {
             )
         });
         let comparisons: Vec<_> = comparisons.collect();
+        let stored = self.graphs.iter();
+        let stored: Vec<_> = stored
+            .filter(|graph| graph.source == Source::Stored)
+            .map(|graph| entry(graph.name, &(graph.measure)(&Settings::defaults(&[]))))
+            .collect();
+        let first = &self.graphs[0];
+        let digest = digest(&json(&(first.measure)(&Settings::defaults(first.controls))));
         format!(
-            "{{\n  \"report\": {},\n  \"graphs\": {{\n{}\n  }},\n  \
+            "{{\n  \"report\": {},\n  \"digest\": \"{digest}\",\n  \"graphs\": {{\n{}\n  }},\n  \
              \"comparisons\": {{\n{}\n  }},\n  \"curves\": {{\n{}\n  }}\n}}\n",
             Text(self.name),
             List(&graphs, ",\n"),
             List(&comparisons, ",\n"),
-            self.curves(Source::Stored)
+            List(&stored, ",\n"),
         )
     }
 
-    /// What takes how long on this machine, which is described in some words.
-    pub(crate) fn cost(&self, machine: &str) -> String {
-        format!(
-            "{{\n  \"machine\": {},\n  \"curves\": {{\n{}\n  }}\n}}\n",
-            Text(machine),
-            self.curves(Source::Timed)
-        )
+    /// The lines of the graph that shows what takes how long on this machine, if there is one.
+    pub(crate) fn cost(&self) -> Option<Vec<Curve>> {
+        let mut graphs = self.graphs.iter();
+        let graph = graphs.find(|graph| graph.source == Source::Timed)?;
+        Some((graph.measure)(&Settings::defaults(&[])))
     }
+}
 
-    fn curves(&self, source: Source) -> String {
-        let graphs: Vec<_> = self
-            .from(source)
-            .map(|graph| {
-                let curves = (graph.measure)(&Settings::defaults(graph.controls));
-                let curves = List(&curves, ",\n      ");
-                format!("    {}: [\n      {curves}\n    ]", Text(graph.name))
-            })
-            .collect();
-        List(&graphs, ",\n").to_string()
-    }
+fn entry(name: &str, curves: &[Curve]) -> String {
+    let curves = List(curves, ",\n      ");
+    format!("    {}: [\n      {curves}\n    ]", Text(name))
+}
+
+/// What is stored of such a measurement, with a few words about the machine.
+pub(crate) fn cost_as_json(machine: &str, curves: &[Curve]) -> String {
+    format!(
+        "{{\n  \"machine\": {},\n  \"curves\": {{\n{}\n  }}\n}}\n",
+        Text(machine),
+        entry("cost", curves)
+    )
 }
 
 /// Puts numbers into a text, where each has its place: `<data value="name">number</data>`. What is

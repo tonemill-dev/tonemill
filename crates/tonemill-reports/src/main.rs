@@ -1,31 +1,84 @@
 //! Measures what the nodes of Tonemill do to a sound, for the reports in `docs/reports`.
 //!
 //! The pages run this program as WebAssembly and read what it prints. Run by hand, it prints the
-//! same: `cargo run --release -p tonemill-reports -- equalizer magnitude frequency=12000`.
+//! same: `cargo run --release -p tonemill-reports -- equalizer bode frequency=12000`.
 
 mod analog;
-mod equalizer;
+mod hidden;
+mod measure;
 mod music;
+#[cfg(test)]
+mod pages;
+mod poles;
 mod report;
 mod rig;
 mod signal;
 #[cfg(test)]
 mod tests;
+mod text;
+
+mod equalizer;
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
 
-use report::{Report, Settings, fill, json, playable};
+use report::{Fact, Report, Settings, cost_as_json, fill, json, playable};
 
-const REPORTS: &[Report] = &[equalizer::REPORT];
+/// Lists the reports, and gives each the tests that its page has to pass. A report has the name of
+/// its module and of its folder in `docs/reports`.
+macro_rules! reports {
+    ($($name:ident,)*) => {
+        const REPORTS: &[Report] = &[$($name::REPORT),*];
+
+        #[cfg(test)]
+        mod page {
+            $(mod $name {
+                use crate::$name::REPORT;
+                use crate::pages::{self, Files};
+
+                const FILES: Files = Files {
+                    name: stringify!($name),
+                    text: include_str!(concat!("../../../docs/reports/", stringify!($name), "/index.html")),
+                    path: include_str!(concat!("../../../docs/reports/", stringify!($name), "/path.json")),
+                    measured: include_str!(concat!("../../../docs/reports/", stringify!($name), "/measured.json")),
+                    cost: include_str!(concat!("../../../docs/reports/", stringify!($name), "/cost.json")),
+                };
+
+                #[test]
+                fn has_the_stored_graphs_of_this_engine() {
+                    pages::has_the_stored_graphs_of_this_engine(&REPORT, &FILES);
+                }
+
+                #[test]
+                fn says_what_is_measured() {
+                    pages::says_what_is_measured(&REPORT, &FILES);
+                }
+
+                #[test]
+                fn has_a_place_for_everything() {
+                    pages::has_a_place_for_everything(&REPORT, &FILES);
+                }
+
+                #[test]
+                fn has_sounds_that_can_be_compared() {
+                    pages::has_sounds_that_can_be_compared(&REPORT);
+                }
+            })*
+        }
+    };
+}
+
+reports! {
+    equalizer,
+}
 
 const HELP: &str = "\
 tonemill-reports <report> <graph> [<control>=<value> …]   prints the lines of a graph as JSON
 tonemill-reports <report> <sound> [<control>=<value> …]   prints two sounds as the player takes them
-tonemill-reports <report> write                           measures what the page stores and says
-tonemill-reports <report> cost <kind of machine>          measures how long the node takes here
+tonemill-reports <report> --write                         measures what the page stores and says
+tonemill-reports <report> --cost <kind of machine>        measures how long the node takes here
 
 The last two write into docs/reports, and belong into the root of the repository.";
 
@@ -54,17 +107,20 @@ fn run(mut arguments: impl Iterator<Item = String>) -> Result<Vec<u8>, String> {
         .ok_or_else(|| format!("no report is called `{name}`\n\n{HELP}"))?;
     let folder = Path::new("docs/reports").join(&name);
     match what.as_str() {
-        "write" => {
+        "--write" => {
             write(&folder.join("measured.json"), &report.measured())?;
             Ok(renew(&folder, &(report.facts)())?.into_bytes())
         }
-        "cost" => {
+        "--cost" => {
             let machine = arguments.collect::<Vec<_>>().join(" ");
             if machine.is_empty() {
                 return Err(HELP.to_owned());
             }
-            write(&folder.join("cost.json"), &report.cost(&machine))?;
-            Ok(renew(&folder, &(report.facts_of_cost)())?.into_bytes())
+            let lines = report
+                .cost()
+                .ok_or("this report has no graph that measures time")?;
+            write(&folder.join("cost.json"), &cost_as_json(&machine, &lines))?;
+            Ok(renew(&folder, &(report.facts_of_cost)(&lines))?.into_bytes())
         }
         name => {
             if let Some(graph) = report.graph(name) {
@@ -82,7 +138,7 @@ fn run(mut arguments: impl Iterator<Item = String>) -> Result<Vec<u8>, String> {
 }
 
 /// Writes numbers into the text of a report, and gives all of them with their names.
-fn renew(folder: &Path, facts: &[report::Fact]) -> Result<String, String> {
+fn renew(folder: &Path, facts: &[Fact]) -> Result<String, String> {
     let path: PathBuf = folder.join("index.html");
     let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     write(&path, &fill(&text, facts).0)?;

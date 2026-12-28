@@ -2,13 +2,16 @@
 /// with the drawing of its signal path.
 
 import "./style.css";
+import { element } from "./controls.ts";
 import { type Cost, type Curve, type Graph, type Measured, type Path, request, sounds } from "./data.ts";
 import { fillDiagram } from "./diagram.ts";
 import { compute } from "./engine.ts";
 import { fillFigure } from "./figure.ts";
 import { fillPlayer } from "./player.ts";
+import terms from "./terms.json" with { type: "json" };
 
 export async function show(measured: Measured, cost: Cost, path: Path) {
+  for (const list of document.querySelectorAll<HTMLElement>("ul[data-terms]")) fillTerms(list);
   // The numbers of the graphs are drawn, so their font has to be there first.
   await Promise.all([document.fonts.load('12px "B612"'), document.fonts.load('16px "STIX Two Text"')]);
 
@@ -47,6 +50,15 @@ function stored(graph: Graph, name: string, measured: Measured, cost: Cost): { c
       };
     case "timed":
       return { curves: cost.curves[name] ?? [], note: `Stored: timed on ${cost.machine}.` };
+  }
+}
+
+/// Explains the words that a list names, separated by semicolons.
+function fillTerms(list: HTMLElement) {
+  for (const name of (list.dataset.terms ?? "").split(";").map((name) => name.trim())) {
+    const text = (terms as Record<string, string>)[name];
+    if (!text) throw new Error(`No term is called ${name}`);
+    list.append(element("li", {}, element("b", {}, name), `: ${text}`));
   }
 }
 

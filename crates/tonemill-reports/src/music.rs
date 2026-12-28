@@ -189,20 +189,27 @@ fn ring(rig: &Rig<f32>, notes: &[Played]) -> Sound<f32> {
     heard
 }
 
-/// What a node makes of a loop that has run forever: it hears the loop twice, and the second time
-/// counts. `play` gets the first time and the second one after each other.
+/// What a node makes of a loop that has run for some time: it hears the loop so many times `before`,
+/// and then once more, which counts. Once is enough for a node whose memory is shorter than the loop.
+/// One with a long echo needs more. `play` gets the whole sound of each input.
 pub(crate) fn looped(
     sounds: &[&Sound<f32>],
+    before: usize,
     play: impl FnOnce(&[&[Vec<f32>]]) -> Sound<f32>,
 ) -> Sound<f32> {
-    let twice: Vec<Sound<f32>> = sounds
+    /// The loop begins once more after that, for a node that hears a little ahead.
+    const AHEAD: usize = 4_800;
+    let samples = (before + 1) * LOOP + AHEAD;
+    let longer = |channel: &Vec<f32>| channel.iter().copied().cycle().take(samples).collect();
+    let longer: Vec<Sound<f32>> = sounds
         .iter()
-        .map(|sound| sound.iter().map(|channel| channel.repeat(2)).collect())
+        .map(|sound| sound.iter().map(longer).collect())
         .collect();
-    let twice: Vec<_> = twice.iter().map(Vec::as_slice).collect();
-    let mut heard = play(&twice);
+    let longer: Vec<_> = longer.iter().map(Vec::as_slice).collect();
+    let mut heard = play(&longer);
     for channel in &mut heard {
-        channel.drain(..LOOP);
+        channel.drain(..before * LOOP);
+        channel.truncate(LOOP);
     }
     heard
 }

@@ -17,9 +17,12 @@ const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "modu
 const waiting = new Map<string, Waiting>();
 let asked: (Waiting & { number: number }) | undefined;
 let count = 0;
+/// Why the worker cannot answer any more.
+let failure: Error | undefined;
 
 /// What the program prints for these arguments. The promise of a question that was replaced never settles.
 export function compute(place: string, args: string[]): Promise<Printed> {
+  if (failure) return Promise.reject(failure);
   return new Promise((resolve, reject) => {
     waiting.set(place, { args, resolve, reject });
     next();
@@ -45,8 +48,8 @@ worker.onmessage = ({ data }: MessageEvent<Answer>) => {
 };
 
 worker.onerror = (event) => {
-  const error = new Error(event.message || "The worker that computes the graphs did not start.");
-  asked?.reject(error);
+  failure = new Error(event.message || "The worker that computes the graphs did not start.");
+  for (const question of [asked, ...waiting.values()]) question?.reject(failure);
   asked = undefined;
-  next();
+  waiting.clear();
 };

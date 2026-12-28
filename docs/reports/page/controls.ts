@@ -86,10 +86,13 @@ export function slider(id: string, control: NumberControl, change: (control: Con
   const STEPS = 400;
   const name = `${id}-${control.name}`;
   const range: [number, number] = [control.low, control.high];
+  // As many digits as tell one step from the next.
+  const digits = Math.max(0, Math.round(-Math.log10((control.high - control.low) / STEPS)));
   const rounded = (value: number) => {
-    const digits = control.isLogarithmic ? Number(value.toPrecision(value >= 100 ? 3 : 2)) : Math.round(10 * value) / 10;
-    return Math.max(control.low, Math.min(control.high, digits));
+    const short = control.isLogarithmic ? value.toPrecision(value >= 100 ? 3 : 2) : value.toFixed(digits);
+    return Math.max(control.low, Math.min(control.high, Number(short)));
   };
+  let last = control.default;
   const input = element("input", {
     id: name, type: "number", step: "any", min: control.low, max: control.high, inputmode: "decimal",
   });
@@ -106,13 +109,14 @@ export function slider(id: string, control: NumberControl, change: (control: Con
   input.addEventListener("change", () => {
     const value = input.valueAsNumber;
     // What is no number goes back to what it was.
-    change(control, Number.isFinite(value) ? Math.max(control.low, Math.min(control.high, value)) : control.default);
+    change(control, Number.isFinite(value) ? Math.max(control.low, Math.min(control.high, value)) : last);
   });
   return {
     part: element("div", { class: "control" },
       element("label", { for: name }, control.label),
       element("span", { class: "number" }, input, element("span", { class: "unit" }, control.unit)), slide),
     set: (value) => {
+      last = value;
       input.value = String(value);
       if (value !== slidTo) slide.value = String(Math.round(STEPS * share(value, range, control.isLogarithmic)));
       slide.setAttribute("aria-valuetext", `${value} ${control.unit}`.trim());

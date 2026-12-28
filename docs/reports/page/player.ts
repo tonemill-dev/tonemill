@@ -40,9 +40,12 @@ export function fillPlayer(place: HTMLElement, comparison: Comparison, make: (va
   let sounds: Sounds | undefined;
   let playing: Playing | undefined;
   let isWanted = false;
+  let latest = 0;
 
   const { part: controls, values, back } = fillControls(id, comparison.controls, () => {
     sounds = undefined;
+    // What is still being made is for the settings before.
+    latest += 1;
     if (isWanted) load();
   });
   const play = button("Play", () => (isWanted ? stop() : start()));
@@ -87,7 +90,6 @@ export function fillPlayer(place: HTMLElement, comparison: Comparison, make: (va
     end();
   }
 
-  let latest = 0;
   async function load() {
     latest += 1;
     const mine = latest;

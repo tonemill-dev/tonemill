@@ -2,27 +2,27 @@
 
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import type { Curve, Graph, Ink } from "./data.ts";
+import type { Axis, Curve, Ink } from "./data.ts";
 import { type Range, firstView, mark, rulings, share, valueAt } from "./scale.ts";
 
 const LABEL_FONT = '"B612", "Verdana", sans-serif';
 
-export function color(ink: Ink, of: Element): string {
-  const read = (name: string) => getComputedStyle(of).getPropertyValue(`--${name}`).trim();
+/// The name of the property that holds the color of a line.
+export function colorOf(ink: Ink): string {
   switch (ink[0]) {
     case "model":
-      return read("ink");
+      return "--ink";
     case "part":
-      return read("part");
+      return "--part";
     case "kind":
-      return read(`kind-${ink[1]}`);
+      return `--kind-${ink[1]}`;
     case "rank": {
       // Six steps from faint to strong. Fewer lines are spread over all of them.
       const [, rank, ranks] = ink;
-      return read(`rank-${ranks === 1 ? 5 : Math.round((5 * rank) / (ranks - 1))}`);
+      return `--rank-${ranks === 1 ? 5 : Math.round((5 * rank) / (ranks - 1))}`;
     }
     case "side":
-      return read(ink[1] < 0 ? `below-${-ink[1]}` : ink[1] > 0 ? `above-${ink[1]}` : "even");
+      return ink[1] < 0 ? `--below-${-ink[1]}` : ink[1] > 0 ? `--above-${ink[1]}` : "--even";
   }
 }
 
@@ -32,17 +32,25 @@ export class Plot {
   onView: () => void = () => {};
 
   readonly #place: HTMLElement;
-  readonly #graph: Graph;
+  readonly #graph: { x: Axis; y: Axis };
+  /// Whether it has numbers along the axis below it. Of two graphs that share it, the lower one has.
+  readonly #hasNumbers: boolean;
+  /// Its height for each pixel of its width.
+  readonly #shape: number;
   #curves: Curve[] = [];
+  /// All lines that share the axis along them, also those of another graph.
+  #all: Curve[] = [];
   #plot: uPlot | undefined;
   #view: { x: Range; y: Range } = { x: [0, 1], y: [0, 1] };
   /// Where the cursor is along the axis, from 0 to 1.
   #cursor = 0.5;
   #hidden = new Set<string>();
 
-  constructor(place: HTMLElement, graph: Graph) {
+  constructor(place: HTMLElement, graph: { x: Axis; y: Axis }, shape: number, hasNumbers: boolean) {
     this.#place = place;
     this.#graph = graph;
+    this.#shape = shape;
+    this.#hasNumbers = hasNumbers;
     new ResizeObserver(() => this.#resize()).observe(place);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.#build());
     place.addEventListener("pointerdown", (event) => this.#touch(event));
@@ -57,16 +65,21 @@ export class Plot {
     return this.#view;
   }
 
+  get #whole() {
+    return firstView(this.#graph.x, this.#graph.y, this.#curves, this.#all);
+  }
+
   get isZoomed(): boolean {
-    const { x, y } = firstView(this.#graph.x, this.#graph.y, this.#curves);
+    const { x, y } = this.#whole;
     return `${x} ${y}` !== `${this.#view.x} ${this.#view.y}`;
   }
 
   /// Lines that go together are drawn with the model on top, whose dashes let the others through.
-  show(curves: Curve[]) {
+  show(curves: Curve[], all: Curve[]) {
     const wasZoomed = this.#curves.length > 0 && this.isZoomed;
+    this.#all = all;
     this.#curves = [...curves].sort((a, b) => Number(a.ink[0] === "model") - Number(b.ink[0] === "model"));
-    if (!wasZoomed) this.#view = firstView(this.#graph.x, this.#graph.y, this.#curves);
+    if (!wasZoomed) this.#view = this.#whole;
     this.#build();
   }
 
@@ -95,6 +108,16 @@ export class Plot {
     return this.#cursor;
   }
 
+  /// Does along the axis what another graph that shares it has done, without telling anybody.
+  follow({ cursor, view }: Plot) {
+    this.#cursor = cursor;
+    if (`${view.x}` !== `${this.#view.x}`) {
+      this.#view = { x: view.x, y: this.#view.y };
+      this.#plot?.setScale("x", { min: view.x[0], max: view.x[1] });
+    }
+    this.#placeCursor(false);
+  }
+
   /// The place closest to the cursor at which a line has a value. Between two places, a thin peak
   /// would read as something it is not.
   get at(): number {
@@ -105,8 +128,8 @@ export class Plot {
 
   /// Makes the view smaller around the cursor, or larger again.
   zoom(factor: number) {
-    const { x, y } = this.#graph;
-    const whole = firstView(x, y, this.#curves);
+    const { x } = this.#graph;
+    const whole = this.#whole;
     const part = (at: number) => valueAt(at, this.#view.x, x.isLogarithmic);
     const low = this.#cursor - this.#cursor * factor;
     const high = low + factor;
@@ -116,7 +139,17 @@ export class Plot {
   }
 
   showAll() {
-    this.#look(firstView(this.#graph.x, this.#graph.y, this.#curves));
+    this.#look(this.#whole);
+  }
+
+  isFrom(low: number): boolean {
+    return `${this.#view.x}` === `${[low, this.#whole.x[1]]}`;
+  }
+
+  /// Shows everything from a place on to the end.
+  showFrom(low: number) {
+    const { x, y } = this.#whole;
+    this.#look({ x: [Math.max(low, x[0]), x[1]], y });
   }
 
   #look(view: { x: Range; y: Range }) {
@@ -129,11 +162,11 @@ export class Plot {
     this.onView();
   }
 
-  #placeCursor() {
+  #placeCursor(tells = true) {
     const plot = this.#plot;
     if (!plot) return;
     plot.setCursor({ left: this.#cursor * plot.over.clientWidth, top: 0.5 * plot.over.clientHeight }, false);
-    this.onCursor();
+    if (tells) this.onCursor();
   }
 
   /// A finger moves the cursor. Up and down still scrolls the page.
@@ -145,7 +178,7 @@ export class Plot {
 
   #size() {
     const width = this.#place.clientWidth;
-    return { width, height: Math.round(Math.max(270, Math.min(430, 0.56 * width))) };
+    return { width, height: Math.round(this.#shape * Math.max(480, Math.min(768, width))) };
   }
 
   #resize() {
@@ -226,14 +259,15 @@ export class Plot {
       scale: name,
       stroke: read("quiet-ink"),
       font: `12px ${LABEL_FONT}`,
-      size: name === "x" ? 30 : 50,
+      size: name === "y" ? 50 : this.#hasNumbers ? 30 : 8,
       gap: 6,
       grid: { show: false },
       ticks: { show: false },
       border: { show: false },
       splits: (plot) => this.#labelled(plot, name),
       filter: (_, values) => values,
-      values: (_, values) => values.map((value) => mark(value, this.#graph[name].unit)),
+      values: (_, values) =>
+        values.map((value) => (name === "x" && !this.#hasNumbers ? "" : mark(value, this.#graph[name].unit))),
     });
     const options: uPlot.Options = {
       ...this.#size(),
@@ -262,7 +296,7 @@ export class Plot {
           return {
             label: curve.name,
             show: !this.#hidden.has(curve.name),
-            stroke: color(curve.ink, this.#place),
+            stroke: getComputedStyle(this.#place).getPropertyValue(colorOf(curve.ink)).trim(),
             width: isModel || curve.ink[0] === "part" ? 1.25 : 2,
             ...(isModel ? { dash: [5, 5] } : {}),
             points: curve.x.length <= 40 && !isModel ? { show: true, size: 5 } : {},

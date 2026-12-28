@@ -3,13 +3,18 @@
 mod facts;
 mod listen;
 pub(crate) mod measure;
+#[cfg(test)]
+mod tests;
 
+use crate::measure::{RATE, rate_from};
 use crate::music;
-use crate::report::{Axis, Comparison, Control, Graph, Report, Source};
+use crate::report::{Axis, Comparison, Control, Graph, Report};
+use crate::rig::Layout;
 use measure::{FAST, SLOW};
 
 pub(crate) const REPORT: Report = Report {
     name: "equalizer",
+    node: || measure::empty(48_000, Layout::stereo(), 1),
     graphs: GRAPHS,
     comparisons: COMPARISONS,
     facts: facts::all,
@@ -31,20 +36,6 @@ const CUTS: &[&str] = &["low cut", "high cut"];
 
 const KIND: Control = Control::choice("kind", "Kind", KINDS, "bell");
 const KIND_WITH_GAIN: Control = Control::choice("kind", "Kind", WITH_GAIN, "bell");
-const RATE: Control = Control::choice(
-    "rate",
-    "Sample rate",
-    &[
-        "44.1 kHz",
-        "48 kHz",
-        "88.2 kHz",
-        "96 kHz",
-        "176.4 kHz",
-        "192 kHz",
-    ],
-    "48 kHz",
-);
-
 const fn frequency(default: f64) -> Control {
     Control::number("frequency", "Frequency", "Hz", [20.0, 40_000.0], default).logarithmic()
 }
@@ -68,9 +59,6 @@ const fn release(default: f64) -> Control {
 const fn ratio(default: f64) -> Control {
     Control::number("ratio", "Ratio", "", [0.5, 20.0], default).logarithmic()
 }
-
-/// Of sound.
-const HEARD: Axis = Axis::new("Frequency", "Hz", 20.0, 96_000.0).logarithmic();
 
 const fn level(low: f64, high: f64) -> Axis {
     Axis::new("Gain", "dB", low, high)
@@ -127,199 +115,181 @@ const COMPARISONS: &[Comparison] = &[
 ];
 
 const GRAPHS: &[Graph] = &[
-    Graph {
-        name: "bands",
-        x: HEARD,
-        y: level(-18.0, 12.0),
-        controls: &[SHELF, LOW, HIGH, AIR, RATE],
-        source: Source::Live,
-        measure: measure::bands,
-    },
-    Graph {
-        name: "magnitude",
-        x: Axis::new("Frequency", "Hz", 1_000.0, 96_000.0).logarithmic(),
-        y: level(-6.0, 15.0),
-        controls: HIGH_BAND,
-        source: Source::Live,
-        measure: measure::magnitude,
-    },
-    Graph {
-        name: "deviation",
-        x: Axis::new("Frequency", "Hz", 1_000.0, 96_000.0).logarithmic(),
-        y: Axis::new("Difference from the model", "dB", -1.0, 1.0),
-        controls: HIGH_BAND,
-        source: Source::Live,
-        measure: measure::deviation,
-    },
-    Graph {
-        name: "worst-by-frequency",
-        x: Axis::new("Frequency of the band", "Hz", 1_000.0, 40_000.0).logarithmic(),
-        y: Axis::new("Largest difference", "dB", 0.0, 0.6),
-        controls: &[],
-        source: Source::Stored,
-        measure: measure::worst_by_frequency,
-    },
-    Graph {
-        name: "worst-by-q",
-        x: Axis::new("Q", "", 0.1, 10.0).logarithmic(),
-        y: Axis::new("Largest difference", "dB", 0.0, 3.0),
-        controls: &[],
-        source: Source::Stored,
-        measure: measure::worst_by_q,
-    },
-    Graph {
-        name: "gains",
-        x: HEARD,
-        y: level(-20.0, 20.0),
-        controls: &[KIND_WITH_GAIN, frequency(1_000.0), q(1.0), RATE],
-        source: Source::Live,
-        measure: measure::gains,
-    },
-    Graph {
-        name: "widths",
-        x: HEARD,
-        y: level(-6.0, 15.0),
-        controls: &[KIND, frequency(1_000.0), gain(12.0), RATE],
-        source: Source::Live,
-        measure: measure::widths,
-    },
-    Graph {
-        name: "cuts",
-        x: HEARD,
-        y: level(-60.0, 6.0),
-        controls: &[
+    Graph::bode(
+        "bode",
+        level(-6.0, 15.0),
+        &[
+            KIND,
+            frequency(12_000.0),
+            gain(12.0),
+            q(1.0),
+            rate_from("44.1 kHz"),
+        ],
+        measure::bode,
+    )
+    .with_plane(),
+    Graph::stored(
+        "worst-by-frequency",
+        Axis::new("Frequency of the band", "Hz", 20.0, 40_000.0).logarithmic(),
+        Axis::new("Largest difference", "dB", 0.0, 0.6),
+        measure::worst_by_frequency,
+    ),
+    Graph::live(
+        "bands",
+        Axis::frequency(),
+        level(-18.0, 12.0),
+        &[SHELF, LOW, HIGH, AIR, RATE],
+        measure::bands,
+    ),
+    Graph::live(
+        "deviation",
+        Axis::frequency(),
+        Axis::new("Difference from the model", "dB", -1.0, 1.0),
+        HIGH_BAND,
+        measure::deviation,
+    ),
+    Graph::stored(
+        "worst-by-q",
+        Axis::new("Q", "", 0.1, 10.0).logarithmic(),
+        Axis::new("Largest difference", "dB", 0.0, 3.0),
+        measure::worst_by_q,
+    ),
+    Graph::live(
+        "gains",
+        Axis::frequency(),
+        level(-20.0, 20.0),
+        &[KIND_WITH_GAIN, frequency(1_000.0), q(1.0), RATE],
+        measure::gains,
+    ),
+    Graph::live(
+        "widths",
+        Axis::frequency(),
+        level(-6.0, 15.0),
+        &[KIND, frequency(1_000.0), gain(12.0), RATE],
+        measure::widths,
+    ),
+    Graph::live(
+        "cuts",
+        Axis::frequency(),
+        level(-60.0, 6.0),
+        &[
             Control::choice("side", "Kind", CUTS, "high cut"),
             frequency(5_000.0),
             q(0.707),
             RATE,
         ],
-        source: Source::Live,
-        measure: measure::cuts,
-    },
-    Graph {
-        name: "phase",
-        x: Axis::new("Frequency", "Hz", 1_000.0, 96_000.0).logarithmic(),
-        y: Axis::new("Phase", "°", -90.0, 90.0),
-        controls: HIGH_BAND,
-        source: Source::Live,
-        measure: measure::phase,
-    },
-    Graph {
-        name: "group-delay",
-        x: HEARD,
-        y: Axis::new("Group delay", "ms", -1.0, 6.0),
-        controls: &[KIND, frequency(100.0), gain(12.0), q(1.0)],
-        source: Source::Live,
-        measure: measure::group_delay,
-    },
-    Graph {
-        name: "impulse",
-        x: Axis::new("Time", "ms", -0.5, 10.0),
-        y: Axis::new("Level of a sample", "", -0.2, 0.4).fixed(),
-        controls: &[KIND, frequency(1_000.0), gain(12.0), RATE],
-        source: Source::Live,
-        measure: measure::impulse,
-    },
-    Graph {
-        name: "step",
-        x: Axis::new("Time", "ms", 0.0, 100.0),
-        y: Axis::new("Level", "", 0.0, 2.5),
-        controls: HIGH_BAND,
-        source: Source::Live,
-        measure: measure::step,
-    },
-    Graph {
-        name: "static",
-        x: Axis::new("Level that comes in", "dB", -60.0, 0.0),
-        y: Axis::new("Level that comes out", "dB", -60.0, 30.0),
-        controls: &[
+        measure::cuts,
+    ),
+    Graph::live(
+        "group-delay",
+        Axis::frequency(),
+        Axis::new("Group delay", "ms", -1.0, 6.0),
+        &[KIND, frequency(100.0), gain(12.0), q(1.0)],
+        measure::group_delay,
+    ),
+    Graph::live(
+        "impulse",
+        Axis::new("Time", "ms", -0.5, 10.0),
+        Axis::new("Level of a sample", "", -0.2, 0.4).fixed(),
+        &[KIND, frequency(1_000.0), gain(12.0), RATE],
+        measure::impulse,
+    ),
+    Graph::live(
+        "step",
+        Axis::new("Time", "ms", 0.0, 100.0),
+        Axis::new("Level", "", 0.0, 2.5),
+        HIGH_BAND,
+        measure::step,
+    ),
+    Graph::live(
+        "static",
+        Axis::new("Level that comes in", "dB", -60.0, 0.0),
+        Axis::new("Level that comes out", "dB", -60.0, 30.0),
+        &[
             Control::number("threshold", "Threshold", "dB", [-60.0, 0.0], -30.0),
             Control::number("range", "Range", "dB", [0.0, 36.0], 36.0),
         ],
-        source: Source::Live,
-        measure: measure::static_curve,
-    },
-    Graph {
-        name: "reaction",
-        x: Axis::new("Time", "ms", -20.0, 800.0),
-        y: level(-15.0, 1.0),
-        controls: &[attack(10.0), release(150.0), ratio(4.0)],
-        source: Source::Live,
-        measure: measure::reaction,
-    },
-    Graph {
-        name: "reaction-by-frequency",
-        x: Axis::new("Frequency", "Hz", 50.0, 20_000.0).logarithmic(),
-        y: level(-10.0, 8.0),
-        controls: &[KIND_WITH_GAIN, gain(6.0), q(1.0), attack(20.0), ratio(4.0)],
-        source: Source::Live,
-        measure: measure::reaction_by_frequency,
-    },
-    Graph {
-        name: "swing",
-        x: HEARD,
-        y: Axis::new("Level against the tone", "dB", -200.0, 6.0),
-        controls: &[
+        measure::static_curve,
+    ),
+    Graph::live(
+        "reaction",
+        Axis::new("Time", "ms", -20.0, 800.0),
+        level(-15.0, 1.0),
+        &[attack(10.0), release(150.0), ratio(4.0)],
+        measure::reaction,
+    ),
+    Graph::live(
+        "reaction-by-frequency",
+        Axis::frequency(),
+        level(-10.0, 8.0),
+        &[KIND_WITH_GAIN, gain(6.0), q(1.0), attack(20.0), ratio(4.0)],
+        measure::reaction_by_frequency,
+    ),
+    Graph::live(
+        "swing",
+        Axis::frequency(),
+        Axis::new("Level against the tone", "dB", -200.0, 6.0),
+        &[
             Control::number("tone", "Tone", "Hz", [40.0, 16_000.0], 1_000.0).logarithmic(),
             Control::number("octaves", "Swing", "octaves", [0.1, 4.0], 1.0).logarithmic(),
             gain(12.0),
             q(2.0),
             RATE,
         ],
-        source: Source::Live,
-        measure: measure::swing,
-    },
-    Graph {
-        name: "leap",
-        x: Axis::new("Time", "ms", -10.0, 80.0),
-        y: Axis::new("Level above 4 kHz", "dBFS", -160.0, 0.0),
-        controls: &[RATE],
-        source: Source::Live,
-        measure: measure::leap,
-    },
-    Graph {
-        name: "distortion",
-        x: Axis::new("Frequency of the tone", "Hz", 20.0, 20_000.0).logarithmic(),
-        y: Axis::new("Strongest other tone", "dB", -340.0, 0.0),
-        controls: &[ratio(4.0), release(150.0), RATE],
-        source: Source::Live,
-        measure: measure::distortion,
-    },
-    Graph {
-        name: "two-tones",
-        x: Axis::new("Frequency", "Hz", 500.0, 1_600.0),
-        y: Axis::new("Level", "dBFS", -140.0, 0.0).fixed(),
-        controls: &[
-            Control::number("distance", "Distance", "Hz", [10.0, 400.0], 50.0).logarithmic(),
+        measure::swing,
+    ),
+    Graph::live(
+        "leap",
+        Axis::new("Time", "ms", -10.0, 80.0),
+        Axis::new("Level above 4 kHz", "dBFS", -160.0, 0.0),
+        &[RATE],
+        measure::leap,
+    ),
+    Graph::live(
+        "distortion",
+        Axis::new("Frequency of the tone", "Hz", 20.0, 20_000.0).logarithmic(),
+        Axis::new("What is added, against the sound", "dB", -300.0, 0.0),
+        &[
+            Control::choice(
+                "sound",
+                "Sound",
+                &["one tone", "a note with one overtone"],
+                "one tone",
+            ),
             ratio(4.0),
-            release(150.0),
             RATE,
         ],
-        source: Source::Live,
-        measure: measure::two_tones,
-    },
-    Graph {
-        name: "noise",
-        x: HEARD,
-        y: Axis::new("Noise in a third of an octave", "dBFS", -360.0, -120.0),
-        controls: &[
-            Control::choice("bands", "Bands", &["1", "2", "4", "8", "16", "32"], "8"),
+        measure::distortion,
+    ),
+    // From 20 Hz on, two tones so close to each other would be one line.
+    Graph::live(
+        "two-tones",
+        Axis::new("Frequency", "Hz", 500.0, 1_600.0),
+        Axis::new("Level", "dBFS", -140.0, 0.0).fixed(),
+        &[
+            Control::number("distance", "Distance", "Hz", [10.0, 400.0], 50.0).logarithmic(),
+            ratio(4.0),
+            RATE,
+        ],
+        measure::two_tones,
+    ),
+    Graph::live(
+        "noise",
+        Axis::frequency(),
+        Axis::new("Noise in a third of an octave", "dBFS", -360.0, -120.0),
+        &[
+            Control::choice("bands", "Bands", &["1", "2", "4", "8", "16"], "8"),
             frequency(50.0),
-            gain(12.0),
+            Control::number("gain", "Gain", "dB", [-18.0, 18.0], 12.0),
             q(1.0),
             RATE,
         ],
-        source: Source::Live,
-        measure: measure::noise_floor,
-    },
-    Graph {
-        name: "cost",
-        x: Axis::new("Bands", "", 1.0, 32.0).logarithmic(),
-        y: Axis::new("Share of one processor core", "%", 0.05, 10.0).logarithmic(),
-        controls: &[],
-        source: Source::Timed,
-        measure: measure::cost,
-    },
+        measure::noise_floor,
+    ),
+    Graph::cost(
+        Axis::new("Bands", "", 1.0, 32.0).logarithmic(),
+        measure::cost,
+    ),
 ];
 
 /// How often a swinging band goes to and fro, in one length of the transform.

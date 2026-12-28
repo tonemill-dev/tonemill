@@ -39,9 +39,11 @@ jobs:
       - run: cargo fmt --all -- --check
       # Clippy reads one file for each crate. A link would be a plain text file on some systems.
       - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
+      - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-reports/clippy.toml
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo test --workspace --locked --target wasm32-wasip1
+      # The reports take long. The job for their pages runs their program in WASM.
+      - run: cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings

@@ -45,49 +45,72 @@
                 <td><data value="worst">0.53 dB</data></td>
                 <th scope="row">
                   Largest difference from the analog curves
-                  <small>up to 20&nbsp;kHz, for a Q from 0.3 to 2, at sample rates from 44.1 to 192&nbsp;kHz</small>
+                  <small>
+                    found up to 20&nbsp;kHz, for gains up to 18&nbsp;dB and a Q from 0.3 to 2, at sample rates from 44.1 to 192&nbsp;kHz
+                  </small>
                 </th>
               </tr>
               <tr>
                 <td><data value="latency">0 samples</data></td>
                 <th scope="row">
                   Latency
-                  <small>at every sample rate</small>
+                  <small>
+                    at every sample rate
+                  </small>
                 </th>
               </tr>
               <tr>
-                <td><data value="rest-f32">−175 dB</data></td>
+                <td><data value="rest-f32">−151 dB</data></td>
                 <th scope="row">
-                  Strongest false tone of a band at rest
-                  <small>in <code>f32</code>, and <data value="rest-f64">−289 dB</data> in <code>f64</code></small>
+                  What a band at rest adds to a tone, all together
+                  <small>
+                    in <code>f32</code>, against the tone; <data value="rest-f64">−294 dB</data> in <code>f64</code>; 48&nbsp;kHz, tones of −6&nbsp;dBFS from 20&nbsp;Hz to 20&nbsp;kHz
+                  </small>
                 </th>
               </tr>
               <tr>
-                <td><data value="harmonics">−111 dB</data></td>
+                <td><data value="tone-10-150">−106 dB</data></td>
                 <th scope="row">
-                  Strongest harmonic of a band that reacts
-                  <small>within 1&nbsp;ms, for tones from 30&nbsp;Hz on</small>
+                  What a band that reacts adds to a single tone
+                  <small>
+                    the same tones, 18&nbsp;dB above the threshold, with a ratio of 4, an attack of 10&nbsp;ms and a release of 150&nbsp;ms; <data value="tone-1-10">−79 dB</data> with the shortest times, 1 and 10&nbsp;ms
+                  </small>
+                </th>
+              </tr>
+              <tr>
+                <td><data value="bass-10-150">−65 dB</data></td>
+                <th scope="row">
+                  What it adds to a bass note with an overtone
+                  <small>
+                    50 and 100&nbsp;Hz in a low shelf at 150&nbsp;Hz, otherwise the same; <data value="bass-1-10">−35 dB</data> with the shortest times
+                  </small>
                 </th>
               </tr>
               <tr>
                 <td><data value="noise-f32-eight">−157 dBFS</data></td>
                 <th scope="row">
-                  Noise
-                  <small>of eight bands in <code>f32</code></small>
+                  Noise of eight bands
+                  <small>
+                    in <code>f32</code>, for sound that peaks at −12&nbsp;dBFS; it rises and falls with the sound
+                  </small>
                 </th>
               </tr>
               <tr>
                 <td><data value="neutral-changed">0</data></td>
                 <th scope="row">
                   Samples changed at neutral values
-                  <small>of <data value="neutral-samples">2,419,200</data> that were compared</small>
+                  <small>
+                    of <data value="neutral-samples">2,419,200</data> that were compared, at all rates and in mono, stereo, 5.1 and 7.1.4
+                  </small>
                 </th>
               </tr>
               <tr>
                 <td><data value="cost-four">0.20%</data></td>
                 <th scope="row">
-                  Share of one processor core
-                  <small>for four bands in stereo at 48&nbsp;kHz</small>
+                  Share of one processor core for four bands
+                  <small>
+                    in stereo at 48&nbsp;kHz, at rest; <data value="cost-four-reacting">1.11%</data> when all four react; on a desktop ARM processor from 2023
+                  </small>
                 </th>
               </tr>
             </tbody>
@@ -98,26 +121,26 @@
           lines follow. The text describes the settings that each one begins with, and a button brings them back.
         </p>
 
-        <h3>Several bands together</h3>
+        <h3>One band</h3>
         <p>
-          A low cut, a low shelf, two bells and a high shelf, as one might set them for a voice. The thin lines are the
-          bands, each measured alone.
+          A bell of 12&nbsp;dB at 12&nbsp;kHz with a Q of 1, at 44.1&nbsp;kHz. This is a hard case, because half of it lies close to the highest frequency that this rate can hold. The dashed line is the analog filter that the band has as its model.
         </p>
-        <figure data-graph="bands">
+        <figure data-graph="bode">
           <figcaption>
-            Bands follow each other, so their curves should add up in decibels. This graph shows whether they do, and
-            whether bands that overlap disturb each other.
+            What the band does to the level of each frequency, and below it to the phase. The levels follow the model. The phase leaves it near the top of the spectrum, where that of a digital filter has to arrive at 0° or 180°.
           </figcaption>
         </figure>
+        <p>
+          The circle beside the graph shows the same band by its poles (×) and zeros (○). The frequencies lie on the circle, from 0&nbsp;Hz on the right to Nyquist, half of the sample rate, on the left, and the lower half mirrors the upper one. A pole close to the circle makes a sharp peak there, which rings for long. A zero close to it pulls the frequencies beside it down. For a band in the bass, all of them crowd at 0&nbsp;Hz, and a button looks closer there.
+        </p>
 
         <h3>How far a band is from its model</h3>
         <p>
-          The largest difference from the analog filter that is the model of a band, by the frequency at which the band
-          lies.
+          The largest difference of the levels from the model, by the frequency at which a band lies.
         </p>
         <figure data-graph="worst-by-frequency">
           <figcaption>
-            This is a search at 44.1&nbsp;kHz, for a Q from 0.3 to 2. Below 2&nbsp;kHz, shelves and cuts are nearly exact.
+            The largest ones found at 44.1&nbsp;kHz, for gains up to 18&nbsp;dB and a Q from 0.3 to 2. Below 2&nbsp;kHz, shelves and cuts are nearly exact.
             Bells are not, because a wide one still changes the highest frequencies there.
           </figcaption>
         </figure>
@@ -126,38 +149,46 @@
         <p>Each has its measurement further down.</p>
         <ul>
           <li>
+            On anything but a single tone, a band that reacts fast adds tones. Two tones 50&nbsp;Hz apart get
+            <data value="beat-10-150">−54 dB</data> at the usual times and <data value="beat-1-10">−24 dB</data> at the shortest. This is what reacting quickly means for every such device, a compressor included. <a href="#tones">Other tones</a>
+          </li>
+          <li>
+            A reaction can lead a gain on to 36&nbsp;dB, and there the curves leave the model by up to
+            <data value="raised-36">2.34 dB</data>. <a href="#worst">Curves</a>
+          </li>
+          <li>
             A low cut with a Q above 2 leaves its model, by up to <data value="narrow-low-cut">2.85 dB</data> at a Q of 10.
             <a href="#worst">Curves</a>
           </li>
           <li>
-            The phase does not follow the model near the top of the spectrum. At 44.1&nbsp;kHz, a bell at 12&nbsp;kHz turns its own
-            frequency by <data value="phase-44">13°</data>, where the model turns it by none. <a href="#phase">Phase</a>
+            The phase does not follow the model near the top of the spectrum. The bell above turns its own frequency by
+            <data value="phase-44">13°</data>, where the model turns it by none. <a href="#phase">Phase</a>
           </li>
           <li>
-            A band in the bass reacts later than its attack says. At 50&nbsp;Hz, an attack of 10&nbsp;ms takes
-            <data value="attack-50">26 ms</data>. <a href="#attack">Attack and release</a>
+            A band in the bass reacts later than its times say. At 50&nbsp;Hz, an attack of 10&nbsp;ms takes
+            <data value="attack-50">27 ms</data> and a release of 150&nbsp;ms <data value="release-50">187 ms</data>.
+            <a href="#attack">Attack and release</a>
           </li>
           <li>
-            A shelf whose gain leaps by 18&nbsp;dB leaves a tick of up to <data value="leap-shelf">−34 dBFS</data>.
-            <a href="#leaps">Leaps</a>
-          </li>
-          <li>
-            Below 30&nbsp;Hz, a band that reacts fast bends the tone. At 20&nbsp;Hz the strongest harmonic reaches
-            <data value="harmonics-20">−55 dB</data>. <a href="#tones">Other tones</a>
+            A shelf whose gain leaps by 18&nbsp;dB leaves a tick of up to <data value="leap-shelf">−34 dBFS</data>,
+            <data value="leap-shelf-below">29 dB</data> below the peak of the sound. <a href="#leaps">Leaps</a>
           </li>
         </ul>
+
+        <h3>Words</h3>
+        <ul data-terms="attack and release; bell, shelf, cut; dBFS; draft and render; f32 and f64; false tone; group delay; latency; Nyquist frequency; overtone; phase; pole and zero; Q; range; ratio; sidechain; threshold"></ul>
       </section>
 
       <section id="path">
         <h2>How it works</h2>
         <p>
-          The sound itself passes only the filters. The rest of the drawing finds the numbers with which one band filters. A band whose ratio is 1 does not react, and then nothing listens.
+          The sound itself passes only the filters. The rest of the drawing finds the numbers with which one band filters. A band whose ratio is 1 does not react, and then nothing listens. Cuts never react.
         </p>
         <figure data-path>
           <figcaption>
             The path through one band. The filters run at the sample rate, and there is no oversampling. What lies on the
             shaded ground is worked out once in each control step, which is <data value="control-step">0.67 ms</data> at
-            48&nbsp;kHz, and the filters glide from one set of numbers to the next. Each name leads to its measurement.
+            48&nbsp;kHz, and the filters glide from one set of numbers to the next. The gain therefore follows the level one such step later. Each name leads to its measurement.
           </figcaption>
         </figure>
         <p>
@@ -178,7 +209,7 @@
         <h3>Several bands on a mix</h3>
         <figure data-comparison="hear-mix">
           <figcaption>
-            The five bands of the first graph. Listen for more weight in the bass drum, less of the hollow middle around
+            The bands of <a href="#graph-bands">Several bands together</a>. Listen for more weight in the bass drum, less of the hollow middle around
             400&nbsp;Hz, and brighter hi-hats. The beats should stay as short and as firm as they were.
           </figcaption>
         </figure>
@@ -220,33 +251,36 @@
           Nyquist.
         </p>
 
-        <h3>One band at every sample rate</h3>
+        <h3>Several bands together</h3>
         <p>
-          A bell of 12&nbsp;dB at 12&nbsp;kHz with a Q of 1 is a hard case, because half of it lies close to Nyquist at the lower
-          rates. The first graph shows its curves, the second what is left when the model is taken away.
+          A low cut, a low shelf, two bells and a high shelf, as one might set them for a whole mix. The thin lines are the
+          bands, each measured alone.
         </p>
-        <figure data-graph="magnitude">
+        <figure data-graph="bands">
           <figcaption>
-            The same settings should sound the same at every rate. The lines lie on top of each other where they do.
+            Bands follow each other, so their curves should add up in decibels. This graph shows whether they do, and
+            whether bands that overlap disturb each other.
           </figcaption>
         </figure>
+
+        <h3>One band at every sample rate</h3>
         <figure data-graph="deviation">
           <figcaption>
-            Differences of tenths of a decibel are lost in the graph above. Here they fill it. At 44.1 and 48&nbsp;kHz the
+            What is left of <a href="#graph-bode">the first graph of this page</a> when the model is taken away. The same settings should sound the same at every rate. At 44.1 and 48&nbsp;kHz the
             largest ones lie above 20&nbsp;kHz, in the last part before Nyquist, where the fit gives way first.
           </figcaption>
         </figure>
 
         <h3 id="worst">The worst cases</h3>
         <p>
-          One band proves little, so <data value="searched">29,766</data> of them were compared with their models: all kinds,
-          with frequencies from 1 to 40&nbsp;kHz, gains from −18 to 18&nbsp;dB and a Q from 0.1 to 10, above 2 only at 44.1&nbsp;kHz. For cuts, the comparison ends
+          One band proves little, so <data value="searched">30,558</data> of them were compared with their models: all kinds,
+          with frequencies from 1 to 40&nbsp;kHz, gains from −18 to 18&nbsp;dB and a Q from 0.3 to 2, at 44.1&nbsp;kHz also from 0.1 to 10. For cuts, the comparison ends
           where the model lets less than −24&nbsp;dB through. The equalizer promises its curves for a Q from 0.3 to 2, which
           the table covers.
         </p>
         <div class="scroll" tabindex="0" role="region" aria-label="Largest difference from the model by sample rate">
           <table>
-            <caption>Largest difference from the model</caption>
+            <caption>Largest difference found from the model</caption>
             <thead>
               <tr>
                 <th scope="col">Sample rate</th>
@@ -307,9 +341,12 @@
           <data value="worst-q">2.0</data>, heard at <data value="worst-rate">48 kHz</data>. It misses by
           <data value="worst">0.53 dB</data> at <data value="worst-at">19.4 kHz</data>. Such a steep cut is made of two filters whose errors add up, so 0.6&nbsp;dB are promised for it and 0.5&nbsp;dB for all others. One filter alone, as in a cut of 12&nbsp;dB for each octave, stays within
           <data value="gentle-high-cut">0.30 dB</data> for high cuts and <data value="gentle-low-cut">0.42 dB</data> for low
-          cuts. The steep low cut reaches <data value="steep-low-cut">0.51 dB</data>. Up to Nyquist, no curve rises more than
+          cuts. The steep low cut reaches <data value="steep-low-cut">0.51 dB</data>. Up to Nyquist, no curve that was compared rises more than
           <data value="beyond">0.46 dB</data> above the highest point of its model.
           <a href="#graph-worst-by-frequency">The second graph of this page</a> shows where a band has to lie to be off.
+        </p>
+        <p>
+          The promise ends with the gains that can be set, at 18&nbsp;dB. A reaction can add up to 18&nbsp;dB more to them. At 44.1&nbsp;kHz, bells and shelves that stand still at such a gain miss their models by up to <data value="raised-24">0.67 dB</data> at 24&nbsp;dB and <data value="raised-36">2.34 dB</data> at 36&nbsp;dB.
         </p>
         <figure data-graph="worst-by-q">
           <figcaption>
@@ -346,18 +383,13 @@
         <h2>Phase and time</h2>
         <p>
           The fit looks at levels only. What it does to the phase follows from that, and it differs from the model close
-          to Nyquist, where every real filter has to arrive at a phase of 0° or 180°.
+          to Nyquist, where the phase of every digital filter has to arrive at 0° or 180°.
         </p>
-        <figure data-graph="phase">
-          <figcaption>
-            Phase alone cannot be heard here, but it matters when the equalized sound is mixed with the original. At its
-            own frequency of 12&nbsp;kHz, the bell turns the phase by <data value="phase-44">13°</data> at 44.1&nbsp;kHz,
-            <data value="phase-96">4°</data> at 96&nbsp;kHz and <data value="phase-192">1°</data> at 192&nbsp;kHz. The model turns
-            it by 0°.
-          </figcaption>
-        </figure>
         <p>
-          In such a mix, at 44.1&nbsp;kHz, no frequency comes out more than
+          <a href="#graph-bode">The first graph of this page</a> shows it for a bell at 12&nbsp;kHz. The bell turns its own frequency by <data value="phase-44">13°</data> at 44.1&nbsp;kHz, <data value="phase-96">4°</data> at 96&nbsp;kHz and <data value="phase-192">1°</data> at 192&nbsp;kHz, and the model by 0°. A phase cannot be heard by itself, but it matters when the equalized sound is mixed with the original.
+        </p>
+        <p>
+          In such a mix, at 44.1&nbsp;kHz, no frequency was found to come out more than
           <data value="sum-with-original">0.61 dB</data> weaker than it would with the analog model. The promise is 0.7&nbsp;dB. This was searched with bells and shelves from 1 to 20&nbsp;kHz.
         </p>
         <figure data-graph="group-delay">
@@ -410,15 +442,56 @@
         </p>
         <figure data-graph="reaction">
           <figcaption>
-            Whether attack and release mean the same everywhere. They do from about 1&nbsp;kHz on. An attack of 10&nbsp;ms reaches
-            63% of its way after <data value="attack-8000">13 ms</data> at 8&nbsp;kHz, <data value="attack-1000">14 ms</data> at
-            1&nbsp;kHz, <data value="attack-200">17 ms</data> at 200&nbsp;Hz and <data value="attack-50">26 ms</data> at 50&nbsp;Hz.
+            Whether attack and release mean the same everywhere. They do from about 1&nbsp;kHz on. The table has the times after which the gain has gone 63% of its way.
           </figcaption>
         </figure>
+        <div class="scroll" tabindex="0" role="region" aria-label="Attack and release by the frequency of the band">
+          <table>
+            <caption>Times until 63% of the way, for a bell with a Q of 1 at 48&nbsp;kHz</caption>
+            <thead>
+              <tr>
+                <th scope="col">Frequency</th>
+                <th scope="col">Attack set to 10&nbsp;ms</th>
+                <th scope="col">Release set to 150&nbsp;ms</th>
+                <th scope="col">Attack set to 1&nbsp;ms</th>
+                <th scope="col">Release set to 10&nbsp;ms</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">50&nbsp;Hz</th>
+                <td><data value="attack-50">27 ms</data></td>
+                <td><data value="release-50">187 ms</data></td>
+                <td><data value="fast-attack-50">16 ms</data></td>
+                <td><data value="fast-release-50">41 ms</data></td>
+              </tr>
+              <tr>
+                <th scope="row">200&nbsp;Hz</th>
+                <td><data value="attack-200">17 ms</data></td>
+                <td><data value="release-200">175 ms</data></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr>
+                <th scope="row">1&nbsp;kHz</th>
+                <td><data value="attack-1000">14 ms</data></td>
+                <td><data value="release-1000">172 ms</data></td>
+                <td><data value="fast-attack-1000">4 ms</data></td>
+                <td><data value="fast-release-1000">24 ms</data></td>
+              </tr>
+              <tr>
+                <th scope="row">8&nbsp;kHz</th>
+                <td><data value="attack-8000">13 ms</data></td>
+                <td><data value="release-8000">171 ms</data></td>
+                <td></td>
+                <td></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p>
           Finding the level takes the rest of the time. A band listens through filters as narrow as itself, and in the
-          bass these take a few cycles to answer. With the shortest attack of 1&nbsp;ms, a band at 1&nbsp;kHz still needs
-          <data value="fast-attack-1000">4 ms</data>, and one at 50&nbsp;Hz <data value="fast-attack-50">16 ms</data>.
+          bass these take a few cycles to answer.
         </p>
         <figure data-graph="reaction-by-frequency">
           <figcaption>
@@ -441,22 +514,22 @@
             A tone of 1&nbsp;kHz at full scale, while a bell of 12&nbsp;dB and Q 2 swings over an octave around it. More than 1&nbsp;kHz
             away from the tone, the residue reaches <data value="swing-slow">−134 dB</data> for the slow swing and
             <data value="swing-fast">−100 dB</data> for the fast one. For a tone of 5&nbsp;kHz the fast swing leaves
-            <data value="swing-fast-5k">−96 dB</data>. At rest, only the rounding of <code>f64</code> is left.
+            <data value="swing-fast-5k">−96 dB</data>. At rest, only the rounding of <code>f64</code> is left. This is a mild case: a bell of 18&nbsp;dB with a Q of 10 leaves <data value="swing-hard">−77 dB</data>, and <data value="swing-hardest">−53 dB</data> when it swings over four octaves.
           </figcaption>
         </figure>
 
         <h3 id="leaps">Leaps</h3>
         <p>
-          When a value leaps, the band does not follow at once, because that would click. It moves there within about 50&nbsp;ms, or up to 200&nbsp;ms for the highest Q. To see what is still heard of it, the band gets a soft sound of 110 and
-          331&nbsp;Hz, which has nothing above 4&nbsp;kHz. Whatever appears there comes from the leap.
+          When a value leaps, the band does not follow at once, because that would click. It moves there within about 50&nbsp;ms, or up to 200&nbsp;ms for the highest Q. To see what is still heard of it, the band gets a sound of 110 and
+          331&nbsp;Hz with a peak of <data value="leap-sound">−4 dBFS</data>, which has nothing above 4&nbsp;kHz. Whatever appears there comes from the leap.
         </p>
         <figure data-graph="leap">
           <figcaption>
-            Peaks above 4&nbsp;kHz, with a leap at 0&nbsp;ms. How loud a tick is depends on where in the wave it falls, so the leaps
+            Peaks above 4&nbsp;kHz, with a leap at 0&nbsp;ms. The filter that separates them spreads each over 2&nbsp;ms on both sides, so the lines rise before the leap. How loud a tick is depends on where in the wave it falls, so the leaps
             were repeated at 16 moments at 48&nbsp;kHz. The loudest were <data value="leap-frequency">−54 dBFS</data> for the
             frequency, <data value="leap-q">−50 dBFS</data> for Q, <data value="leap-kind">−50 dBFS</data> for the kind,
             <data value="leap-off">−53 dBFS</data> for switching off and <data value="leap-shelf">−34 dBFS</data> for the
-            gain of a shelf.
+            gain of a shelf, <data value="leap-shelf-below">29 dB</data> below the peak of the sound.
           </figcaption>
         </figure>
         <p>
@@ -467,32 +540,68 @@
 
       <section id="tones">
         <h2>Other tones and noise</h2>
-        <h3>Distortion of a single tone</h3>
+        <h3>What a band adds</h3>
+        <p>
+          At rest a filter adds only rounding, all together <data value="rest-f32">−151 dB</data> in <code>f32</code> and
+          <data value="rest-f64">−294 dB</data> in <code>f64</code>. A band that reacts multiplies the sound by a moving gain, and whatever moves the gain within a cycle makes tones that were not there. A single tone has a level that stands still, so its gain does too. A note with overtones, or two tones that beat, have one that swells and fades, and a fast band follows it.
+        </p>
+        <div class="scroll" tabindex="0" role="region" aria-label="What a band that reacts adds, by attack and release">
+          <table>
+            <caption>
+              All that is added, against the sound, at 48&nbsp;kHz with a ratio of 4, a threshold of −24&nbsp;dB and a sound of −6&nbsp;dBFS
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Attack and release</th>
+                <th scope="col">One tone, the worst from 20&nbsp;Hz up</th>
+                <th scope="col">Bass note, 50 and 100&nbsp;Hz</th>
+                <th scope="col">Two tones, 1,000 and 1,050&nbsp;Hz</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">1 and 10&nbsp;ms, the shortest</th>
+                <td><data value="tone-1-10">−79 dB</data></td>
+                <td><data value="bass-1-10">−35 dB</data></td>
+                <td><data value="beat-1-10">−24 dB</data></td>
+              </tr>
+              <tr>
+                <th scope="row">1 and 150&nbsp;ms</th>
+                <td><data value="tone-1-150">−96 dB</data></td>
+                <td><data value="bass-1-150">−56 dB</data></td>
+                <td><data value="beat-1-150">−43 dB</data></td>
+              </tr>
+              <tr>
+                <th scope="row">10 and 150&nbsp;ms, the defaults</th>
+                <td><data value="tone-10-150">−106 dB</data></td>
+                <td><data value="bass-10-150">−65 dB</data></td>
+                <td><data value="beat-10-150">−54 dB</data></td>
+              </tr>
+              <tr>
+                <th scope="row">50 and 500&nbsp;ms</th>
+                <td><data value="tone-50-500">−129 dB</data></td>
+                <td><data value="bass-50-500">−89 dB</data></td>
+                <td><data value="beat-50-500">−78 dB</data></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Longer times are the remedy, and the release counts as much as the attack. This belongs to reacting fast, and every compressor does it.
+        </p>
         <figure data-graph="distortion">
           <figcaption>
-            The strongest tone that was not played, for a tone at −6&nbsp;dBFS in the middle of a bell. At rest a filter adds
-            only rounding: at most <data value="rest-f32">−175 dB</data> in <code>f32</code> and
-            <data value="rest-f64">−289 dB</data> in <code>f64</code>. A band that reacts multiplies the sound by a moving
-            gain, and each ripple of that gain makes harmonics.
+            All that a band adds to a tone of −6&nbsp;dBFS in the middle of a bell of 6&nbsp;dB, with the threshold at −24&nbsp;dB. The level that a band follows stands still only for a tone. It is found from about 5&nbsp;ms of the sound, so the deepest tones, with a cycle of up to 50&nbsp;ms, are the hardest. Choose the note with an overtone to see the difference that a second tone makes.
           </figcaption>
         </figure>
         <p>
-          From 30&nbsp;Hz on, the strongest harmonic stays at <data value="harmonics">−111 dB</data> with an attack of 1&nbsp;ms and at
-          <data value="harmonics-slow">−121 dB</data> with 10&nbsp;ms. The level that a band follows stands still only for tones
-          above that. At 20&nbsp;Hz it moves within each cycle, and the harmonics rise to
-          <data value="harmonics-20">−55 dB</data> and <data value="harmonics-20-slow">−64 dB</data>.
+          The hardest case found for a single tone is one of 20&nbsp;Hz at 192&nbsp;kHz, about 36&nbsp;dB above the threshold of a bell with a Q of 10 and a ratio of 20. It gets <data value="hardest">−67 dB</data> at the default times and <data value="hardest-short">−41 dB</data> at the shortest.
         </p>
 
         <h3>Two tones</h3>
-        <p>
-          Two tones close to each other swell and fade as their waves meet. A band that reacts follows this, and its gain
-          then moves at the rate of the beat.
-        </p>
         <figure data-graph="two-tones">
           <figcaption>
-            Two tones of −12&nbsp;dBFS, 50&nbsp;Hz apart, in a bell of 6&nbsp;dB. New tones appear at the same distance on both sides. Against the two, the strongest reaches <data value="beat-fast">−44 dB</data> with an attack of 1&nbsp;ms, <data value="beat">−54 dB</data> with
-            10&nbsp;ms and <data value="beat-slow">−67 dB</data> with 50&nbsp;ms. This belongs to reacting fast, and any compressor
-            does it. A longer attack is the remedy.
+            Two tones of −12&nbsp;dBFS each, 50&nbsp;Hz apart, in a bell of 6&nbsp;dB with the threshold at −24&nbsp;dB. They swell and fade as their waves meet, and the gain moves at the rate of this beat. New tones appear at the same distance on both sides.
           </figcaption>
         </figure>
 
@@ -502,7 +611,7 @@
             What the arithmetic adds to white noise with a peak of −12&nbsp;dBFS. The dashed line is the least that
             <code>f32</code> can have: the exact result, rounded once. The filters compute in <code>f64</code> and round
             after each band, so one band lies on that line, at <data value="noise-f32">−166 dBFS</data> in all, and eight
-            bands come to <data value="noise-f32-eight">−157 dBFS</data>.
+            bands come to <data value="noise-f32-eight">−157 dBFS</data>. This noise rises and falls with the sound: for one that peaks at full scale it is 12&nbsp;dB louder.
           </figcaption>
         </figure>
         <p>
@@ -569,6 +678,9 @@
           has fallen by 160&nbsp;dB. A steady sine, measured on its own, gives the same result to better than −150&nbsp;dB.
         </p>
         <p>
+          Poles and zeros are found from the same response. A filter with two poles gives each sample from the two before it, so a few samples tell the numbers with which it works, exactly up to rounding. They give the whole measured curve again to within −115&nbsp;dB. A steep cut is measured as its two filters, one after the other.
+        </p>
+        <p>
           The models are the usual formulas for analog filters with two poles, written down separately from those in the
           equalizer. A cut of 24&nbsp;dB for each octave is a Butterworth filter of fourth order when its Q is 0.71.
         </p>
@@ -578,7 +690,7 @@
           that would blur it.
         </p>
         <p>
-          In spectra, all tones and movements have whole numbers of cycles, so no window is needed. The lowest values in
+          In spectra, all tones and movements have whole numbers of cycles, so no window is needed. What a band adds to a tone is all that is left of one second of sound when the tones that were played are taken away, once nothing moves any more. The lowest values in
           the graph of the swinging bell are the floor of this method in <code>f64</code>, below −300&nbsp;dB. The filter that
           separates the ticks leaves about −140&nbsp;dB of the soft sound, which is the floor of the graph of the leaps. Noise
           in <code>f64</code> is the difference between two runs at different levels, as nothing more exact is there to
@@ -589,7 +701,7 @@
           the engine, except those about time, and fails when one of them no longer fits. The program also runs by itself.
           This prints the lines of a graph:
         </p>
-        <pre tabindex="0"><code>cargo run --release -p tonemill-reports -- equalizer magnitude frequency=8000 q=2</code></pre>
+        <pre tabindex="0"><code>cargo run --release -p tonemill-reports -- equalizer bode frequency=8000 q=2</code></pre>
       </section>
     </main>
 

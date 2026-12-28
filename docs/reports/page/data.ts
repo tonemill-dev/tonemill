@@ -36,6 +36,10 @@ export interface Graph {
   source: "live" | "stored" | "timed";
   x: Axis;
   y: Axis;
+  /// The axis of a second graph below the first one, with the same controls and the same cursor.
+  below?: Axis;
+  /// Whether poles and zeros are drawn beside them. Then one of the controls is the sample rate.
+  hasPlane: boolean;
   controls: Control[];
 }
 
@@ -50,6 +54,9 @@ export type Ink =
 export interface Curve {
   name: string;
   ink: Ink;
+  /// The part of the figure to which it belongs. Poles and zeros are points, by their distances from
+  /// 1 to the right and upwards.
+  place: "graph" | "below" | "poles" | "zeros";
   x: number[];
   y: (number | null)[];
 }
@@ -82,6 +89,8 @@ export function sounds(printed: Uint8Array<ArrayBuffer>): Sounds {
 
 export interface Measured {
   report: string;
+  /// A mark of what the first graph prints on the machine that stored this.
+  digest: string;
   graphs: Record<string, Graph>;
   comparisons: Record<string, Comparison>;
   curves: Record<string, Curve[]>;
@@ -94,13 +103,17 @@ export interface Cost {
 
 /// How a sound passes through a node, as a drawing. It stands in the folder of a report.
 export interface Path {
+  /// Shaded grounds, each with what its parts have in common, such as "worked out once per control
+  /// step". Each is drawn as one rectangle, so parts that stand apart need one each.
+  grounds?: Record<string, string>;
   /// In the order in which they are read aloud.
   parts: PathPart[];
   /// From one part to others.
   edges: { from: string; to: string; kind: EdgeKind }[];
 }
 
-export type EdgeKind = "sound" | "heard" | "steers";
+/// Sound that comes out, sound that is only listened to, numbers, and notes.
+export type EdgeKind = "sound" | "heard" | "steers" | "notes";
 
 export interface PathPart {
   name: string;
@@ -114,8 +127,8 @@ export interface PathPart {
   controls?: string[];
   /// The id of the section that measures it.
   section?: string;
-  /// Whether it is worked out once for each control step, and not for each sample.
-  isSlow?: boolean;
+  /// The name of the ground on which it stands.
+  ground?: string;
 }
 
 /// The values of the controls of a graph, by their names.

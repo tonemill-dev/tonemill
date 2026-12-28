@@ -13,7 +13,8 @@ export function valueAt(part: number, [low, high]: Range, isLogarithmic: boolean
   return isLogarithmic ? low * (high / low) ** part : low + (high - low) * part;
 }
 
-function step(size: number): number {
+/// The next of the numbers 1, 2 and 5 and their multiples of ten.
+export function step(size: number): number {
   const decade = 10 ** Math.floor(Math.log10(size));
   const rest = size / decade;
   return decade * (rest <= 1 ? 1 : rest <= 2 ? 2 : rest <= 5 ? 5 : 10);
@@ -62,7 +63,10 @@ export function mark(value: number, unit: string): string {
 export function written(value: number, axis: Pick<Axis, "unit" | "isLogarithmic">, range: Range): string {
   let text: string;
   let { unit } = axis;
-  if (unit === "Hz" && value >= 1000) {
+  if (unit === "Hz" && !axis.isLogarithmic) {
+    // Such an axis shows single tones side by side.
+    text = digits(value, 0);
+  } else if (unit === "Hz" && value >= 1000) {
     text = digits(value / 1000, 2);
     unit = "kHz";
   } else if (axis.isLogarithmic) {
@@ -77,9 +81,9 @@ export function written(value: number, axis: Pick<Axis, "unit" | "isLogarithmic"
 
 /// What is seen at first. Along the lines, the axis ends where they end. Across, it grows with what
 /// a reader sets, up to three times its size, so that a cut that falls forever does not hide
-/// everything else.
-export function firstView(x: Axis, y: Axis, curves: Curve[]): { x: Range; y: Range } {
-  const last = Math.max(...curves.map((curve) => curve.x.at(-1) ?? x.low));
+/// everything else. `all` are the lines that share the axis along them.
+export function firstView(x: Axis, y: Axis, curves: Curve[], all = curves): { x: Range; y: Range } {
+  const last = Math.max(...all.map((curve) => curve.x.at(-1) ?? x.low));
   const across: Range = [x.low, Math.min(x.high, last)];
   if (y.isLogarithmic || y.isFixed) return { x: across, y: [y.low, y.high] };
   let [lowest, highest] = [y.low, y.high];
