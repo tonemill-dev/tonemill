@@ -1,7 +1,5 @@
 //! What nodes share: names, and the way from a session and its parameters to what a tool needs.
 
-use std::f64::consts::FRAC_1_SQRT_2;
-
 use tonemill_core::node::{
     Activity, AudioInput, AudioKey, AudioOutput, NodeError, NoteInput, Place, Session, Start,
     Stretch,
@@ -275,16 +273,6 @@ pub(crate) fn toward_hertz(from: f64, wanted: f64, q: f64) -> f64 {
     math::clamp(wanted, from / most, from * most)
 }
 
-/// A low or a high cut without a bump.
-pub(crate) const fn cut(kind: FilterKind, hertz: f64) -> Band {
-    Band {
-        kind,
-        hertz,
-        q: FRAC_1_SQRT_2,
-        gain: 0.0,
-    }
-}
-
 /// The frequencies in hertz at which the control of a cut switches it off.
 pub(crate) const NO_LOW_CUT: f64 = 20.0;
 pub(crate) const NO_HIGH_CUT: f64 = 40_000.0;
@@ -303,7 +291,7 @@ pub(crate) struct Cut {
 impl Cut {
     /// One without a share.
     pub(crate) fn new(kind: FilterKind, channels: usize, session: &Session) -> Self {
-        let band = cut(kind, NO_LOW_CUT);
+        let band = Band::cut(kind, NO_LOW_CUT);
         Self {
             kind,
             hertz: band.hertz,
@@ -321,10 +309,10 @@ impl Cut {
             self.filter.reset();
         }
         self.share.begin(share, most);
-        let before = cut(self.kind, self.hertz);
+        let before = Band::cut(self.kind, self.hertz);
         self.hertz = toward_hertz(before.hertz, wanted, before.q);
         if !self.share.stands_at(0.0) {
-            self.band.begin(before, cut(self.kind, self.hertz));
+            self.band.begin(before, Band::cut(self.kind, self.hertz));
         }
     }
 

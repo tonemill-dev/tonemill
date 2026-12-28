@@ -1,14 +1,12 @@
 //! Short noise, as of a stick, wires or beads.
 
 use tonemill_core::chance::Chance;
-use tonemill_core::unit::Seconds;
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
-use super::filter::{Filter, FilterKind, MovingBand, process_both};
+use super::filter::{Band, Filter, FilterKind, MovingBand, process_both};
 use super::memory::Memory;
 use super::noise::{Noise, NoiseColour};
-use super::{TIMES, number};
-use crate::common::{cut, samples};
+use super::{TIMES, number, whole};
 
 /// How a [`Burst`] of noise sounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,7 +135,7 @@ impl Burst {
             band: blow.band,
             passed: 0,
             step,
-            cuts: Self::CUTS.map(|kind| MovingBand::new(cut(kind, 1_000.0), rate, step)),
+            cuts: Self::CUTS.map(|kind| MovingBand::new(Band::cut(kind, 1_000.0), rate, step)),
             filters: [Filter::new(1), Filter::new(1)],
             strokes: 0,
             until: 0,
@@ -181,7 +179,7 @@ impl Burst {
         self.fallen = 1.0;
         self.missing = 1.0;
         self.until = if self.strokes > 0 {
-            samples(Seconds(self.blow.strokes.apart), self.rate).max(1)
+            whole((self.blow.strokes.apart * f64::from(self.rate.hz())).round()).max(1)
         } else {
             usize::MAX
         };
@@ -211,7 +209,7 @@ impl Burst {
         self.passed = 0;
         let ways = self.from.into_iter().zip(band);
         for ((cuts, kind), (before, now)) in self.cuts.iter_mut().zip(Self::CUTS).zip(ways) {
-            cuts.begin(cut(kind, before), cut(kind, now));
+            cuts.begin(Band::cut(kind, before), Band::cut(kind, now));
         }
         self.decay = decay;
         self.pace();

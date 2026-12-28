@@ -1,6 +1,6 @@
 //! Filters whose curves are those of analog ones, and which can move while they sound.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
@@ -43,6 +43,16 @@ pub struct Band {
 }
 
 impl Band {
+    /// A low or a high cut without a bump.
+    pub(crate) const fn cut(kind: FilterKind, hertz: f64) -> Self {
+        Self {
+            kind,
+            hertz,
+            q: FRAC_1_SQRT_2,
+            gain: 0.0,
+        }
+    }
+
     /// The level of the analog filter at a frequency, in decibels.
     #[must_use]
     pub fn level(&self, hertz: f64) -> f64 {
