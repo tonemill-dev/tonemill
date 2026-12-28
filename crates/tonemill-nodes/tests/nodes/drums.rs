@@ -228,6 +228,180 @@ fn hi_hats_and_cymbals_are_dense_like_metal() {
     }
 }
 
+/// How often a sound gets louder again by more than 6 dB, in parts of a few milliseconds.
+fn beats(sound: &[f64], samples: usize) -> usize {
+    let (mut low, mut high, mut beats) = (300.0, -300.0, 0);
+    for level in sound.chunks_exact(samples).map(mean) {
+        if level > low + 6.0 {
+            beats += 1;
+            (low, high) = (300.0, level);
+        } else if level > high {
+            high = level;
+        } else if level < high - 6.0 {
+            low = math::min(low, level);
+        }
+    }
+    beats
+}
+
+/// Several hands, teeth that rattle or that a stick is drawn over, and the ball in a whistle.
+#[test]
+fn some_sounds_are_many_quick_ones() {
+    let heard = |sound, seconds| beats(&strike(kit(HZ), seconds, sound), 96);
+    assert!((2..=4).contains(&heard(Sound::HandClap, 0.06)));
+    assert!((10..=30).contains(&heard(Sound::Vibraslap, 1.0)));
+    assert!((5..=9).contains(&heard(Sound::ShortGuiro, 0.2)));
+    assert!((20..=35).contains(&heard(Sound::LongGuiro, 0.5)));
+    assert!(heard(Sound::AcousticSnare, 0.06) <= 1);
+
+    let whistle = strike(kit(HZ), 0.5, Sound::LongWhistle);
+    let levels: Vec<_> = whistle[4_800..].chunks_exact(240).map(mean).collect();
+    let turns = levels
+        .windows(3)
+        .filter(|three| three[1] > math::max(three[0], three[2]));
+    // 38 times in a second, for 0.4 s.
+    assert!((12..=18).contains(&turns.count()));
+}
+
+/// The pitch of a sound with one strong tone, by how often it crosses zero.
+fn pitch(sound: &[f64]) -> f64 {
+    let crossings = sound.windows(2).filter(|two| two[0] < 0.0 && two[1] >= 0.0);
+    number(crossings.count()) * f64::from(HZ) / number(sound.len())
+}
+
+/// A blow stretches a skin, the more so the harder it is.
+#[test]
+fn the_pitch_of_a_skin_falls_further_after_a_hard_blow() {
+    for sound in [Sound::LowFloorTom, Sound::HighTom, Sound::BassDrum] {
+        let (key, place) = key(sound);
+        let falls = |velocity: f64| {
+            let rig = kit(HZ).with(drums::NOISE.at(place), SILENT);
+            let sound = play(rig, 0.5, &[(0, 0, start(1, key, velocity))]);
+            // How many cycles there are more at first than later in the same time.
+            let cycles = |from: f64| pitch(part(&sound, from, 0.06));
+            cycles(0.0) / cycles(0.25)
+        };
+        let (soft, hard) = (falls(0.3), falls(1.0));
+        assert!(hard > 1.12, "{sound:?}: {hard}");
+        assert!(soft < 1.0 + 0.4 * (hard - 1.0), "{sound:?}: {soft}, {hard}");
+    }
+}
+
+/// A sound of nothing but noise is as loud as it is heard, and does not give way as if it were
+/// silent.
+#[test]
+fn noise_counts_when_the_quietest_gives_way() {
+    let hit = |step, id, sound: Sound, velocity| (step, 0, start(id, key(sound).0, velocity));
+    let clap = hit(0, 1, Sound::HandClap, 1.0);
+    let two = || kit(HZ).set(drums::VOICES, 2);
+    let events = [
+        clap,
+        hit(0, 2, Sound::Claves, 0.1),
+        hit(15, 3, Sound::OpenTriangle, 0.1),
+    ];
+    let alone = play(two(), 0.1, &[clap]);
+    let sound = play(two(), 0.1, &events);
+    // The clap goes on: what there is beside it is much quieter.
+    let rest = sound.iter().zip(&alone).map(|(all, clap)| all - clap);
+    let rest: Vec<_> = rest.collect();
+    let (rest, clap) = (part(&rest, 0.02, 0.05), part(&alone, 0.02, 0.05));
+    assert!(mean(rest) < mean(clap) - 15.0);
+}
+
+/// A pitch between two keys plays the closer one, bent as far as it is away.
+#[test]
+fn a_pitch_between_two_keys_plays_the_closer_one() {
+    let (snare, _) = key(Sound::AcousticSnare);
+    let one = |pitch| play(kit(HZ), 0.3, &[(0, 0, start(1, pitch, 0.8))]);
+    let (whole, above, below) = (one(snare), one(snare + 0.4), one(snare - 0.4));
+    let tone = |sound: &[f64], semitones: f64| {
+        level_at(
+            part(sound, 0.03, 0.15),
+            HZ,
+            180.0 * math::semitones_to_ratio(semitones),
+        )
+    };
+    for (sound, semitones) in [(&whole, 0.0), (&above, 0.4), (&below, -0.4)] {
+        assert!(
+            (loudest(sound) - loudest(&whole)).abs() < 1.5,
+            "{semitones}"
+        );
+        assert!(tone(sound, semitones) > tone(sound, semitones + 3.0) + 6.0);
+    }
+}
+
+/// The skins of a snare are more than two tones, and its wires come after them.
+#[test]
+fn the_wires_of_a_snare_come_after_its_skins() {
+    let (_, place) = key(Sound::AcousticSnare);
+    let snare = strike(kit(HZ), 0.3, Sound::AcousticSnare);
+    let skins = strike(
+        kit(HZ).with(drums::NOISE.at(place), SILENT),
+        0.3,
+        Sound::AcousticSnare,
+    );
+    let upper = level_at(part(&skins, 0.0, 0.1), HZ, 520.0);
+    assert!(upper > level_at(part(&skins, 0.0, 0.1), HZ, 180.0) - 30.0);
+    assert!(upper > level_at(part(&skins, 0.0, 0.1), HZ, 900.0) + 10.0);
+
+    let noise = snare.iter().zip(&skins).map(|(all, skins)| all - skins);
+    let noise: Vec<_> = noise.collect();
+    let highs = |from| tick(part(&noise, from, 0.01), HZ, 0);
+    assert!(highs(0.02) > highs(0.0) - 3.0 && highs(0.02) > highs(0.1) + 6.0);
+    let peak = |sound: &[f64]| {
+        let levels: Vec<_> = sound.chunks(240).map(mean).collect();
+        let highest = levels.iter().copied().fold(-300.0, math::max);
+        levels
+            .iter()
+            .position(|level| *level >= highest)
+            .expect("one")
+    };
+    assert!(
+        peak(&skins) <= 2 && peak(&noise) >= 2,
+        "{}, {}",
+        peak(&skins),
+        peak(&noise)
+    );
+}
+
+/// The stick on a ride is heard first, and what rings after it is much quieter. A crash swells.
+#[test]
+fn a_ride_begins_with_the_stick() {
+    let after = |sound| {
+        let sound = strike(kit(HZ), 0.3, sound);
+        mean(part(&sound, 0.0, 0.004)) - mean(part(&sound, 0.05, 0.05))
+    };
+    assert!(after(Sound::RideCymbal) > 5.0 && after(Sound::RideBell) > 5.0);
+    assert!(after(Sound::CrashCymbal) < 0.0);
+}
+
+/// None hides the others in a beat: with the same velocity, no drum is far from the rest.
+#[test]
+fn the_kit_is_balanced() {
+    let loud = |sound| mean(&strike(kit(HZ), 0.4, sound));
+    let drums = [
+        Sound::AcousticBassDrum,
+        Sound::BassDrum,
+        Sound::AcousticSnare,
+        Sound::ElectricSnare,
+        Sound::LowFloorTom,
+        Sound::HighTom,
+        Sound::CrashCymbal,
+    ];
+    let levels = drums.map(loud);
+    let (low, high) = levels.iter().fold((0.0, -300.0), |(low, high), level| {
+        (math::min(low, *level), math::max(high, *level))
+    });
+    assert!(high - low < 8.0, "{levels:?}");
+    for sound in [Sound::ClosedHiHat, Sound::OpenHiHat, Sound::RideCymbal] {
+        let level = loud(sound);
+        assert!(
+            (low - 12.0..high).contains(&level),
+            "{sound:?}: {level}, {levels:?}"
+        );
+    }
+}
+
 /// The energy of a blow goes from the low tones of a cymbal to the high ones.
 #[test]
 fn the_highs_of_a_crash_build_up() {
@@ -310,19 +484,29 @@ fn sounds_of_a_group_stop_each_other() {
     assert!(fading[0] > fading[1] && fading[1] > fading[2] && fading[1] > -75.0);
 }
 
-/// Those that are blown or rubbed last as long as their name says.
+/// Those that are blown or rubbed stop at once, and the long ones much later than the short ones.
 #[test]
 fn what_is_blown_ends() {
-    for (sound, seconds) in [
-        (Sound::ShortWhistle, 0.12),
-        (Sound::LongWhistle, 0.55),
-        (Sound::MuteCuica, 0.07),
-        (Sound::OpenCuica, 0.26),
-    ] {
+    let lasts = |sound| {
         let sound = strike(kit(HZ), 0.8, sound);
-        let level = |from| mean(part(&sound, from, 0.02));
-        assert!(level(seconds - 0.03) > level(0.02) - 10.0);
-        assert!(level(seconds + 0.05) < level(0.02) - 40.0);
+        let levels: Vec<_> = sound.chunks(480).map(mean).collect();
+        let last = |below: f64| {
+            let loud = levels.iter().rposition(|level| *level > levels[2] - below);
+            loud.expect("it sounds")
+        };
+        // From loud to nothing in less than 60 ms.
+        assert!(last(50.0) < last(15.0) + 6);
+        last(15.0)
+    };
+    for (short, long) in [
+        (Sound::ShortWhistle, Sound::LongWhistle),
+        (Sound::MuteCuica, Sound::OpenCuica),
+    ] {
+        let (short, long) = (lasts(short), lasts(long));
+        assert!(
+            short >= 5 && long > 2 * short && long < 70,
+            "{short}, {long}"
+        );
     }
 }
 

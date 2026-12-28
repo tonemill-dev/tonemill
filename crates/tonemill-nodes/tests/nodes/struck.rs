@@ -429,6 +429,207 @@ fn pressure_damps_and_timbre_brightens() {
     }
 }
 
+/// The seconds in which one partial falls by 60 dB, from its levels at two moments.
+fn rings(sound: &[f64], ratio: f64, pitch: f64, [from, to]: [f64; 2]) -> f64 {
+    let level = |from| level_at(part(sound, from, 0.1), HZ, ratio * hertz(pitch));
+    60.0 * (to - from) / (level(from) - level(to))
+}
+
+/// The tone of each rings as long as recordings of real ones do, which are those of the materials.
+#[test]
+fn materials_ring_as_long_as_real_ones() {
+    for (material, pitch, ratio, moments, seconds) in [
+        (Material::Marimba, 48.0, 1.0, [0.1, 2.0], 5.0..10.0),
+        (Material::Marimba, 72.0, 1.0, [0.1, 1.0], 1.6..3.0),
+        (Material::Marimba, 96.0, 1.0, [0.05, 0.3], 0.3..0.8),
+        (Material::Vibraphone, 60.0, 1.0, [0.1, 2.0], 9.0..18.0),
+        (Material::Vibraphone, 81.0, 1.0, [0.1, 2.0], 6.0..11.0),
+        (Material::Glockenspiel, 84.0, 1.0, [0.1, 2.0], 6.0..10.0),
+        (Material::Glockenspiel, 108.0, 1.0, [0.1, 0.6], 1.3..2.6),
+        // Of a tube, the partials an octave above its tone.
+        (Material::TubularBell, 72.0, 2.0, [0.1, 2.0], 8.0..24.0),
+        // Overtones are short: bars of wood and metal are a tone soon after the strike.
+        (Material::Marimba, 60.0, 4.02, [0.05, 0.3], 0.5..1.8),
+        (Material::Vibraphone, 60.0, 4.01, [0.05, 0.5], 1.2..4.0),
+        (Material::Glockenspiel, 84.0, 2.71, [0.05, 0.4], 0.7..1.6),
+    ] {
+        let sound = ring(rig(material), 2.2, pitch);
+        let found = rings(&sound, ratio, pitch, moments);
+        assert!(
+            seconds.contains(&found),
+            "{material:?}, {ratio} at {pitch}: {found}"
+        );
+    }
+}
+
+/// What tells a piano from a bell and from an electric one, as three recorded pianos have it.
+#[test]
+fn a_piano_is_no_bell() {
+    let piano = |pitch: f64| {
+        let usual = rig(Material::Piano).with(struck::NOISE, Decibels(0.0));
+        ring(usual, 1.2, pitch)
+    };
+    let level = |sound: &[f64], ratio: f64, pitch: f64| {
+        level_at(part(sound, 0.0, 0.1), HZ, ratio * hertz(pitch))
+    };
+    // High up, the overtones are far behind.
+    let high = piano(84.0);
+    let first = level(&high, 1.0, 84.0);
+    for (ratio, behind) in [(2.01, 5.0..20.0), (3.03, 14.0..34.0), (4.1, 18.0..50.0)] {
+        let found = first - level(&high, ratio, 84.0);
+        assert!(behind.contains(&found), "{ratio}: {found}");
+    }
+    // The hammer knocks, below the tone.
+    let knock = |from| {
+        let part = part(&high, from, 0.05);
+        let bands = (6..60).map(|ten| level_at(part, HZ, 10.0 * f64::from(ten)));
+        bands.fold(-300.0, math::max) - first
+    };
+    assert!((-30.0..-8.0).contains(&knock(0.0)), "{}", knock(0.0));
+    assert!(knock(0.2) < knock(0.0) - 8.0, "{}", knock(0.2));
+
+    // It falls faster than in the middle, but something of it stays.
+    let [middle, high] = [60.0, 84.0].map(|pitch| {
+        let sound = piano(pitch);
+        let level = |from| level_at(part(&sound, from, 0.1), HZ, hertz(pitch));
+        [level(0.0) - level(0.4), level(0.0) - level(1.0)]
+    });
+    assert!(high[0] > middle[0] + 5.0, "{high:?}, {middle:?}");
+    assert!((16.0..36.0).contains(&high[1]), "{high:?}");
+
+    // Every partial decays twice, not only the lowest.
+    let sound = ring(rig(Material::Piano), 6.0, 48.0);
+    for ratio in [3.0, 5.01, 8.03] {
+        let (early, late) = (
+            rings(&sound, ratio, 48.0, [0.05, 0.6]),
+            rings(&sound, ratio, 48.0, [4.0, 5.5]),
+        );
+        assert!(late > 1.4 * early, "{ratio}: {early}, {late}");
+    }
+}
+
+/// Octaves of a piano are a little wide, as tuners make them. Those of the others are pure.
+#[test]
+fn a_piano_has_wide_octaves() {
+    let cents = |material: Material, pitch: f64| {
+        let sound = ring(rig(material), 1.1, pitch);
+        let level = |cents: i32| {
+            let ratio = math::exp2(f64::from(cents) / 1_200.0);
+            level_at(part(&sound, 0.0, 1.0), HZ, ratio * hertz(pitch))
+        };
+        (-30..=30)
+            .max_by(|one, other| level(*one).total_cmp(&level(*other)))
+            .expect("some")
+    };
+    let [low, middle, high] = [33.0, 69.0, 105.0].map(|pitch| cents(Material::Piano, pitch));
+    assert!((-20..=-5).contains(&low), "{low}");
+    assert!((-1..=1).contains(&middle), "{middle}");
+    assert!((5..=20).contains(&high), "{high}");
+    assert!(cents(Material::Glockenspiel, 105.0).abs() <= 1);
+}
+
+/// Bars between those that were measured have ratios between theirs.
+#[test]
+fn a_bar_between_two_measured_ones_lies_between_them() {
+    // Between the bars at 440 and 880 Hz, half an octave from each.
+    let sound = ring(rig(Material::Marimba), 0.3, 75.0);
+    let level = |ratio: f64| level_at(part(&sound, 0.0, 0.2), HZ, ratio * hertz(75.0));
+    let between = f64::midpoint(4.04, 3.32);
+    assert!(level(between) > level(4.04) + 10.0);
+    assert!(level(between) > level(3.32) + 10.0);
+}
+
+/// The highest strings have no dampers.
+#[test]
+fn the_top_of_a_piano_rings_on() {
+    let lost = |pitch: f64| {
+        let ended = [(0, start(1, pitch, 0.7)), (150, end(1))];
+        let after = |events| mean(part(&play(rig(Material::Piano), 0.7, events), 0.4, 0.1));
+        after(&ended[..1]) - after(&ended)
+    };
+    assert!(lost(84.0) > 15.0, "{}", lost(84.0));
+    assert!(lost(96.0) < 2.0, "{}", lost(96.0));
+}
+
+/// A place in which a note was damped before keeps nothing of that.
+#[test]
+fn a_note_in_a_used_place_rings_like_the_first() {
+    let one = || rig(Material::Vibraphone).set(struck::VOICES, 1);
+    let first = play(one(), 1.0, &[(0, start(1, 60.0, 0.7))]);
+    let events = [
+        (0, start(1, 67.0, 0.7)),
+        (30, change(1, NoteChange::Pressure(amount(1.0)))),
+        (60, end(1)),
+        (3_000, start(2, 60.0, 0.7)),
+    ];
+    let later = play(one(), 3.0, &events);
+    let levels = [part(&first, 0.8, 0.1), part(&later, 2.8, 0.1)].map(mean);
+    assert!((levels[0] - levels[1]).abs() < 0.1, "{levels:?}");
+}
+
+/// A key can use its id again and again.
+#[test]
+fn no_two_strikes_make_the_same_noise() {
+    let usual = || rig(Material::Piano).with(struck::NOISE, Decibels(0.0));
+    let again = [(0, start(1, 60.0, 0.7)), (6_000, start(1, 60.0, 0.7))];
+    let sound = play(usual().set(struck::VOICES, 2), 4.5, &again);
+    let (one, other) = (part(&sound, 0.0, 0.1), part(&sound, 4.0, 0.1));
+    let differs = one.iter().zip(other).map(|(one, other)| one - other);
+    let differs = mean(&differs.collect::<Vec<_>>());
+    // As far apart as two noises are that have nothing in common, and what is left of the first note.
+    assert!(differs > mean(one) - 30.0, "{differs}");
+    let seeded = ring(usual().seed(1), 0.1, 60.0);
+    assert_ne!(seeded, ring(usual().seed(2), 0.1, 60.0));
+}
+
+/// A harder strike also knocks more brightly.
+#[test]
+fn the_knock_follows_the_strike() {
+    let knock = |velocity: f64| {
+        let events = [(0, start(1, 60.0, velocity))];
+        let [with, without] = [Decibels(0.0), Decibels(f64::NEG_INFINITY)].map(|noise| {
+            play(
+                rig(Material::Glockenspiel).with(struck::NOISE, noise),
+                0.1,
+                &events,
+            )
+        });
+        let noise = with.iter().zip(&without).map(|(one, other)| one - other);
+        brightness(&noise.collect::<Vec<_>>())
+    };
+    assert!(knock(1.0) > 1.15 * knock(0.2));
+}
+
+/// A listener who changes the material keeps the volume where it is, and eight notes struck as hard
+/// as possible stay near full scale.
+#[test]
+fn materials_are_about_as_loud_as_each_other() {
+    let loudness = |material| {
+        // The octaves in which all of them are at home.
+        let notes = [60.0, 67.0, 72.0].map(|pitch| mean(&ring(rig(material), 0.4, pitch)));
+        notes.iter().sum::<f64>() / 3.0
+    };
+    let known = loudness(Material::Vibraphone);
+    for material in materials() {
+        let level = loudness(material);
+        assert!(
+            (level - known).abs() < 5.0,
+            "{material:?}: {level}, {known}"
+        );
+
+        let chord = [48.0, 52.0, 55.0, 60.0, 64.0, 67.0, 72.0, 76.0];
+        let chord = (0..)
+            .zip(chord)
+            .map(|(id, pitch)| (0, start(id, pitch, 1.0)));
+        let sides = sides(rig(material), 0.5, &chord.collect::<Vec<_>>());
+        let highest = sides
+            .iter()
+            .flatten()
+            .fold(0.0, |most, one| math::max(most, one.abs()));
+        assert!(db(highest) < 5.0, "{material:?}: {}", db(highest));
+    }
+}
+
 /// The two halves of a partial that beats start together. So it is there from the strike on, and does
 /// not swell out of nothing.
 #[test]
