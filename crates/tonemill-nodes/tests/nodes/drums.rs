@@ -1,5 +1,7 @@
 //! The drum kit: what each sound is made of, how sounds stop each other, and each parameter.
 
+use std::f64::consts::TAU;
+
 use tonemill_core::parameter::Choice;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, math};
@@ -193,24 +195,41 @@ fn a_snare_has_a_body_and_wires() {
     assert!(brightness(body) < 700.0 && brightness(wires) > 3_000.0);
 }
 
-/// How many tones stand out between two pitches: peaks of the spectrum that are at most 25 dB below
-/// the highest.
-fn tones(sound: &[f64], low: f64, high: f64) -> usize {
-    let hertz = |bin: usize| number(bin) * f64::from(HZ) / number(sound.len());
-    let levels = crate::support::spectrum(sound);
-    let within = (0..sound.len() / 2).filter(|bin| (low..high).contains(&hertz(*bin)));
-    let levels: Vec<_> = within.map(|bin| levels[bin]).collect();
-    let highest = levels.iter().fold(0.0, |most, one| math::max(most, *one));
-    let peaks = levels
-        .windows(3)
-        .filter(|three| three[1] > three[0] && three[1] > three[2]);
-    peaks.filter(|three| db(three[1] / highest) > -25.0).count()
+/// The energy from 1 to 4 kHz in the ten strongest lines of a sound, as a share of all in that band,
+/// and the share that the same lines have in a later part.
+fn lines(sound: &[f64], later: &[f64]) -> [f64; 2] {
+    let power = |sound: &[f64]| {
+        let samples = number(sound.len());
+        let sound = sound.iter().enumerate().map(|(place, sample)| {
+            let window = 0.5 - 0.5 * math::cos(TAU * (number(place) + 0.5) / samples);
+            sample * window
+        });
+        let levels = crate::support::spectrum(&sound.collect::<Vec<_>>());
+        let bin = |hertz: usize| hertz * levels.len() / 48_000;
+        let band = levels[bin(1_000)..bin(4_000)].iter();
+        band.map(|level| level * level).collect::<Vec<_>>()
+    };
+    let (mut left, later) = (power(sound), power(later));
+    let all = [&left, &later].map(|power| power.iter().sum::<f64>());
+    let mut held = [0.0; 2];
+    for _ in 0..10 {
+        let strongest = (0..left.len()).max_by(|a, b| left[*a].total_cmp(&left[*b]));
+        let strongest = strongest.expect("a bin");
+        for bin in strongest.saturating_sub(2)..(strongest + 3).min(left.len()) {
+            held[0] += std::mem::take(&mut left[bin]);
+            held[1] += later[bin];
+        }
+    }
+    [held[0] / all[0], held[1] / all[1]]
 }
 
-/// Of recorded crashes, rides, their bells and open hi-hats, 60 to 350 tones stand out between 1 and
-/// 3 kHz, and 140 to 520 between 4 and 8. A bell has a handful.
+/// Metal rings on many tones that stay. In recorded crashes, rides, their bells and open hi-hats, the
+/// ten strongest lines hold 22 to 74% of the energy, and seldom less than 15% a while later. Of noise
+/// they hold about a tenth, and later next to nothing. Of a bell they hold nearly all.
 #[test]
-fn hi_hats_and_cymbals_are_dense_like_metal() {
+fn hi_hats_and_cymbals_ring_on_many_tones_that_stay() {
+    const PART: usize = 32_768;
+
     for sound in [
         Sound::OpenHiHat,
         Sound::CrashCymbal,
@@ -221,10 +240,11 @@ fn hi_hats_and_cymbals_are_dense_like_metal() {
         Sound::SplashCymbal,
         Sound::RideBell,
     ] {
-        let sound_of = strike(kit(HZ), 1.0, sound);
-        let ringing = &sound_of[9_600..9_600 + 32_768];
-        let (middle, high) = (tones(ringing, 1e3, 3e3), tones(ringing, 4e3, 8e3));
-        assert!(middle > 60 && high > 140, "{sound:?}: {middle}, {high}");
+        let ringing = strike(kit(HZ), 1.6, sound);
+        let ringing = &ringing[9_600..];
+        let [now, later] = lines(&ringing[..PART], &ringing[PART..2 * PART]);
+        assert!((0.22..0.74).contains(&now), "{sound:?}: {now}");
+        assert!(later > 0.3, "{sound:?}: {later}");
     }
 }
 

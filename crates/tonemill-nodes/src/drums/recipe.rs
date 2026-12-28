@@ -31,7 +31,7 @@ pub(super) struct Recipe {
 }
 
 /// Noises in a sound, at most.
-pub(super) const NOISES: usize = 6;
+pub(super) const NOISES: usize = 4;
 
 /// How the pitch falls after the strike, as the blow has stretched the skin.
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +94,8 @@ pub(super) struct Plate {
     /// The seconds in which 63% of the highest one have built up. The energy of a blow goes from the
     /// low ones to the high ones.
     pub(super) rise: f64,
+    /// Tones that stand out of them, as those of the dome in the middle.
+    pub(super) dome: &'static [Single],
     /// Tells it from other plates.
     pub(super) key: u64,
 }
@@ -189,6 +191,8 @@ impl Body {
 
 impl Plate {
     fn modes(&self) -> Vec<Mode> {
+        let [low, high] = self.band;
+        let octaves = |hertz| math::log2(hertz) - 0.5 * math::log2(low * high);
         let mode = |place: u8| {
             let chance = Chance::new(self.key).of(u64::from(place));
             let share = |what: u64| chance.of(what).share();
@@ -197,16 +201,22 @@ impl Plate {
             let [first, last] = self.seconds;
             // A plate has about as many modes in each hertz. Here there are somewhat more of the low
             // ones, which are heard one by one.
-            let [low, high] = self.band;
             let hertz = low + (high - low) * part * part.sqrt();
             Mode {
                 hertz,
-                octaves: math::log2(hertz) - 0.5 * math::log2(low * high),
+                octaves: octaves(hertz),
                 level: (0.3 + 0.7 * share(1)) * (1.0 - 0.5 * part),
                 seconds: first * math::powf(last / first, part) * (0.7 + 0.6 * share(2)),
                 rise: self.rise * part * part,
             }
         };
-        (0..self.count).map(mode).collect()
+        let dome = self.dome.iter().map(|tone| Mode {
+            hertz: tone.hertz,
+            octaves: octaves(tone.hertz),
+            level: tone.level,
+            seconds: tone.seconds,
+            rise: 0.0,
+        });
+        (0..self.count).map(mode).chain(dome).collect()
     }
 }

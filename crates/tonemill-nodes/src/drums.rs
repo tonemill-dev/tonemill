@@ -66,7 +66,7 @@ pub const PRESSURE: Key<Ratio> = Key::new("pressure");
 pub const TIMBRE: Key<Ratio> = Key::new("timbre");
 
 /// The most partials of a sound, where each that builds up counts twice.
-const MOST: usize = 128;
+const MOST: usize = 224;
 /// A drum kit with 47 sounds in the order of General MIDI, or any choice of them.
 ///
 /// Each sound is made of partials that decay, as those of a skin or a plate of metal, and of noise. It

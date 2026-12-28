@@ -258,13 +258,13 @@ impl Sound {
             },
             Self::ClosedHiHat => Recipe {
                 body: Body::Plate(Plate {
-                    band: [350.0, 9_000.0],
-                    seconds: [0.24, 0.2],
+                    band: [350.0, 11_000.0],
+                    seconds: [0.24, 0.27],
                     rise: 0.0,
                     key: 42,
                     ..CYMBAL
                 }),
-                noises: const { &sizzle(0.2) },
+                noises: const { &sizzle(0.3, 1.0) },
                 ..HI_HAT
             },
             Self::HighFloorTom => Recipe {
@@ -328,14 +328,14 @@ impl Sound {
             },
             Self::OpenHiHat => Recipe {
                 body: Body::Plate(Plate {
-                    band: [350.0, 9_000.0],
-                    seconds: [4.0, 2.5],
+                    band: [350.0, 11_000.0],
+                    seconds: [5.0, 1.5],
                     rise: 0.0,
                     key: 42,
                     ..CYMBAL
                 }),
-                noises: const { &sizzle(2.2) },
-                level: -16.0,
+                noises: const { &sizzle(2.2, 0.4) },
+                level: -3.5,
                 ..HI_HAT
             },
             Self::LowMidTom => Recipe {
@@ -358,8 +358,8 @@ impl Sound {
             },
             Self::CrashCymbal => Recipe {
                 body: Body::Plate(Plate {
-                    band: [300.0, 6_500.0],
-                    seconds: [6.0, 4.5],
+                    band: [300.0, 9_000.0],
+                    seconds: [6.0, 2.5],
                     rise: 0.06,
                     key: 49,
                     ..CYMBAL
@@ -379,8 +379,8 @@ impl Sound {
             },
             Self::RideCymbal => Recipe {
                 body: Body::Plate(Plate {
-                    band: [300.0, 6_000.0],
-                    seconds: [6.0, 4.0],
+                    band: [300.0, 9_000.0],
+                    seconds: [7.0, 1.8],
                     rise: 0.0,
                     key: 51,
                     ..CYMBAL
@@ -391,7 +391,7 @@ impl Sound {
             },
             Self::ChineseCymbal => Recipe {
                 body: Body::Plate(Plate {
-                    band: [240.0, 5_000.0],
+                    band: [240.0, 8_000.0],
                     seconds: [2.6, 2.0],
                     rise: 0.03,
                     key: 52,
@@ -402,7 +402,13 @@ impl Sound {
                 ..CRASH
             },
             Self::RideBell => Recipe {
-                body: Body::Tones(RIDE_DOME),
+                body: Body::Plate(Plate {
+                    band: [300.0, 9_000.0],
+                    seconds: [7.0, 1.8],
+                    dome: RIDE_DOME,
+                    key: 51,
+                    ..CYMBAL
+                }),
                 noises: const { &ping(1.0, 1.0) },
                 pan: 0.45,
                 ..RIDE
@@ -428,7 +434,7 @@ impl Sound {
             },
             Self::SplashCymbal => Recipe {
                 body: Body::Plate(Plate {
-                    band: [600.0, 9_000.0],
+                    band: [600.0, 11_000.0],
                     seconds: [1.8, 1.3],
                     rise: 0.02,
                     key: 55,
@@ -450,8 +456,8 @@ impl Sound {
             },
             Self::SecondCrashCymbal => Recipe {
                 body: Body::Plate(Plate {
-                    band: [250.0, 5_500.0],
-                    seconds: [7.0, 5.0],
+                    band: [250.0, 8_000.0],
+                    seconds: [7.0, 3.0],
                     rise: 0.07,
                     key: 57,
                     ..CYMBAL
@@ -480,8 +486,8 @@ impl Sound {
             },
             Self::SecondRideCymbal => Recipe {
                 body: Body::Plate(Plate {
-                    band: [370.0, 7_000.0],
-                    seconds: [5.0, 3.5],
+                    band: [370.0, 10_000.0],
+                    seconds: [6.0, 1.6],
                     rise: 0.0,
                     key: 59,
                     ..CYMBAL
@@ -850,114 +856,99 @@ const HI_HAT: Recipe = Recipe {
     choke_group: 1,
     pan: -0.3,
     width: 0.15,
-    level: -11.0,
+    level: -1.5,
     ..PLAIN
 };
 
-/// The partials of cymbals that are heard one by one. Those above lie so close that they are noise.
+/// Hi-hats and cymbals.
+///
+/// Measured on a crash, a ride, its bell and an open hi-hat: from 1 to 4 kHz, the ten strongest lines
+/// hold 22 to 74% of the energy, and they stay the same while it rings. So nearly all that rings here
+/// are partials, and noise only fills the gaps, as it hides them if it gets louder.
 const CYMBAL: Plate = Plate {
     band: [300.0, 6_500.0],
-    count: 64,
+    count: 112,
     seconds: [6.0, 4.5],
     rise: 0.0,
+    dome: &[],
     key: 0,
 };
-/// What rings between the partials of a cymbal that is struck hard, for each of its halves. The energy
-/// goes from the low ones to the high ones.
+/// The noise between the partials of a cymbal that is struck hard, for each of its halves. The energy
+/// goes from low to high.
 ///
 /// Measured on a crash: up to 2.5 kHz it is loudest within 30 ms, and from 2.5 to 9 kHz after 0.1 to
 /// 0.25 s. It loses about 10 dB in the first second. This one is brighter above 9 kHz.
-const fn wash(pitch: f64, seconds: f64) -> [Blow; 6] {
-    let low = Blow {
-        band: [300.0 * pitch, 3_000.0 * pitch],
-        rise: 0.003,
-        fall: 5.0 * seconds,
-        level: 1.4,
-        ..NOISE
-    };
+const fn wash(pitch: f64, seconds: f64) -> [Blow; 4] {
     let middle = Blow {
         band: [2_200.0 * pitch, 6_000.0 * pitch],
         rise: 0.05,
         fall: 5.0 * seconds,
-        level: 1.7,
+        level: 0.35,
         ..NOISE
     };
     let high = Blow {
         band: [5_000.0 * pitch, 9_500.0 * pitch],
         rise: 0.03,
         fall: 3.0 * seconds,
-        level: 0.7,
+        level: 0.25,
         ..NOISE
     };
-    [low, low, middle, middle, high, high]
+    [middle, middle, high, high]
 }
 const CRASH: Recipe = Recipe {
     width: 0.6,
-    level: -10.5,
+    level: -2.0,
     ..PLAIN
 };
 
-/// The click of the tip of a stick, and what rings between the partials after it.
+/// The click of the tip of a stick, and the noise between the partials after it.
 ///
 /// Measured on two rides: the click lasts 5 ms and is above all higher than 5 kHz. What follows is more
 /// than 10 dB weaker, and has the same strength in each octave. Up to 5 kHz it rings for more than 5 s,
-/// and above that for about 2.
-const fn ping(pitch: f64, seconds: f64) -> [Blow; 6] {
+/// and above that for 1 to 2.
+const fn ping(pitch: f64, seconds: f64) -> [Blow; 4] {
     let click = Blow {
         band: [4_000.0, 16_000.0],
         rise: 0.000_1,
         fall: 0.015,
-        level: 9.0,
-        ..NOISE
-    };
-    let low = Blow {
-        band: [400.0 * pitch, 4_500.0 * pitch],
-        rise: 0.001,
-        fall: 5.5 * seconds,
-        level: 1.5,
+        level: 3.5,
         ..NOISE
     };
     let high = Blow {
         band: [4_500.0 * pitch, 15_000.0],
         rise: 0.001,
-        fall: 2.2 * seconds,
-        level: 2.0,
+        fall: 1.4 * seconds,
+        level: 0.25,
         ..NOISE
     };
-    [click, click, low, low, high, high]
+    [click, click, high, high]
 }
-/// Two cymbals under a stick, the lower of which shakes against the upper one.
+/// Two cymbals under a stick, the lower of which shakes against the upper one: the more they touch, the
+/// louder is the noise.
 ///
 /// Measured: closed, all bands from 400 Hz up fall by 60 dB in 0.2 to 0.4 s. Open, those above 9 kHz
 /// ring for 2 to 3 s and the lower ones longer. There is about as much below 2.5 kHz as in each octave
 /// above, of which this one has somewhat less.
-const fn sizzle(seconds: f64) -> [Blow; 6] {
+const fn sizzle(seconds: f64, level: f64) -> [Blow; 4] {
     let click = Blow {
         band: [6_000.0, 16_000.0],
         rise: 0.000_1,
         fall: 0.012,
-        level: 5.0,
-        ..NOISE
-    };
-    let low = Blow {
-        band: [350.0, 3_500.0],
-        rise: 0.000_3,
-        fall: 1.4 * seconds,
-        level: 1.8,
+        level: 1.5,
         ..NOISE
     };
     let high = Blow {
         band: [3_500.0, 16_000.0],
         rise: 0.000_3,
         fall: seconds,
-        level: 3.5,
+        level,
         ..NOISE
     };
-    [click, click, low, low, high, high]
+    [click, click, high, high]
 }
 const RIDE: Recipe = Recipe {
     width: 0.15,
-    level: -15.0,
+    level: -5.5,
     ..PLAIN
 };
 
@@ -1372,42 +1363,42 @@ const CUICA_TONES: Tones = &[
 const RIDE_DOME: Tones = &[
     Single {
         hertz: 690.0,
-        level: 0.5,
+        level: 1.4,
         seconds: 2.6,
     },
     Single {
         hertz: 1_130.0,
-        level: 0.6,
+        level: 1.7,
         seconds: 2.8,
     },
     Single {
         hertz: 1_810.0,
-        level: 0.9,
+        level: 2.5,
         seconds: 2.6,
     },
     Single {
         hertz: 2_670.0,
-        level: 1.0,
+        level: 2.8,
         seconds: 2.4,
     },
     Single {
         hertz: 3_620.0,
-        level: 0.8,
+        level: 2.2,
         seconds: 2.0,
     },
     Single {
         hertz: 4_870.0,
-        level: 0.7,
+        level: 2.0,
         seconds: 1.6,
     },
     Single {
         hertz: 6_300.0,
-        level: 0.5,
+        level: 1.4,
         seconds: 1.2,
     },
     Single {
         hertz: 8_100.0,
-        level: 0.4,
+        level: 1.1,
         seconds: 0.8,
     },
 ];
@@ -1417,5 +1408,6 @@ const JINGLES: Plate = Plate {
     count: 32,
     seconds: [0.35, 0.18],
     rise: 0.0,
+    dome: &[],
     key: 54,
 };
