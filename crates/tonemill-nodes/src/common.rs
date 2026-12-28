@@ -12,7 +12,7 @@ use tonemill_core::{
     Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Note, Sample, SampleRate, math,
 };
 
-use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
+use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand, scatter};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
@@ -98,9 +98,7 @@ fn that_steer(channels: &[Channel]) -> Box<[usize]> {
 /// ids and times that are close to each other have nothing in common. Two instruments that play the
 /// same notes get the same.
 pub(crate) const fn key_of(note: &Note, sample: u64) -> u64 {
-    // An odd number without a pattern in its bits.
-    let key = note.id().0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ sample;
-    (key ^ (key >> 32)).wrapping_mul(0xD6E8_FEB8_6659_FD93)
+    scatter(scatter(note.id().0) ^ sample)
 }
 
 /// The samples that come closest to a time.

@@ -30,6 +30,7 @@ pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 pub use level::{MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
 pub use memory::{Memory, QUIETEST, settle};
+pub(crate) use noise::scatter;
 pub use noise::{Noise, NoiseColour};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,

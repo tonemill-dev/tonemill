@@ -80,6 +80,11 @@ impl Noise {
     }
 }
 
+/// Spreads any change of a number over all of its bits.
+pub(crate) const fn scatter(number: u64) -> u64 {
+    Chance::new(number).bits()
+}
+
 /// Pairs of a bend down and a bend up again, at most.
 const BENDS: usize = 16;
 
