@@ -30,7 +30,7 @@ mod time;
 mod transport;
 pub mod unit;
 
-pub use layout::{Channel, Conversion, Layout, LayoutError};
+pub use layout::{Channel, Conversion, Direction, Layout, LayoutError, Side};
 pub use meter::{Bars, Beat, Meter, MeterError};
 pub use note::{
     Amount, Chord, ChordError, Note, NoteAction, NoteBuffer, NoteChange, NoteEvent, NoteId,

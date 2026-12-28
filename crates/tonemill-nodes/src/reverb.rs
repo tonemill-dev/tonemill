@@ -11,8 +11,8 @@ use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semiton
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
-    Gliding, Latest, activity, carries_low_effects, cut, describe_layout, fade, hold, mix, samples,
-    steps_per_second, toward_hertz,
+    Gliding, Latest, activity, cut, describe_layout, fade, hold, mix, samples, steps_per_second,
+    toward_hertz,
 };
 pub use crate::common::{IN, LAYOUT, OUT};
 use crate::tools::{DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number, settle};
@@ -779,7 +779,7 @@ impl<S: Sample> Room<S> {
     fn new(layout: &Layout, session: &Session) -> Self {
         let mut channels = 0;
         let seats = layout.channels().iter().map(|channel| {
-            let seat = (!carries_low_effects(*channel)).then_some(channels);
+            let seat = (!channel.is_for_low_effects()).then_some(channels);
             channels += usize::from(seat.is_some());
             seat
         });

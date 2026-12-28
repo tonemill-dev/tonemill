@@ -11,7 +11,7 @@ use tonemill_core::unit::Plain;
 use tonemill_core::{Line, Sample, math};
 
 pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{Latest, describe_layout, hold, pair, scale};
+use crate::common::{Latest, describe_layout, hold, scale};
 
 /// The name of the type.
 pub const NAME: &str = "pan";
@@ -144,7 +144,7 @@ impl<S: Sample> MakeNode<S> for Pan {
         let sides = if is_mono {
             Some([0, 1])
         } else {
-            pair(&settings.channels.layout(session))
+            settings.channels.layout(session).pair()
         };
         let gains = vec![S::ZERO; session.step().samples()].into_boxed_slice();
         Ok(Running {

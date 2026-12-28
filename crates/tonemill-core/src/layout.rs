@@ -1,90 +1,237 @@
-//! Channels, and what an edge does between two layouts.
+//! Channels, and what sound becomes between two layouts.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::f64::consts::FRAC_1_SQRT_2;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::{Audio, AudioMut, Sample};
 
-/// One channel of a [`Layout`].
+/// Where a channel is heard from, as two angles in degrees at the listener.
+///
+/// The signs and the places of the built-in layouts are those of ITU-R BS.2051.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Channel {
-    /// The left one of the two channels that stereo has.
+pub struct Direction {
+    /// To the side: 0 in front, 90 on the left, -90 on the right and 180 behind.
+    pub azimuth: f64,
+    /// Upward: 0 at the height of the ears, 90 above and -90 below.
+    pub elevation: f64,
+}
+
+impl Direction {
+    /// The direction with these angles.
+    #[must_use]
+    pub const fn new(azimuth: f64, elevation: f64) -> Self {
+        Self { azimuth, elevation }
+    }
+
+    /// The same direction, always with the same two numbers. `None` if there is none.
+    fn normal(self) -> Option<Self> {
+        let Self { azimuth, elevation } = self;
+        if !(-180.0..=180.0).contains(&azimuth) || !(-90.0..=90.0).contains(&elevation) {
+            return None;
+        }
+        let is_on_the_axis = elevation.abs() >= 90.0;
+        Some(Self {
+            azimuth: match azimuth {
+                _ if is_on_the_axis => 0.0,
+                behind if behind <= -180.0 => 180.0,
+                azimuth => azimuth,
+            },
+            elevation,
+        })
+    }
+}
+
+/// The side on which a channel is heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// On the left.
     Left,
-    /// The right one of the two channels that stereo has.
+    /// In front, behind, above or below.
+    Middle,
+    /// On the right.
     Right,
-    /// Any other channel, and how much of it goes to the left and to the right in stereo.
-    Other {
-        /// The gain on the way to the left.
-        left: f64,
-        /// The gain on the way to the right.
-        right: f64,
-    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// One of the two that stereo has.
+    Front,
+    LowEffects,
+    Other,
+}
+
+/// One channel of a [`Layout`].
+///
+/// Two channels are the same if they have the same direction and the same role. Their names do not
+/// matter.
+#[derive(Debug, Clone)]
+pub struct Channel {
+    place: Cow<'static, str>,
+    role: Role,
+    /// Only one for low effects has none.
+    direction: Option<Direction>,
 }
 
 impl Channel {
-    const CENTRE: Self = Self::Other {
-        left: FRAC_1_SQRT_2,
-        right: FRAC_1_SQRT_2,
-    };
-    const LOW_EFFECTS: Self = Self::Other {
-        left: 0.0,
-        right: 0.0,
-    };
-    /// To the side, behind or above.
-    const ON_THE_LEFT: Self = Self::Other {
-        left: FRAC_1_SQRT_2,
-        right: 0.0,
-    };
-    const ON_THE_RIGHT: Self = Self::Other {
-        left: 0.0,
-        right: FRAC_1_SQRT_2,
-    };
-
-    /// The gains on the way to the left and to the right.
+    /// The left or the right one of the pair in front, which is all that stereo has. The direction
+    /// says which.
     #[must_use]
-    pub const fn shares(self) -> (f64, f64) {
-        match self {
-            Self::Left => (1.0, 0.0),
-            Self::Right => (0.0, 1.0),
-            Self::Other { left, right } => (left, right),
+    pub const fn front(direction: Direction) -> Self {
+        Self {
+            place: Cow::Borrowed("front"),
+            role: Role::Front,
+            direction: Some(direction),
         }
+    }
+
+    /// Any other channel, by the name of its place, such as "rear". The left and the right one of a
+    /// pair have the same.
+    #[must_use]
+    pub fn at(place: impl Into<Cow<'static, str>>, direction: Direction) -> Self {
+        Self {
+            place: place.into(),
+            role: Role::Other,
+            direction: Some(direction),
+        }
+    }
+
+    /// One for low effects, which has no direction.
+    ///
+    /// Players make it 10 dB louder than the others, so only what was made for it may go there.
+    #[must_use]
+    pub fn low_effects(place: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            place: place.into(),
+            role: Role::LowEffects,
+            direction: None,
+        }
+    }
+
+    /// The name of its place, which the two channels of a pair share.
+    #[must_use]
+    pub fn place(&self) -> &str {
+        &self.place
+    }
+
+    /// The name that no other channel of its layout has: that of its place, and its side.
+    #[must_use]
+    pub fn name(&self) -> String {
+        match self.side() {
+            Side::Left => format!("{} left", self.place),
+            Side::Middle => self.place.clone().into_owned(),
+            Side::Right => format!("{} right", self.place),
+        }
+    }
+
+    /// Where it is heard from. `None` for low effects.
+    #[must_use]
+    pub const fn direction(&self) -> Option<Direction> {
+        self.direction
+    }
+
+    /// The side on which it is heard. One for low effects is in the middle.
+    #[must_use]
+    pub fn side(&self) -> Side {
+        match self.direction {
+            Some(Direction { azimuth, .. }) if azimuth > 0.0 && azimuth < 180.0 => Side::Left,
+            Some(Direction { azimuth, .. }) if azimuth < 0.0 && azimuth > -180.0 => Side::Right,
+            _ => Side::Middle,
+        }
+    }
+
+    /// Whether it is one of the pair in front.
+    #[must_use]
+    pub const fn is_front(&self) -> bool {
+        matches!(self.role, Role::Front)
+    }
+
+    /// Whether it is one for low effects.
+    #[must_use]
+    pub const fn is_for_low_effects(&self) -> bool {
+        matches!(self.role, Role::LowEffects)
+    }
+
+    /// How much of it goes to the left and to the right in stereo, as in ITU-R BS.775.
+    fn shares(&self) -> (f64, f64) {
+        let share = match self.role {
+            Role::Front => 1.0,
+            Role::LowEffects => return (0.0, 0.0),
+            Role::Other => FRAC_1_SQRT_2,
+        };
+        match self.side() {
+            Side::Left => (share, 0.0),
+            Side::Middle => (share, share),
+            Side::Right => (0.0, share),
+        }
+    }
+}
+
+impl PartialEq for Channel {
+    fn eq(&self, other: &Self) -> bool {
+        (self.role, self.direction) == (other.role, other.direction)
     }
 }
 
 /// The channels that sound is made of.
 ///
-/// The channels of the built-in layouts are in the order of WAV files.
+/// Mono, stereo and three larger ones are built in, with their channels in the order of WAV files.
+/// An application can describe others:
+///
+/// ```
+/// use tonemill_core::{Channel, Layout, Direction};
+///
+/// let quad = Layout::new([
+///     Channel::front(Direction::new(45.0, 0.0)),
+///     Channel::front(Direction::new(-45.0, 0.0)),
+///     Channel::at("rear", Direction::new(135.0, 0.0)),
+///     Channel::at("rear", Direction::new(-135.0, 0.0)),
+/// ])?;
+/// assert_eq!(quad.channels()[2].name(), "rear left");
+/// # Ok::<(), tonemill_core::LayoutError>(())
+/// ```
+///
+/// Two layouts are the same if their channels are, in the same order. A copy is cheap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
-    channels: Vec<Channel>,
-    /// The places of left and right. Only mono has none.
-    pair: Option<(usize, usize)>,
+    channels: Arc<[Channel]>,
+    /// The places of left and right in front. Only mono has none.
+    pair: Option<[usize; 2]>,
 }
 
 impl Layout {
-    /// A layout with these channels: one left, one right, and any others, in any order.
+    /// A layout with these channels: a left and a right one in front, and any others, in any order.
     ///
     /// # Errors
     ///
-    /// If left or right is missing or there twice, or if a share is not a finite number.
+    /// If the left or the right one in front is missing or there twice, if a direction does not
+    /// exist, or if two channels cannot be told apart by name.
     pub fn new(channels: impl Into<Vec<Channel>>) -> Result<Self, LayoutError> {
-        let channels = channels.into();
+        let mut channels = channels.into();
         let (mut left, mut right) = (None, None);
-        for (index, channel) in channels.iter().enumerate() {
-            match channel {
-                Channel::Left if left.is_some() => return Err(LayoutError::SecondLeft(index)),
-                Channel::Left => left = Some(index),
-                Channel::Right if right.is_some() => return Err(LayoutError::SecondRight(index)),
-                Channel::Right => right = Some(index),
-                Channel::Other { left, right } if left.is_finite() && right.is_finite() => {}
-                Channel::Other { .. } => return Err(LayoutError::ShareNotFinite(index)),
+        for (index, channel) in channels.iter_mut().enumerate() {
+            if let Some(direction) = &mut channel.direction {
+                *direction = direction.normal().ok_or(LayoutError::Direction(index))?;
+            }
+            if channel.is_front() {
+                let (place, second) = match channel.side() {
+                    Side::Left => (&mut left, LayoutError::SecondLeft(index)),
+                    Side::Right => (&mut right, LayoutError::SecondRight(index)),
+                    Side::Middle => return Err(LayoutError::FrontInTheMiddle(index)),
+                };
+                if place.replace(index).is_some() {
+                    return Err(second);
+                }
             }
         }
         let left = left.ok_or(LayoutError::NoLeft)?;
         let right = right.ok_or(LayoutError::NoRight)?;
+        check_names(&channels)?;
         Ok(Self {
-            channels,
-            pair: Some((left, right)),
+            channels: channels.into(),
+            pair: Some([left, right]),
         })
     }
 
@@ -92,10 +239,7 @@ impl Layout {
     #[must_use]
     pub fn mono() -> Self {
         Self {
-            channels: vec![Channel::Other {
-                left: 1.0,
-                right: 1.0,
-            }],
+            channels: Arc::new([Channel::at("centre", CENTRE)]),
             pair: None,
         }
     }
@@ -103,54 +247,35 @@ impl Layout {
     /// Left and right.
     #[must_use]
     pub fn stereo() -> Self {
-        Self::beginning_with_a_pair(&[])
+        Self::beginning_with_a_pair([])
     }
 
     /// Left, right, centre, low effects, and left and right behind.
     #[must_use]
     pub fn surround_5_1() -> Self {
-        Self::beginning_with_a_pair(&[
-            Channel::CENTRE,
-            Channel::LOW_EFFECTS,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-        ])
+        Self::beginning_with_a_pair(centre_and_low_effects().chain(pair("rear", 110.0, 0.0)))
     }
 
-    /// As 5.1, and then left and right at the sides.
+    /// Left, right, centre, low effects, left and right behind, and left and right at the sides.
     #[must_use]
     pub fn surround_7_1() -> Self {
-        Self::beginning_with_a_pair(&[
-            Channel::CENTRE,
-            Channel::LOW_EFFECTS,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-        ])
+        Self::beginning_with_a_pair(around())
     }
 
     /// As 7.1, and then four above: left and right in front, left and right behind.
     #[must_use]
     pub fn surround_7_1_4() -> Self {
-        Self::beginning_with_a_pair(&[
-            Channel::CENTRE,
-            Channel::LOW_EFFECTS,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-            Channel::ON_THE_LEFT,
-            Channel::ON_THE_RIGHT,
-        ])
+        let above = pair("top front", 45.0, 30.0)
+            .into_iter()
+            .chain(pair("top rear", 135.0, 30.0));
+        Self::beginning_with_a_pair(around().chain(above))
     }
 
-    fn beginning_with_a_pair(others: &[Channel]) -> Self {
+    fn beginning_with_a_pair(others: impl IntoIterator<Item = Channel>) -> Self {
+        let pair = [30.0, -30.0].map(|azimuth| Channel::front(Direction::new(azimuth, 0.0)));
         Self {
-            channels: [&[Channel::Left, Channel::Right], others].concat(),
-            pair: Some((0, 1)),
+            channels: pair.into_iter().chain(others).collect(),
+            pair: Some([0, 1]),
         }
     }
 
@@ -159,34 +284,102 @@ impl Layout {
     pub fn channels(&self) -> &[Channel] {
         &self.channels
     }
+
+    /// The places of the left and the right channel in front. Mono has none.
+    #[must_use]
+    pub const fn pair(&self) -> Option<[usize; 2]> {
+        self.pair
+    }
+}
+
+/// The name of a built-in layout, and the number of channels of any other.
+impl fmt::Display for Layout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let known = [
+            ("mono", Self::mono()),
+            ("stereo", Self::stereo()),
+            ("5.1", Self::surround_5_1()),
+            ("7.1", Self::surround_7_1()),
+            ("7.1.4", Self::surround_7_1_4()),
+        ];
+        match known.iter().find(|(_, layout)| layout == self) {
+            Some((name, _)) => write!(f, "{name}"),
+            None => write!(f, "a layout of {} channels", self.channels.len()),
+        }
+    }
+}
+
+const CENTRE: Direction = Direction::new(0.0, 0.0);
+
+fn centre_and_low_effects() -> impl Iterator<Item = Channel> {
+    let centre = Channel::at("centre", CENTRE);
+    [centre, Channel::low_effects("low effects")].into_iter()
+}
+
+fn pair(place: &'static str, azimuth: f64, elevation: f64) -> [Channel; 2] {
+    [azimuth, -azimuth].map(|azimuth| Channel::at(place, Direction::new(azimuth, elevation)))
+}
+
+/// What 7.1 has beside the pair in front.
+fn around() -> impl Iterator<Item = Channel> {
+    centre_and_low_effects()
+        .chain(pair("rear", 135.0, 0.0))
+        .chain(pair("side", 90.0, 0.0))
+}
+
+/// Channels have to differ in name. As a pair can stand for its two channels, its name counts too.
+fn check_names(channels: &[Channel]) -> Result<(), LayoutError> {
+    let mut names = BTreeSet::new();
+    for (index, channel) in channels.iter().enumerate() {
+        let is_second = channels[..index]
+            .iter()
+            .any(|one| one.place == channel.place && one.side() != channel.side());
+        let pair = is_second.then(|| channel.place.clone().into_owned());
+        for name in [Some(channel.name()), pair].into_iter().flatten() {
+            if !names.insert(name) {
+                return Err(LayoutError::Name(index));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Why a list of channels is no [`Layout`]. Channels are counted from 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LayoutError {
-    /// No channel is left.
+    /// No channel is the left one in front.
     NoLeft,
-    /// No channel is right.
+    /// No channel is the right one in front.
     NoRight,
-    /// This channel is left, and one before it as well.
+    /// This channel is the left one in front, and one before it as well.
     SecondLeft(usize),
-    /// This channel is right, and one before it as well.
+    /// This channel is the right one in front, and one before it as well.
     SecondRight(usize),
-    /// A share of this channel is infinite or not a number.
-    ShareNotFinite(usize),
+    /// This channel is one of the pair in front, but on neither side.
+    FrontInTheMiddle(usize),
+    /// An angle of this channel is beyond its limits.
+    Direction(usize),
+    /// This channel, or the pair that it completes, has the name of another one.
+    Name(usize),
 }
 
 impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoLeft => write!(f, "a layout without a left channel"),
-            Self::NoRight => write!(f, "a layout without a right channel"),
-            Self::SecondLeft(index) => write!(f, "channel {index} is a second left one"),
-            Self::SecondRight(index) => write!(f, "channel {index} is a second right one"),
-            Self::ShareNotFinite(index) => {
-                write!(f, "a share of channel {index} is not a finite number")
-            }
+            Self::NoLeft => write!(f, "a layout without a left channel in front"),
+            Self::NoRight => write!(f, "a layout without a right channel in front"),
+            Self::SecondLeft(index) => write!(f, "channel {index} is a second left one in front"),
+            Self::SecondRight(index) => write!(f, "channel {index} is a second right one in front"),
+            Self::FrontInTheMiddle(index) => write!(
+                f,
+                "channel {index} is one of the pair in front, but on neither side"
+            ),
+            Self::Direction(index) => write!(
+                f,
+                "channel {index} has an azimuth beyond 180 degrees or an elevation beyond 90"
+            ),
+            Self::Name(index) => write!(f, "channel {index} has the name of another one"),
         }
     }
 }
@@ -215,7 +408,7 @@ enum Way {
         /// Those of each channel.
         shares: Vec<(f64, f64)>,
         /// The places of left and right.
-        pair: (usize, usize),
+        pair: [usize; 2],
     },
 }
 
@@ -223,7 +416,10 @@ impl Conversion {
     /// The way between two layouts.
     #[must_use]
     pub fn new(from: &Layout, to: &Layout) -> Self {
-        let shares = from.channels.iter().map(|channel| channel.shares());
+        let shares = from.channels.iter().map(|channel| match from.pair {
+            None => (1.0, 1.0),
+            Some(_) => channel.shares(),
+        });
         Self(match to.pair {
             _ if from == to => Way::Unchanged,
             None => Way::ToMono(shares.map(|(left, right)| left + right).collect()),
@@ -260,9 +456,9 @@ impl Conversion {
             Way::ToPair { shares, pair } => {
                 for (index, to) in to.channels_mut().enumerate() {
                     let shares = shares.iter().zip(from.channels());
-                    if index == pair.0 {
+                    if index == pair[0] {
                         add_up(to, shares.map(|(share, from)| (share.0, from)));
-                    } else if index == pair.1 {
+                    } else if index == pair[1] {
                         add_up(to, shares.map(|(share, from)| (share.1, from)));
                     } else {
                         to.fill(S::ZERO);

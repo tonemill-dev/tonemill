@@ -9,7 +9,7 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::Ratio;
 
 pub use crate::common::{IN, LAYOUT, OUT};
-use crate::common::{describe_layout, hold, pair};
+use crate::common::{describe_layout, hold};
 
 /// The name of the type.
 pub const NAME: &str = "width";
@@ -61,7 +61,7 @@ impl<S: Sample> MakeNode<S> for Width {
             input: start.place(IN)?,
             output: start.place(OUT)?,
             width: start.place(WIDTH)?,
-            sides: pair(&settings.channels.layout(start.session())),
+            sides: settings.channels.layout(start.session()).pair(),
             widths: vec![S::ZERO; start.session().step().samples()].into(),
         })
     }

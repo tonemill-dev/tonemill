@@ -5,9 +5,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use tonemill_core::node::{Activity, AudioInput, AudioOutput, Channels, Session};
 use tonemill_core::parameter::{Description, DescriptionError, Key};
 use tonemill_core::unit::Seconds;
-use tonemill_core::{
-    Audio, AudioMut, Channel, ControlStep, Layout, Line, Sample, SampleRate, math,
-};
+use tonemill_core::{Audio, AudioMut, ControlStep, Line, Sample, SampleRate, math};
 
 use crate::tools::{Band, DelayLine, FilterKind, Memory};
 
@@ -25,21 +23,6 @@ pub(crate) fn describe_layout() -> Result<Description, DescriptionError> {
 /// How many channels a layout has in this session.
 pub(crate) fn count(channels: Channels, session: &Session) -> usize {
     channels.layout(session).channels().len()
-}
-
-/// The places of left and right. Mono has none.
-pub(crate) fn pair(layout: &Layout) -> Option<[usize; 2]> {
-    let place = |wanted| layout.channels().iter().position(|one| *one == wanted);
-    Some([place(Channel::Left)?, place(Channel::Right)?])
-}
-
-/// Whether a channel is one for low effects.
-///
-/// Players make it 10 dB louder than the others, so only what was made for it may go there. It is the
-/// only channel that a mix to stereo leaves out.
-pub(crate) fn carries_low_effects(channel: Channel) -> bool {
-    let (left, right) = channel.shares();
-    is(left, 0.0) && is(right, 0.0)
 }
 
 /// The samples that come closest to a time.

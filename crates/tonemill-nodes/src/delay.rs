@@ -26,7 +26,7 @@ use tonemill_core::unit::{Decibels, Hertz, Plain, QuarterNotes, Ratio, Seconds, 
 use tonemill_core::{Audio, AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 use crate::common::{
-    Gliding, activity, count, cut, describe_layout, fade, hold, is, line, mix, pair, samples,
+    Gliding, activity, count, cut, describe_layout, fade, hold, is, line, mix, samples,
     steps_per_second, toward_hertz,
 };
 pub use crate::common::{IN, LAYOUT, OUT};
@@ -346,7 +346,7 @@ impl<S: Sample> MakeNode<S> for Delay {
             mix: start.place(MIX)?,
             ping_pong: start.place(PING_PONG)?,
             crossing: Gliding::default(),
-            sides: pair(&settings.channels.layout(session)),
+            sides: settings.channels.layout(session).pair(),
             taps: (0..settings.taps).map(tap).collect::<Result<_, _>>()?,
             repeats: Repeats {
                 feedback: start.place(FEEDBACK)?,
