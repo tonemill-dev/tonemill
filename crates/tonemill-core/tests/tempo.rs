@@ -65,6 +65,17 @@ fn a_tempo_on_its_way_passes_all_between_and_stays_at_the_end() {
 }
 
 #[test]
+fn a_line_goes_over_no_distance_but_not_over_a_negative_or_endless_one() {
+    let line = |distance| TempoLine::over_distance(tempo(60_000), tempo(120_000), distance);
+    assert_eq!(line(quarters(-1)), None);
+    let less_than_a_flick = Position::from_ticks(-1, NonZeroU32::MAX).expect("in range");
+    assert_eq!(line(less_than_a_flick), None);
+    assert_eq!(line(Position::MAX), None);
+    let at_once = line(Position::ZERO).expect("a line without a length");
+    assert_eq!(at_once.over, Flicks::ZERO);
+}
+
+#[test]
 fn a_line_without_a_length_has_arrived() {
     let music = running(line(60_000, 120_000, Flicks::from_seconds(0)));
     assert_eq!(music.tempo(Flicks::from_seconds(0)), tempo(120_000));
@@ -129,6 +140,29 @@ prop_compose! {
 }
 
 proptest! {
+    /// The music has moved this far when the line ends, and would not if it were a flick shorter.
+    #[test]
+    fn a_line_over_a_distance_ends_where_it_says(
+        from in 1..=u32::MAX,
+        to in 1..=u32::MAX,
+        ticks in 0..1_i64 << 40,
+        parts in 1..=960_u32,
+    ) {
+        let parts = NonZeroU32::new(parts).expect("not 0");
+        let distance = Position::from_ticks(ticks, parts).expect("in range");
+        let line = TempoLine::over_distance(tempo(from), tempo(to), distance);
+        // The slowest tempos take longer than there is time.
+        prop_assume!(line.is_some());
+        let line = line.expect("just seen");
+        prop_assert_eq!((line.from, line.to), (tempo(from), tempo(to)));
+        prop_assert!(running(line).position(line.over) >= distance);
+        if line.over > Flicks::ZERO {
+            let over = line.over - Flicks::new(1);
+            let shorter = running(TempoLine { over, ..line });
+            prop_assert!(shorter.position(over) < distance);
+        }
+    }
+
     /// Up to any moment on the way, a line covers as much as its mean tempo until then.
     #[test]
     fn the_way_under_a_line_is_exact(

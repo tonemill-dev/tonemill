@@ -45,6 +45,15 @@ fn only_what_sounds_even_can_move_a_number() {
 }
 
 #[test]
+fn a_level_in_decibels_is_a_gain() {
+    let gain = |decibels| Ratio::from(Decibels(decibels)).0;
+    assert_eq!(gain(0.0), 1.0);
+    assert_eq!(gain(20.0), 10.0);
+    assert!((gain(-6.0) - 0.501_187_233_627).abs() < 1e-12);
+    assert_eq!(gain(f64::NEG_INFINITY), 0.0);
+}
+
+#[test]
 fn note_values_have_the_names_that_musicians_know() {
     let names = NoteValue::ALL.map(|value| value.to_string());
     let expected = [

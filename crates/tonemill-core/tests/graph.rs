@@ -110,6 +110,31 @@ fn an_id_is_written_with_13_characters_that_nobody_mixes_up() {
     assert_eq!(IdError.to_string(), text);
 }
 
+/// Ids decide the chance of nodes, so another number would change how existing graphs sound.
+#[test]
+fn an_id_from_a_name_never_changes() {
+    const PIANO: NodeId = NodeId::from_name("piano");
+    let ids = [
+        PIANO.to_string(),
+        NodeId::from_name("piano 2").to_string(),
+        NodeId::from_name("").to_string(),
+        NodeId::from_name("Flöte").to_string(),
+        EdgeId::from_name("piano").to_string(),
+        GroupId::from_name("piano").to_string(),
+    ];
+    assert_eq!(
+        ids,
+        [
+            "0r8d4xjhjrjh0",
+            "9etzg48z6rywe",
+            "5d4gp3m80p1f5",
+            "7vfcqckhp6g5s",
+            "e1ywfyq65s8ss",
+            "8v75e9h153mk3"
+        ]
+    );
+}
+
 proptest! {
     #[test]
     fn a_written_id_can_be_read_and_sorts_like_its_number(first: u64, second: u64) {

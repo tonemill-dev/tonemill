@@ -28,7 +28,7 @@ Everything in the core happens at a time and passes along edges as one of three 
 
 **What was sent can be taken back.** An application sends notes, curves and jumps ahead, so that they are in time. When somebody presses stop or turns the tempo, it withdraws what still waits and sends it anew.
 
-**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. A loop is a jump back that the application sends in time for each round, with the notes and values of that round. A note that is held over the end of the loop needs its end sent there. Whatever rings goes on ringing, as the clock does not jump.
+**Changes of the transport are messages** in the queue, like notes. Each says from when the music is at which position, whether it runs, its tempo, its meter and where the bars are. A tempo is fixed or moves to another one in a straight line over a stretch of time. That line can also be made from two tempos and a distance in the score, such as four bars, and is still a line over time. A loop is a jump back that the application sends in time for each round, with the notes and values of that round. A note that is held over the end of the loop needs its end sent there. Whatever rings goes on ringing, as the clock does not jump.
 
 **Control steps.** The core computes whole control steps. When a device asks for another number of samples, the core computes one step more and keeps the rest for the next call. A change of the transport within a step reaches nodes with its sample, like a note, and a node that makes sound can stop there.
 

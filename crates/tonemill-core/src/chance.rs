@@ -88,6 +88,9 @@ impl Chance {
 
 /// Spreads any change of a number over all of its bits, as `SplitMix64` does. Each result comes from
 /// one number only.
+///
+/// The ids that follow from names rest on this and on [`Chance::of`], and graphs keep their ids. So
+/// neither may ever change: something better would need a name of its own.
 #[inline]
 const fn scatter(number: u64) -> u64 {
     let number = (number ^ (number >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
