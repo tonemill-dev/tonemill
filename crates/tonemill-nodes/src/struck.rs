@@ -251,8 +251,9 @@ impl Material {
 /// The mode of a struck body, apart from its pitch.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Mode {
-    /// The pitch as a multiple of that of the note.
+    /// The pitch as a multiple of that of the note, and how many octaves that is.
     ratio: f64,
+    octaves: f64,
     /// How loud it is at the strike.
     level: f64,
     /// The time in which it falls by 60 dB if nothing damps it.
@@ -295,6 +296,7 @@ impl Modes {
         for (mode, (ratio, level, seconds)) in room.zip(parts) {
             *mode = Mode {
                 ratio,
+                octaves: math::log2(ratio),
                 level,
                 seconds,
                 partial: self.partials,
@@ -741,6 +743,7 @@ fn own(data: &Data) -> Result<Box<[Mode]>, NodeError> {
         }
         Ok(Mode {
             ratio,
+            octaves: math::log2(ratio),
             level,
             seconds,
             partial: index,
@@ -821,7 +824,7 @@ impl Motion {
         // Soft dampers take away the highs first.
         let damped = self.damped * (1.0 + hertz / 4_000.0);
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
-            .with_gain(self.gain * tilted(mode.ratio, self.tilt) * audible(hertz))
+            .with_gain(self.gain * tilted(mode.octaves, self.tilt) * audible(hertz))
     }
 }
 

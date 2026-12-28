@@ -29,13 +29,13 @@ pub(crate) const fn phase(place: usize) -> f64 {
     }
 }
 
-/// The gain of a partial at a multiple of some pitch, in a sound that is raised by so many times 6 dB
-/// for each octave above it.
-pub(crate) fn tilted(ratio: f64, tilt: f64) -> f64 {
+/// The gain of a partial so many octaves above some pitch, in a sound that is raised by `tilt` times
+/// 6 dB for each of them.
+pub(crate) fn tilted(octaves: f64, tilt: f64) -> f64 {
     if tilt == 0.0 {
         1.0
     } else {
-        math::clamp(math::powf(ratio, tilt), 0.03, 4.0)
+        math::clamp(math::exp2(octaves * tilt), 0.03, 4.0)
     }
 }
 

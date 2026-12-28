@@ -821,7 +821,6 @@ impl<S: Sample> MakeNode<S> for Drums {
                 choke_group: start.place(CHOKE_GROUP.at(place))?,
                 key: scatter(u64::from(place)),
                 modes: recipe.modes(),
-                middle: recipe.body.middle(),
                 recipe,
                 tuning: start.place(TUNING.at(place))?,
                 decay: start.place(DECAY.at(place))?,
@@ -871,8 +870,6 @@ struct KitPlace {
     key: u64,
     recipe: Recipe,
     modes: Box<[Mode]>,
-    /// The frequency around which its tone tilts.
-    middle: f64,
     tuning: Place<Semitones>,
     decay: Place<Plain>,
     tone: Place<Plain>,
@@ -898,6 +895,8 @@ impl Kit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Mode {
     hertz: f64,
+    /// How many octaves it is above the middle of the sound, around which the tone tilts.
+    octaves: f64,
     level: f64,
     seconds: f64,
     /// The time in seconds in which 63% of it have built up.
@@ -958,6 +957,7 @@ impl Body {
             Self::Partials(partials) => (partials.iter())
                 .map(|(hertz, level, seconds)| Mode {
                     hertz: *hertz,
+                    octaves: math::log2(hertz / partials[0].0),
                     level: *level,
                     seconds: *seconds,
                     rise: 0.0,
@@ -966,6 +966,7 @@ impl Body {
             Self::Skin(lowest, seconds, others) => (SKIN.into_iter().enumerate())
                 .map(|(place, ratio)| Mode {
                     hertz: lowest * ratio,
+                    octaves: math::log2(ratio),
                     level: if place == 0 {
                         1.0
                     } else {
@@ -976,15 +977,6 @@ impl Body {
                 })
                 .collect(),
             Self::Plate(plate) => plate.modes(),
-        }
-    }
-
-    fn middle(&self) -> f64 {
-        match self {
-            Self::None => 1_000.0,
-            Self::Partials(partials) => partials[0].0,
-            Self::Skin(lowest, ..) => *lowest,
-            Self::Plate(plate) => (plate.band[0] * plate.band[1]).sqrt(),
         }
     }
 }
@@ -999,8 +991,10 @@ impl Plate {
             // A plate has about as many modes in each hertz. Here there are somewhat more of the low
             // ones, which are heard one by one.
             let [low, high] = self.band;
+            let hertz = low + (high - low) * part * part.sqrt();
             Mode {
-                hertz: low + (high - low) * part * part.sqrt(),
+                hertz,
+                octaves: math::log2(hertz) - 0.5 * math::log2(low * high),
                 level: (0.3 + 0.7 * share(1)) * (1.0 - 0.5 * part),
                 seconds: first * math::powf(last / first, part) * (0.7 + 0.6 * share(2)),
                 rise: self.rise * part * part,
@@ -1068,14 +1062,9 @@ impl Moment {
 
     /// The tones of a mode and their signs. One that builds up is two that begin as opposites, of
     /// which one is soon over.
-    fn tones(
-        &self,
-        mode: &Mode,
-        touch: &Touch,
-        middle: f64,
-    ) -> impl Iterator<Item = (f64, Tone)> + use<> {
+    fn tones(&self, mode: &Mode, touch: &Touch) -> impl Iterator<Item = (f64, Tone)> + use<> {
         let hertz = self.ratio * touch.ratio * mode.hertz;
-        let gain = self.gain * tilted(mode.hertz / middle, touch.tone) * audible(hertz);
+        let gain = self.gain * tilted(mode.octaves, touch.tone) * audible(hertz);
         let tone = |natural: f64| {
             Tone::new(hertz, seconds(natural * touch.decay, touch.damped)).with_gain(gain)
         };
@@ -1218,7 +1207,7 @@ impl<S: Sample> Ring<S> {
                         } else {
                             0.0
                         };
-                        let tones = moment.tones(mode, &self.touch, place.middle);
+                        let tones = moment.tones(mode, &self.touch);
                         tones.map(move |(sign, tone)| Partial {
                             tone,
                             level: sign * level,
@@ -1299,7 +1288,7 @@ impl<S: Sample> Ring<S> {
         for (half, partials) in self.halves.iter_mut().enumerate() {
             let modes = place.modes.iter().skip(half).step_by(2);
             partials.go_to(modes.flat_map(|mode| {
-                let tones = moment.tones(mode, &touch, place.middle);
+                let tones = moment.tones(mode, &touch);
                 tones.map(|(_, tone)| tone)
             }));
         }
