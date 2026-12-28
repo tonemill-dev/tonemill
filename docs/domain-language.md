@@ -3,6 +3,10 @@
 ## Bounce
 Rendering any output of a node to a file: audio, CV or notes.
 
+## Clock
+The time of a session, which starts at zero and only moves forward.
+**Not:** the transport, which can stand still and jump.
+
 ## Condition
 Something the core reports about its graph or its speed, such as a loop that costs much or a block that took too long. It never stops playback.
 **Not:** an error, with which the core refuses something.
@@ -17,8 +21,14 @@ A change of a parameter, or of the gain of an edge, over time, made of segments 
 A signal that steers a parameter, with a unit, one value for every control step and a straight line between them.
 **Not:** audio, which has a value for every sample.
 
+## Data
+Something large that nodes only read, such as a recorded sound, handed over once and named by its id.
+
 ## Edge
 The way from an output of one node to an input of another, with a gain.
+
+## False tone
+Something in the sound that no part of it was meant to add, above all what folds back at Nyquist.
 
 ## Flick
 A 705,600,000th of a second, the unit of time of the core. The common sample rates all divide it evenly.
@@ -27,24 +37,43 @@ A 705,600,000th of a second, the unit of time of the core. The common sample rat
 A graph that is used as one node, with chosen inputs, outputs and parameters.
 
 ## Layout
-The channels that sound is made of. An application chooses one for its project, such as stereo or 5.1, and each audio input or output is mono, stereo or in the layout of the project.
+The channels that sound is made of, such as stereo or 5.1. A node takes the one that reaches it.
 **Not:** the arrangement of something on a screen.
 
 ## Loop delay
 The node through which a graph may lead back into itself. It delays by one sample or more.
 **Not:** an echo, whose feedback stays inside the node.
 
+## Neutral
+The values at which a node gives its input back unchanged.
+
 ## Node
 One unit of the graph, such as an instrument, an effect, a mix or a sink. It has inputs and outputs.
 
+## Parameter
+A number, choice or switch of a node that can change at any time.
+**Not:** a setting.
+
 ## Quality profile
 Named settings that trade fidelity for speed, such as how far nodes oversample. Draft and render are built in.
+
+## Setting
+What is fixed when a node is created, such as the longest time of an echo. Changing it replaces the node.
 
 ## Sink
 A node through which sound leaves the graph, for example to the speakers.
 
 ## Snapshot
 A complete copy of the state of the core at one moment, from which it continues.
+
+## Source
+A node through which sound enters the graph, for example from a microphone.
+
+## Stretch
+The samples that a node computes in one go: a control step, or a part of one.
+
+## Tap
+Reading any output of a node beside the graph, for a meter or a file.
 
 ## Transport
 The tempo, the meter and the position in bars and beats at one moment.

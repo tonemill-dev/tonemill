@@ -1,0 +1,12 @@
+stateDiagram-v2
+  [*] --> Prepared: checked, nodes made
+  [*] --> Refused: does not fit
+  Prepared --> Refused: does not fit any more when sent
+  Prepared --> Waiting: sent
+  Waiting --> Withdrawn: taken back, with all after it
+  Waiting --> Running: its control step begins
+  Running --> Fading: the sound of its moment has arrived
+  Fading --> Finished: last fade over, old parts sent back
+  Finished --> [*]
+  Withdrawn --> [*]
+  Refused --> [*]

@@ -8,7 +8,7 @@ Where the owner decided, the row says so.
 | 2 | A block is a whole number of control steps, and nodes compute step by step | design | The samples are then the same at every block size |
 | 3 | The control step is 32 samples at 44.1 and 48 kHz by default, and grows with the rate, and an application may choose another | design | 1,378 and 1,500 values a second. Powers of two fit common blocks and vectors. In an earlier engine, 64 instead of 128 samples cost 14% more |
 | 4 | Audio, CV and notes never mix on an edge; conversion takes a node, also between units | design, owner | A mistake is refused, not heard |
-| 5 | Between layouts, an edge converts by one fixed rule | design | Mono into stereo is needed everywhere, and a node for each would clutter graphs. The rule comes with sub-design 2 |
+| 5 | An edge brings sound into larger layouts, and only a node into smaller ones | owner | Mono into stereo is needed everywhere, and a node for each would clutter graphs. Channels must not get lost unnoticed |
 | 6 | An input without an edge gives no condition | design | It is common while a graph is being edited |
 | 7 | A value that is not a number is replaced by silence and reported | design | One faulty node would otherwise silence the whole mix until the next start |
 | 8 | Whatever is late applies at the next block, and the actual time is reported | design, owner | Refusing it would make live playing unreliable |
@@ -18,7 +18,7 @@ Where the owner decided, the row says so.
 | 12 | Rates from 8 to 192 kHz are tested. Higher ones are not refused | design | Lows need `f64` state above 192 kHz |
 | 13 | The graph of the early slice may cost 10% more than the same nodes without it. The total speed is reported beside it | design, review, owner | It measures the graph and not the effects |
 | 14 | Ids are random 64-bit numbers, written with 13 characters. The application supplies the random number, or derives ids from fixed names, as generative music needs. An id may return once its node is gone | design, review, owner | A million of them have a chance of about one in 40 million to clash, and a clash is refused. Chance follows from the id, so the same seed needs the same ids, and an undone deletion sounds as before. Random numbers need a different source in each browser and system |
-| 15 | Fades at the start and the end last about 5 ms | design | A few samples can still click |
+| 15 | Fades at the start and the end last about 10 ms, as those of edits | owner | A few samples can still click |
 | 16 | Values below -300 dB become zero in every profile | design | Tiny numbers slow the processor sharply, and tails come to an end |
 | 17 | The audio side puts log records of a fixed size into a queue, and the control side writes them. Records that find no room are counted | design | Writing a log can block |
 | 18 | A repository of its own from the start | owner | Its organization holds the project itself, and nothing has to be moved later |
@@ -31,3 +31,6 @@ Where the owner decided, the row says so.
 | 25 | Reviewers that check only for idiomatic Rust read every design and every change | owner | The first one built a small core without `unsafe` code, which also runs in the browser |
 | 26 | What is addressed to a node that is not there is dropped and reported | design | Playback goes on, and the application can find its mistake |
 | 27 | Withdrawing takes back an edit and all those after it, and waits for the answer of the audio side | owner, design | Each edit is prepared for the graph that the one before it leaves. Only the audio side knows what has already applied |
+| 28 | Sound quality and transparent processing come first | owner | Principle above all others |
+| 29 | Time behind latency, sources, data, clearing, withdrawing of more than edits, descriptions for given settings, the depth as the gain of an edge, changes of sounding notes | design, owner | Reviews of the sub-designs found that they would be expensive to add later |
+| 30 | Edits later behind latency, a core that goes on from a snapshot without fading in, forged snapshots as the one thing that can cause a panic | design, owner | The prototype of the graph and the review of state and files |

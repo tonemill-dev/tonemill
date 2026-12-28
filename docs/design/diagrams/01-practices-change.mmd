@@ -1,0 +1,12 @@
+flowchart LR
+  Change["A change"] --> Local["cargo xtask check"]
+  Local --> Review["Reviewers: real-time, sound, rust, speed, tests, logging"]
+  Review --> Pull["Pull request"]
+  Pull --> CI["CI: lints, tests on three platforms, features, coverage, breaking changes"]
+  CI --> Main["main"]
+  Main --> Weekly["Weekly: changed code, sanitizer, long random tests"]
+  Weekly -- "sanitizer and random tests passed" --> Release
+  Main --> Release["Weekly: release-plz opens a pull request with version and notes"]
+  Release -- "all checks passed" --> Merged["It merges itself"]
+  Merged -- "right for minutes" --> Crates["crates.io"]
+  Merged --> Notes["GitHub release: titles of pull requests"]

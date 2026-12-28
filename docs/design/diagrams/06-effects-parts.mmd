@@ -1,0 +1,22 @@
+flowchart LR
+  subgraph Tools["tools: know no graph"]
+    Over["Oversampler"]
+    Filter["Filters"]
+    Line["Lines"]
+    Level["Levels and peaks"]
+  end
+  Line --> Delay
+  Filter --> Delay
+  Over --> Delay
+  Line --> Reverb
+  Filter --> Reverb
+  Filter --> Equalizer
+  Level --> Equalizer
+  Level --> Compressor
+  Filter --> Compressor
+  Over --> Saturation
+  Level --> Limiter
+  Line --> Limiter
+  Over --> Level
+  Tools --> Instruments["Instruments"]
+  Tools --> Others["Nodes of other authors"]

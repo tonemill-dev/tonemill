@@ -1,0 +1,180 @@
+# Instruments
+
+- **Status:** Approved
+- **Date:** 2026-12-27
+- **Overview:** [overview.md](overview.md)
+
+## Problem
+
+An instrument turns notes into sound. Most of the work is the same in all of them: starting notes at the exact sample, holding many at once, giving up one when there are too many, following a finger that bends or presses. Three instruments that differ as much as possible show whether the core serves them all.
+
+**Goals.** Voices solved once, for these instruments and for those of others. Tones that are clean up to the top of the range at every rate. Three instruments that make music.
+
+**Done when**
+
+- With the profile *render*, a saw at any pitch from 20 Hz to 10 kHz has no false tone above -120 dB, and all its harmonics up to 0.9 of Nyquist within 0.1 dB.
+- A note starts at the exact sample at every block size, and its attack is the same every time.
+- Taking a voice never clicks.
+- Each note can bend, press and change its timbre on its own.
+- The owner has listened to each of them, and to eight sounds made with them.
+
+## Approach
+
+![Parts](diagrams/07-instruments-parts.svg)
+(source: diagrams/07-instruments-parts.mmd)
+
+**Voices.** A shared tool knows which note plays in which place, and nothing of sound. It answers each event with what to do, such as start in this place, or move that one to a spare place. The instrument keeps the state of its voices, computes many of them side by side, and tells the tool how loud they are.
+
+**Tones from tables.** A periodic wave is read from tables that hold a fixed number of harmonics, one table for each octave. The voices of the synthesizer compute at twice the rate, so harmonics that come and go do so above Nyquist, where the oversampler removes them. The sum of all voices comes down once. The control side computes the tables, and all instruments share them.
+
+**Three instruments.**
+
+| Instrument | Method | Proves |
+|---|---|---|
+| Synthesizer | Two oscillators and noise, a filter with drive, envelopes, slow oscillators | Tables, voices, glide, the oversampler, audio-rate inputs |
+| Struck | Decaying partials, set at the strike: bells, mallets, plucks, a simple piano | Long tails, rest, hundreds of tones at once |
+| Drum kit | A sound for each pitch: tuned decay, noise, click | Exact attacks, chance, noise at every rate |
+
+A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
+
+## Structure
+
+In `crates/tonemill-nodes/src`:
+
+| File | Responsibility |
+|---|---|
+| `tools/voices.rs` | Notes to voices: polyphony, mono, legato, glide, giving way |
+| `tools/tables.rs` | Tables for waves, and reading them |
+| `tools/envelope.rs` | Envelopes |
+| `tools/noise.rs` | Pink noise, which has the same strength in each octave, and white noise. Both sound equally loud at every rate |
+| `tools/partials.rs` | Many decaying sines at once |
+| `tools/tail.rs` | The ends of voices that lost their place |
+| `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each |
+
+## Boundaries and contracts
+
+### Voices
+
+**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held. All events of one sample are heard together, so a chord can end at once in any order.
+
+**Giving way.** The number of voices is a setting. When all are busy, the note that gives way is, in this order: the quietest of those that were released, then the oldest that is held, but never the lowest one that is held as long as another can go. It fades within 5 ms on a spare voice while the new one starts at its exact sample. An instrument can choose that loudness alone decides, as drums need it.
+
+**Glide** has a time, either for each step or for each octave, and applies to notes that overlap, or to all. Notes that start at the same sample do not glide from each other.
+
+**Envelopes.** A note that is held stays alive when its sustain reaches zero, and comes back with it. Decay and release take at least 1 ms. An attack can take no time, which drums want, and suits tones that start at phase zero.
+
+**Changes of a note** reach the voice of that note in the control step in which they apply. Pitch always bends. Pressure and timbre act on these, each with a depth as a parameter:
+
+| Instrument | Pressure | Timbre |
+|---|---|---|
+| Synthesizer | Raises level and cutoff | Moves cutoff and the width of the pulse |
+| Struck | Damps the note | Changes its brightness |
+| Drum kit | Chokes the sound | Moves its tone |
+
+**Chords** in the note signal are ignored by these three instruments. They are there for nodes that follow the harmony.
+
+**Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note and the time at which it starts, so a key can be the id of its notes.
+
+**Settings** are only what fixes memory or is a list: the number of voices, own waves, own partials, the map of the drums. All else is a parameter. Where a change cannot be heard cleanly in a note that sounds, such as another wave or material, it holds for the notes that start afterwards.
+
+### Tones
+
+- No harmonic below 0.9 of Nyquist changes its level while the pitch bends or glides.
+- A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
+- Those of the built-in waves are ready when a node is made. The node type holds them. All cores that are given copies of the same type share them, and they are freed with the last node that uses them.
+- Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
+- The synthesizer has no latency. Its way down from the higher rate uses filters with minimum phase, which delay sound by about 0.04 ms up to 5 kHz and 0.14 ms at 20 kHz, at 48 kHz. In return, a wave with sharp edges can peak up to 4.6 dB above full scale, against 1.6 dB with a constant delay.
+
+### Synthesizer
+
+Two oscillators with waves, detune, level and up to nine voices in unison each; a ring of one by the other and frequency modulation of one by the other; noise; a filter with low, band and high pass at 12 or 24 dB, resonance up to its own tone, and drive; one envelope for level, one for the filter and pitch; two slow oscillators that can follow the tempo. A mono audio input modulates the frequency of all voices. The output of all instruments is stereo. Because of it, the synthesizer asks for whole control steps.
+
+While the frequency is modulated at audio rate, by this input or by the other oscillator, the voices compute at eight times the rate. The highs lose up to 0.3 dB. The false tones of a saw at 48 kHz, for modulators up to 4.8 kHz, stay below:
+
+| Pitch up to | Depth of once its frequency | Twice |
+|---|---|---|
+| 2.5 kHz | -110 dB | -97 dB |
+| 5 kHz | -98 dB | -88 dB |
+| 10 kHz | -90 dB | -80 dB |
+
+In *draft* it is twice the rate, which left -52 dB at a depth of 0.8.
+
+With drive, a voice computes at 32 times the rate in *render*, or 16 times from 88.2 kHz up, and at a lower one in *draft*. Its tables then end at about 43.5 kHz at every rate of the session, so a driven sound is the same at all of them. Single notes up to 15 kHz keep false tones below -100 dB, also when driven 16 times. A driven voice costs 12 to 15 ms for a second of sound. It is never mixed with the same voice without drive, as they do not line up.
+The width of a pulse can change by 0.1 during each cycle of the tone at twice the rate, and by 0.5 at four times. Beyond that the highs get duller, so the synthesizer raises the rate when the width moves faster.
+
+Unison spreads voices between left and right so that the sum in mono keeps its level within 1.5 dB.
+
+### Struck
+
+A set of partials with their ratio, level and decay, from a choice of materials or given by the application. Hardness of the strike, place of the strike, damping when released, stretch of the tuning, and noise of the strike. Velocity changes brightness as well as level.
+
+### Drum kit
+
+The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Each sound has tuning, decay, tone, noise, level and place. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
+
+## Critical procedures
+
+**Taking a voice** (protects exact attacks without clicks).
+
+1. The voice that gives way is moved to a spare place, with its state.
+2. There it fades to silence within 5 ms. Its note is over and hears nothing more.
+3. The new note starts in the free place at its own sample, not after the fade.
+4. A voice that is taken at the sample at which it started has made no sound, and needs no place.
+5. There are as many spare places as voices, and at least four. If all are busy, the quietest fading voice is computed to its end at once, with its parameters and modulation held where they stand, into a short tail that is added to the sum. So also a flood of notes does not click.
+
+**Choosing a table** (protects against false tones). The table follows the pitch without jumps, and two neighbours fade into each other in the upper half of the gap between them. Under modulation at audio rate it holds for the highest pitch of the last 0.2 s and then sinks slowly, whatever the length of a control step. If it followed every swing of the pitch, the change of tables would itself be a false tone, up to -55 dB for high notes at eight times the rate.
+
+## Decisions
+
+| Decision | Alternatives rejected | Reason |
+|---|---|---|
+| Voices at twice the rate, one table for each octave | 6 to 24 tables for each octave at the rate of the session; steps repaired by short curves | Even 24 tables miss harmonics near 0.9 of Nyquist by up to 4.9 dB, and any such set takes 2 to 15 times the memory. A voice costs twice as much, 0.3 ms for a second of sound. Repair with few points left false tones of up to -23 dB |
+| A driven voice computes everything at the high rate | Raising the rate only for the curve, with or without a steep filter before it | One way for modulation and drive. A steep filter before the curve shifted the highest harmonics, and some tones of a driven saw came out 23 dB too loud. Without it, half the cost, but the sound depended on the rate of the session |
+| Eight times the rate while modulated, and a held pitch | Twice; a table for every step or every sample | At a depth of 0.8, -126 dB instead of -65 at twice the rate |
+| Pressure and timbre with usual targets | None, or fixed ones | An expressive keyboard works at once, and a depth of zero turns it off |
+| Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
+| Three instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
+| Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
+
+Smaller choices: [decisions file](07-instruments.decisions.md).
+
+## Test plan
+
+**Unit tests**
+
+| File | Behaviours | Coverage |
+|---|---|---|
+| `tools/voices.rs` | Each mode with known melodies; random notes: never more voices than allowed, no note left hanging; the order of giving way | 95% |
+| `tools/tables.rs` | Every harmonic against its formula, at pitches and rates chosen at random | 95% |
+| `tools/envelope.rs` | Shapes, ends, a release in every part | 95% |
+| `tools/noise.rs` | Strength in each octave at every rate; the same chance gives the same noise | 95% |
+| `tools/partials.rs` | Pitch and decay over a minute, in both sample types | 95% |
+| Each instrument | Its parameters at their ends, its modes, notes with changes | 90% |
+
+**Integration tests**
+
+| Scenario | Proves |
+|---|---|
+| The conformance tests on every instrument, with random notes and changes | All shared rules |
+| False tones and missing harmonics over the whole range, with bends, unison and modulation | Clean tones |
+| The same notes at five block sizes and with a snapshot in the middle of a taken voice | Exact attacks, exact state |
+| A thousand notes at once | Giving way without a click, cost stays bounded |
+| Eight sounds in mono against stereo | Unison |
+
+Nothing is faked.
+
+**Manual.** The owner plays and listens to eight sounds: bass, pad, lead, pluck, bell, piano, organ, drums.
+
+## Build order
+
+1. Voices, tables, envelopes, and the synthesizer with one oscillator, for the early slice.
+2. The whole synthesizer.
+3. The struck instrument.
+4. The drum kit.
+5. Eight sounds, as parameter values in `examples/piece`. They are not part of the public interface.
+
+## Out of scope
+
+- Playing recorded samples. It needs files and memory that loads while playing, and gets a design of its own.
+- Banks of sounds and a format for them.
+- Arpeggios and other nodes that make notes from notes, beyond transposing and repeating.
