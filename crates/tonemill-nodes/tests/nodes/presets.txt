@@ -133,6 +133,14 @@ synthesizer
     Synthetic brass that blares when played hard and stays dark when played softly, for chords.
   Distant horns (strings and brass)
     Dark synthetic horns that open over some seconds, for chords that lead somewhere.
+  Clear flute (winds)
+    A synthetic flute, light and with a little breath in the tone, for calm melodies.
+  Dark flute (winds)
+    A synthetic flute, round and with few highs, for lines that stay behind a voice.
+  Airy flute (winds)
+    A synthetic flute with plenty of breath in the tone, for slow and sparse notes.
+  Blown bottle (winds)
+    Hollow and soft with breath around it, as if blown across a bottle, for low and slow notes.
   Simple organ (keys)
     Nine sines for each key, as steady as an organ and swaying slightly, for chords that hold.
   Nasal keys (keys)
