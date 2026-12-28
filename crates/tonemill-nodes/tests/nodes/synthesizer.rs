@@ -1322,7 +1322,8 @@ fn the_tone_of_a_filter_outlives_any_movement() {
     }
 }
 
-/// Four of the hardest notes at once stay below full scale without any setting, as each voice is soft.
+/// Four of the hardest notes at once usually stay below full scale without any setting, as each voice
+/// is soft.
 #[test]
 fn a_chord_has_room() {
     let melody = [40.0, 47.0, 52.0, 56.0].into_iter().zip(1..);
