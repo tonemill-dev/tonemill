@@ -184,6 +184,8 @@ The core reads no clock of the computer. To hear about calls that took too long,
 
 ### Source and sink
 
+A graph can have any number of sinks, each with its own layout: the main output, a cue for headphones, single instruments. The application decides which channels of which device each one goes to. As all are lined up, a cue also waits for the slowest path in the graph. The core has one clock, so an application that feeds devices with clocks of their own has to correct for their drift.
+
 With each call the application hands over one value of its own. The core asks it for the samples of each source and gives it those of each sink, by id and a part at a time. So nothing has to be collected in lists, and an application can write straight into the buffer of its device, however that is ordered. A source without samples is silent. It has a latency of one control step, which is compensated like any other. A sink that nobody takes is computed all the same, so that nothing depends on who listens.
 
 A source that an edit adds fades in one control step later, when its first samples have come. A sink always fades in, when the core starts from a graph or when an edit adds it, also together with new instruments. An application sends its first note slightly later. A sink fades out when an edit removes it. To stop without a click, the application removes the sinks and goes on calling until their fades are over. The fades are part of the state, so a core that starts from a snapshot does not begin them again. Taps do not fade, so a bounce begins whole.

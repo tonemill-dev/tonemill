@@ -83,7 +83,7 @@ In `crates/tonemill-nodes/src`:
 - A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
 - Those of the built-in waves are ready when a node is made. The node type holds them. All cores that are given copies of the same type share them, and they are freed with the last node that uses them.
 - Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
-- The latency is that of the oversampler with the drive included, about 1.9 ms at 48 kHz in *render*. The core lines up the other instruments with it.
+- The synthesizer has no latency. Its way down from the higher rate uses filters with minimum phase, which delay sound by about 0.04 ms up to 5 kHz and 0.14 ms at 20 kHz, at 48 kHz. In return, a wave with sharp edges can peak up to 4.6 dB above full scale, against 1.6 dB with a constant delay.
 
 ### Synthesizer
 

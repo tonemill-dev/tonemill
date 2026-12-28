@@ -26,7 +26,7 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 
 **Tools** are ordinary Rust types without knowledge of graphs: the oversampler, filters, a line that delays, and a meter for levels. Effects and instruments are made of them, and authors of other nodes can use them.
 
-**The oversampler** raises the rate, lets the node compute, and lowers it again. Both ways can be used alone. Its filters delay every frequency by the same whole number of samples, because a path beside it can only be lined up with a delay that is the same for all.
+**The oversampler** raises the rate, lets the node compute, and lowers it again. Both ways can be used alone. Its filters delay every frequency by the same whole number of samples, because a path beside it can only be lined up with a delay that is the same for all. Where no other path carries the same sound, as inside an instrument, it can use filters with minimum phase instead. They report no latency.
 
 | Profile | Factor for saturation | Delay in samples | Cost in stereo, per second of sound | False tones from sines at full scale |
 |---|---|---|---|---|
@@ -173,7 +173,7 @@ Ceiling, release, and the look ahead as a setting. It gives out its gain as CV l
 
 | Decision | Alternatives rejected | Reason |
 |---|---|---|
-| Filters with constant delay in the oversampler | Filters that feed back, with 4 to 22 samples of delay | They were no faster in stereo, and a path beside them cancelled only to -26 dB |
+| Filters with constant delay in the oversampler for effects | Filters that feed back, with 4 to 22 samples of delay | They were no faster in stereo, and a path beside them cancelled only to -26 dB |
 | 32 times for *render*, with the mean of the curve | 8 or 16 times, without it | Sines up to 20 kHz driven 16 times leave -28 dB at 8 times and -44 dB at 16 |
 | Only the change is oversampled | The whole sound | The filters take away what lies above their range, also where nothing is bent |
 | A level from the sound and its turned copy | The mean of the squares alone; a gain in the oversampler | -117 dB instead of -85, and no latency. An oversampler would leave the distortion of the bass |
