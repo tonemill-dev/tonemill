@@ -106,7 +106,7 @@ The width of a pulse can change by 0.1 during each cycle of the tone at twice th
 
 Drive, modulation and rings can give a voice a constant offset, which adds up in a chord and thumps at the start and the end of a note. So such voices pass a high-pass at 5 Hz before the envelope of the level. A tone at 20 Hz loses 0.26 dB there.
 
-Without unison, both oscillators of a note begin at the same chance. Two that are slightly detuned so start each note with the same weight, where the lowest harmonic would otherwise differ by up to 40 dB from note to note. A fixed phase is the same in every synthesizer and for every seed.
+Without unison, both oscillators of a note begin nearly in step, at most a sixth of a cycle apart by chance. So the lowest harmonic of two that are slightly detuned starts each note within about 2 dB, where it would otherwise differ by up to 40 dB, and repeated notes still do not sound alike. A fixed phase is the same in every synthesizer and for every seed.
 
 A slow oscillator that follows the tempo returns to the bars within about two cycles after its rate has changed or the music has jumped, and never runs backwards. One that starts again with each note does not follow the bars.
 
