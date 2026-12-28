@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
 use super::memory::{Memory, QUIETEST};
-use super::number;
+use super::{TIMES, number};
 
 /// Samples that are computed from one state of a partial.
 const BLOCK: usize = 16;
@@ -169,8 +169,6 @@ impl Motion {
     };
 
     fn new<S: Sample>(tone: Tone, rate: SampleRate) -> Self {
-        /// The logarithm of 1,000, which is 60 dB.
-        const FALL: f64 = 6.907_755_278_982_137;
         /// From this part of Nyquist on, a partial becomes quieter.
         const HIGHEST: f64 = 0.95;
 
@@ -184,7 +182,7 @@ impl Motion {
         Self {
             angle: PI * place,
             // At the fastest, 60 dB with each sample.
-            decay: -FALL / math::max(tone.seconds * rate, 1.0),
+            decay: -TIMES / math::max(tone.seconds * rate, 1.0),
             gain: gain * edge * edge * (3.0 - 2.0 * edge),
         }
     }
