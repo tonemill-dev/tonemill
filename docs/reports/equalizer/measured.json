@@ -1,0 +1,229 @@
+{
+  "report": "equalizer",
+  "digest": "a39ebb4642bf8ff4",
+  "graphs": {
+    "bode": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -6, "high": 15, "isLogarithmic": false, "isFixed": false},
+      "below": {"label": "Phase", "unit": "°", "low": -90, "high": 90, "isLogarithmic": false, "isFixed": false},
+      "step": {"x": {"label": "Time", "unit": "ms", "low": 0, "high": 2000, "isLogarithmic": false, "isFixed": false}, "y": {"label": "Step response", "unit": "", "low": 0, "high": 1.2, "isLogarithmic": false, "isFixed": false}},
+      "hasPlane": true,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 12000, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "44.1 kHz"}]
+    },
+    "worst-by-frequency": {
+      "source": "stored",
+      "x": {"label": "Frequency of the band", "unit": "Hz", "low": 20, "high": 40000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Largest difference", "unit": "dB", "low": 0, "high": 0.6, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": []
+    },
+    "bands": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -18, "high": 12, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "shelf", "label": "Low shelf, 120 Hz", "unit": "dB", "low": -18, "high": 18, "default": 4, "isLogarithmic": false},
+      {"name": "low", "label": "Bell, 400 Hz", "unit": "dB", "low": -18, "high": 18, "default": -5, "isLogarithmic": false},
+      {"name": "high", "label": "Bell, 3 kHz", "unit": "dB", "low": -18, "high": 18, "default": 4, "isLogarithmic": false},
+      {"name": "air", "label": "High shelf, 9 kHz", "unit": "dB", "low": -18, "high": 18, "default": 6, "isLogarithmic": false},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "deviation": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Difference from the model", "unit": "dB", "low": -1, "high": 1, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 12000, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true}]
+    },
+    "worst-by-q": {
+      "source": "stored",
+      "x": {"label": "Q", "unit": "", "low": 0.1, "high": 10, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Largest difference", "unit": "dB", "low": 0, "high": 3, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": []
+    },
+    "gains": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -20, "high": 20, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 1000, "isLogarithmic": true},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "widths": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -6, "high": 15, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 1000, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "cuts": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -60, "high": 6, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "side", "label": "Kind", "choices": ["low cut", "high cut"], "default": "high cut"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 5000, "isLogarithmic": true},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 0.707, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "group-delay": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Group delay", "unit": "ms", "low": -1, "high": 6, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 100, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true}]
+    },
+    "impulse": {
+      "source": "live",
+      "x": {"label": "Time", "unit": "ms", "low": -0.5, "high": 10, "isLogarithmic": false, "isFixed": false},
+      "y": {"label": "Level of a sample", "unit": "", "low": -0.2, "high": 0.4, "isLogarithmic": false, "isFixed": true},
+      "hasPlane": false,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 1000, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "static": {
+      "source": "live",
+      "x": {"label": "Level that comes in", "unit": "dB", "low": -60, "high": 0, "isLogarithmic": false, "isFixed": false},
+      "y": {"label": "Level that comes out", "unit": "dB", "low": -60, "high": 30, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "threshold", "label": "Threshold", "unit": "dB", "low": -60, "high": 0, "default": -30, "isLogarithmic": false},
+      {"name": "range", "label": "Range", "unit": "dB", "low": 0, "high": 36, "default": 36, "isLogarithmic": false}]
+    },
+    "reaction": {
+      "source": "live",
+      "x": {"label": "Time", "unit": "ms", "low": -20, "high": 800, "isLogarithmic": false, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -15, "high": 1, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "attack", "label": "Attack", "unit": "ms", "low": 1, "high": 500, "default": 10, "isLogarithmic": true},
+      {"name": "release", "label": "Release", "unit": "ms", "low": 10, "high": 1000, "default": 150, "isLogarithmic": true},
+      {"name": "ratio", "label": "Ratio", "unit": "", "low": 0.5, "high": 20, "default": 4, "isLogarithmic": true}]
+    },
+    "reaction-by-frequency": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Gain", "unit": "dB", "low": -10, "high": 8, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf"], "default": "bell"},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 6, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true},
+      {"name": "attack", "label": "Attack", "unit": "ms", "low": 1, "high": 500, "default": 20, "isLogarithmic": true},
+      {"name": "ratio", "label": "Ratio", "unit": "", "low": 0.5, "high": 20, "default": 4, "isLogarithmic": true}]
+    },
+    "swing": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Level against the tone", "unit": "dB", "low": -200, "high": 6, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "tone", "label": "Tone", "unit": "Hz", "low": 40, "high": 16000, "default": 1000, "isLogarithmic": true},
+      {"name": "octaves", "label": "Swing", "unit": "octaves", "low": 0.1, "high": 4, "default": 1, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 2, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "leap": {
+      "source": "live",
+      "x": {"label": "Time", "unit": "ms", "low": -10, "high": 80, "isLogarithmic": false, "isFixed": false},
+      "y": {"label": "Level above 4 kHz", "unit": "dBFS", "low": -160, "high": 0, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "distortion": {
+      "source": "live",
+      "x": {"label": "Frequency of the tone", "unit": "Hz", "low": 20, "high": 20000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "What is added, against the sound", "unit": "dB", "low": -300, "high": 0, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "sound", "label": "Sound", "choices": ["one tone", "a note with one overtone"], "default": "one tone"},
+      {"name": "ratio", "label": "Ratio", "unit": "", "low": 0.5, "high": 20, "default": 4, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "two-tones": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 500, "high": 1600, "isLogarithmic": false, "isFixed": false},
+      "y": {"label": "Level", "unit": "dBFS", "low": -140, "high": 0, "isLogarithmic": false, "isFixed": true},
+      "hasPlane": false,
+      "controls": [{"name": "distance", "label": "Distance", "unit": "Hz", "low": 10, "high": 400, "default": 50, "isLogarithmic": true},
+      {"name": "ratio", "label": "Ratio", "unit": "", "low": 0.5, "high": 20, "default": 4, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "noise": {
+      "source": "live",
+      "x": {"label": "Frequency", "unit": "Hz", "low": 20, "high": 96000, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Noise in a third of an octave", "unit": "dBFS", "low": -360, "high": -120, "isLogarithmic": false, "isFixed": false},
+      "hasPlane": false,
+      "controls": [{"name": "bands", "label": "Bands", "choices": ["1", "2", "4", "8", "16"], "default": "8"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 50, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 1, "isLogarithmic": true},
+      {"name": "rate", "label": "Sample rate", "choices": ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"], "default": "48 kHz"}]
+    },
+    "cost": {
+      "source": "timed",
+      "x": {"label": "Bands", "unit": "", "low": 1, "high": 32, "isLogarithmic": true, "isFixed": false},
+      "y": {"label": "Share of one processor core", "unit": "%", "low": 0.05, "high": 10, "isLogarithmic": true, "isFixed": false},
+      "hasPlane": false,
+      "controls": []
+    }
+  },
+  "comparisons": {
+    "hear-mix": {
+      "sides": ["Without", "With five bands"],
+      "controls": [{"name": "shelf", "label": "Low shelf, 120 Hz", "unit": "dB", "low": -18, "high": 18, "default": 4, "isLogarithmic": false},
+      {"name": "low", "label": "Bell, 400 Hz", "unit": "dB", "low": -18, "high": 18, "default": -5, "isLogarithmic": false},
+      {"name": "high", "label": "Bell, 3 kHz", "unit": "dB", "low": -18, "high": 18, "default": 4, "isLogarithmic": false},
+      {"name": "air", "label": "High shelf, 9 kHz", "unit": "dB", "low": -18, "high": 18, "default": 6, "isLogarithmic": false}]
+    },
+    "hear-band": {
+      "sides": ["Without", "With the band"],
+      "controls": [{"name": "sound", "label": "Sound", "choices": ["all together", "drums", "bass", "vibraphone", "pad"], "default": "all together"},
+      {"name": "kind", "label": "Kind", "choices": ["bell", "low shelf", "high shelf", "low cut 12 dB", "low cut 24 dB", "high cut 12 dB", "high cut 24 dB"], "default": "bell"},
+      {"name": "frequency", "label": "Frequency", "unit": "Hz", "low": 20, "high": 40000, "default": 1000, "isLogarithmic": true},
+      {"name": "gain", "label": "Gain", "needs": ["kind", ["bell", "low shelf", "high shelf"]], "unit": "dB", "low": -18, "high": 18, "default": 12, "isLogarithmic": false},
+      {"name": "q", "label": "Q", "unit": "", "low": 0.1, "high": 10, "default": 3, "isLogarithmic": true}]
+    },
+    "hear-reaction": {
+      "sides": ["Standing still", "Making room"],
+      "controls": [{"name": "threshold", "label": "Threshold", "unit": "dB", "low": -60, "high": 0, "default": -40, "isLogarithmic": false},
+      {"name": "ratio", "label": "Ratio", "unit": "", "low": 0.5, "high": 20, "default": 8, "isLogarithmic": true},
+      {"name": "attack", "label": "Attack", "unit": "ms", "low": 1, "high": 500, "default": 3, "isLogarithmic": true},
+      {"name": "release", "label": "Release", "unit": "ms", "low": 10, "high": 1000, "default": 120, "isLogarithmic": true}]
+    },
+    "hear-leap": {
+      "sides": ["In a line", "At once"],
+      "controls": [{"name": "gain", "label": "Gain", "unit": "dB", "low": 0, "high": 18, "default": 18, "isLogarithmic": false},
+      {"name": "time", "label": "Length of the line", "unit": "ms", "low": 5, "high": 250, "default": 50, "isLogarithmic": true}]
+    }
+  },
+  "curves": {
+    "worst-by-frequency": [
+      {"name": "Bells", "ink": ["kind", 0], "place": "graph", "x": [20,40,80,160,320,640,1000,1122.18,1259.3,1413.17,1585.83,1779.6,1997.04,2241.05,2514.87,2822.15,3166.97,3553.92,3988.16,4475.45,5022.28,5635.93,6324.56,7097.32,7964.5,8937.65,10029.7,11255.2,12630.4,14173.6,15905.4,17848.8,20029.7,22477,25223.3,28305.2,31763.7,35644.8,40000], "y": [0.000130778,0.000509063,0.0019536,0.00728369,0.0255385,0.0788722,0.142881,0.162466,0.182513,0.202399,0.221413,0.238798,0.253821,0.265844,0.274383,0.279148,0.28003,0.277075,0.270439,0.270609,0.271448,0.267869,0.267073,0.264626,0.263016,0.258117,0.256067,0.242741,0.248938,0.272285,0.298223,0.323552,0.309521,0.101577,0.0577132,0.0587634,0.0571639,0.0586482,0.0587912]},
+      {"name": "Shelves", "ink": ["kind", 1], "place": "graph", "x": [20,40,80,160,320,640,1000,1122.18,1259.3,1413.17,1585.83,1779.6,1997.04,2241.05,2514.87,2822.15,3166.97,3553.92,3988.16,4475.45,5022.28,5635.93,6324.56,7097.32,7964.5,8937.65,10029.7,11255.2,12630.4,14173.6,15905.4,17848.8,20029.7,22477,25223.3,28305.2,31763.7,35644.8,40000], "y": [0.0000341404,0.00013348,0.000516297,0.00195807,0.00714086,0.0239706,0.0480207,0.0565198,0.0659653,0.0762735,0.0872896,0.098782,0.110443,0.1219,0.132745,0.14257,0.151015,0.157822,0.179419,0.216296,0.256006,0.298372,0.340094,0.373568,0.380137,0.331825,0.285212,0.219973,0.173039,0.150111,0.135365,0.142574,0.141929,0.137527,0.128149,0.109649,0.0902119,0.0771078,0.0574684]},
+      {"name": "Low cuts", "ink": ["kind", 2], "place": "graph", "x": [20,40,80,160,320,640,1000,1122.18,1259.3,1413.17,1585.83,1779.6,1997.04,2241.05,2514.87,2822.15,3166.97,3553.92,3988.16,4475.45,5022.28,5635.93,6324.56,7097.32,7964.5,8937.65,10029.7,11255.2,12630.4,14173.6,15905.4,17848.8,20029.7,22477,25223.3,28305.2,31763.7,35644.8,40000], "y": [0.0000140314,0.0000551724,0.000215587,0.000833582,0.00316209,0.0115528,0.0256313,0.0312599,0.0379796,0.0459456,0.0553135,0.0662293,0.0788168,0.0931616,0.109292,0.127163,0.146632,0.167454,0.189273,0.211628,0.233974,0.255705,0.276191,0.294809,0.344298,0.398118,0.450064,0.491595,0.506525,0.467208,0.357536,0.356407,0.382316,0.398143,0.406594,0.409118,0.407754,0.338479,0.279262]},
+      {"name": "High cuts", "ink": ["kind", 3], "place": "graph", "x": [20,40,80,160,320,640,1000,1122.18,1259.3,1413.17,1585.83,1779.6,1997.04,2241.05,2514.87,2822.15,3166.97,3553.92,3988.16,4475.45,5022.28,5635.93,6324.56,7097.32,7964.5,8937.65,10029.7,11255.2,12630.4,14173.6,15905.4,17848.8,20029.7,22477,25223.3,28305.2,31763.7,35644.8,40000], "y": [0.0711786,0.0467284,0.0308452,0.0322151,0.0462976,0.040865,0.0384726,0.0373794,0.0383603,0.0485504,0.0594909,0.0792464,0.103487,0.12462,0.13826,0.147184,0.147426,0.143457,0.188201,0.260943,0.271378,0.276701,0.271247,0.257738,0.413891,0.47878,0.471816,0.457456,0.441973,0.394015,0.335557,0.259357,0.240896,0.199543,0.147426,0.127536,0.0998924,0.098611,0.106634]}
+    ],
+    "worst-by-q": [
+      {"name": "Bells", "ink": ["kind", 0], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.28003,0.271448,0.267073,0.263016,0.289856,0.323552,0.295865,0.286754,0.615346,0.982847,1.55224,1.12815]},
+      {"name": "Shelves", "ink": ["kind", 1], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.168676,0.168078,0.129717,0.129979,0.204903,0.380137,0.206112,0.184247,0.380137,0.380137,0.380137,0.380137]},
+      {"name": "Low cuts", "ink": ["kind", 2], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.409118,0.338479,0.298121,0.288441,0.347256,0.506525,0.619147,0.482139,0.689484,0.873934,1.43419,3.12337]},
+      {"name": "High cuts", "ink": ["kind", 3], "place": "graph", "x": [0.3,0.5,0.707,1,1.4,2,0.1,0.2,3,4,5.5,10], "y": [0.371105,0.370031,0.426071,0.466661,0.47878,0.470437,0.225785,0.34185,0.462956,0.462641,0.466589,0.565158]}
+    ]
+  }
+}

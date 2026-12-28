@@ -1,0 +1,22 @@
+{
+  "name": "tonemill-reports",
+  "description": "Pages that show what the nodes of Tonemill do to a sound",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm ci && npm run program && npm run check && vite build",
+    "check": "tsc && node --test page/page.test.mjs",
+    "dev": "npm ci && npm run program && vite",
+    "preview": "vite preview",
+    "program": "node program.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "uplot": "1.6.32",
+    "vite": "8.4.6"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

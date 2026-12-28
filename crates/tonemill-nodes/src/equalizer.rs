@@ -137,7 +137,7 @@ impl Choice for Kind {
 /// The harmonics that this adds to a single tone from 20 Hz up stay below -65 dB with the attack and
 /// the release at their defaults, and below -40 dB with the shortest ones, in *draft* as in *render*.
 /// That is a tone of 20 Hz at 192 kHz, with the highest `q` and ratio. At 48 kHz and with the `q` at
-/// its default, they stay below -90 and -60 dB. Tones that sound together get more, as with every
+/// its default, they stay below -89 and -60 dB. Tones that sound together get more, as with every
 /// effect whose gain moves that fast.
 ///
 /// Bands move without clicks. One that is switched, or gets another kind, fades for 10 ms, while the

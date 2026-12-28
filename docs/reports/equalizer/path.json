@@ -1,0 +1,53 @@
+{
+  "grounds": { "step": "worked out once per control step" },
+  "parts": [
+    { "name": "in", "wide": [0, 0], "narrow": [0, 0], "title": "in" },
+    { "name": "sidechain", "wide": [0, 1], "narrow": [1, 0], "title": "sidechain" },
+    {
+      "name": "choice", "wide": [1, 1], "narrow": [1, 1], "title": "Choice",
+      "text": "the sound as it came in, or the sidechain", "controls": ["external"], "section": "reaction"
+    },
+    {
+      "name": "ear", "wide": [2, 1], "narrow": [1, 2], "title": "Own part",
+      "text": "filters leave only what the band raises or lowers", "controls": ["kind", "frequency", "q"], "section": "attack"
+    },
+    {
+      "name": "level", "wide": [3, 1], "narrow": [1, 3], "title": "Level",
+      "text": "mean of about 5 ms, in the loudest channel", "section": "layouts"
+    },
+    {
+      "name": "reaction", "wide": [3, 2], "narrow": [1, 4], "title": "Reaction",
+      "text": "how many decibels up or down", "controls": ["threshold", "ratio", "range"], "section": "reaction", "ground": "step"
+    },
+    {
+      "name": "follower", "wide": [4, 2], "narrow": [1, 5], "title": "Follower",
+      "text": "takes its time to get there", "controls": ["attack", "release"], "section": "attack", "ground": "step"
+    },
+    {
+      "name": "values", "wide": [5, 2], "narrow": [1, 6], "title": "Filter values",
+      "text": "fitted to the analog curve", "controls": ["kind", "frequency", "gain", "q"], "section": "curves", "ground": "step"
+    },
+    {
+      "name": "filter", "wide": [5, 0], "narrow": [0, 6], "title": "Filter",
+      "text": "one, or two in a row for steep cuts", "controls": ["on", "kind"], "section": "movement"
+    },
+    {
+      "name": "further", "wide": [6, 0], "narrow": [0, 7], "title": "Further bands",
+      "text": "up to 32 in all, each built like this one", "controls": ["bands"], "section": "cost"
+    },
+    { "name": "out", "wide": [7, 0], "narrow": [0, 8], "title": "out" }
+  ],
+  "edges": [
+    { "from": "in", "to": "filter", "kind": "sound" },
+    { "from": "in", "to": "choice", "kind": "heard" },
+    { "from": "sidechain", "to": "choice", "kind": "heard" },
+    { "from": "choice", "to": "ear", "kind": "heard" },
+    { "from": "ear", "to": "level", "kind": "heard" },
+    { "from": "level", "to": "reaction", "kind": "steers" },
+    { "from": "reaction", "to": "follower", "kind": "steers" },
+    { "from": "follower", "to": "values", "kind": "steers" },
+    { "from": "values", "to": "filter", "kind": "steers" },
+    { "from": "filter", "to": "further", "kind": "sound" },
+    { "from": "further", "to": "out", "kind": "sound" }
+  ]
+}

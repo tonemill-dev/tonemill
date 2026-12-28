@@ -31,9 +31,10 @@ jobs:
           elif [ "$UPDATE_TYPE" = "version-update:semver-patch" ]; then
             verdict=merge
           elif [ "$UPDATE_TYPE" = "version-update:semver-minor" ]; then
-            # Below 1.0 a minor update may break things, and a group does not say what it had.
-            case "$PREVIOUS" in
-              "" | 0.*) verdict=hold ;;
+            # Below 1.0 a minor update may break things, and a group does not say what it had. No
+            # check looks at the graphs that the npm packages draw.
+            case "$ECOSYSTEM $PREVIOUS" in
+              npm_and_yarn* | *" " | *" 0."*) verdict=hold ;;
               *) verdict=merge ;;
             esac
           else
