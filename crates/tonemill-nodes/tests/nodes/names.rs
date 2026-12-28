@@ -108,9 +108,19 @@ fn describe_node<T: NodeType>(node_type: &T, values: &Values) -> NodeDescription
         .expect("a node")
 }
 
-/// Everything that a node of this type has: a line for each, and its sentence.
-fn entries<T: NodeType>(node_type: &T, values: &Values) -> Vec<(String, String)> {
-    let settings: Descriptions = node_type.settings().expect("settings");
+/// A node type, as one of its nodes shows it.
+struct Shown {
+    name: &'static str,
+    text: &'static str,
+    settings: Descriptions,
+    node: NodeDescription,
+    /// A line for everything that the node has, and its sentence.
+    entries: Vec<(String, String)>,
+}
+
+fn show<T: NodeType + Default>(values: &Values) -> Shown {
+    let node_type = &T::default();
+    let settings = node_type.settings().expect("settings");
     let node = describe_node(node_type, values);
     let mut entries = Vec::new();
     let signal = |end: &EndDescription| match (end.signal, &end.channels) {
@@ -136,54 +146,54 @@ fn entries<T: NodeType>(node_type: &T, values: &Values) -> Vec<(String, String)>
         let repeated = repeated_by(node_type, values, one.name());
         entries.push((line("parameter", one, &repeated), one.text().to_owned()));
     }
-    entries
+    Shown {
+        name: node_type.name(),
+        text: node_type.text(),
+        settings,
+        node,
+        entries,
+    }
 }
 
-/// Calls this for every node type, with settings that show all that it has.
-fn for_every_type(mut call: impl FnMut(&str, &str, usize, Vec<(String, String)>)) {
-    fn one<T: NodeType + Default>(
-        values: &Values,
-        call: &mut impl FnMut(&str, &str, usize, Vec<(String, String)>),
-    ) {
-        let node_type = T::default();
-        let latency = describe_node(&node_type, values).latency();
-        let entries = entries(&node_type, values);
-        call(node_type.name(), node_type.text(), latency, entries);
-    }
+/// Every node type, with settings that show all that it has.
+fn every_type() -> Vec<Shown> {
     let first = Values::new();
     // The names of all channels that come with the core.
     let large = Values::new().with(split::LAYOUT, Layout::surround_7_1_4());
-    one::<Source>(&first, &mut call);
-    one::<Sink>(&first, &mut call);
-    one::<Gain>(&first, &mut call);
-    one::<Mix>(&first, &mut call);
-    one::<Convert>(&first, &mut call);
-    one::<Split>(&first, &mut call);
-    one::<Combine>(&first, &mut call);
-    one::<Split>(&large, &mut call);
-    one::<Combine>(&large.with(split::PAIRS, true), &mut call);
-    one::<Pan>(&first, &mut call);
-    one::<Width>(&first, &mut call);
-    one::<Multiply>(&first, &mut call);
-    one::<Meter>(&first, &mut call);
-    one::<PureDelay>(&first, &mut call);
-    one::<Saturation>(&first, &mut call);
-    one::<Equalizer>(&first, &mut call);
-    one::<Compressor>(&first, &mut call);
-    one::<Limiter>(&first, &mut call);
-    one::<Reverb>(&first, &mut call);
-    one::<Delay>(&first, &mut call);
+    vec![
+        show::<Source>(&first),
+        show::<Sink>(&first),
+        show::<Gain>(&first),
+        show::<Mix>(&first),
+        show::<Convert>(&first),
+        show::<Split>(&first),
+        show::<Combine>(&first),
+        show::<Split>(&large),
+        show::<Combine>(&large.with(split::PAIRS, true)),
+        show::<Pan>(&first),
+        show::<Width>(&first),
+        show::<Multiply>(&first),
+        show::<Meter>(&first),
+        show::<PureDelay>(&first),
+        show::<Saturation>(&first),
+        show::<Equalizer>(&first),
+        show::<Compressor>(&first),
+        show::<Limiter>(&first),
+        show::<Reverb>(&first),
+        show::<Delay>(&first),
+    ]
 }
 
 #[test]
 fn names_ranges_defaults_and_texts_stay() {
     let mut list = String::new();
-    for_every_type(|name, text, latency, entries| {
-        writeln!(list, "{name}, late by {latency}\n    {text}").expect("text");
-        for (line, text) in entries {
+    for one in every_type() {
+        let latency = one.node.latency();
+        writeln!(list, "{}, late by {latency}\n    {}", one.name, one.text).expect("text");
+        for (line, text) in one.entries {
             writeln!(list, "  {line}\n    {text}").expect("text");
         }
-    });
+    }
     // By lines, as Git may change their ends.
     let known = include_str!("names.txt").lines();
     assert!(list.lines().eq(known), "not as in names.txt:\n{list}");
@@ -200,38 +210,24 @@ fn everything_explains_itself_in_one_sentence() {
             && text.split(' ').count() > 2;
         assert!(is_sentence, "{what}: {text:?}");
     };
-    for_every_type(|name, text, _, entries| {
-        check(name, text);
-        for (line, text) in entries {
-            check(&format!("{name}, {line}"), &text);
+    for one in every_type() {
+        check(one.name, one.text);
+        for (line, text) in one.entries {
+            check(&format!("{}, {line}", one.name), &text);
         }
-    });
+    }
 }
 
 /// But for whole numbers, which go by 1. In quarter notes there is none either, as the lengths of
 /// notes are not evenly spaced: a triplet lies between two sixteenths.
 #[test]
 fn every_number_suggests_a_step() {
-    fn check<T: NodeType + Default>() {
-        let node_type = T::default();
-        let settings = node_type.settings().expect("settings");
-        let node = describe_node(&node_type, &Values::new());
-        for one in settings.iter().chain(node.parameters()) {
+    for shown in every_type() {
+        for one in shown.settings.iter().chain(shown.node.parameters()) {
             for number in one.kind().numbers() {
                 let has_one = number.step.is_some() || number.unit == Unit::QuarterNotes;
-                assert!(has_one, "{}: {}", node_type.name(), one.name());
+                assert!(has_one, "{}: {}", shown.name, one.name());
             }
         }
     }
-    check::<Gain>();
-    check::<Pan>();
-    check::<Width>();
-    check::<Meter>();
-    check::<PureDelay>();
-    check::<Saturation>();
-    check::<Equalizer>();
-    check::<Compressor>();
-    check::<Limiter>();
-    check::<Reverb>();
-    check::<Delay>();
 }

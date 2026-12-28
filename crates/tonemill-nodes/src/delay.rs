@@ -1065,7 +1065,7 @@ impl<S: Sample> Repeats<S> {
 
         let most = most.filter(|_| !is_free);
         let bent = saturator.curve[2].end().into();
-        self.offset.begin(LOWEST, bent, most.map(|_| 1.0));
+        self.offset.begin(Hertz(LOWEST), bent, most.map(|_| 1.0));
         for (cut, hertz) in self.cuts.iter_mut().zip([self.low_cut, self.high_cut]) {
             cut.begin_at(controls.parameter(hertz).now, most);
         }

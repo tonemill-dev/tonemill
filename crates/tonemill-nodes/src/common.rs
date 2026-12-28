@@ -84,11 +84,10 @@ impl Steering {
 
 /// The places of the channels whose level counts: all but those for low effects. Bass that is mixed
 /// for the subwoofer, where players make it 10 dB louder, would otherwise turn down everything else
-/// with each stroke. Where there are no others, they count.
+/// with each stroke. Every layout has others.
 fn that_steer(channels: &[Channel]) -> Box<[usize]> {
-    let has_others = channels.iter().any(|one| !one.is_for_low_effects());
     let places = channels.iter().enumerate();
-    let places = places.filter(|(_, one)| !(has_others && one.is_for_low_effects()));
+    let places = places.filter(|(_, one)| !one.is_for_low_effects());
     places.map(|(place, _)| place).collect()
 }
 
@@ -277,7 +276,7 @@ impl Cut {
 
     /// Begins a control step in which it goes toward a frequency and a share. The share goes no
     /// further than `most`. Without a limit, as when nothing is heard, both are there at once.
-    pub(crate) fn begin(&mut self, wanted: f64, share: f64, most: Option<f64>) {
+    pub(crate) fn begin(&mut self, Hertz(wanted): Hertz, share: f64, most: Option<f64>) {
         if most.is_none() || self.share.value() == 0.0 {
             self.hertz = wanted;
             self.filter.reset();
@@ -297,7 +296,7 @@ impl Cut {
             FilterKind::LowCut => wanted > 1.000_1 * NO_LOW_CUT,
             _ => wanted < NO_HIGH_CUT / 1.000_1,
         };
-        self.begin(wanted, if is_on { 1.0 } else { 0.0 }, most);
+        self.begin(Hertz(wanted), if is_on { 1.0 } else { 0.0 }, most);
     }
 
     /// Takes away what it cuts from a stretch that begins at sample `first` of a control step.
@@ -441,21 +440,5 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
             *self = Self::new(key, compute);
         }
         self.value
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tonemill_core::{Channel, Direction};
-
-    use super::that_steer;
-
-    /// No layout is made of low effects alone, as each has a pair in front. So this asks beside them.
-    #[test]
-    fn low_effects_steer_only_where_there_is_nothing_else() {
-        let front = Channel::front(Direction::new(30.0, 0.0));
-        let [deep, deeper] = ["deep", "deeper"].map(Channel::low_effects);
-        assert_eq!(*that_steer(&[deep.clone(), front, deeper.clone()]), [1]);
-        assert_eq!(*that_steer(&[deep, deeper]), [0, 1]);
     }
 }
