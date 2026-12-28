@@ -278,6 +278,10 @@ impl Session {
     }
 
     /// The same with another number of events that a note output can give in one control step.
+    ///
+    /// Behind [latency](NodeDescription::latency), 16 times as many can be on their way from an output
+    /// to whoever hears it later. What comes on top of that is lost, which a
+    /// [condition](crate::condition::Condition::NotesDropped) reports.
     #[must_use]
     pub fn with_note_events(self, note_events: usize) -> Self {
         Self {
@@ -289,6 +293,10 @@ impl Session {
     /// The same with another limit for the memory, in bytes, with which the core lines up paths of
     /// different [latency](NodeDescription::latency). It takes no more than a graph needs, and refuses
     /// a graph that needs more than this.
+    ///
+    /// What a graph needs is counted closely, but not to the byte. After an edit, the memory of the
+    /// graph before it is there as well for as long as somebody can look back to it. That is not
+    /// counted.
     #[must_use]
     pub fn with_delay_memory(self, bytes: usize) -> Self {
         Self {

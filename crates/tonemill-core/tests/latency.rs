@@ -8,7 +8,7 @@ use simple::{
 };
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
-use tonemill_core::control::{ControlSide, Core, PrepareError, SendError};
+use tonemill_core::control::{ControlSide, Core, EditErrorReason, PrepareError, SendError, When};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
@@ -117,10 +117,13 @@ fn graph(changes: Vec<Change>) -> Graph {
     graph
 }
 
-fn send(control: &mut ControlSide<f32>, time: usize, changes: Vec<Change>) {
+/// Says which latency the core has from this edit on.
+fn send(control: &mut ControlSide<f32>, time: usize, changes: Vec<Change>) -> usize {
     let ready = control.preparer().expect("nothing is withdrawn");
     let edit = ready.prepare(Edit::new(changes)).expect("it makes sense");
-    control.send_edit(edit, at(time)).expect("there is room");
+    let sent = control.send_edit(edit, at(time)).expect("there is room");
+    assert_eq!(sent.latency, control.latency());
+    sent.latency
 }
 
 /// Every source gives a sound that follows from the sample, and every sink is heard.
@@ -1036,7 +1039,14 @@ fn effects_that_change_places_are_silent_for_one_gap_and_the_latency_of_the_firs
             lead(11, way(9, LATE)),
             lead(12, way(LATE, SINK)),
         ];
-        let heard = play_with(&start, |_| 1.0, 6000, |control| send(control, 2000, swap));
+        let heard = play_with(
+            &start,
+            |_| 1.0,
+            6000,
+            |control| {
+                send(control, 2000, swap);
+            },
+        );
         // From the middle of one fade to the middle of the other one.
         let silent = heard[FADE + 1000..].iter().filter(|sample| **sample < 0.5);
         let (silent, most) = (silent.count(), FADE + 4 * STEP + 8 + by.samples());
@@ -1063,13 +1073,12 @@ fn an_application_learns_the_latency_of_the_core_and_of_every_node() {
     // All sinks are lined up, also with one that nothing reaches.
     send(&mut control, 0, vec![mono(9, sink::NAME)]);
     assert_eq!(of(&control, &[9, SINK]), [Some(132); 2]);
-    send(&mut control, 0, changes_to(By::MoreThanAFade));
-    assert_eq!(control.latency(), 562);
+    let latency = send(&mut control, 0, changes_to(By::MoreThanAFade));
+    assert_eq!(latency, 562);
     let gone = Change::RemoveNode {
         id: NodeId::new(LATE),
     };
-    send(&mut control, 0, vec![gone]);
-    assert_eq!(control.latency(), 32);
+    assert_eq!(send(&mut control, 0, vec![gone]), 32);
 
     // Where there is no latency, there is nothing to report.
     let instrument = graph(vec![
@@ -1103,7 +1112,7 @@ fn a_graph_that_needs_too_much_memory_for_delays_is_refused() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "it takes {bytes} bytes to line up all paths, and there are {}",
+            "it takes about {bytes} bytes to line up all paths, and there are {}",
             bytes - 1
         )
     );
@@ -1188,6 +1197,54 @@ fn delays_take_as_much_memory_as_was_counted() {
                 taken.abs_diff(counted) < 2000,
                 "{by:?}: {taken} of {counted}"
             );
+        }
+    }
+}
+
+/// An edit keeps its place in the queue until the memory is back that it brought, and that which was
+/// there before it. Then there is as much room as before.
+#[test]
+fn memory_for_delays_comes_back_when_nobody_looks_back_to_it() {
+    let (short, long) = (sound_and_copy(By::One), sound_and_copy(By::MoreThanAFade));
+    let more = needed(&long) - needed(&short);
+    let core = core().with_queue_size(1);
+    let (mut control, mut audio) = core.start(&long).expect("a right graph");
+    let mut device = Device {
+        sound: noise,
+        first: 0,
+        heard: vec![0.0; 4000],
+    };
+    audio.compute(4000, &mut device);
+    drop(control.take_conditions());
+    for (round, by) in [By::One, By::MoreThanAFade]
+        .into_iter()
+        .cycle()
+        .take(6)
+        .enumerate()
+    {
+        let used = allocation_counter::measure(|| {
+            let changes = changes_to(by);
+            let ready = control.preparer().expect("nothing is withdrawn");
+            let edit = ready.prepare(Edit::new(changes)).expect("it makes sense");
+            control.send_edit(edit, When::Now).expect("room for one");
+            let other = ready.prepare(Edit::new(Vec::new())).expect("nothing");
+            let refused = control.send_edit(other, When::Now).err();
+            let reason = refused.map(|refused| refused.reason);
+            assert!(matches!(reason, Some(EditErrorReason::Full)), "{by:?}");
+            drop(ready);
+            audio.compute(4000, &mut device);
+            drop(control.take_conditions());
+        });
+        let taken = if by == By::One {
+            -used.bytes_current
+        } else {
+            used.bytes_current
+        };
+        // At first there is something of the start as well.
+        if round >= 2 {
+            let taken = usize::try_from(taken).expect("longer delays take more");
+            // The late node has memory of its own.
+            assert!(taken >= more, "{by:?}: {taken} of {more}");
         }
     }
 }

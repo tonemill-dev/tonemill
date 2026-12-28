@@ -239,8 +239,9 @@ impl<S: Sample> Core<S> {
     /// beats a minute in 4/4, until another transport is sent.
     ///
     /// Everything runs from the first control step on, and a source is heard from the second one on.
-    /// Only the sinks fade in, within 10 ms, so a note at the very beginning is heard under that
-    /// fade. An instrument that hums without a note begins hard, which an echo behind it repeats after
+    /// The sinks fade in within 10 ms, so a note at the very beginning is heard under that fade. What a
+    /// node with latency gives before any music has reached it fades in there as well. Nothing else
+    /// does: an instrument that hums without a note begins hard, which an echo behind it repeats after
     /// the fade. An edit that adds it lets it fade in.
     ///
     /// # Errors
@@ -795,6 +796,7 @@ impl<S: Sample> ControlSide<S> {
             at,
             begins,
             ends,
+            latency,
             graph: fitted.graph,
             renewed: fitted.renewed,
         })
@@ -1163,6 +1165,9 @@ pub struct SentEdit {
     pub begins: Flicks,
     /// When the last of its fades is over.
     pub ends: Flicks,
+    /// The [latency](ControlSide::latency) of the graph from this edit on. What is heard has it once
+    /// the fades are over.
+    pub latency: usize,
     /// The graph from this edit on, with the layouts of its nodes.
     pub graph: Arc<Graph>,
     /// The nodes that it exchanges although it does not name them, as in

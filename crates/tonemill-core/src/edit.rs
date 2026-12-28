@@ -460,7 +460,7 @@ pub enum Refusal {
     /// [allows](Session::with_delay_memory).
     #[non_exhaustive]
     DelayMemory {
-        /// What the graph needs. `None` if a latency is too long to count that.
+        /// About what the graph needs. `None` if a latency is too long to count that.
         bytes: Option<usize>,
         /// The most that there can be.
         most: usize,
@@ -523,7 +523,7 @@ impl fmt::Display for Refusal {
             }
             Self::DelayMemory { bytes, most } => {
                 match bytes {
-                    Some(bytes) => write!(f, "it takes {bytes} bytes")?,
+                    Some(bytes) => write!(f, "it takes about {bytes} bytes")?,
                     None => f.write_str("it takes more bytes than can be counted")?,
                 }
                 write!(f, " to line up all paths, and there are {most}")
