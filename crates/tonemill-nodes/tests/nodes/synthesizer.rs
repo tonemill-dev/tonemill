@@ -10,8 +10,8 @@ use tonemill_core::unit::{
     Decibels, Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Semitones,
 };
 use tonemill_core::{
-    Amount, Flicks, Layout, Meter, NoteAction, NoteChange, NoteId, Pitch, Sample, Tempo, Transport,
-    math,
+    Amount, Flicks, Layout, Meter, NoteAction, NoteChange, NoteId, Pitch, Position, Sample, Tempo,
+    Transport, math,
 };
 use tonemill_nodes::synthesizer::{
     self as synth, Filtering, SlowWave, StartPhase, Synthesizer, Waveform,
@@ -413,31 +413,102 @@ fn attacks_repeat_if_the_phase_is_fixed() {
 }
 
 /// A voice that is taken leaves no tick, also when a flood of notes takes them all again and again,
-/// with every rate at which voices are computed.
+/// with every rate at which voices are computed. If the notes come even faster than voices fade, the
+/// rest of a fade is still heard.
 #[test]
 fn giving_way_does_not_click() {
     let hz = 48_000;
-    let soft = |rig: Rig<f64>| {
-        rig.with(synth::WAVE, Waveform::Sine)
+    for (drive, apart) in [(0.0, 211), (0.1, 211), (0.0, 23), (0.1, 23)] {
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
             .with(synth::START_PHASE, StartPhase::Chance)
             .with(synth::ATTACK, Seconds(0.02))
-    };
-    let cases = [
-        ("plain", soft(plain(hz))),
-        ("driven", soft(plain(hz)).with(synth::DRIVE, Decibels(0.1))),
-    ];
-    for (what, rig) in cases {
-        // Low notes, five times as many as can sound, each at another place in a control step.
+            .with(synth::DRIVE, Decibels(drive));
+        // Low notes, many more than can sound, each at another place in a control step. The first
+        // ones are at their full level when the others come.
         let melody = (0..60_u64).map(|note| {
-            let at = 100 + usize::try_from(note).expect("a small number") * 211;
+            let place = usize::try_from(note).expect("a small number");
+            let at = if note < 2 { 100 } else { 4_800 + place * apart };
             (at, start(note, 33.0 + number(at % 5), 1.0))
         });
         let sound = listen(&rig.set(synth::VOICES, 2).play(melody), 24_000);
         let loudest = sound[0].iter().map(|one| one.abs()).fold(0.0, math::max);
-        assert!(loudest > 0.1, "{what}");
+        assert!(loudest > 0.1, "{drive}, {apart}");
         let tick = tick(&sound[0], hz, 0);
+        assert!(tick < -65.0, "{drive}, {apart}: {tick}");
+    }
+}
+
+/// Drive and modulation that begin or end while a note sounds leave no tick, though the voices are
+/// computed at another rate from there on.
+#[test]
+fn another_rate_does_not_click() {
+    let hz = 48_000;
+    let switch = |key: Key<Ratio>, drive: f64, depth: f64| {
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .play([(0, start(1, 45.0, 1.0))]);
+        let input = [vec![0.0; 72_000]];
+        let sound = rig.run_with(&[&input], |step, time, control| {
+            // Not where the sine is at 0.
+            if step == 403 || step == 607 {
+                let is_on = if step == 403 { 1.0 } else { 0.0 };
+                control
+                    .send_value(NODE, synth::DRIVE, time, Decibels(drive * is_on))
+                    .expect("room");
+                control
+                    .send_value(NODE, key, time, Ratio(depth * is_on))
+                    .expect("room");
+            }
+        });
+        tick(&sound.sound[0], hz, 24_000)
+    };
+    for (what, tick) in [
+        ("drive", switch(synth::INPUT_MODULATION, 0.1, 0.0)),
+        ("modulation", switch(synth::INPUT_MODULATION, 0.0, 0.1)),
+    ] {
         assert!(tick < -70.0, "{what}: {tick}");
     }
+}
+
+/// A change in the middle of a control step begins there, from where the note is.
+#[test]
+fn a_bend_begins_at_its_sample() {
+    let hz = 48_000;
+    let run = |to: f64| {
+        let bend = change(1, NoteChange::Pitch(Pitch::new(to).expect("a pitch")));
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .play([(0, start(1, 81.0, 1.0)), (24_019, bend)]);
+        listen(&rig, 48_000).swap_remove(0)
+    };
+    let (still, bent) = (run(81.0), run(105.0));
+    let loudest = still.iter().map(|one| one.abs()).fold(0.0, math::max);
+    let away = |place: usize| (bent[place] - still[place]).abs() / loudest;
+    assert!((0..24_019).all(|place| away(place) == 0.0));
+    // If it did not begin at the frequency of the note, it would be six times as far away.
+    assert!(away(24_023) < 0.04, "{}", away(24_023));
+    assert!(away(24_028) > 0.1, "{}", away(24_028));
+}
+
+/// What pressure did to a note does not leap back when another one takes over from it.
+#[test]
+fn pressure_does_not_leap_in_legato() {
+    let hz = 48_000;
+    let rig = plain(hz)
+        .with(synth::WAVE, Waveform::Sine)
+        .with(synth::MODE, VoiceMode::Legato)
+        .with(synth::PRESSURE_TO_LEVEL, Decibels(12.0))
+        .play([
+            (0, start(1, 33.0, 1.0)),
+            (100, change(1, NoteChange::Pressure(Amount::ONE))),
+            (24_020, start(2, 33.0, 1.0)),
+        ]);
+    let sound = listen(&rig, 48_000).swap_remove(0);
+    let softer = level(&sound[36_000..]) - level(&sound[12_000..24_000]);
+    assert!((softer + 12.0).abs() < 0.2, "{softer}");
+    let tick = tick(&sound, hz, 12_000);
+    assert!(tick < -65.0, "{tick}");
 }
 
 /// A thousand notes at once sound as those that are left of them, and end with them.
@@ -757,23 +828,29 @@ fn the_filter_can_be_played() {
 #[test]
 fn a_slow_oscillator_can_follow_the_tempo() {
     let hz = 48_000;
-    let play = |slow: Rate, at: usize, later: Rate| {
+    // The rate stays, or moves within two seconds to a cycle of so many quarter notes.
+    let play = |slow: Rate, at: usize, later: Option<f64>| {
         let rig = plain(hz)
             .with(synth::WAVE, Waveform::Sine)
             .with(synth::SLOW_RATE.at(0), slow)
             .with(synth::SLOW_TO_LEVEL.at(0), Decibels(20.0))
             .play([(at, start(1, 81.0, 1.0))]);
-        let input = [vec![0.0; 4 * 48_000]];
+        let input = [vec![0.0; 6 * 48_000]];
         let heard = rig.run_with(&[&input], |step, time, control| {
             if step == 0 {
                 let tempo = Tempo::from_bpm(120).expect("not 0");
                 let meter = Meter::new(4, 4).expect("a valid meter");
-                let transport = Transport::new(rate(hz), tempo, meter).started(time);
+                // Late in a long piece, where many cycles have gone by.
+                let late = Position::from_quarter_notes(4_000);
+                let transport = Transport::new(rate(hz), tempo, meter);
+                let transport = transport.moved_to(time, late).started(time);
                 control.send_transport(transport).expect("room");
             }
-            if step == 1_000 {
+            if let (Some(later), 1_000..=4_000) = (later, step) {
+                let length = 1.0 + (later - 1.0) * number(step - 1_000) / 3_000.0;
+                let rate = Rate::from(QuarterNotes(length));
                 control
-                    .send_value(NODE, synth::SLOW_RATE.at(0), time, later)
+                    .send_value(NODE, synth::SLOW_RATE.at(0), time, rate)
                     .expect("room");
             }
         });
@@ -791,10 +868,10 @@ fn a_slow_oscillator_can_follow_the_tempo() {
         number(peaks[peaks.len() - 1] - peaks[0]) / number(peaks.len() - 1) / f64::from(hz)
     };
     let by_time = Rate::Hertz(4.0);
-    let first = peaks(&play(by_time, 0, by_time), 1_200);
+    let first = peaks(&play(by_time, 0, None), 1_200);
     assert!((apart(&first) - 0.25).abs() < 0.01, "{first:?}");
     // With the note it goes by the hertz.
-    let again = peaks(&play(by_time, 7_200, by_time), 8_400);
+    let again = peaks(&play(by_time, 7_200, None), 8_400);
     assert_eq!(first[0] + 7_200, again[0]);
 
     // At 120, a quarter note is half a second. The highest point is at a quarter of it, whenever the
@@ -807,17 +884,20 @@ fn a_slow_oscillator_can_follow_the_tempo() {
         away.max().expect("a peak") <= 700
     };
     for at in [0, 7_200] {
-        let peaks = peaks(&play(in_time, at, in_time), at + 1_200);
+        let peaks = peaks(&play(in_time, at, None), at + 1_200);
         assert!(apart(&peaks) > 0.49 && at_bars(&peaks, 24_000), "{peaks:?}");
     }
-    // From sample 64,000 on.
-    let sound = play(in_time, 0, QuarterNotes(2.0).into());
-    let peaks = peaks(&sound, 72_000);
+    // It moves from sample 32,000 to 128,000, without a leap. Then it returns to the bars.
+    let sound = play(in_time, 0, Some(2.0));
+    let peaks = peaks(&sound, 134_400);
     assert!(at_bars(&peaks, 48_000), "{peaks:?}");
-    let levels: Vec<_> = sound[60_000..72_000].chunks_exact(300).map(level).collect();
+    let levels: Vec<_> = sound[33_000..126_000]
+        .chunks_exact(300)
+        .map(level)
+        .collect();
     let steepest = levels.windows(2).map(|pair| (pair[1] - pair[0]).abs());
     let steepest = steepest.fold(0.0, math::max);
-    assert!(steepest < 5.0, "it leaps by {steepest} dB");
+    assert!(steepest < 2.0, "it leaps by {steepest} dB");
 }
 
 /// Every wave of a slow oscillator stays within its depth, and its edges do not click.
