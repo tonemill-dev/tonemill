@@ -1128,15 +1128,19 @@ fn a_wave_that_makes_no_sound_is_refused() {
         let refused = core.start(&graph).expect_err("no such wave");
         format!("{refused:?}")
     };
+    // Even the lowest note, of 1 Hz, has it above what can be heard.
+    let mut too_high = vec![0.0; 30_000];
+    too_high[29_999] = 1.0;
     for (levels, reason) in [
-        (&[1.0, f64::NAN][..], "harmonic 2 has the level NaN"),
+        (&too_high[..], "no harmonic is low enough"),
+        (&[1.0, f64::NAN], "harmonic 2 has the level NaN"),
         (&[f64::NEG_INFINITY], "harmonic 1 has the level -inf"),
         (&[], "no harmonic has a level"),
         (&[0.0, 0.0], "no harmonic has a level"),
         (&[1e-320], "too small"),
     ] {
         let refusal = refusal(levels);
-        assert!(refusal.contains(reason), "{levels:?}: {refusal}");
+        assert!(refusal.contains(reason), "{reason}: {refusal}");
     }
 }
 
@@ -1428,11 +1432,10 @@ fn slow_oscillators_reach_their_targets() {
 #[test]
 fn a_slow_oscillator_can_start_with_each_note() {
     let hz = 48_000;
-    let pitches = |restarts| {
+    let pitches = |wave, restarts| {
         let rig = plain(hz)
             .with(synth::WAVE, Waveform::Sine)
-            .with(synth::OSCILLATOR_LEVEL.at(0), Decibels(0.0))
-            .with(synth::SLOW_WAVE.at(0), SlowWave::Rise)
+            .with(synth::SLOW_WAVE.at(0), wave)
             .with(synth::SLOW_RATE.at(0), Rate::Hertz(1.0))
             .with(synth::SLOW_TO_PITCH.at(0), Semitones(6.0))
             .with(synth::SLOW_RESTART.at(0), restarts)
@@ -1450,17 +1453,22 @@ fn a_slow_oscillator_can_start_with_each_note() {
         })
     };
     // From -6 to 6 within a second.
-    let [first, second] = pitches(false);
+    let [first, second] = pitches(SlowWave::Rise, false);
     assert!(
         (first + 4.8).abs() < 0.1 && (second - 1.2).abs() < 0.1,
         "{first}, {second}"
     );
-    let [first, second] = pitches(true);
+    let [first, second] = pitches(SlowWave::Rise, true);
     let expected = -6.0 + 12.0 * (27_600.0 + 1_200.0 - 20_999.0) / 48_000.0;
     assert!(
         (first + 4.8).abs() < 0.1 && (second - expected).abs() < 0.1,
         "{first}, {second}"
     );
+    // By chance, both are in the same cycle if they share it. Else each has a level of its own.
+    let [first, second] = pitches(SlowWave::Random, false);
+    assert!((first - second).abs() < 0.01, "{first}, {second}");
+    let [first, second] = pitches(SlowWave::Random, true);
+    assert!((first - second).abs() > 0.5, "{first}, {second}");
 }
 
 /// After its end, a note falls by 60 dB in the time of its release, and its filter closes in that of
@@ -1534,6 +1542,16 @@ fn level_and_noise_are_as_their_parameters_say() {
     };
     assert!(slope(NoiseColour::White).abs() < 0.3);
     assert!((slope(NoiseColour::Pink) + 3.0).abs() < 0.3);
+    // Each note has noise of its own: two are 3 dB louder than one, and not 6.
+    let chord = |notes: u64| {
+        let melody = (0..notes).map(|id| (0, start(id, 60.0, 1.0)));
+        let rig = plain(hz)
+            .with(synth::OSCILLATOR_LEVEL.at(0), SILENCE)
+            .with(synth::NOISE_LEVEL, Decibels(0.0))
+            .play(melody.collect::<Vec<_>>());
+        level(&listen(&rig, 4 * SAMPLES)[0])
+    };
+    assert!((chord(2) - chord(1) - 3.0).abs() < 0.3);
     let [loud, soft] = [6.0, -14.0].map(|loud| level(&noise(NoiseColour::White, loud)[0]));
     assert!((loud - soft - 20.0).abs() < 1e-6, "{loud}, {soft}");
 }

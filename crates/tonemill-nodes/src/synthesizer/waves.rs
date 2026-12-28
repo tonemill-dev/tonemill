@@ -110,3 +110,22 @@ pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Result<Wave<S>
     }
     Ok(wave(scale / peak)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The waves take megabytes, so there is one copy for all synthesizers.
+    #[test]
+    fn synthesizers_share_their_waves_until_the_last_one_goes() {
+        let library = Library::default();
+        let [one, other] = [44_100, 48_000].map(|hz| SampleRate::new(hz).expect("a valid rate"));
+        let first = library.waves::<f32>(one);
+        assert!(Arc::ptr_eq(&first, &library.clone().waves(one)));
+        assert!(!Arc::ptr_eq(&first, &library.waves(other)));
+        assert_eq!(Arc::strong_count(&first), 1);
+        let freed = Arc::downgrade(&first);
+        drop(first);
+        assert!(freed.upgrade().is_none());
+    }
+}
