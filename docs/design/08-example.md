@@ -27,7 +27,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **Example pieces show the present state of things.** This one may change with any version, and nobody should rely on its notes. More can follow, each for some of the features.
 
-**What the piece still lacks.** It has no limiter, because the core refuses nodes with latency. A comment in its graph marks the place, and until then its levels leave room. The levels of strips on the page, and the test that strips and returns add up to the mix, wait for a way to tap a graph. The speed of the early slice was measured with the library alone, natively and in WASM, without the page.
+**What the piece still lacks.** It has no limiter yet. A comment in its graph marks the place, and until then its levels leave room. The levels of strips on the page, and the test that strips and returns add up to the mix, wait for a way to tap a graph. The speed of the early slice was measured with the library alone, natively and in WASM, without the page.
 
 **The page** has a button to play and stop, a position that can be clicked, the level of each strip with mute and solo, and the piece as it goes by. Three things show what a graph can do during playback: exchange the reverb, add a strip with another instrument, and play notes with the keys of the computer. Below is what the core reports: speed, latency and conditions.
 

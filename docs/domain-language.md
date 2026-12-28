@@ -40,6 +40,14 @@ A 705,600,000th of a second, the unit of time of the core. The common sample rat
 ## Group
 A graph that is used as one node, with chosen inputs, outputs and parameters.
 
+## Lag
+
+By how many samples a node hears the music later than the clock, because of the latency before it.
+
+## Latency
+
+By how many samples a node gives its sound later than it hears it. The core lines up all paths, so it has one latency at all sinks. **Not:** the lag of a node, which comes from what is before it.
+
 ## Layout
 The channels that sound is made of, such as stereo or 5.1. A node takes the one that reaches it.
 **Not:** the arrangement of something on a screen.
