@@ -759,9 +759,11 @@ pub(crate) struct AudioOut<S> {
     /// Whether the node asked for it in this control step, so that it may sound.
     pub(crate) asked: bool,
     pub(crate) silent: bool,
-    /// The first sample of its present sound, before which it was silent for a control step at least.
-    /// `u64::MAX` if it is silent. This is found only while an edit is on its way.
+    /// The first sample of its present sound, before which it was silent for as many samples as a
+    /// control step has. `u64::MAX` if it is silent. This is found only while an edit is on its way.
     pub(crate) onset: u64,
+    /// The first sample after the last one at which it sounded.
+    end: u64,
 }
 
 impl<S: Sample> AudioOut<S> {
@@ -772,20 +774,26 @@ impl<S: Sample> AudioOut<S> {
             asked: false,
             silent: true,
             onset: u64::MAX,
+            end: 0,
         }
     }
 
     /// Finds out since when it sounds above a level, once it has its sound for a control step.
     pub(crate) fn find_onset(&mut self, sound: Audio<'_, S>, start: u64, level: S) {
         let is_heard = |sample: &S| *sample > level || *sample < -level;
-        let channels = sound.channels().filter(|_| !self.silent);
-        let firsts = channels.filter_map(|channel| channel.iter().position(is_heard));
-        let first = firsts.min();
-        self.onset = match first {
-            None => u64::MAX,
-            Some(first) if self.onset == u64::MAX => start + first as u64,
-            Some(_) => self.onset,
+        let channels = || sound.channels().filter(|_| !self.silent);
+        let firsts = channels().filter_map(|channel| channel.iter().position(is_heard));
+        let Some(first) = firsts.min() else {
+            self.onset = u64::MAX;
+            return;
         };
+        let lasts = channels().filter_map(|channel| channel.iter().rposition(is_heard));
+        let last = lasts.max().unwrap_or(first);
+        let (first, last) = (start + first as u64, start + last as u64);
+        if self.onset == u64::MAX || first.saturating_sub(self.end) >= sound.frames() as u64 {
+            self.onset = first;
+        }
+        self.end = last + 1;
     }
 }
 

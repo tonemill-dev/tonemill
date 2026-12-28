@@ -221,9 +221,9 @@ struct Player<S> {
     leaves: Option<[usize; 2]>,
     /// What it hears of the transport once it is gone.
     stopped: Option<Transport>,
-    /// Since which sample each output sounds, without a silent control step in between. An output
-    /// that is silent is not there.
-    onsets: BTreeMap<&'static str, usize>,
+    /// Since which sample each output sounds, and the last one at which it did. In between it was
+    /// never silent for as long as a control step. An output that is silent is not there.
+    onsets: BTreeMap<&'static str, [usize; 2]>,
     /// What it gave in the step before.
     last: Option<Given<S>>,
     /// In this step.
@@ -1149,7 +1149,7 @@ impl<S: Sample> Reference<'_, S> {
                 (_, Entrance::AtOnce) => true,
                 (Way::From { player, output, .. }, Entrance::Begins) => {
                     let onset = world.players[*player].onsets.get(output.as_str());
-                    onset.is_none_or(|onset| *onset >= layer.begin)
+                    onset.is_none_or(|[onset, _]| *onset >= layer.begin)
                 }
                 _ => false,
             };
@@ -1294,16 +1294,17 @@ impl<S: Sample> Reference<'_, S> {
         }
         let own = &mut world.players[player];
         for (name, sound) in &given.audio {
-            let mut samples = 0..self.step();
             let is_heard = |at: &usize| sound.iter().any(|channel| is_audible(channel[*at]));
-            match samples.find(is_heard) {
-                None => {
-                    own.onsets.remove(name);
+            let heard: Vec<_> = (0..self.step()).filter(is_heard).collect();
+            if heard.is_empty() {
+                own.onsets.remove(name);
+            }
+            for at in heard.into_iter().map(|at| step * self.step() + at) {
+                let onset = own.onsets.entry(name).or_insert([at, at]);
+                if at - onset[1] > self.step() {
+                    onset[0] = at;
                 }
-                Some(first) => {
-                    let onset = step * self.step() + first;
-                    own.onsets.entry(name).or_insert(onset);
-                }
+                onset[1] = at;
             }
         }
         own.voices = voices;

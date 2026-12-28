@@ -3472,6 +3472,32 @@ fn a_sound_keeps_its_level_whatever_is_exchanged_along_its_way() {
 }
 
 #[test]
+fn effects_that_change_places_leave_a_gap_of_13_ms_at_most() {
+    let level = || NodeSpec::new("level").with_value(LEVEL, Ratio(1.0));
+    let start = graph(two_effects(level(), level()));
+    // On the first sample of a control step, on its last one and in between.
+    for time in [1600, 1610, 1631] {
+        let swap = [
+            lead(10, way(1, 4)),
+            lead(11, way(4, 3)),
+            lead(12, way(3, 2)),
+        ];
+        let (mut control, mut audio) = core().start(&start).expect("a right graph");
+        send(&mut control, at(time), swap);
+        let mut flat = Flat {
+            first: 0,
+            taken: vec![0.0; 3000],
+        };
+        audio.compute(3000, &mut flat);
+        let quiet = flat.taken[1500..].iter().filter(|sample| **sample < 0.5);
+        let quiet = quiet.count();
+        assert!(quiet <= 13 * 48, "{quiet} samples with an edit at {time}");
+        let after = &flat.taken[time + TWO_FADES..];
+        assert!(after.iter().all(|sample| (sample - 1.0).abs() < 1e-6));
+    }
+}
+
+#[test]
 fn a_source_is_there_to_the_end_of_its_fade_while_effects_change_places() {
     let source = |layout| NodeSpec::new(source::NAME).with_setting(LAYOUT, layout);
     let stereo = || NodeSpec::new(sink::NAME).with_setting(LAYOUT, Layout::stereo());
