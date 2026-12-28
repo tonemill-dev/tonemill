@@ -95,7 +95,7 @@ struct Musical {
 
 /// What base, CV and range give at one time.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Outcome {
+pub(crate) struct Outcome {
     /// In seconds for a time, and in hertz for a rate.
     value: f64,
     /// In quarter notes.
@@ -410,47 +410,41 @@ impl LiveValue {
         over
     }
 
-    /// Computes the control step that ends at this time, while one CV after the other takes the
+    /// What there is at the end of a control step, at this time, while one CV after the other takes the
     /// place of what was there before, each by its share if it is not all there. The first of all is
     /// the base. The value goes in the unit in which CV moves it, so that a frequency falls as evenly
     /// as it rises.
-    pub(crate) fn step_through(
-        &mut self,
+    pub(crate) fn through(
+        &self,
         end: Flicks,
         transport: &Transport,
         ways: impl Iterator<Item = (Option<Cv>, Option<f64>)>,
-    ) -> Option<Curve> {
-        let base = self.moment_at(end, transport, None);
-        let next = ways.map(|(cv, share)| (self.moment_at(end, transport, cv), share));
-        let moment = self.go_through(base, next);
-        self.still = false;
-        self.move_to(moment, end)
+    ) -> Outcome {
+        let at = |cv| self.moment_at(end, transport, cv);
+        self.go_through(|| at(None), ways.map(|(cv, share)| (at(cv), share)))
     }
 
     /// Lets one after the other take the place of what was there before, each by its share if it is not
     /// all there.
     fn go_through(
         &self,
-        first: Outcome,
+        first: impl Fn() -> Outcome,
         next: impl Iterator<Item = (Outcome, Option<f64>)>,
     ) -> Outcome {
-        // What takes no CV has only its base.
-        let movement = self.number.map_or(Movement::Sum, |(_, movement)| movement);
-        next.fold(first, |moment, (next, share)| {
-            let Some(share) = share else {
-                return next;
+        let there = next.fold(None, |there: Option<Outcome>, (next, share)| {
+            // There is nothing between two choices.
+            let Some((share, (_, movement))) = share.zip(self.number) else {
+                return Some(next);
             };
-            if self.number.is_none() {
-                // There is nothing between two choices.
-                return next;
-            }
-            let cycles = moment.cycle.zip(next.cycle);
-            Outcome {
-                value: blend(movement, [moment.value, next.value], share),
+            let there = there.unwrap_or_else(&first);
+            let cycles = there.cycle.zip(next.cycle);
+            Some(Outcome {
+                value: blend(movement, [there.value, next.value], share),
                 cycle: cycles.map(|(from, to)| blend(movement, [from, to], share)),
-                is_held: moment.is_held || next.is_held,
-            }
-        })
+                is_held: there.is_held || next.is_held,
+            })
+        });
+        there.unwrap_or_else(first)
     }
 
     /// Where the base stands at a time.
@@ -465,29 +459,32 @@ impl LiveValue {
         }
     }
 
-    /// The same as [`step_through`](Self::step_through) for a node that hears the music later. It
-    /// follows from where the base stood by then.
+    /// The same as [`through`](Self::through) for a node that hears the music later. It follows from
+    /// where the base stood by then.
     ///
     /// While an edit changes by how much later that is, there are several of these ways, each with its
     /// lag in samples and its share. Each has its own CV.
-    pub(crate) fn step_behind<W>(
-        &mut self,
-        end: Flicks,
+    pub(crate) fn through_behind<W>(
+        &self,
         past: &Past<Stand>,
         (number, step): (u64, ControlStep),
         lags: impl Iterator<Item = (u64, Option<f64>, W)>,
-    ) -> Option<Curve>
+    ) -> Outcome
     where
         W: Iterator<Item = (Option<Cv>, Option<f64>)>,
     {
         let ways = lags.map(|(lag, share, ways)| {
             let at = |cv| self.behind(past, (number, step), lag, cv);
             let next = ways.map(|(cv, share)| (at(cv), share));
-            (self.go_through(at(None), next), share)
+            (self.go_through(|| at(None), next), share)
         });
-        let moment = self.go_through(self.reading.now.into(), ways);
+        self.go_through(|| self.reading.now.into(), ways)
+    }
+
+    /// Computes the control step that ends at this time and leads to what there is then.
+    pub(crate) fn step_to(&mut self, outcome: Outcome, end: Flicks) -> Option<Curve> {
         self.still = false;
-        self.move_to(moment, end)
+        self.move_to(outcome, end)
     }
 
     /// What there is at the end of a control step for somebody who hears the music later. Between the

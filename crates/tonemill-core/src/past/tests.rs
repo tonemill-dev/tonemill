@@ -65,25 +65,84 @@ fn a_value_is_still_when_nobody_can_find_another_one() {
 }
 
 #[test]
-fn a_longer_or_shorter_memory_goes_on_with_what_there_is() {
-    let kept = || {
-        let mut past = Past::new(4, || 0);
-        (1..=6).for_each(|number| past.keep(number, 10 * number));
-        past
-    };
-    for (length, oldest) in [(9, 3), (4, 4), (2, 6)] {
+fn another_memory_goes_on_with_what_there_was() {
+    let value = |number: u64| 10 * number;
+    for (length, oldest) in [(9, 3), (4, 4), (2, 6), (1, 7)] {
+        let mut there = Past::new(4, || 0);
+        (1..=6).for_each(|number| there.keep(number, value(number)));
         let mut other = Past::new(length, || 0);
-        other.take_over(&mut kept());
-        other.keep(7, 70);
-        assert_eq!(other.exactly(oldest - 1), None);
-        for number in oldest..=7 {
-            assert_eq!(other.exactly(number), Some(&(10 * number)), "of {length}");
+        other.take_place(&mut there);
+        assert!(other.is_empty(), "it has taken the place");
+        for last in 6..=20 {
+            if last > 6 {
+                there.keep(last, value(last));
+            }
+            for number in oldest.max((last + 1).saturating_sub(length))..=last {
+                assert_eq!(there.exactly(number), Some(&value(number)), "of {length}");
+                assert_eq!(there.at(number), Some(value(number)), "of {length}");
+            }
+            // The one before goes when nobody can look back to it, and not earlier.
+            there.release(&mut other);
+            let has_gone = other
+                .before
+                .as_ref()
+                .is_some_and(|before| before.knows_any());
+            assert_eq!(has_gone, last >= 6 + length, "of {length} in {last}");
         }
     }
-    let mut past = kept();
-    past.take_over(&mut Past::new(2, || 0));
-    assert_eq!(past.exactly(6), Some(&60));
-    Past::default().take_over(&mut past);
+
+    // Where nobody looks back any more, all comes back at once.
+    let mut there = Past::new(4, || 0);
+    there.keep(1, 10);
+    let mut none = Past::default();
+    none.take_place(&mut there);
+    assert!(there.is_empty() && !there.knows_any());
+    assert_eq!(none.at(1), Some(10));
+}
+
+/// Each of these comes long before the one before it is full.
+#[test]
+fn memories_can_come_one_right_after_the_other() {
+    let mut there = Past::new(20, || 0);
+    let mut given = 0;
+    let mut keep = |there: &mut Past<u64>, count: u64| {
+        for _ in 0..count {
+            given += 1;
+            there.keep(given, 10 * given);
+        }
+        given
+    };
+    keep(&mut there, 30);
+    let mut others = [25, 22, 21, 23].map(|length| Past::new(length, || 0));
+    for (other, count) in others.iter_mut().zip([3, 0, 2, 1]) {
+        other.take_place(&mut there);
+        keep(&mut there, count);
+    }
+    let last = keep(&mut there, 0);
+    for number in last - 19..=last {
+        assert_eq!(there.at(number), Some(10 * number));
+        assert_eq!(there.exactly(number), Some(&(10 * number)));
+    }
+    keep(&mut there, 22);
+    for other in &mut others {
+        there.release(other);
+    }
+    assert!(there.before.is_none(), "somebody has taken what is left");
+}
+
+/// Once a value has stood still for long enough, nobody keeps it any more.
+#[test]
+fn a_value_that_moves_again_has_stood_until_then() {
+    let mut there = Past::new(4, || 0);
+    (1..=6).for_each(|number| there.keep(number, number));
+    Past::new(3, || 0).take_place(&mut there);
+    (7..=10).for_each(|number| there.keep(number, 7));
+    assert!(there.is_still());
+    there.keep(20, 8);
+    assert_eq!(
+        [17, 18, 19, 20].map(|number| there.at(number)),
+        [7, 7, 7, 8].map(Some)
+    );
 }
 
 /// Somebody who hears a signal later hears the same straight lines, seen at the ends of its own steps.
@@ -207,9 +266,15 @@ fn where_there_is_no_room_no_note_goes_on_for_ever() {
 
     // A longer memory has room again.
     let mut longer = NotePast::new(8, 1000);
-    longer.take_over(&mut past);
-    assert!(longer.push(&start(6, 3)));
-    assert_eq!(arriving(&longer, &mut 0, 0, 0..9).len(), 4);
+    longer.take_place(&mut past);
+    assert!(past.push(&start(6, 3)));
+    assert_eq!(arriving(&past, &mut 0, 0, 0..9).len(), 4);
+
+    // One with as much room can let others look back further.
+    let mut deeper = NotePast::new(8, 2000);
+    deeper.take_place(&mut past);
+    assert_eq!(past.depth, 2000);
+    assert_eq!(arriving(&past, &mut 0, 0, 0..9).len(), 4);
 
     // Without any memory it is as if there were nothing to keep.
     let mut none = NotePast::default();

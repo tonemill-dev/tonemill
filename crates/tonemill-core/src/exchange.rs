@@ -216,11 +216,25 @@ impl<S: Sample> Exchange<S> {
     }
 }
 
-/// Memory for what somebody hears later. It comes into places whose nodes stay, and takes over what
-/// was kept there.
+/// Memory for what somebody hears later. It comes into places whose nodes stay, and goes on there from
+/// what was kept.
 pub(crate) struct Memories<S> {
     nodes: Vec<(Slot, NodePast<S>)>,
     values: Vec<(Slot, Past<Stand>)>,
+    /// The number of control steps after which nobody looks back any more to what was there before.
+    steps: u64,
+}
+
+/// All the memory that an edit brings. It comes back later than the rest of the edit if somebody can
+/// still look back to what was there before.
+pub(crate) struct Pasts<S> {
+    /// For what is heard later from the edit on.
+    first: Memories<S>,
+    /// The same after all fades.
+    rest: Memories<S>,
+    /// The number of the control step in which it can go.
+    until: u64,
+    pub(crate) edit: EditNumber,
 }
 
 impl<S: Sample> Memories<S> {
@@ -248,14 +262,18 @@ impl<S: Sample> Memories<S> {
             let steps = steps_for(reach.at(Kept::Value(slot)), step);
             (slot, Past::new(steps, || Stand::VACANT))
         });
+        let (nodes, values): (Vec<_>, Vec<_>) = (nodes.collect(), values.collect());
+        let steps = nodes.iter().map(|(_, past)| past.steps());
+        let steps = steps.chain(values.iter().map(|(_, past)| past.steps()));
         Self {
-            nodes: nodes.collect(),
-            values: values.collect(),
+            steps: steps.max().unwrap_or(0),
+            nodes,
+            values,
         }
     }
 
-    /// Takes its places, with what is there. Those of nodes and values that are gone by now stay empty
-    /// for the next ones: an edit can come before the control side knows of that.
+    /// Takes its places. Those of nodes and values that are gone by now stay empty for the next ones: an
+    /// edit can come before the control side knows of that.
     fn take_places(&mut self, schedule: &mut Schedule<S>) {
         let Schedule { nodes, memory, .. } = schedule;
         for (slot, past) in &mut self.nodes {
@@ -264,8 +282,7 @@ impl<S: Sample> Memories<S> {
                 continue;
             }
             let there = &mut memory.pasts[*slot];
-            past.take_over(there);
-            std::mem::swap(past, there);
+            past.take_place(there);
             node.keeps_past = !there.is_empty();
         }
         for (slot, past) in &mut self.values {
@@ -273,9 +290,19 @@ impl<S: Sample> Memories<S> {
             if !playing.is_there {
                 continue;
             }
-            past.take_over(&mut playing.past);
-            std::mem::swap(past, &mut playing.past);
+            past.take_place(&mut playing.past);
             memory.values.wake(*slot);
+        }
+    }
+
+    /// Takes away what was in its places before, if nobody looks back to it any more.
+    fn release(&mut self, schedule: &mut Schedule<S>) {
+        let memory = &mut schedule.memory;
+        for (slot, past) in &mut self.nodes {
+            memory.pasts[*slot].release(past);
+        }
+        for (slot, past) in &mut self.values {
+            memory.values.all[*slot].past.release(past);
         }
     }
 
@@ -341,16 +368,49 @@ impl<S: Sample> NodePast<S> {
         own
     }
 
-    fn take_over(&mut self, other: &mut Self) {
-        for (own, other) in self.audio.iter_mut().zip(&mut other.audio) {
-            own.take_over(other);
+    /// The most control steps for which it keeps anything.
+    fn steps(&self) -> u64 {
+        let audio = self.audio.iter().map(Past::steps);
+        let steps = audio.chain(self.cv.iter().map(Past::steps));
+        steps.max().unwrap_or(0)
+    }
+
+    fn take_place(&mut self, there: &mut Self) {
+        if there.is_empty() {
+            std::mem::swap(self, there);
+            return;
         }
-        for (own, other) in self.cv.iter_mut().zip(&mut other.cv) {
-            own.take_over(other);
+        for (own, there) in self.audio.iter_mut().zip(&mut there.audio) {
+            own.take_place(there);
         }
-        for (own, other) in self.notes.iter_mut().zip(&mut other.notes) {
-            own.take_over(other);
+        for (own, there) in self.cv.iter_mut().zip(&mut there.cv) {
+            own.take_place(there);
         }
+        for (own, there) in self.notes.iter_mut().zip(&mut there.notes) {
+            own.take_place(there);
+        }
+    }
+
+    fn release(&mut self, into: &mut Self) {
+        for (own, into) in self.audio.iter_mut().zip(&mut into.audio) {
+            own.release(into);
+        }
+        for (own, into) in self.cv.iter_mut().zip(&mut into.cv) {
+            own.release(into);
+        }
+    }
+}
+
+/// What the audio side does with it. Nothing here allocates or frees.
+impl<S: Sample> Pasts<S> {
+    /// Takes away what was there before, if it can go in the control step with this number.
+    pub(crate) fn release(&mut self, schedule: &mut Schedule<S>, number: u64) -> bool {
+        if number < self.until {
+            return false;
+        }
+        self.first.release(schedule);
+        self.rest.release(schedule);
+        true
     }
 }
 
@@ -388,10 +448,8 @@ pub(crate) struct Transition<S> {
     pub(crate) buffers: Vec<AudioBuffer<S>>,
     /// The values of old nodes and those of new ones under the same ids that go on from there.
     pub(crate) kept: Vec<(Slot, Slot)>,
-    /// For what is heard later from this edit on.
-    pub(crate) memories: Memories<S>,
-    /// The same after all fades.
-    pub(crate) rest: Memories<S>,
+    /// Without it, the edit has come back before its memory.
+    pub(crate) pasts: Option<Box<Pasts<S>>>,
     /// Takes away what has faded out.
     pub(crate) after: Exchange<S>,
 }
@@ -439,7 +497,7 @@ impl<S: Sample> Transition<S> {
         let slots: BTreeSet<_> = edited.fresh.iter().map(|(_, slot)| *slot).collect();
         let turns = first.plan.turns.iter().copied();
         let turns = turns.filter(|turn| slots.contains(&turn.node)).collect();
-        let memories = Memories::between(&edited.before, (&to, &to.reach), session);
+        let first_pasts = Memories::between(&edited.before, (&to, &to.reach), session);
         for &(place, slot) in &edited.gains {
             let edge = &ingredients.checked.edges[place];
             let description = describe_gain(edge.gain_unit);
@@ -467,9 +525,13 @@ impl<S: Sample> Transition<S> {
             book: Book::new(&to),
             buffers: pool.buffers,
             kept: edited.kept,
-            memories,
+            pasts: Some(Box::new(Pasts {
+                edit: fade.edit,
+                first: first_pasts,
+                rest,
+                until: 0,
+            })),
             after,
-            rest,
         };
         (transition, to)
     }
@@ -525,7 +587,10 @@ impl<S: Sample> Transition<S> {
             values.with(to, from, |value, old| value.go_on_from(old));
             values.go_along(to, from, last);
         }
-        self.memories.join(schedule, (number - 1, last), transport);
+        if let Some(pasts) = &mut self.pasts {
+            pasts.first.join(schedule, (number - 1, last), transport);
+            pasts.until = number + pasts.first.steps;
+        }
     }
 
     /// Leads to what it has brought, in a control step that ends at this time.
@@ -544,11 +609,15 @@ impl<S: Sample> Transition<S> {
         }
     }
 
-    /// Takes away what has faded out, if no other edit has applied since.
-    pub(crate) fn finish(&mut self, schedule: &mut Schedule<S>) {
+    /// Takes away what has faded out by the control step with this number, if no other edit has applied
+    /// since.
+    pub(crate) fn finish(&mut self, schedule: &mut Schedule<S>, number: u64) {
         self.after.places.exchange(schedule);
         self.after.exchange(schedule);
-        self.rest.take_places(schedule);
+        if let Some(pasts) = &mut self.pasts {
+            pasts.rest.take_places(schedule);
+            pasts.until = pasts.until.max(number + pasts.rest.steps);
+        }
     }
 }
 

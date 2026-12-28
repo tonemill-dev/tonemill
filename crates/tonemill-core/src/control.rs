@@ -226,8 +226,9 @@ impl<S: Sample> Core<S> {
     }
 
     /// The same with room for so many messages that wait, instead of 1,024. A note is among them until
-    /// its node hears it, which is later behind [latency](ControlSide::latency_of), and a curve and an
-    /// edit until they are over.
+    /// its node hears it, which is later behind [latency](ControlSide::latency_of), and a curve until it
+    /// is over. An edit is until its fades are over and nobody hears any more, by latency, what was
+    /// before it.
     #[must_use]
     pub fn with_queue_size(mut self, messages: usize) -> Self {
         self.messages = messages;
@@ -882,6 +883,11 @@ impl<S: Sample> ControlSide<S> {
                         self.report(Condition::EditOver { edit });
                     }
                 }
+                Back::Past(pasts) => {
+                    if pasts.edit > EditNumber::FIRST {
+                        self.queue.free(1);
+                    }
+                }
                 Back::Unused(transition) => {
                     self.states.retain(|state| state.edit != transition.number);
                     self.free(*transition);
@@ -933,12 +939,13 @@ impl<S: Sample> ControlSide<S> {
     }
 
     fn free(&mut self, transition: Transition<S>) {
-        let is_sent = transition.number > EditNumber::FIRST;
+        // Otherwise its place in the queue is for its memory.
+        let is_whole = transition.number > EditNumber::FIRST && transition.pasts.is_some();
         let returned = Returned::from(transition, &mut self.accounts.rooms);
         for state in &mut self.states {
             state.parts.forget(&returned);
         }
-        self.queue.free(returned.curves + usize::from(is_sent));
+        self.queue.free(returned.curves + usize::from(is_whole));
         for condition in returned.conditions {
             self.report(condition);
         }

@@ -12,7 +12,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::condition::{Condition, Recipient};
 use crate::curve::Curve;
 use crate::edit::EditNumber;
-use crate::exchange::Transition;
+use crate::exchange::{Pasts, Transition};
 use crate::graph::{EdgeId, NodeId};
 use crate::parameter::{CheckedCurve, CheckedValue};
 use crate::parts::Name;
@@ -142,6 +142,8 @@ pub(crate) enum Back<S> {
     Applied { edit: EditNumber, sample: u64 },
     /// The fades of an edit are over.
     Over(Box<Transition<S>>),
+    /// Memory that an edit has left behind, as somebody could still look back to it.
+    Past(Box<Pasts<S>>),
     /// An edit was withdrawn.
     Unused(Box<Transition<S>>),
     /// Edits were withdrawn. The number is that of the last one from there on that had applied.
@@ -198,8 +200,8 @@ struct Shared {
 pub(crate) fn queue<S>(size: usize) -> (ControlEnd<S>, AudioEnd<S>) {
     let most = size.saturating_add(WITHDRAWALS);
     let (messages, sent) = RingBuffer::new(most);
-    // An edit comes back in two parts. The first graph does so as well, although nobody sent it.
-    let (back, returned) = RingBuffer::new(2 * most + 2);
+    // An edit comes back in three parts. The first graph does so as well, although nobody sent it.
+    let (back, returned) = RingBuffer::new(3 * most + 3);
     let (conditions, reported) = RingBuffer::new(CONDITIONS);
     let shared = Arc::new(Shared::default());
     let control = ControlEnd {

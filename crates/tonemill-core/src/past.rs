@@ -2,8 +2,9 @@
 //!
 //! Whoever gives something keeps it, and each reader looks back as far as it has to. So several
 //! readers share one memory, and one that has to look back further than before finds what is there
-//! already. The memory is made on the control side. When an edit brings a longer one, the audio side
-//! moves over what the last one holds, and nothing of the sound is copied for that.
+//! already. The memory is made on the control side. When an edit brings another one, the audio side goes
+//! on with that, and looks for what is older in the one before. So nothing has to be moved, however much
+//! is kept. After so many control steps as the memory has, the one before is not needed any more.
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,9 @@ pub(crate) struct Past<T> {
     kept: Option<[u64; 2]>,
     /// For how many control steps a value has stood where it is.
     stood: u64,
+    /// What was here before, with the control steps before the first one of these. One that has not
+    /// taken its place yet has this for it.
+    before: Option<Box<Self>>,
 }
 
 /// No memory at all.
@@ -42,6 +46,7 @@ impl<T> Default for Past<T> {
             steps: Vec::new(),
             kept: None,
             stood: 0,
+            before: None,
         }
     }
 }
@@ -98,11 +103,17 @@ impl<T> Past<T> {
             steps: (0..steps).map(|_| empty()).collect(),
             kept: None,
             stood: 0,
+            before: (steps > 0).then(Box::default),
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.steps.is_empty()
+    }
+
+    /// For how many control steps there is room.
+    pub(crate) fn steps(&self) -> u64 {
+        self.steps.len() as u64
     }
 
     fn place(&self, number: u64) -> usize {
@@ -125,23 +136,60 @@ impl<T> Past<T> {
 
     /// What there was in a control step, if it is kept.
     pub(crate) fn exactly(&self, number: u64) -> Option<&T> {
-        let [first, last] = self.kept?;
-        let is_kept = first <= number && number <= last;
-        is_kept.then(|| &self.steps[self.place(number)])
+        match self.kept {
+            Some([first, last]) if first <= number => {
+                (number <= last).then(|| &self.steps[self.place(number)])
+            }
+            _ => self.before.as_ref()?.exactly(number),
+        }
     }
 
-    /// Takes over what another one keeps, as far as there is room.
-    pub(crate) fn take_over(&mut self, other: &mut Self) {
-        let Some([first, last]) = other.kept.filter(|_| !self.is_empty()) else {
+    /// Whether anything is kept here or in what was here before.
+    fn knows_any(&self) -> bool {
+        self.kept.is_some()
+            || self
+                .before
+                .as_ref()
+                .is_some_and(|before| before.knows_any())
+    }
+
+    /// Takes the place of another one and finds there what that has kept. If nobody can look for it any
+    /// more, that one comes here instead.
+    pub(crate) fn take_place(&mut self, there: &mut Self) {
+        let goes_on = !self.is_empty() && there.knows_any();
+        let Some(mut before) = self.before.take_if(|_| goes_on) else {
+            std::mem::swap(self, there);
+            return;
+        };
+        std::mem::swap(&mut *before, there);
+        std::mem::swap(self, there);
+        there.before = Some(before);
+    }
+
+    /// Gives away what was here before, as far as nobody can look back to it any more.
+    pub(crate) fn release(&mut self, into: &mut Self) {
+        let Some([_, last]) = self.kept.filter(|_| into.before.is_none()) else {
             return;
         };
         let oldest = (last + 1).saturating_sub(self.steps.len() as u64);
-        let first = first.max(oldest);
-        for number in first..=last {
-            let (own, place) = (self.place(number), other.place(number));
-            std::mem::swap(&mut self.steps[own], &mut other.steps[place]);
+        let mut own = self;
+        while own.kept.is_none_or(|[first, _]| first > oldest) {
+            let Some(before) = &mut own.before else {
+                return;
+            };
+            own = before;
         }
-        self.kept = Some([first, last]);
+        if own.before.as_ref().is_some_and(|before| before.knows_any()) {
+            into.before = own.before.take();
+        }
+    }
+
+    /// Forgets everything.
+    fn forget(&mut self) {
+        self.kept = None;
+        if let Some(before) = &mut self.before {
+            before.forget();
+        }
     }
 }
 
@@ -151,7 +199,7 @@ impl<T: Copy + PartialEq> Past<T> {
     pub(crate) fn keep(&mut self, number: u64, value: T) {
         if let Some([_, last]) = self.kept.filter(|[_, last]| last + 1 < number) {
             let stood = self.steps[self.place(last)];
-            self.kept = None;
+            self.forget();
             if let Some(place) = self.next(number - 1) {
                 *place = stood;
             }
@@ -166,8 +214,14 @@ impl<T: Copy + PartialEq> Past<T> {
     /// The value at the end of a control step. Before the first one that is kept, it stood where it
     /// was then, and after the last one it stands where it is.
     pub(crate) fn at(&self, number: u64) -> Option<T> {
-        let [first, last] = self.kept?;
-        Some(self.steps[self.place(number.clamp(first, last))])
+        let own = |[first, last]: [u64; 2]| self.steps[self.place(number.clamp(first, last))];
+        match self.kept {
+            Some(kept) if kept[0] <= number => Some(own(kept)),
+            kept => {
+                let before = self.before.as_ref().and_then(|before| before.at(number));
+                before.or(kept.map(own))
+            }
+        }
     }
 
     /// Whether the value has stood still for as long as anything is kept.
@@ -235,11 +289,17 @@ impl NotePast {
         self.most == 0
     }
 
-    /// Takes over what another one keeps, as far as there is room.
-    pub(crate) fn take_over(&mut self, other: &mut Self) {
-        for event in other.events.drain(..) {
+    /// Takes the place of another one, with what that keeps, as far as there is room. There is as much
+    /// room in both unless somebody looks back by a few control steps only.
+    pub(crate) fn take_place(&mut self, there: &mut Self) {
+        if self.most == there.most {
+            std::mem::swap(&mut self.depth, &mut there.depth);
+            return;
+        }
+        for event in there.events.drain(..) {
             self.push(&event);
         }
+        std::mem::swap(self, there);
     }
 
     /// Keeps an event, for which it can forget one to which nobody looks back any more. `false` if

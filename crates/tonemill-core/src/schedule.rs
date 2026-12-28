@@ -901,7 +901,9 @@ impl<S> Default for NodePast<S> {
 
 impl<S> NodePast<S> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.audio.is_empty() && self.cv.is_empty() && self.notes.is_empty()
+        self.audio.iter().all(Past::is_empty)
+            && self.cv.iter().all(Past::is_empty)
+            && self.notes.iter().all(NotePast::is_empty)
     }
 }
 
