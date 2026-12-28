@@ -5,7 +5,7 @@ use std::fmt::Debug;
 
 use tonemill_core::node::Session;
 use tonemill_core::parameter::{Key, ParameterType};
-use tonemill_core::unit::{Hertz, Ratio, Seconds};
+use tonemill_core::unit::{Hertz, QuarterNotes, Ratio, Seconds, Time};
 use tonemill_core::{Channel, ControlStep, Layout, Sample, math};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
@@ -650,15 +650,18 @@ fn every_rate_has_the_same_room() {
 #[test]
 fn a_pre_delay_makes_the_room_answer_later() {
     for hz in [44_100, 96_000] {
-        let of = |seconds: f64| {
+        let of = |time: Time| {
             let rig = room(hz, Layout::stereo(), 0.5, 0.5).with(reverb::MOVEMENT, Ratio(0.0));
-            let rig = rig.with(reverb::PRE_DELAY, Seconds(seconds));
+            let rig = rig.with(reverb::PRE_DELAY, time);
             click(&rig, samples(hz, 0.7)).remove(0)
         };
-        let at_once = of(0.0);
+        let at_once = of(Seconds(0.0).into());
+        // At 120 per minute.
+        let same = of(QuarterNotes(1.0).into()) == of(Seconds(0.5).into());
+        assert!(same, "a quarter note is not half a second");
         for (seconds, late) in [(0.01, hz / 100), (0.5, hz / 2)] {
             let late = usize::try_from(late).expect("a small number");
-            let later = of(seconds);
+            let later = of(Seconds(seconds).into());
             let end = later.len() - late;
             assert!(later[..late].iter().all(|sample| *sample == 0.0));
             let miss = later[late..]
@@ -805,7 +808,12 @@ fn nothing_ticks_when_a_parameter_leaps() {
         Hertz(16_000.0),
         -110.0,
     );
-    check(reverb::PRE_DELAY, Seconds(0.0), Seconds(0.3), -90.0);
+    check(
+        reverb::PRE_DELAY,
+        Seconds(0.0).into(),
+        Seconds(0.3).into(),
+        -90.0,
+    );
     check(reverb::LOW_CUT, Hertz(20.0), Hertz(1_000.0), -90.0);
     check(reverb::HIGH_CUT, Hertz(1_000.0), Hertz(40_000.0), -90.0);
     check(reverb::MOVEMENT, Ratio(0.0), Ratio(1.0), -90.0);
@@ -892,7 +900,7 @@ fn a_size_or_pre_delay_that_swings_is_not_rough() {
         beyond(reverb::SIZE, |time| Ratio(0.5 + 0.1 * swing(1.0, time))),
         beyond(reverb::SIZE, |time| Ratio(0.5 + 0.01 * swing(0.5, time))),
         beyond(reverb::PRE_DELAY, |time| {
-            Seconds(0.02 + 0.02 * swing(0.3, time))
+            Seconds(0.02 + 0.02 * swing(0.3, time)).into()
         }),
     ];
     assert!(levels[0] < -25.0, "{levels:?} dB");
@@ -981,7 +989,7 @@ fn a_leap_soon_arrives() {
     check(reverb::HIGH_DECAY_RATIO, Ratio(1.0), Ratio(0.1));
     check(reverb::LOW_CROSSOVER, Hertz(50.0), Hertz(1_000.0));
     check(reverb::HIGH_CROSSOVER, Hertz(16_000.0), Hertz(1_000.0));
-    check(reverb::PRE_DELAY, Seconds(0.05), Seconds(0.0));
+    check(reverb::PRE_DELAY, Seconds(0.05).into(), Seconds(0.0).into());
     check(reverb::LOW_CUT, Hertz(20.0), Hertz(1_000.0));
     check(reverb::HIGH_CUT, Hertz(40_000.0), Hertz(1_000.0));
     check(reverb::WIDTH, Ratio(1.0), Ratio(0.0));

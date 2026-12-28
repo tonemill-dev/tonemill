@@ -118,8 +118,8 @@ impl<S: Sample> Rig<S> {
         Self { spec, ..self }
     }
 
-    pub(crate) fn with<T: ParameterType>(self, key: Key<T>, value: T) -> Self {
-        let spec = self.spec.with_value(key, value);
+    pub(crate) fn with<T: ParameterType>(self, key: Key<T>, value: impl Into<T>) -> Self {
+        let spec = self.spec.with_value(key, value.into());
         Self { spec, ..self }
     }
 
@@ -208,7 +208,7 @@ impl<S: Sample> Rig<S> {
             edges.push(Edge::new(from, (sink, sink::IN)));
         }
 
-        let moved = moved(description.parameters());
+        let moved = moved(description.parameters(), &self.spec.values);
         if self.way == Way::CutAndSkipped {
             edges.push(Edge::new((CHANCE, CUTS_OUT), (NODE, CUTS)));
         }
@@ -374,14 +374,18 @@ struct Moved {
     high: f64,
 }
 
-fn moved(parameters: &Descriptions) -> Vec<Moved> {
+fn moved(parameters: &Descriptions, values: &Values) -> Vec<Moved> {
     let places = parameters
         .iter()
         .flat_map(|one| (0..one.count().unwrap_or(1)).map(move |place| (one, place)));
     let numbers = places.filter_map(|(one, place)| {
-        let Kind::Number(number) = one.kind() else {
-            return None;
-        };
+        // A time in the unit in which it begins.
+        let own = values.by_name(one.name(), place);
+        let default = own.or_else(|| one.default_value(place))?;
+        let number = one
+            .kind()
+            .numbers()
+            .find(|number| matches!(default, Value::Number { unit, .. } if *unit == number.unit))?;
         Some(Moved {
             // The few names live as long as the test.
             output: String::leak(format!("{} {place}", one.name())),

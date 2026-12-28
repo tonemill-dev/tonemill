@@ -6,7 +6,7 @@ use tonemill_core::node::{
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
-use tonemill_core::unit::Seconds;
+use tonemill_core::unit::{QuarterNotes, Seconds, Time};
 
 pub use crate::common::{IN, LAYOUT, OUT};
 use crate::common::{count, describe_layout, ends_step, fade, hold, samples};
@@ -16,8 +16,12 @@ use crate::tools::{DelayLine, Memory, number};
 pub const NAME: &str = "pure delay";
 /// The setting for the longest time, up to a minute: a second unless a graph says otherwise.
 pub const LONGEST: Key<Seconds> = Key::new("longest time");
-/// The parameter for the time by which the sound comes later. It begins at 0, where it is neutral.
-pub const TIME: Key<Seconds> = Key::new("time");
+/// The parameter for the time by which the sound comes later: up to the [`LONGEST`], or up to 64
+/// quarter notes, which are held there as well. It begins at 0 seconds, where it is neutral.
+///
+/// With a tempo that moves, one fade follows the other, as nothing here slides. A
+/// [`delay`](crate::delay) follows it without fades.
+pub const TIME: Key<Time> = Key::new("time");
 
 /// The time that a fade to another place takes.
 const FADE: Seconds = Seconds(0.05);
@@ -62,8 +66,9 @@ impl NodeType for PureDelay {
     }
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        let range = Seconds(0.0)..=settings.longest;
-        let time = Description::number(TIME, "Time", range, Seconds(0.0))?;
+        let seconds = Seconds(0.0)..=settings.longest;
+        let quarter_notes = QuarterNotes(0.0)..=QuarterNotes(64.0);
+        let time = Description::time(TIME, "Time", seconds, quarter_notes, Time::Seconds(0.0))?;
         Ok(NodeDescription::new()
             .with_audio_input(IN, settings.channels)
             .with_audio_output(OUT, settings.channels)
@@ -99,7 +104,7 @@ impl<S: Sample> MakeNode<S> for PureDelay {
 pub struct Running<S> {
     input: Place<AudioInput>,
     output: Place<AudioOutput>,
-    time: Place<Seconds>,
+    time: Place<Time>,
     lines: Box<[DelayLine<S>]>,
     is_silent: bool,
     /// The delay in samples, and the one to which it fades. They are the same without a fade.

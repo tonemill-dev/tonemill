@@ -70,9 +70,10 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
         // With only the original, as long as nothing moves the mix.
         ("delay", |session| {
             Rig::in_session::<Delay>(session)
-                .with(delay::SYNC, false)
                 .set(delay::TAPS, 2)
                 .set(delay::LONGEST, Seconds(0.02))
+                .with(delay::TIME.at(0), Seconds(0.01))
+                .with(delay::TIME.at(1), Seconds(0.02))
                 .with(delay::MIX, Ratio(0.0))
         }),
         ("delay in time with the music", |session| {
@@ -362,8 +363,8 @@ const DIGESTS: [&str; 17] = [
     "limiter: 6062F08E214550C2",
     "compressor of peaks: F6A9E2B2190E6C99",
     "reverb: E24E3FA6214113A4",
-    "delay: 56671823809F3F93",
-    "delay in time with the music: 826D816E02130497",
+    "delay: DEEAEACFABB85954",
+    "delay in time with the music: 40D168484D4AA518",
 ];
 
 #[test]

@@ -37,7 +37,7 @@ pure delay, late by 0
   output "out": audio
   setting "layout" (Layout): mono | stereo | project; project
   setting "longest time" (Longest time): 0.001 to 60 seconds, logarithmic; 1
-  parameter "time" (Time): 0 to 1 seconds; 0
+  parameter "time" (Time): 0 to 1 seconds, or 0 to 64 quarter notes; 0 seconds
 saturation, late by 89
   input "in": audio
   output "out": audio
@@ -104,7 +104,7 @@ reverb, late by 0
   parameter "high decay ratio" (High decay ratio): 0.1 to 1 ratio, logarithmic; 0.5
   parameter "low crossover" (Low crossover): 50 to 1000 hertz, logarithmic; 250
   parameter "high crossover" (High crossover): 1000 to 16000 hertz, logarithmic; 4000
-  parameter "pre-delay" (Pre-delay): 0 to 0.5 seconds; 0.02
+  parameter "pre-delay" (Pre-delay): 0 to 0.5 seconds, or 0 to 4 quarter notes; 0.02 seconds
   parameter "low cut" (Low cut): 20 to 1000 hertz, logarithmic; 20
   parameter "high cut" (High cut): 1000 to 40000 hertz, logarithmic; 12000
   parameter "movement" (Movement): 0 to 1 ratio; 0.35
@@ -116,10 +116,8 @@ delay, late by 0
   setting "layout" (Layout): mono | stereo | project; project
   setting "taps" (Taps): 1 to 16; 1
   setting "longest time" (Longest time): 0.01 to 600 seconds, logarithmic; 5
-  parameter "sync" (Sync): off | on; on
   parameter "on" (On): off | on; on
-  parameter "time" (Time): 0.001 to 5 seconds, logarithmic; 0.25
-  parameter "synced time" (Synced time): 0.015625 to 64 quarter notes, logarithmic; 0.5
+  parameter "time" (Time): 0.001 to 5 seconds, logarithmic, or 0.015625 to 64 quarter notes, logarithmic; 0.5 quarter notes
   parameter "level" (Level): -inf to 12 decibels; 0
   parameter "pan" (Pan): -1 to 1 plain number; 0
   parameter "feedback" (Feedback): 0 to 1.25 ratio; 0.3

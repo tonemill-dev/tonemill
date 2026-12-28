@@ -2,8 +2,8 @@
 
 use tonemill_core::math;
 use tonemill_core::node::Channels;
-use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds};
-use tonemill_core::{Layout, Sample};
+use tonemill_core::unit::{Decibels, Plain, QuarterNotes, Ratio, Seconds};
+use tonemill_core::{Layout, Meter as Beats, Sample, Tempo, Transport};
 use tonemill_nodes::basic::{
     Gain, Meter, Mix, Multiply, Pan, PureDelay, Width, gain, meter, multiply, multiply::ByLayout,
     pan, pure_delay, width,
@@ -332,7 +332,7 @@ fn check_delay(hz: u32) {
             _ => return,
         };
         control
-            .send_value(NODE, pure_delay::TIME, at, time(samples))
+            .send_value(NODE, pure_delay::TIME, at, time(samples).into())
             .expect("it fits");
     });
     // 50 ms, from the hundredth step on.
@@ -351,6 +351,28 @@ fn check_delay(hz: u32) {
         let end = start + 2 * (fade + step);
         assert_eq!(heard[end..], sound[end..]);
     }
+}
+
+#[test]
+fn a_delay_in_quarter_notes_follows_the_tempo() {
+    let sound = sound::<f32>(1, 9_600);
+    let rig = Rig::new::<PureDelay>(48_000, Layout::mono())
+        .set(pure_delay::LONGEST, Seconds(0.1))
+        .with(pure_delay::TIME, QuarterNotes(0.05));
+    let heard = rig.run_with(&[&sound], |step, at, control| {
+        if step == 100 {
+            let tempo = |bpm| Tempo::from_bpm(bpm).expect("not 0");
+            let meter = Beats::new(4, 4).expect("a meter");
+            let rate = control.session().rate();
+            let faster = Transport::new(rate, tempo(120), meter).with_tempo(at, tempo(240));
+            control.send_transport(faster).expect("room");
+        }
+    });
+    let (heard, sound) = (&heard.sound[0], &sound[0]);
+    // 25 ms at 120 per minute, and half of it at 240. The fade takes 50 ms.
+    assert_eq!(heard[1_200..3_200], sound[..2_000]);
+    let after = 3_200 + 2_400 + 32;
+    assert_eq!(heard[after..], sound[after - 600..9_600 - 600]);
 }
 
 #[test]

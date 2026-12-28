@@ -7,7 +7,7 @@ use tonemill_core::node::{
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Hertz, Ratio, Seconds};
+use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Time};
 use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Layout, Line, Sample, SampleRate, math};
 
 use crate::common::{
@@ -54,8 +54,12 @@ pub const LOW_CROSSOVER: Key<Hertz> = Key::new("low crossover");
 /// The parameter for the frequency above which the decay of the highs takes over, from 1 to 16 kHz.
 /// It begins at 4 kHz.
 pub const HIGH_CROSSOVER: Key<Hertz> = Key::new("high crossover");
-/// The parameter for the time before the room answers, from 0 to 0.5 s. It begins at 20 ms.
-pub const PRE_DELAY: Key<Seconds> = Key::new("pre-delay");
+/// The parameter for the time before the room answers, from 0 to 0.5 s or to 4 quarter notes. It
+/// begins at 20 ms.
+///
+/// In quarter notes it follows the tempo, and is held at 0.5 s: that is a quarter note at 120 per
+/// minute.
+pub const PRE_DELAY: Key<Time> = Key::new("pre-delay");
 /// The parameter for the frequency below which less enters the room, by 12 dB for each octave, from
 /// 20 Hz to 1 kHz. It begins at 20 Hz, where it is off and leaves every bit as it is.
 pub const LOW_CUT: Key<Hertz> = Key::new("low cut");
@@ -161,7 +165,6 @@ impl NodeType for Reverb {
             Description::number(key, text, Hertz(from)..=Hertz(to), Hertz(default))?.logarithmic()
         };
         let decay = Seconds(0.1)..=Seconds(60.0);
-        let pre_delay = Seconds(0.0)..=LONGEST_PRE_DELAY;
         let parameters = [
             share(SIZE, "Size", START.size)?,
             Description::number(DECAY, "Decay", decay, Seconds(START.decay))?.logarithmic()?,
@@ -193,7 +196,13 @@ impl NodeType for Reverb {
                 16_000.0,
                 START.high_crossover,
             )?,
-            Description::number(PRE_DELAY, "Pre-delay", pre_delay, Seconds(0.02))?,
+            Description::time(
+                PRE_DELAY,
+                "Pre-delay",
+                Seconds(0.0)..=LONGEST_PRE_DELAY,
+                QuarterNotes(0.0)..=QuarterNotes(4.0),
+                Time::Seconds(0.02),
+            )?,
             hertz(LOW_CUT, "Low cut", NO_LOW_CUT, 1_000.0, NO_LOW_CUT)?,
             hertz(HIGH_CUT, "High cut", 1_000.0, NO_HIGH_CUT, 12_000.0)?,
             share(MOVEMENT, "Movement", 0.35)?,
@@ -263,7 +272,7 @@ struct Parameters {
     high_decay: Place<Ratio>,
     low_crossover: Place<Hertz>,
     high_crossover: Place<Hertz>,
-    pre_delay: Place<Seconds>,
+    pre_delay: Place<Time>,
     movement: Place<Ratio>,
     width: Place<Ratio>,
     mix: Place<Ratio>,
@@ -385,7 +394,7 @@ impl<S: Sample> Running<S> {
                 low_crossover: hertz(parameters.low_crossover),
                 high_crossover: hertz(parameters.high_crossover),
             },
-            pre_delay: seconds(parameters.pre_delay),
+            pre_delay: stretch.parameter(parameters.pre_delay).now.0,
             movement: share(parameters.movement),
             width: share(parameters.width),
         };

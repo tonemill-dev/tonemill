@@ -14,12 +14,17 @@ use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
 
-fn value(value: Option<&Value>) -> String {
+fn value(kind: &Kind, value: Option<&Value>) -> String {
     match value {
-        Some(Value::Number { number, .. }) => format!("{number:.4}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned(),
+        Some(Value::Number { number, unit }) => {
+            let number = format!("{number:.4}");
+            let number = number.trim_end_matches('0').trim_end_matches('.');
+            if kind.numbers().count() == 1 {
+                number.to_owned()
+            } else {
+                format!("{number} {unit}")
+            }
+        }
         Some(Value::Whole(number)) => number.to_string(),
         Some(Value::Choice(name)) => name.clone(),
         Some(Value::Switch(is_on)) => if *is_on { "on" } else { "off" }.to_owned(),
@@ -27,23 +32,29 @@ fn value(value: Option<&Value>) -> String {
     }
 }
 
+/// The range in each unit.
+fn numbers(kind: &Kind) -> String {
+    let ranges = kind.numbers().map(|number| {
+        let scale = if number.scale == Scale::Logarithmic {
+            ", logarithmic"
+        } else {
+            ""
+        };
+        let (low, high) = (number.low, number.high);
+        format!("{low} to {high} {}{scale}", number.unit)
+    });
+    ranges.collect::<Vec<_>>().join(", or ")
+}
+
 fn line(what: &str, one: &Description) -> String {
     let kind = match one.kind() {
-        Kind::Number(number) => {
-            let scale = if number.scale == Scale::Logarithmic {
-                ", logarithmic"
-            } else {
-                ""
-            };
-            let (low, high) = (number.low, number.high);
-            format!("{low} to {high} {}{scale}", number.unit)
-        }
         Kind::Whole { low, high, .. } => format!("{low} to {high}"),
         Kind::Choice { names, .. } => names.join(" | "),
         Kind::Switch => "off | on".to_owned(),
-        other => format!("{other:?}"),
+        kind => numbers(kind),
     };
-    let defaults = (0..one.count().unwrap_or(1)).map(|place| value(one.default_value(place)));
+    let defaults =
+        (0..one.count().unwrap_or(1)).map(|place| value(one.kind(), one.default_value(place)));
     let mut defaults: Vec<_> = defaults.collect();
     defaults.dedup();
     let (name, text) = (one.name(), one.text());
