@@ -950,6 +950,27 @@ fn a_cycle_keeps_its_length_while_cv_fades_in() {
     assert_close(before, end);
 }
 
+/// At 0 Hz a cycle is as long as a number can be. While CV that leads there fades in, each length on the
+/// way is a number as well.
+#[test]
+fn a_cycle_is_a_number_while_cv_that_stops_it_fades_in() {
+    let mut graph = steered(Carried::Octaves, 1.0, moves(RATE));
+    let way = Edge::new((SWING, PACE), (SINK, sink::IN));
+    graph.edges.insert(WAY, way);
+    let id = EdgeId::new(11);
+    let edge = graph.edges.remove(&id).expect("the CV");
+    let edge = edge.with_gain(Ratio(-5000.0));
+    let (mut control, mut audio) = started(&graph);
+    let group = None;
+    send_edit(&mut control, [Change::AddEdge { id, edge, group }]);
+    let mut pace = 1.0;
+    for _ in 0..2 * FADE / STEP {
+        pace = play(&mut audio, STEP)[0];
+        assert!(pace > 0.0, "a cycle without an end");
+    }
+    assert!(pace < 1e-300);
+}
+
 #[test]
 fn a_node_can_be_made_again_any_number_of_times() {
     let (mut control, mut audio) = started(&swing(NodeSpec::new("swing")));

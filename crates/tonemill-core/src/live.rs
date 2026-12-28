@@ -440,7 +440,9 @@ impl LiveValue {
             let cycles = there.cycle.zip(next.cycle);
             Some(Outcome {
                 value: blend(movement, [there.value, next.value], share),
-                cycle: cycles.map(|(from, to)| blend(movement, [from, to], share)),
+                // One that never ends is the largest number, and rounding must not lead past it.
+                cycle: cycles
+                    .map(|(from, to)| math::min(blend(movement, [from, to], share), f64::MAX)),
                 is_held: there.is_held || next.is_held,
             })
         });
