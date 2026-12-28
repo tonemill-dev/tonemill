@@ -540,6 +540,112 @@ fn a_choice_behind_latency_passes_no_other_ones() {
     }
 }
 
+/// An instrument that hears the music as late as a sound that leads to it.
+fn late_voice(by: By) -> Graph {
+    graph(vec![
+        mono(SOURCE, source::NAME),
+        node(LATE, late(by)),
+        mono(TONE, "tone"),
+        mono(SINK, sink::NAME),
+        edge(10, way(SOURCE, LATE)),
+        edge(
+            11,
+            Edge::new((NodeId::new(LATE), OUT), (NodeId::new(TONE), SIDECHAIN)),
+        ),
+        edge(12, way(TONE, SINK)),
+    ])
+}
+
+/// Plays without a source, sends what there is to send before each control step, and says what is
+/// heard and how many notes of the instrument found no room.
+fn play_voice(
+    core: Core<f32>,
+    graph: &Graph,
+    mut messages: impl FnMut(&mut ControlSide<f32>, usize),
+) -> (Vec<f32>, u64) {
+    let (mut control, mut audio) = core.start(graph).expect("a right graph");
+    let mut device = Device {
+        sound: |_| 0.0,
+        first: 0,
+        heard: vec![0.0; 100 * STEP],
+    };
+    while device.first < device.heard.len() {
+        messages(&mut control, device.first);
+        let used = allocation_counter::measure(|| audio.compute(STEP, &mut device));
+        assert_eq!((used.count_total, used.count_current), (0, 0));
+        device.first += STEP;
+    }
+    let dropped = control.take_conditions().into_iter();
+    let dropped = dropped.map(|condition| match condition {
+        Condition::NotesDropped { node, count, .. } if node == NodeId::new(TONE) => count,
+        _ => 0,
+    });
+    (device.heard, dropped.sum())
+}
+
+fn first_heard(heard: &[f32]) -> Option<usize> {
+    heard.iter().position(|sample| *sample != 0.0)
+}
+
+/// What is sent is kept until its time is heard. More notes than there is room for are reported, and
+/// none of those that sound goes on for ever, although its end is among those that found no room.
+#[test]
+fn notes_that_find_no_room_behind_latency_are_reported_and_end() {
+    const ROOM: usize = 32;
+    const START: usize = 30 * STEP;
+    const END: usize = 36 * STEP;
+    let core = core().with_queue_size(ROOM).with_note_events(1);
+    let by = By::MoreThanAFade;
+    let (heard, dropped) = play_voice(core, &late_voice(by), |control, time| {
+        for id in (0..).map(NoteId).take(ROOM) {
+            let (pitch, velocity) = (Pitch::new(60.0).expect("in range"), Amount::ONE);
+            let action = match time {
+                START => NoteAction::Start {
+                    id,
+                    pitch,
+                    velocity,
+                },
+                END => NoteAction::End { id, velocity },
+                _ => return,
+            };
+            let sent = control.send_note(NodeId::new(TONE), at(time), action);
+            sent.expect("room");
+        }
+    });
+    assert_eq!(dropped, ROOM as u64);
+    let [start, end] = [START, END].map(|sent| sent + STEP + by.samples());
+    assert_eq!(first_heard(&heard), Some(start));
+    assert!(heard[start..end].iter().all(|sample| *sample != 0.0));
+    assert_eq!(first_heard(&heard[end..]), None);
+}
+
+/// They can be more than an application can send in one control step.
+#[test]
+fn notes_that_come_together_as_latency_goes_take_no_memory() {
+    const ROOM: usize = 32;
+    const EDIT: usize = 34 * STEP;
+    let core = core().with_queue_size(ROOM).with_note_events(16);
+    let graph = late_voice(By::MoreThanAFade);
+    let (heard, dropped) = play_voice(core, &graph, |control, time| {
+        if (EDIT - 4 * STEP..EDIT).contains(&time) {
+            for id in 0..ROOM / 2 {
+                let start = NoteAction::Start {
+                    id: NoteId((time + id) as u64),
+                    pitch: Pitch::new(60.0).expect("in range"),
+                    velocity: Amount::ONE,
+                };
+                let sent = control.send_note(NodeId::new(TONE), at(time), start);
+                sent.expect("room");
+            }
+        } else if time == EDIT {
+            send(control, EDIT, changes_to(By::One));
+        }
+    });
+    assert_eq!(dropped, 0);
+    // An edit that is sent for now applies one control step later, once its nodes have run.
+    assert_eq!(first_heard(&heard), Some(EDIT + 2 * STEP + 1));
+}
+
 /// Many of these behind each other are more than 100 ms of latency.
 #[test]
 fn effects_behind_much_latency_are_exchanged_when_their_moment_is_heard() {
