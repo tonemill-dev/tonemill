@@ -20,7 +20,7 @@ mod recipe;
 
 pub use self::kit::Sound;
 use self::kit::{PLACE_COUNT, STANDARD_KIT};
-use self::recipe::{NOISES, Parts, Plate, Recipe, Sine, yields};
+use self::recipe::{Brush, NOISES, Parts, Plate, Recipe, Sine, Sweep, yields};
 use crate::basic::pan::Law;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, line, ratio, semitones};
@@ -46,7 +46,7 @@ pub const SOUND: Key<Sound> = Key::new("sound");
 /// The parameter for the tuning of each place, from -24 to 24 semitones. It begins at 0.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how long each place rings, from 0.1 to 4 times as long as its sound does by
-/// itself. It begins at 1.
+/// itself. A sweep of a brush takes longer by it as well. It begins at 1.
 pub const DECAY: Key<Plain> = Key::new("decay");
 /// The parameter for the tone of each place, from -1 for dark to 1 for bright. It begins at 0.
 pub const TONE: Key<Plain> = Key::new("tone");
@@ -60,7 +60,8 @@ pub const PAN: Key<Plain> = Key::new("pan");
 /// The parameter for the choke group of each place, from 1 to 16, or 0 for none. It begins with that
 /// of its sound: the hi-hats, whistles, guiros, cuicas and triangles have one each.
 pub const CHOKE_GROUP: Key<u32> = Key::new("choke group");
-/// The parameter for how much each strike differs by chance, from 0 to 1. It begins at 0.5.
+/// The parameter for how much each strike differs by chance, from 0 to 1. It begins at 0.5. A brush that is
+/// drawn over the skin also gets brighter and darker on its way by it, and follows while it sounds.
 pub const VARIATION: Key<Ratio> = Key::new("variation");
 /// The parameter for how much velocity changes level and tone, from 0 to 1. It begins at 1.
 pub const VELOCITY: Key<Ratio> = Key::new("velocity");
@@ -190,7 +191,8 @@ fn parameters(settings: &Settings) -> Result<[Description; 12], NodeError> {
         .repeated(places),
         Description::number(
             DECAY,
-            "How long this sound rings, as a multiple of what is natural for it.",
+            "How long this sound rings, and how long the sweep of a brush takes, as a multiple of what is \
+             natural for it.",
             Plain(0.1)..=Plain(4.0),
             Plain(1.0),
         )?
@@ -231,7 +233,8 @@ fn parameters(settings: &Settings) -> Result<[Description; 12], NodeError> {
         .repeated_with(groups)?,
         share(
             VARIATION,
-            "How much each strike differs from the one before, as with a hand that holds the stick.",
+            "How much each strike differs from the one before, as with a hand that holds the stick, and how \
+             unevenly a hand presses that draws a brush, which no other sound has.",
             0.5,
         )?,
         share(
@@ -362,11 +365,13 @@ struct Touch {
 }
 
 impl Touch {
-    fn band(&self, [low, high]: [f64; 2]) -> [f64; 2] {
+    /// The band of a noise, which a hand makes brighter by some `tone` as well.
+    fn band(&self, [low, high]: [f64; 2], tone: f64) -> [f64; 2] {
         let within = |hertz: f64| math::clamp(hertz, 20.0, 20_000.0);
+        let tone = self.tone + tone;
         [
-            within(low * self.ratio * math::exp2(0.5 * self.tone)),
-            within(high * self.ratio * math::exp2(self.tone)),
+            within(low * self.ratio * math::exp2(0.5 * tone)),
+            within(high * self.ratio * math::exp2(tone)),
         ]
     }
 }
@@ -529,6 +534,10 @@ impl Stroke {
         math::powf(self.hard, 2.0 * self.depth)
     }
 
+    fn brush(&self, sweep: Sweep) -> Brush {
+        Brush::new(sweep, self.chance.of(8), self.variation)
+    }
+
     /// The chance of a noise that each strike has for itself, and of one that all of them share.
     fn noise(&self, number: usize) -> Chance {
         self.chance.of(3 + number as u64)
@@ -555,6 +564,8 @@ struct Ring<S> {
     brighter: f64,
     /// How much of the drop of its pitch there is.
     drops: f64,
+    /// The brush that makes the sound, if one is drawn over the skin.
+    brush: Option<Brush>,
     step: ControlStep,
     /// The note as it was when the sound last followed it, and whether more than that has changed.
     note: Option<Note>,
@@ -566,8 +577,8 @@ struct Ring<S> {
     /// Samples since the strike, and the age in seconds from which on it moves no more by itself.
     age: usize,
     settled: f64,
-    /// Whether something has choked it, or its time is over.
-    is_stopped: bool,
+    /// How often 60 dB are taken away in a second, as something has choked it or its time is over.
+    stops: f64,
     /// How far a plate still is from the note of its last strike.
     behind: Behind,
     /// Which strike on its cymbal it is, as long as that rings by it. Then its voice has to stay, as its
@@ -585,6 +596,7 @@ impl<S: Sample> Ring<S> {
             higher: 0.0,
             brighter: 0.0,
             drops: 0.0,
+            brush: None,
             step,
             note: None,
             is_stale: false,
@@ -593,7 +605,7 @@ impl<S: Sample> Ring<S> {
             mix: [Mix::default(); 2],
             age: 0,
             settled: 0.0,
-            is_stopped: false,
+            stops: 0.0,
             behind: Behind::default(),
             number: 0,
         }
@@ -633,9 +645,10 @@ impl<S: Sample> Ring<S> {
         } else {
             1.0
         };
+        self.brush = recipe.sweep.map(|sweep| stroke.brush(sweep));
         let level = stroke.level();
         self.age = 0;
-        self.is_stopped = false;
+        self.stops = 0.0;
         self.settled = recipe.settled(kit.seconds(kit.step));
         self.is_stale = true;
         self.touch = self.touched(note, kit, controls, sample);
@@ -658,16 +671,22 @@ impl<S: Sample> Ring<S> {
             }));
         }
         self.bursts.iter_mut().for_each(Burst::reset);
+        let brushed = self.brush_tone();
         for ((burst, blow), number) in self.bursts.iter_mut().zip(&parts.noises).zip(0..) {
             let blow = Blow {
                 level: level * blow.level,
                 ..*blow
             };
-            let band = self.touch.band(blow.band);
+            let band = self.touch.band(blow.band, brushed);
             burst.strike(stroke.noise(number), &blow, band);
             burst.go_to(band, self.touch.decay, self.touch.damped);
         }
         self.mix = self.mixed(kit, controls);
+    }
+
+    /// How many times 6 dB for each octave the brush adds to its noises.
+    fn brush_tone(&self) -> f64 {
+        self.brush.as_ref().map_or(0.0, Brush::tone)
     }
 
     /// The mix at both ends of the control step.
@@ -691,10 +710,6 @@ impl<S: Sample> Ring<S> {
 
     /// What the note and the parameters do to it at a sample.
     fn touched(&self, note: &Note, kit: &Kit, controls: &Controls<'_, S>, sample: u64) -> Touch {
-        /// How often 60 dB are taken away in a second from what stops. Two hi-hats that close need
-        /// about as long.
-        const STOPS: f64 = 20.0;
-
         let place = &kit.places[self.place];
         let Semitones(tuning) = controls.parameter(place.tuning).now;
         let Plain(tone) = controls.parameter(place.tone).now;
@@ -704,11 +719,10 @@ impl<S: Sample> Ring<S> {
         let behind = self.behind(kit, kit.step);
         let bend = note.pitch(sample).semitones() - place.pitch + behind.bend;
         let timbre = timbre * 2.0 * (note.timbre(sample).get() - 0.5 + behind.timbre);
-        let stops = if self.is_stopped { STOPS } else { 0.0 };
         Touch {
             ratio: math::semitones_to_ratio(tuning + bend + self.higher),
             decay: controls.parameter(place.decay).now.0,
-            damped: stops + pressed(pressure * note.pressure(sample).get()),
+            damped: self.stops + pressed(pressure * note.pressure(sample).get()),
             tone: tone + self.brighter + timbre,
         }
     }
@@ -727,6 +741,9 @@ impl<S: Sample> Ring<S> {
         let touch = self.touched(note, kit, controls, sample);
         self.note = Some(*note);
         self.is_stale = false;
+        if let Some(brush) = &mut self.brush {
+            brush.uneven = controls.parameter(kit.variation).now.0;
+        }
         if is_due || touch != self.touch {
             let recipe = &kit.places[self.place].recipe;
             self.tune(recipe, parts, touch, kit.seconds(self.age + kit.step));
@@ -741,9 +758,11 @@ impl<S: Sample> Ring<S> {
         for (partials, sines) in self.halves.iter_mut().zip(&parts.halves) {
             partials.go_to(sines.iter().map(|sine| moment.tone(sine, &touch)));
         }
-        if is_touched {
+        if is_touched || self.brush.is_some() {
+            let brushed = self.brush_tone();
             for (burst, blow) in self.bursts.iter_mut().zip(&parts.noises) {
-                burst.go_to(touch.band(blow.band), touch.decay, touch.damped);
+                let band = touch.band(blow.band, brushed);
+                burst.go_to(band, touch.decay, touch.damped);
             }
         }
     }
@@ -781,6 +800,10 @@ impl<S: Sample> Ring<S> {
         [left, right]: [&mut [S]; 2],
         mut memory: [&mut [S]; 3],
     ) {
+        /// How often 60 dB are taken away in a second where a brush comes to rest, as the skin and the wires
+        /// below it ring on. With less they do so for longer.
+        const RESTS: f64 = 1.3;
+
         let controls = piece.controls();
         let mut passed = 0;
         while passed < piece.frames() {
@@ -791,7 +814,16 @@ impl<S: Sample> Ring<S> {
             } else {
                 if within == 0 {
                     let next = kit.seconds(self.age + kit.step);
-                    self.is_stopped |= next > kit.places[self.place].recipe.hold;
+                    let recipe = &kit.places[self.place].recipe;
+                    if next > recipe.hold {
+                        self.stop();
+                    }
+                    if let Some(brush) = &mut self.brush {
+                        brush.go_on(kit.seconds(kit.step), self.touch.decay);
+                        if brush.rests() {
+                            self.stops = math::max(self.stops, RESTS);
+                        }
+                    }
                     let end = piece.sample() + (passed + kit.step) as u64;
                     self.follow(note, parts, kit, &controls, end, true);
                 }
@@ -829,6 +861,10 @@ impl<S: Sample> Ring<S> {
                 add(part, noise, gains);
             }
             let ways = before.halves[half].into_iter().zip(now.halves[half]);
+            if let Some(brush) = &self.brush {
+                line(brush.gains, self.step).write(self.age % self.step.samples(), gains);
+                (part.iter_mut().zip(&*gains)).for_each(|(sample, gain)| *sample *= *gain);
+            }
             for (side, (before, now)) in sides.iter_mut().zip(ways) {
                 line([before, now], self.step).write(first, gains);
                 add(side, part, gains);
@@ -843,14 +879,20 @@ impl<S: Sample> Ring<S> {
 
     /// Stops it, as two hi-hats do that close.
     fn stop(&mut self) {
-        self.is_stopped = true;
+        /// How often 60 dB are taken away in a second. Two hi-hats that close need about as long.
+        const SHUT: f64 = 20.0;
+
+        self.stops = SHUT;
         self.is_stale = true;
     }
 }
 
 impl<S: Sample> Strike<S> for Ring<S> {
     fn add_rest(&mut self, sum: [&mut [S]; 2], memory: [&mut [S]; 3]) {
-        // From the end of the control step on, the mix stands still.
+        // From the end of the control step on, the mix stands still, and so does a brush.
+        if let Some(brush) = &mut self.brush {
+            brush.gains = [brush.gains[1]; 2];
+        }
         self.add_to(self.step.samples(), sum, memory);
     }
 
@@ -962,7 +1004,7 @@ impl<S: Sample> Cymbal<S> {
         let [one, other] = ring.halves.each_ref().map(Partials::level);
         let rings = math::min((one * one + other * other).sqrt() / self.full, MOST);
         ring.age = 0;
-        ring.is_stopped = false;
+        ring.stops = 0.0;
         ring.is_stale = true;
         if self.is_silent {
             self.is_silent = false;
@@ -973,7 +1015,7 @@ impl<S: Sample> Cymbal<S> {
                 ring.tune(&kit.places[ring.place].recipe, parts, touch, 0.0);
             }
             for (burst, blow) in ring.bursts.iter_mut().zip(&parts.noises) {
-                let band = touch.band(blow.band);
+                let band = touch.band(blow.band, 0.0);
                 burst.prepare(blow, band);
                 burst.go_to(band, touch.decay, touch.damped);
             }

@@ -163,6 +163,8 @@ What is computed of the keys follows from the sample rate and the type of the sa
 
 The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Brushes on a snare are beyond that, and a kit can have them in any place. Each sound has tuning, decay, tone, noise, level and place, and one level moves the whole kit. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
 
+The sweep of a brush follows the speed of the hand that draws it: the faster, the louder and the brighter. It goes one way, or there and back with a slow and dark turn between. The decay says how long that takes, so a hand can be slowed down or hurried on its way. The same parameter as for repeated notes says how unevenly that hand presses, and it does so while the sweep sounds.
+
 A sound rings until it has decayed, so the end of a note means nothing. The choke group is a parameter that begins with what is usual for the sound. Sounds that start at the same sample do not end each other.
 
 A cymbal is one plate, so each place of the kit that is one has a single set of partials and noises, and every strike adds to them. A roll costs as much as one strike that rings. What differs from strike to strike goes into what is added: the velocity, chance, and how much the highs build up. What moves the plate as a whole follows the note of its last strike: bend, pressure and timbre. The plate glides to the bend and the timbre of that note, so a soft strike does not make what rings leap.

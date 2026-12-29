@@ -3,12 +3,14 @@
 //! The kick, the snare and the toms follow recordings of one jazz kit, Virtuosity Drums
 //! (<https://github.com/sfzinstruments/virtuosity_drums>), which are in the public domain under CC0.
 //! The brushes follow those of another one, Swirly Drums
-//! (<https://github.com/sfzinstruments/karoryfer.swirly-drums>), under CC0 as well.
+//! (<https://github.com/sfzinstruments/karoryfer.swirly-drums>), and for the way of a hand two more,
+//! "brush rubbing on snare head" (<https://freesound.org/s/20298/>) and "Brushed Snare"
+//! (<https://freesound.org/s/725845/>), all under CC0 as well.
 //! Where a name of someone else stands beside a table, the pitches are from there. All other numbers
 //! are set by comparing and by ear, and so are the level and the place of each sound: a kit of our
 //! own, about as loud from drum to drum.
 
-use super::recipe::{Body, Drop, Plate, Recipe, Single, Skin, Trill, Wash};
+use super::recipe::{Body, Drop, Plate, Recipe, Single, Skin, Sweep, Trill, Wash};
 use crate::choices::names;
 use crate::tools::{Blow, Strokes};
 
@@ -133,6 +135,7 @@ sounds! {
     OpenTriangle, "open triangle", "A triangle that rings.";
     BrushTap, "brush tap", "Brushes of wire that tap a snare drum.";
     BrushSweep, "brush sweep", "Brushes of wire that are drawn over a snare drum.";
+    BrushDoubleSweep, "brush double sweep", "Brushes of wire that are drawn over a snare drum and back.";
 }
 
 impl Sound {
@@ -760,8 +763,19 @@ impl Sound {
             },
             Self::BrushSweep => Recipe {
                 noises: &[SWEEP, SWEEP, SWEPT_SKIN],
-                level: 2.0,
+                sweep: Some(Sweep {
+                    seconds: 0.62,
+                    ways: 1.0,
+                }),
+                level: -10.5,
                 ..SNARE
+            },
+            Self::BrushDoubleSweep => Recipe {
+                sweep: Some(Sweep {
+                    seconds: 0.62,
+                    ways: 2.0,
+                }),
+                ..Self::BrushSweep.recipe()
             },
         }
     }
@@ -791,6 +805,7 @@ const PLAIN: Recipe = Recipe {
         hertz: 0.0,
         depth: 0.0,
     },
+    sweep: None,
     hold: f64::INFINITY,
     choke_group: 0,
     pan: 0.0,
@@ -858,20 +873,20 @@ const fn fan(apart: f64) -> Blow {
         },
     }
 }
-/// A brush that is drawn over the skin, from one end of its way to the other. It rises as the hand gets
-/// faster, and together with the fall that decides where in the sweep it is loudest.
+/// A brush that is drawn over the skin, as it is at the highest speed of the hand. So many wires rub at
+/// once that no single one is heard.
 const SWEEP: Blow = Blow {
-    band: [750.0, 3_800.0],
-    rise: 0.15,
-    fall: 1.3,
+    band: [1_000.0, 6_000.0],
+    rise: 0.015,
+    fall: f64::INFINITY,
     level: 1.0,
     ..NOISE
 };
 /// What it moves of the skin, which tells a sweep on a drum from a breath.
 const SWEPT_SKIN: Blow = Blow {
-    band: [190.0, 480.0],
-    rise: 0.12,
-    fall: 1.1,
+    band: [250.0, 650.0],
+    rise: 0.015,
+    fall: f64::INFINITY,
     level: 0.4,
     ..NOISE
 };

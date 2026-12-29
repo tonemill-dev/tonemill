@@ -415,7 +415,8 @@ fn quiet() -> Vec<Preset> {
                     level: -4.0,
                     ..USUAL
                 },
-                // A tap, a sweep that lasts for two beats, and one for a single beat.
+                // A tap, a sweep there and back that takes two beats at about 100 BPM, and one in one way for a
+                // single beat.
                 Drum {
                     keys: &[38],
                     sound: Some(Sound::BrushTap),
@@ -423,7 +424,7 @@ fn quiet() -> Vec<Preset> {
                 },
                 Drum {
                     keys: &[39],
-                    sound: Some(Sound::BrushSweep),
+                    sound: Some(Sound::BrushDoubleSweep),
                     decay: 2.0,
                     level: -7.0,
                     ..USUAL

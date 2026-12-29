@@ -1,8 +1,9 @@
 //! The drum kit: what each sound is made of, how sounds stop each other, and each parameter.
 
+use tonemill_core::control::ControlSide;
 use tonemill_core::parameter::Choice;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, math};
+use tonemill_core::{Flicks, Layout, NoteAction, NoteChange, Pitch, math};
 use tonemill_nodes::drums::{self, Drums, Sound};
 
 use crate::every_instrument::{amount, at, change, end, start};
@@ -420,6 +421,7 @@ fn the_kit_is_balanced() {
         Sound::RideCymbal,
         Sound::BrushTap,
         Sound::BrushSweep,
+        Sound::BrushDoubleSweep,
     ] {
         let level = loud(sound);
         assert!(
@@ -518,6 +520,23 @@ fn sounds_of_a_group_stop_each_other() {
     let events = [open, hit(300, 2, Sound::ClosedHiHat)];
     assert!((late(group(closed, 0), &events) - rings).abs() < 1.0);
 
+    // A brush is stopped just as soon, and does not come to rest by itself.
+    let brush = || kit_with(HZ, Sound::BrushDoubleSweep);
+    let place = drums::CHOKE_GROUP.at(key(Sound::BrushDoubleSweep).1);
+    let (_, bell) = key(Sound::Cowbell);
+    let (group, level) = (drums::CHOKE_GROUP.at(bell), drums::LEVEL.at(bell));
+    let group = brush()
+        .with(place, 2_u32)
+        .with(group, 2_u32)
+        .with(level, SILENT);
+    let events = [
+        hit(0, 1, Sound::BrushDoubleSweep),
+        hit(300, 2, Sound::Cowbell),
+    ];
+    let at_its_turn = |rig| mean(part(&play(rig, 0.4, &events), 0.3, 0.05));
+    let rings = at_its_turn(brush().with(level, SILENT));
+    assert!(at_its_turn(group) < rings - 40.0);
+
     // In a kit of one's own they go with the sound, and not with its place.
     let own = || {
         let sounds = [
@@ -568,21 +587,110 @@ fn sounds_of_a_group_stop_each_other() {
     assert!(fading[0] > fading[1] && fading[1] > fading[2] && fading[1] > -75.0);
 }
 
-/// A tap is there at once and soon over. A sweep swells, and lasts for a beat.
+/// A tap is there at once and soon over. A sweep is loudest and brightest where the hand is fastest: once
+/// on one way, and twice on the way there and back. Then it rings on for a moment.
 #[test]
 fn brushes_tap_and_sweep() {
-    let levels = |sound| {
-        let sound = strike(kit_with(HZ, sound), 1.0, sound);
-        sound.chunks(960).map(mean).collect::<Vec<_>>()
-    };
-    let loudest = |levels: &[f64]| levels.iter().copied().fold(-300.0, math::max);
-    let (tap, sweep) = (levels(Sound::BrushTap), levels(Sound::BrushSweep));
+    let hit = |sound| strike(kit_with(HZ, sound), 1.0, sound);
+    let tap = hit(Sound::BrushTap);
+    let [now, soon] = [0.0, 0.1].map(|from| mean(part(&tap, from, 0.02)));
     assert!(
-        tap[0] > loudest(&tap) - 3.0 && tap[5] < tap[0] - 10.0,
-        "{tap:?}"
+        now > loudest(&tap) - 3.0 && soon < now - 10.0,
+        "{now}, {soon}"
     );
-    assert!(sweep[0] < loudest(&sweep) - 10.0, "{sweep:?}");
-    assert!(sweep[15] > loudest(&sweep) - 10.0, "{sweep:?}");
+
+    let around = |sound, slower: f64| {
+        let decay = drums::DECAY.at(key(sound).1);
+        let sound = strike(kit_with(HZ, sound).with(decay, Plain(slower)), 2.0, sound);
+        [0.1, 0.27, 0.42, 0.57, 0.75].map(|from| {
+            let part = part(&sound, slower * from, 0.04);
+            (mean(part), brightness(part))
+        })
+    };
+    let is_faster =
+        |one: (f64, f64), other: (f64, f64)| one.0 > other.0 + 4.0 && 0.7 * one.1 > other.1;
+    let rings_on = |after: (f64, f64), fastest: (f64, f64)| {
+        (fastest.0 - 45.0..fastest.0 - 15.0).contains(&after.0)
+    };
+    for slower in [1.0, 2.0] {
+        let once = around(Sound::BrushSweep, slower);
+        println!("{once:?}");
+        let [_, middle, _, end, after] = once;
+        assert!(
+            is_faster(middle, end) && rings_on(after, middle),
+            "{slower}: {once:?}"
+        );
+        let twice = around(Sound::BrushDoubleSweep, slower);
+        println!("{twice:?}");
+        let [there, turn, back, _, after] = twice;
+        assert!(
+            is_faster(there, turn) && is_faster(back, turn) && rings_on(after, back),
+            "{slower}: {twice:?}"
+        );
+    }
+}
+
+/// What a kit plays if a parameter goes to a value at some control step after a strike.
+fn changed(sound: Sound, step: usize, change: &impl Fn(&mut ControlSide<f64>, Flicks)) -> Vec<f64> {
+    let heard = kit_with(HZ, sound)
+        .steps(1_200)
+        .run_with(&[], |now, time, control| {
+            if now == 0 {
+                let hit = start(1, key(sound).0, 0.8);
+                control.send_note(NODE, time, hit).expect("room");
+            }
+            if now == step {
+                change(control, time);
+            }
+        });
+    heard.sound[0].clone()
+}
+
+/// A hand presses less evenly as soon as the parameter says so, now more and now less. Other sounds only
+/// take it at the strike.
+#[test]
+fn a_brush_follows_an_uneven_hand() {
+    let even = |sound| changed(sound, 0, &|_, _| {});
+    let uneven = |sound, step| {
+        changed(sound, step, &|control, time| {
+            let sent = control.send_value(NODE, drums::VARIATION, time, Ratio(1.0));
+            sent.expect("room");
+        })
+    };
+    let brush = Sound::BrushSweep;
+    let first = differ(&even(brush), &uneven(brush, 300)).expect("a change");
+    assert!((300 * 32..302 * 32).contains(&first), "{first}");
+    let snare = Sound::AcousticSnare;
+    assert_eq!(differ(&even(snare), &uneven(snare, 300)), None);
+
+    let (even, uneven) = (even(brush), uneven(brush, 1));
+    let brighter = [0.05, 0.15, 0.25, 0.35, 0.45, 0.55].map(|from| {
+        let bright = |sound| brightness(part(sound, from, 0.05));
+        bright(&uneven) / bright(&even)
+    });
+    let least = brighter.into_iter().fold(f64::INFINITY, math::min);
+    let most = brighter.into_iter().fold(0.0, math::max);
+    assert!(least < 0.95 && most > 1.05, "{brighter:?}");
+}
+
+/// A decay that changes lets the hand go faster or slower from where it is. When it rests, it stays there.
+#[test]
+fn a_brush_does_not_jump() {
+    let slower = |step| {
+        changed(Sound::BrushSweep, step, &|control, time| {
+            let decay = drums::DECAY.at(key(Sound::BrushSweep).1);
+            control
+                .send_value(NODE, decay, time, Plain(4.0))
+                .expect("room");
+        })
+    };
+    let level = |sound: &[f64], from| mean(part(sound, from, 0.03));
+    let rests = slower(960);
+    assert!(level(&rests, 0.65) < level(&rests, 0.61));
+    // Where it is fastest.
+    let on_its_way = slower(400);
+    let change = level(&on_its_way, 0.275) - level(&on_its_way, 0.235);
+    assert!(change.abs() < 1.5, "{change}");
 }
 
 /// Those that are blown or rubbed stop at once, and the long ones much later than the short ones.
