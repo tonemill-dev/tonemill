@@ -662,11 +662,7 @@ impl Band {
                 .iter_mut()
                 .zip(ways(before).into_iter().zip(ways(self.shape)))
             {
-                stage.is_used = false;
-                if let (Some(before), Some(now)) = way {
-                    stage.is_used = true;
-                    stage.band.begin(before, now);
-                }
+                stage.begin(way);
             }
         }
         self.ear.begin([before, self.shape]);
@@ -734,6 +730,15 @@ impl Stage {
         [Self::new(session, channels), Self::new(session, channels)]
     }
 
+    /// Begins a control step in which its band goes from one to another, if there is one at all.
+    fn begin(&mut self, way: (Option<tools::Band>, Option<tools::Band>)) {
+        self.is_used = false;
+        if let (Some(before), Some(now)) = way {
+            self.is_used = true;
+            self.band.begin(before, now);
+        }
+    }
+
     /// The filter and how it moves, if there is anything to do.
     fn used(&mut self) -> Option<(&mut Filter, &ResponseLine)> {
         self.is_used.then(|| (&mut self.filter, self.band.line()))
@@ -756,7 +761,7 @@ impl Memory for Stage {
 struct Ear {
     /// The kind of the band, if it reacts at all.
     kind: Option<Kind>,
-    /// They let only that part through.
+    /// They let only that part through. That of a shelf needs only one.
     stages: [Stage; 2],
     /// What takes away again by how much they raise the frequency of the band, at the end of the
     /// step before, and of this one.
@@ -778,22 +783,23 @@ impl Ear {
     }
 
     /// The filters for a kind that has a gain, and what takes away how much they raise its frequency.
-    fn bands(kind: Kind, shape: Shape) -> Option<([tools::Band; 2], f64)> {
-        let band = |kind, q| tools::Band {
-            kind,
-            hertz: shape.hertz,
-            q,
-            gain: 0.0,
+    fn bands(kind: Kind, shape: Shape) -> Option<([Option<tools::Band>; 2], f64)> {
+        let band = |kind, q| {
+            Some(tools::Band {
+                kind,
+                hertz: shape.hertz,
+                q,
+                gain: 0.0,
+            })
         };
-        let all = band(FilterKind::Bell, FRAC_1_SQRT_2);
         match kind {
             // Both together let the frequency itself through at the square of `q`.
             Kind::Bell => Some((
                 [FilterKind::LowCut, FilterKind::HighCut].map(|kind| band(kind, shape.q)),
                 1.0 / (shape.q * shape.q),
             )),
-            Kind::LowShelf => Some(([band(FilterKind::HighCut, FRAC_1_SQRT_2), all], 1.0)),
-            Kind::HighShelf => Some(([band(FilterKind::LowCut, FRAC_1_SQRT_2), all], 1.0)),
+            Kind::LowShelf => Some(([band(FilterKind::HighCut, FRAC_1_SQRT_2), None], 1.0)),
+            Kind::HighShelf => Some(([band(FilterKind::LowCut, FRAC_1_SQRT_2), None], 1.0)),
             Kind::LowCut12 | Kind::LowCut24 | Kind::HighCut12 | Kind::HighCut24 => None,
         }
     }
@@ -817,9 +823,8 @@ impl Ear {
         let [before, now] = shapes.map(|shape| Self::bands(self.kind?, shape));
         if let (Some((before, scale_before)), Some((now, scale))) = (before, now) {
             self.scales = [scale_before, scale];
-            for (stage, (before, now)) in self.stages.iter_mut().zip(before.into_iter().zip(now)) {
-                stage.is_used = true;
-                stage.band.begin(before, now);
+            for (stage, way) in self.stages.iter_mut().zip(before.into_iter().zip(now)) {
+                stage.begin(way);
             }
         }
     }
@@ -835,11 +840,14 @@ impl Ear {
     ) {
         let stages = self.stages.iter_mut().filter_map(Stage::used);
         process_in_turn(stages, first, &mut heard);
-        let [before, now] = self.scales.map(S::from_f64);
-        Line::new(before, now, step).write(first, levels);
-        for heard in heard.channels_mut() {
-            for (sample, scale) in heard.iter_mut().zip(&*levels) {
-                *sample *= *scale;
+        // Those of a shelf raise nothing.
+        if self.kind == Some(Kind::Bell) {
+            let [before, now] = self.scales.map(S::from_f64);
+            Line::new(before, now, step).write(first, levels);
+            for heard in heard.channels_mut() {
+                for (sample, scale) in heard.iter_mut().zip(&*levels) {
+                    *sample *= *scale;
+                }
             }
         }
         let heard = heard.channels_mut().map(|heard| &*heard);
