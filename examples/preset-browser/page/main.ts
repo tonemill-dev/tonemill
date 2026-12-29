@@ -102,8 +102,13 @@ async function stop() {
 /// Radio buttons that look like a row or a field of keys.
 function choice(group: string, value: string, label: string, choose: () => void) {
   const input = element("input", { type: "radio", name: group, value });
-  input.addEventListener("change", choose);
-  return element("label", {}, input, element("span", {}, label));
+  const key = element("label", {}, input, element("span", {}, label));
+  input.addEventListener("change", () => {
+    // Not every browser does this by itself when somebody walks through them with the arrow keys.
+    key.scrollIntoView({ block: "nearest" });
+    choose();
+  });
+  return key;
 }
 
 function check(group: string, value: string) {

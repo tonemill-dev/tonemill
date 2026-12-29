@@ -228,6 +228,35 @@ async function test(browser, name) {
   await broken.locator("#shared").filter({ hasText: "no settings" }).waitFor();
   await broken.close();
 
+  // On a phone, the chosen preset stays in sight, below the strip, and a value that changes moves nothing.
+  const phone = await browser.newPage({ viewport: { width: 320, height: 844 } });
+  await phone.addInitScript(silence);
+  await phone.goto(address);
+  await phone.getByRole("button", { name: "Play" }).and(phone.locator(":enabled")).waitFor();
+  await phone.locator("#presets input").first().focus();
+  for (let press = 0; press < 30; press += 1) {
+    await phone.keyboard.press("ArrowDown");
+    // Some browsers take a moment to scroll there, and they scroll by whole pixels.
+    await phone.waitForFunction(() => {
+      const [strip, key] = [document.querySelector(".strip"), document.activeElement.parentElement]
+        .map((part) => part.getBoundingClientRect());
+      return key.top >= strip.bottom - 1 && key.bottom <= innerHeight + 1;
+    }, undefined, { timeout: 2000 }).catch(() => assert.fail(`press ${press}: the chosen preset is out of sight`));
+  }
+  await phone.locator("#settings > summary").click();
+  await phone.locator("details.group", { hasText: "Ring, modulation" }).locator("summary").click();
+  const headings = () => phone.locator("details.group").evaluateAll((all) => all.map((group) => group.offsetHeight));
+  const heights = await headings();
+  await phone.getByRole("textbox", { name: "Ring level", exact: true }).fill("-3");
+  await phone.keyboard.press("Enter");
+  await phone.getByText("1 changed").first().waitFor();
+  assert.deepEqual(await headings(), heights, "a count moves what is below it");
+  // On its side there is room for more than the strip.
+  await phone.setViewportSize({ width: 844, height: 390 });
+  await phone.locator("#share").scrollIntoViewIfNeeded();
+  assert(await phone.locator(".strip").evaluate((strip) => strip.getBoundingClientRect().bottom) < 0, "the strip stays");
+  await phone.close();
+
   // After a stop it rings out, and the output rests.
   await page.getByRole("button", { name: "Stop" }).click();
   await page.waitForTimeout(3000);

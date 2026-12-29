@@ -151,6 +151,7 @@ h1 {
 
 .wide button {
   padding: 0.12rem 0.6rem;
+  white-space: nowrap;
 }
 
 /* Room for the longest of these texts, so that none moves what is below. */
@@ -439,6 +440,17 @@ footer {
   }
 }
 
+/* What does not fit into a low window can be scrolled there. The room at the side is for the frames
+   around what has the focus. */
+@media (width >= 62rem) and (height < 47rem) {
+  .desk {
+    max-height: calc(100vh - 3.2rem);
+    margin: -0.3rem;
+    padding: 0.3rem;
+    overflow-y: auto;
+  }
+}
+
 @media (width < 62rem) {
   .desk {
     display: contents;
@@ -446,17 +458,10 @@ footer {
 
   /* As wide as the page, so that nothing shows beside it. */
   .strip {
-    position: sticky;
-    z-index: 1;
-    top: 0;
     margin: 0 -1.15rem;
     padding: 0.6rem 1.15rem 0.5rem;
     background: var(--page);
     border-bottom: 1px solid var(--strong-ruling);
-  }
-
-  html {
-    scroll-padding-top: 13rem;
   }
 
   .picture svg {
@@ -468,7 +473,32 @@ footer {
   }
 }
 
+/* In a lower window, little would be left beside it. */
+@media (width < 62rem) and (height >= 30rem) {
+  .strip {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+  }
+
+  html {
+    scroll-padding-top: 13rem;
+  }
+}
+
 @media (width < 48rem) {
+  /* The count has a place of its own, so that it never makes a heading longer by a line. */
+  .group > summary {
+    position: relative;
+    padding-right: 6.5rem;
+  }
+
+  .group .count {
+    position: absolute;
+    top: 0.75rem;
+    right: 0;
+  }
+
   .keys-of {
     grid-template-columns: repeat(auto-fill, minmax(8.6rem, 1fr));
   }
@@ -476,6 +506,10 @@ footer {
   .keys-of span,
   .sides span {
     padding-block: 0.65rem;
+  }
+
+  .chosen .wide {
+    column-gap: 0.4rem;
   }
 
   /* Smaller letters make a phone zoom in when one writes. */
