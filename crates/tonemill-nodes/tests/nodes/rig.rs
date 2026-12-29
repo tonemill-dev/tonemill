@@ -477,7 +477,7 @@ impl<S: Sample> Rig<S> {
                 }
                 send(number, time, &mut control);
                 if self.is_moved {
-                    choose(&description, number, time, &mut control);
+                    choose(&description, &self.still, number, time, &mut control);
                 }
             }
             measure(&mut || {
@@ -608,9 +608,10 @@ fn moved(parameters: &Descriptions, values: &Values) -> Vec<Moved> {
 }
 
 /// Now and then sends something else than a number that CV can move: another choice, a switch or a
-/// whole number.
+/// whole number. Leaves alone what is `still`.
 fn choose<S: Sample>(
     description: &NodeDescription,
+    still: &[&str],
     step: usize,
     time: Flicks,
     control: &mut ControlSide<S>,
@@ -621,7 +622,7 @@ fn choose<S: Sample>(
                 step,
                 1_000 * (index + 1) + usize::try_from(place).expect("few"),
             );
-            if chance > 0.05 {
+            if chance > 0.05 || still.contains(&one.name()) {
                 continue;
             }
             let value = match one.kind() {

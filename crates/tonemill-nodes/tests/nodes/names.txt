@@ -448,6 +448,8 @@ struck, late by 0
     How many notes ring at once before the quietest one that has ended makes room.
   setting "partials": numbers, for each partial its pitch as a multiple of the note, its level as a gain, and the seconds in which it falls by 60 dB; none
     Tones of your own, for a bell or a string that is not among the materials.
+  setting "rises": numbers, for each partial the seconds in which 63% of it have come, or 0 for at once; none
+    How slowly your own tones build up after the strike, as the highs of a gong do.
   parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | own; vibraphone
     What is struck, for the notes that start from now on.
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
@@ -456,6 +458,8 @@ struck, late by 0
     Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, which sounds rounder or hollow, for notes that start from then on.
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
     How loud the knock of the strike is, where 0 is usual for the material, for notes that start from then on.
+  parameter "swell": 0 to 1 ratio, by 0.01 ratio; 1
+    How slowly your own tones build up after the strike, from all at once to as slowly as their times say, where half makes a quarter of the times and all tones get louder to make up for what comes later, for notes that start from then on.
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
     How long notes ring, as a multiple of what is natural for the material.
   parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5

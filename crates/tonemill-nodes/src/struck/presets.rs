@@ -5,7 +5,7 @@
 //!
 //! What is none of the materials has partials of its own. Each is a line with its pitch as a multiple
 //! of that of the note, its level, and the seconds in which it falls by 60 dB. They are the same for low
-//! and for high notes.
+//! and for high notes. Some have a fourth number, the seconds in which they build up.
 //!
 //! C4 at full velocity has a level between -29 and -20 dB where it is loudest, and a peak below -6 dB.
 //! `LEVEL` sets it. Long tones pile up, so a bass line has to stay below full scale by some decibels too.
@@ -17,7 +17,8 @@ use tonemill_core::preset::Preset;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 
 use super::{
-    DAMPING, DECAY, HARDNESS, LEVEL, MATERIAL, Material, NOISE, PARTIALS, PLACE, TUNING, WIDTH,
+    DAMPING, DECAY, HARDNESS, LEVEL, MATERIAL, Material, NOISE, PARTIALS, PLACE, RISES, SWELL,
+    TUNING, WIDTH,
 };
 
 /// Every sound, sorted by category.
@@ -144,17 +145,63 @@ fn glass_and_metal() -> Vec<Preset> {
         .with_value(NOISE, Decibels(-12.0))
         .with_value(DAMPING, Ratio(0.1))
         .with_value(LEVEL, Decibels(-7.5)),
-        body(
-            "Dark gong",
-            "Deep, dense and without a clear pitch, and its highs go long before its lows, for the \
-             start of something large.",
+        rising(
+            body(
+                "Dark gong",
+                "Deep, dense and without a clear pitch, and its highs go long before its lows, for the \
+                 start of something large.",
+            ),
+            &GONG,
         )
-        .with_numbers(PARTIALS, GONG.as_flattened())
+        .with_value(SWELL, Ratio(0.0))
         .with_value(HARDNESS, Ratio(0.2))
         .with_value(DAMPING, Ratio(0.2))
         .with_value(TUNING, Semitones(-12.0))
         .with_value(LEVEL, Decibels(-4.0)),
+        rising(
+            body(
+                "Round gong",
+                "One clear pitch that sways slowly under a soft stroke, for a slow pulse or a \
+                 calm bass line.",
+            ),
+            &ROUND_GONG,
+        )
+        .with_value(HARDNESS, Ratio(0.3))
+        .with_value(NOISE, Decibels(-6.0))
+        .with_value(DAMPING, Ratio(0.2))
+        .with_value(LEVEL, Decibels(-2.1)),
+        rising(
+            body(
+                "Small gong",
+                "High, bright and clanging, and gone after two seconds, for accents that cut \
+                 through.",
+            ),
+            &SMALL_GONG,
+        )
+        .with_value(HARDNESS, Ratio(0.6))
+        .with_value(DAMPING, Ratio(0.2))
+        .with_value(TUNING, Semitones(12.0))
+        .with_value(LEVEL, Decibels(0.9)),
+        rising(
+            body(
+                "Opening gong",
+                "A dull stroke out of which a bright shimmer opens, for a change that announces \
+                 itself.",
+            ),
+            &OPENING_GONG,
+        )
+        .with_value(DAMPING, Ratio(0.2))
+        .with_value(LEVEL, Decibels(-0.2)),
     ]
+}
+
+/// Gives a preset partials of its own that build up.
+fn rising(preset: Preset, partials: &[[f64; 4]]) -> Preset {
+    let tones = partials.iter().flat_map(|[tone @ .., _]| *tone);
+    let rises = partials.iter().map(|[.., rise]| *rise);
+    preset
+        .with_numbers(PARTIALS, &tones.collect::<Vec<_>>())
+        .with_numbers(RISES, &rises.collect::<Vec<_>>())
 }
 
 fn strings() -> Vec<Preset> {
@@ -249,35 +296,121 @@ const BOWL: [[f64; 3]; 8] = [
 ];
 
 /// Many tones at irregular distances, of which none stands out.
-const GONG: [[f64; 3]; 28] = [
-    [0.5, 0.7, 30.0],
-    [0.83, 0.8, 28.0],
-    [1.0, 1.0, 26.0],
-    [1.013, 0.6, 26.0],
-    [1.37, 0.8, 22.0],
-    [1.52, 0.6, 20.0],
-    [1.79, 0.7, 18.0],
-    [2.04, 0.7, 17.0],
-    [2.31, 0.6, 15.0],
-    [2.38, 0.5, 15.0],
-    [2.77, 0.6, 13.0],
-    [3.06, 0.5, 12.0],
-    [3.41, 0.6, 11.0],
-    [3.58, 0.5, 10.0],
-    [4.03, 0.5, 9.0],
-    [4.46, 0.5, 8.0],
-    [4.71, 0.4, 7.5],
-    [5.25, 0.5, 6.5],
-    [5.83, 0.4, 5.5],
-    [6.12, 0.4, 5.0],
-    [6.87, 0.4, 4.2],
-    [7.49, 0.3, 3.6],
-    [8.36, 0.4, 3.0],
-    [9.11, 0.3, 2.6],
-    [10.3, 0.3, 2.1],
-    [11.7, 0.3, 1.7],
-    [13.2, 0.2, 1.3],
-    [15.1, 0.2, 1.0],
+const GONG: [[f64; 4]; 28] = [
+    [0.5, 0.7, 30.0, 0.0],
+    [0.83, 0.8, 28.0, 0.0],
+    [1.0, 1.0, 26.0, 0.0],
+    [1.013, 0.6, 26.0, 0.0],
+    [1.37, 0.8, 22.0, 0.0],
+    [1.52, 0.6, 20.0, 0.0],
+    [1.79, 0.7, 18.0, 0.17],
+    [2.04, 0.7, 17.0, 0.19],
+    [2.31, 0.6, 15.0, 0.22],
+    [2.38, 0.5, 15.0, 0.23],
+    [2.77, 0.6, 13.0, 0.27],
+    [3.06, 0.5, 12.0, 0.3],
+    [3.41, 0.6, 11.0, 0.33],
+    [3.58, 0.5, 10.0, 0.35],
+    [4.03, 0.5, 9.0, 0.4],
+    [4.46, 0.5, 8.0, 0.44],
+    [4.71, 0.4, 7.5, 0.47],
+    [5.25, 0.5, 6.5, 0.52],
+    [5.83, 0.4, 5.5, 0.58],
+    [6.12, 0.4, 5.0, 0.61],
+    [6.87, 0.4, 4.2, 0.69],
+    [7.49, 0.3, 3.6, 0.76],
+    [8.36, 0.4, 3.0, 0.85],
+    [9.11, 0.3, 2.6, 0.93],
+    [10.3, 0.3, 2.1, 1.06],
+    [11.7, 0.3, 1.7, 1.21],
+    [13.2, 0.2, 1.3, 1.38],
+    [15.1, 0.2, 1.0, 1.58],
+];
+
+/// A thick one with a dome in its middle, which tunes the strongest of them. The two of a pair sway
+/// against each other, slower the closer they lie.
+const ROUND_GONG: [[f64; 4]; 13] = [
+    [1.0, 1.0, 14.0, 0.0],
+    [1.007, 0.45, 13.0, 0.0],
+    [1.52, 0.12, 6.0, 0.02],
+    [2.0, 0.45, 8.0, 0.04],
+    [2.013, 0.25, 7.5, 0.04],
+    [2.74, 0.2, 4.5, 0.06],
+    [3.01, 0.25, 4.0, 0.06],
+    [3.46, 0.12, 3.0, 0.08],
+    [4.04, 0.16, 2.6, 0.08],
+    [4.9, 0.1, 2.0, 0.1],
+    [5.6, 0.1, 1.6, 0.1],
+    [6.9, 0.07, 1.1, 0.12],
+    [8.3, 0.06, 0.8, 0.12],
+];
+
+/// A thin plate with a bent rim. Its middle moves alone, with tones far from any scale.
+const SMALL_GONG: [[f64; 4]; 15] = [
+    [1.0, 0.9, 2.6, 0.0],
+    [1.51, 0.6, 2.2, 0.0],
+    [1.94, 0.7, 2.2, 0.01],
+    [2.73, 0.8, 1.8, 0.01],
+    [3.01, 0.7, 1.7, 0.02],
+    [3.62, 0.5, 1.5, 0.02],
+    [4.1, 0.6, 1.4, 0.03],
+    [4.76, 0.6, 1.3, 0.03],
+    [5.42, 0.5, 1.1, 0.03],
+    [6.2, 0.5, 1.0, 0.04],
+    [7.15, 0.4, 0.9, 0.04],
+    [8.39, 0.4, 0.8, 0.05],
+    [9.6, 0.3, 0.7, 0.05],
+    [11.2, 0.25, 0.6, 0.06],
+    [13.1, 0.2, 0.5, 0.06],
+];
+
+/// A wide and thin one, whose lows feed its highs after the stroke. Longer times for these let it open
+/// later.
+const OPENING_GONG: [[f64; 4]; 44] = [
+    [0.62, 0.55, 11.4, 0.0],
+    [0.76, 0.93, 13.2, 0.0],
+    [0.82, 0.8, 11.3, 0.0],
+    [0.97, 0.68, 13.1, 0.0],
+    [1.04, 0.56, 11.3, 0.0],
+    [1.11, 0.94, 13.1, 0.0],
+    [1.28, 0.81, 11.1, 0.0],
+    [1.37, 0.69, 12.9, 0.0],
+    [1.57, 0.57, 10.9, 0.0],
+    [1.67, 0.99, 9.4, 0.18],
+    [1.77, 0.91, 11.2, 0.15],
+    [2.02, 0.88, 9.7, 0.21],
+    [2.14, 0.76, 11.5, 0.24],
+    [2.27, 1.32, 10.0, 0.18],
+    [2.58, 1.26, 11.6, 0.24],
+    [2.73, 1.13, 10.3, 0.3],
+    [3.09, 1.02, 8.8, 0.27],
+    [3.27, 1.74, 10.5, 0.33],
+    [3.46, 1.6, 9.1, 0.39],
+    [3.9, 1.49, 10.6, 0.33],
+    [4.12, 1.29, 9.4, 0.39],
+    [4.63, 2.29, 10.8, 0.51],
+    [4.89, 2.08, 9.6, 0.42],
+    [5.16, 1.87, 8.3, 0.51],
+    [5.8, 1.65, 9.6, 0.66],
+    [6.12, 2.62, 8.2, 0.51],
+    [6.45, 2.24, 9.3, 0.63],
+    [7.23, 1.89, 7.5, 0.81],
+    [7.62, 1.54, 8.6, 0.66],
+    [8.52, 2.42, 7.0, 0.84],
+    [8.98, 2.1, 5.9, 1.02],
+    [9.45, 1.79, 6.7, 0.81],
+    [10.6, 1.43, 5.4, 1.05],
+    [11.1, 2.27, 6.2, 1.26],
+    [11.7, 1.99, 5.3, 0.99],
+    [13.0, 1.68, 5.8, 1.29],
+    [13.7, 1.36, 4.8, 1.53],
+    [15.3, 2.13, 3.8, 1.29],
+    [16.1, 1.85, 4.5, 1.59],
+    [16.9, 1.57, 3.7, 1.89],
+    [18.8, 1.29, 4.0, 2.4],
+    [19.8, 2.03, 3.4, 1.95],
+    [22.0, 1.75, 3.7, 2.49],
+    [23.1, 1.47, 3.0, 2.94],
 ];
 
 /// The pitch of the key divided by 1, 2, 3 and so on, where overtones multiply it.

@@ -2,6 +2,7 @@
 //! called, notes that begin at their own sample, no memory taken, and exact silence before and after.
 
 use tonemill_core::control::ControlSide;
+use tonemill_core::data::{Data, DataId};
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
 use tonemill_core::{
@@ -36,6 +37,18 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
             Rig::in_session::<Struck>(session, Layout::stereo())
                 .set(struck::VOICES, 2)
                 .with(struck::MATERIAL, Material::PluckedString)
+        }),
+        // Any other material would hide them.
+        ("struck with partials that build up", |session| {
+            let tones = (0..20).flat_map(|place| [1.0 + 0.7 * f64::from(place), 1.0, 2.0]);
+            let times = (0..20).map(|place| 0.02 * f64::from(place));
+            let [partials, rises] = [1, 2].map(DataId::new);
+            Rig::in_session::<Struck>(session, Layout::stereo())
+                .data(partials, Data::Numbers(tones.collect()))
+                .data(rises, Data::Numbers(times.collect()))
+                .set(struck::PARTIALS, partials)
+                .set(struck::RISES, rises)
+                .still(struck::MATERIAL)
         }),
         ("drums", |session| {
             Rig::in_session::<Drums>(session, Layout::stereo())
@@ -177,11 +190,12 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 9] = [
+const DIGESTS: [&str; 10] = [
     "piano: 714C5250AC826596",
     "piano with two voices: FBB691857739F336",
-    "struck: E8DC22D7D997DC8A",
-    "struck with two voices: 1A30FFC90E01B566",
+    "struck: 5E6D3A38CD7480EB",
+    "struck with two voices: E77E369381A6F16D",
+    "struck with partials that build up: A8934C8D8005D473",
     "drums: E7F74F0395E4FBD6",
     "drums with two voices: 55C14423D7829B42",
     "synthesizer with two voices: C865E523A99A90A4",

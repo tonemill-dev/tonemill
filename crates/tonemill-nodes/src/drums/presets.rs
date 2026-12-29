@@ -402,8 +402,8 @@ fn quiet() -> Vec<Preset> {
         kit(
             named(
                 "Swept skins",
-                "Short and long breaths of soft noise in place of a snare, with a gentle kick and \
-                 a ride with hardly any stroke, for ballads.",
+                "Soft noise that sweeps in place of a snare, rather than brushes, with a gentle \
+                 kick and a ride with hardly any stroke, for calm electronic beats.",
             )
             .with_value(KIT_LEVEL, Decibels(4.0)),
             &[
