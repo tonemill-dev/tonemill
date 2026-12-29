@@ -290,6 +290,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 | A steady tone while effects around it and sinks are added, removed, exchanged and swapped; what is heard above 6 kHz stays at least 50 dB below the tone, and nothing gets louder than both old and new sound | Fades |
 | An instrument is added with its first note, with a sidechain and CV from nodes that were there, or replaces another for which notes were sent ahead. It is compared with a graph that always had it | Wholly new parts, time of messages |
 | Notes, values and edits are withdrawn and sent again, and compared with sending once | Withdrawing |
+| Random edits of random graphs, sent in the middle of long calls, against the same edits sent long before the times at which those have applied | Late edits, no allocation while they arrive |
 | A steady tone through a chain of effects that are added, removed, exchanged and swapped at random by edits sent in the middle of a long call; no two neighbouring samples differ by more than fades allow | Late edits |
 | Two threads, one of them slow, with a queue that fills | Queue, order |
 | 1,000 silent channel strips beside a playing graph; 60 filters in and out of a graph | Rest, cost |

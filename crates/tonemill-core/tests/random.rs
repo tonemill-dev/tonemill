@@ -5,7 +5,8 @@
 mod reference;
 mod simple;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::iter::repeat;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use proptest::collection::vec;
@@ -524,6 +525,126 @@ impl Case {
         player.finish()
     }
 
+    /// Plays the graph in a core to which edits are sent in the middle of its calls, and all else before
+    /// the first one.
+    fn play_meanwhile<'a>(&self, calls: &[usize], edits: Vec<Late<'a>>) -> Meanwhile<'a> {
+        let core = Core::new(self.session.clone(), registry());
+        let (mut control, mut audio) = core.start(&self.graph).expect("a graph that makes sense");
+        for planned in &self.planned {
+            if !matches!(planned.what, What::Edit(_)) {
+                // What is for something that is not there yet is left out.
+                let _ = send_message(&mut control, planned.time, &planned.what);
+            }
+        }
+        let latencies = latencies(&control, &self.graph);
+        let mut player = Meanwhile {
+            device: Device::new(),
+            control,
+            waiting: edits.into(),
+            sent: Vec::new(),
+            latencies,
+        };
+        for frames in calls.iter().cycle() {
+            let first = player.device.first;
+            let frames = (*frames).min(SAMPLES - first);
+            player.send_due(first);
+            if frames == 0 {
+                return player;
+            }
+            compute(&mut audio, frames, &mut player);
+            player.device.first += frames;
+        }
+        panic!("there are no calls")
+    }
+
+    /// The edits of the case, each with the number of samples by which it is sent later than 200 before
+    /// its time, and whether it is for that of the one before it.
+    fn late_edits(&self, lates: &[(usize, bool)]) -> Vec<Late<'_>> {
+        let rate = self.session.rate();
+        let (mut last, mut after) = (0, 0);
+        let edits = self
+            .planned
+            .iter()
+            .filter_map(|planned| match &planned.what {
+                What::Edit(edit) => Some((planned.time.sample(rate), edit)),
+                _ => None,
+            });
+        let edits = edits.zip(lates).map(|((sample, edit), (late, is_twin))| {
+            if last == 0 || !is_twin {
+                last = sample.max(last);
+            }
+            let sent = usize::try_from(last).expect("a short time") + late;
+            after = sent.saturating_sub(200).max(after);
+            Late {
+                after,
+                time: Flicks::from_sample(last, rate),
+                edit,
+            }
+        });
+        edits.collect()
+    }
+
+    /// Where the sound begins to differ from that of the same edits if each is sent long before, for
+    /// the time at which it has applied.
+    ///
+    /// There are four exceptions, and what follows from the control step of the first of them on is not
+    /// compared:
+    ///
+    /// - New nodes count as if they had always been there for others that come at the same time. The
+    ///   core counts on that only for edits that were sent for one time, and only if none of these has
+    ///   applied before the others.
+    /// - An edit that relies on nothing does not move with a late one before it. In time, it can have to
+    ///   wait for that one.
+    /// - If a node hears the music less late from an edit on, what was taken away from it before ends
+    ///   earlier as well. Whether that is so follows from the planned times.
+    /// - Where nodes for notes change places, the fades of an edit begin later if one that was replaced
+    ///   still fades at the planned time. That can be over when the edit applies.
+    fn difference_to_in_time(
+        &self,
+        edits: &[Late<'_>],
+        calls: &[usize],
+    ) -> Option<Difference<f32>> {
+        let late = self.play_meanwhile(calls, edits.to_vec());
+        let applied = late.applied();
+        let in_time = applied.iter().map(|edit| Late {
+            after: 0,
+            time: Flicks::from_sample(edit.applied, self.session.rate()),
+            edit: edit.edit,
+        });
+        let in_time = self.play_meanwhile(&[SAMPLES], in_time.collect());
+        let again = in_time.applied().into_iter().map(Some);
+        let again = again.chain(repeat(None));
+        let mut last: Option<Accepted<'_>> = None;
+        let (mut is_late, mut is_behind) = (false, false);
+        let differs = applied.iter().zip(again).find(|(edit, again)| {
+            let is_planned_with = last.is_some_and(|last| last.planned == edit.planned);
+            let applies_with = last.is_some_and(|last| last.applied == edit.applied);
+            let falls_together = applies_with && (!is_planned_with || is_behind);
+            is_behind = is_planned_with && (is_behind || !applies_with);
+            let is_same = again
+                .is_some_and(|again| (again.applied, again.fades) == (edit.applied, edit.fades));
+            is_late |= edit.applied != edit.planned;
+            let differs = falls_together || !is_same || is_late && edit.shortens;
+            last = Some(**edit);
+            differs
+        });
+        // CV has one value for each step, and so differs from the beginning of the step on.
+        let step = self.session.step().samples() as u64;
+        let until = differs.map_or(u64::MAX, |(edit, _)| edit.applied - edit.applied % step);
+
+        let mut sounds = [late, in_time].map(|player| player.device.sinks);
+        // A sink that comes after that can be there only once.
+        let sinks: Vec<_> = sounds.iter().flat_map(BTreeMap::keys).copied().collect();
+        for sounds in &mut sounds {
+            for &(sink, channels) in &sinks {
+                let silence = || vec![vec![0.0; SAMPLES]; channels];
+                sounds.entry((sink, channels)).or_insert_with(silence);
+            }
+        }
+        let difference = first_difference(&sounds[0], &sounds[1]);
+        difference.filter(|(_, _, sample, ..)| (*sample as u64) < until)
+    }
+
     /// What a failure is about, shorter than the numbers from which it follows.
     fn story(&self, sent: &[Sent]) -> String {
         let mut story = format!("steps of {:?}\n", self.session.step());
@@ -576,16 +697,7 @@ struct Known {
 
 impl<S: Sample> Player<'_, S> {
     fn compute(&mut self, frames: usize) {
-        // The counter has to come to its end after a panic too, of which there are many while a
-        // failure is made smaller.
-        let mut done = Ok(());
-        let used = allocation_counter::measure(|| {
-            let compute = AssertUnwindSafe(|| self.audio.compute(frames, &mut self.device));
-            done = catch_unwind(compute);
-        });
-        done.unwrap_or_else(|panic| resume_unwind(panic));
-        // `free` is counted by neither of the others if as much was taken.
-        assert_eq!((used.count_total, used.count_current), (0, 0));
+        compute(&mut self.audio, frames, &mut self.device);
         self.device.first += frames;
     }
 
@@ -650,15 +762,7 @@ impl<S: Sample> Player<'_, S> {
                 });
                 Ok(())
             }
-            What::Note(id, action) => self.control.send_note(*id, time, *action),
-            What::Value(id, name, value) => {
-                self.control.send_value_by_name(*id, name, 0, time, value)
-            }
-            What::Curve(id, name, curve) => self.control.send_curve_by_name(*id, name, 0, curve),
-            What::Gain(id, value) => self.control.send_gain(*id, time, value.clone()),
-            What::GainCurve(id, curve) => self.control.send_gain_curve(*id, curve),
-            What::Transport(transport) => self.control.send_transport(*transport),
-            What::Stop(_) => panic!("it is withdrawn"),
+            message => send_message(&mut self.control, time, message),
         };
         if let Err(error) = accepted {
             // Only because what it is for is not there.
@@ -795,6 +899,134 @@ impl<S: Sample> Player<'_, S> {
         }
         // Everything comes back when an edit is over.
         (self.device.sinks, self.sent, lost)
+    }
+}
+
+fn send_message<S: Sample>(
+    control: &mut ControlSide<S>,
+    time: Flicks,
+    message: &What,
+) -> Result<(), SendError> {
+    match message {
+        What::Note(id, action) => control.send_note(*id, time, *action),
+        What::Value(id, name, value) => control.send_value_by_name(*id, name, 0, time, value),
+        What::Curve(id, name, curve) => control.send_curve_by_name(*id, name, 0, curve),
+        What::Gain(id, value) => control.send_gain(*id, time, value.clone()),
+        What::GainCurve(id, curve) => control.send_gain_curve(*id, curve),
+        What::Transport(transport) => control.send_transport(*transport),
+        What::Edit(_) | What::Stop(_) => panic!("it is no message: {message:?}"),
+    }
+}
+
+/// Computes so many samples in one call, which must not allocate or free anything.
+fn compute<S: Sample>(audio: &mut AudioSide<S>, frames: usize, device: &mut impl AudioIo<S>) {
+    // The counter has to come to its end after a panic too, of which there are many while a failure
+    // is made smaller.
+    let mut done = Ok(());
+    let used = allocation_counter::measure(|| {
+        let compute = AssertUnwindSafe(|| audio.compute(frames, device));
+        done = catch_unwind(compute);
+    });
+    done.unwrap_or_else(|panic| resume_unwind(panic));
+    // `free` is counted by neither of the others if as much was taken.
+    assert_eq!((used.count_total, used.count_current), (0, 0));
+}
+
+/// An edit that is sent for a time as soon as so many samples have been heard.
+#[derive(Debug, Clone)]
+struct Late<'a> {
+    after: usize,
+    time: Flicks,
+    edit: &'a Edit,
+}
+
+/// An application that sends edits while the audio side computes, as from another thread.
+struct Meanwhile<'a> {
+    device: Device<f32>,
+    control: ControlSide<f32>,
+    waiting: VecDeque<Late<'a>>,
+    sent: Vec<Accepted<'a>>,
+    /// Those after the last edit.
+    latencies: BTreeMap<NodeId, Flicks>,
+}
+
+fn latencies(control: &ControlSide<f32>, graph: &Graph) -> BTreeMap<NodeId, Flicks> {
+    let nodes = graph.nodes.keys();
+    let latencies = nodes.filter_map(|id| Some((*id, control.latency_of(*id)?)));
+    latencies.collect()
+}
+
+/// An edit that the core has accepted.
+#[derive(Clone, Copy)]
+struct Accepted<'a> {
+    number: EditNumber,
+    edit: &'a Edit,
+    /// The sample for which it was planned.
+    planned: u64,
+    /// The one at which it has applied. That for which it was planned as long as it has not.
+    applied: u64,
+    /// When its fades begin and end, from the time for which it was planned on.
+    fades: [Flicks; 2],
+    /// Whether a node hears the music less late from then on.
+    shortens: bool,
+}
+
+impl<'a> Meanwhile<'a> {
+    fn send_due(&mut self, heard: usize) {
+        let is_due = |late: &Late<'_>| late.after <= heard;
+        while self.waiting.front().is_some_and(is_due) {
+            let late = self.waiting.pop_front().expect("it is there");
+            let prepared = self.control.preparer().expect("nothing is withdrawn");
+            // One that does not fit is left out, and so may be others that build on it.
+            let Ok(prepared) = prepared.prepare(late.edit.clone()) else {
+                continue;
+            };
+            let sent = self.control.send_edit(prepared, late.time);
+            let sent = sent.expect("in order, and not too many");
+            let sample = sent.at.sample(self.control.session().rate());
+            let latencies = latencies(&self.control, &sent.graph);
+            let mut nodes = latencies.iter();
+            let shortens = nodes.any(|(id, latency)| Some(latency) < self.latencies.get(id));
+            self.latencies = latencies;
+            self.sent.push(Accepted {
+                number: sent.number,
+                edit: late.edit,
+                planned: sample,
+                applied: sample,
+                fades: [sent.begins - sent.at, sent.ends - sent.at],
+                shortens,
+            });
+        }
+        let conditions = self.control.take_conditions();
+        self.device.conditions.extend(conditions);
+    }
+
+    /// The edits that have applied.
+    fn applied(&self) -> Vec<Accepted<'a>> {
+        let rate = self.control.session().rate();
+        let applied = self.sent.iter().filter_map(|sent| {
+            let mut conditions = self.device.conditions.iter();
+            let applied = conditions.find_map(|condition| match condition {
+                Condition::EditApplied { edit, at, .. } if *edit == sent.number => {
+                    Some(at.sample(rate))
+                }
+                _ => None,
+            })?;
+            Some(Accepted { applied, ..*sent })
+        });
+        applied.collect()
+    }
+}
+
+impl AudioIo<f32> for Meanwhile<'_> {
+    fn read(&mut self, source: NodeId, first: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+        self.device.read(source, first, sound)
+    }
+
+    fn write(&mut self, sink: NodeId, first: usize, sound: Audio<'_, f32>) {
+        let heard = self.device.first + first + sound.frames();
+        self.device.write(sink, first, sound);
+        allocation_counter::opt_out(|| self.send_due(heard));
     }
 }
 
@@ -1436,10 +1668,9 @@ fn unit_of_gain(edge: &Edge, nodes: &[(NodeId, NodeDescription)]) -> Unit {
 }
 
 /// The sink, the channel and the sample at which two sounds begin to differ, with both samples.
-fn first_difference<S: Sample>(
-    sounds: &Sounds<S>,
-    expected: &Sounds<S>,
-) -> Option<(NodeId, usize, usize, S, S)> {
+type Difference<S> = (NodeId, usize, usize, S, S);
+
+fn first_difference<S: Sample>(sounds: &Sounds<S>, expected: &Sounds<S>) -> Option<Difference<S>> {
     assert!(sounds.keys().eq(expected.keys()));
     let channels = sounds
         .iter()
@@ -1488,5 +1719,18 @@ proptest! {
         let story = || format!("in f64, in calls of {odd:?}, {}", case.story(&sent));
         prop_assert_eq!(first_difference(&sound, &expected), None, "{}", story());
         prop_assert_eq!(lost, expected_lost);
+    }
+
+    #[test]
+    fn an_edit_that_comes_late_sounds_as_one_for_the_time_at_which_it_applies(
+        recipe in recipe(),
+        calls in vec(1usize..1500, 1..6),
+        lates in vec((prop_oneof![0usize..150, 0usize..700], any::<bool>()), 40),
+    ) {
+        let case = Case::new(&recipe);
+        let edits = case.late_edits(&lates);
+        let difference = case.difference_to_in_time(&edits, &calls);
+        let story = || format!("{edits:?}, in calls of {calls:?}, {}", case.story(&[]));
+        prop_assert_eq!(difference, None, "{}", story());
     }
 }
