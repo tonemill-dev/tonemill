@@ -34,13 +34,13 @@ function reached({ keys, leftOut, all }: Reach): string {
 }
 
 /// The line beside the Play button has one message at a time: the first of these that there is.
-const messages = { failure: "", error: "", missing: "", loud: "", usual: "The engine is loading." };
+const messages = { failure: "", error: "", link: "", missing: "", loud: "", usual: "The engine is loading." };
 function say(kind: keyof typeof messages, text: string) {
   messages[kind] = text;
   const first = Object.values(messages).find((message) => message !== "") ?? "";
   const line = part("message");
   if (line.textContent !== first) line.textContent = first;
-  line.classList.toggle("wrong", messages.failure !== "" || messages.error !== "" || messages.missing !== "");
+  line.classList.toggle("wrong", [messages.failure, messages.error, messages.link, messages.missing].some((text) => text !== ""));
 }
 
 let isPlaying = false;
@@ -239,12 +239,15 @@ async function begin() {
     if (text === undefined) return;
     // From here on, the address says nothing about what the sound has become.
     history.replaceState(null, "", location.pathname + location.search);
+    say("link", "");
     const used = await share.use(text);
     // The panel with the reasons is far below.
-    if (used === "nothing") say("error", "The link cannot be read. “Share or keep this sound” says why.");
-    if (used === "some") say("error", "Some of the link does not count. “Share or keep this sound” says what.");
+    if (used === "nothing") say("link", "The link cannot be read. “Share or keep this sound” says why.");
+    if (used === "some") say("link", "Some of the link does not count. “Share or keep this sound” says what.");
   }
   await useAddress();
+  // The commands that the page sends by itself leave this message alone. The next action ends it.
+  for (const action of ["input", "click"]) document.addEventListener(action, () => say("link", ""));
   window.addEventListener("hashchange", () => void useAddress());
 
   const playing = part<HTMLButtonElement>("play");

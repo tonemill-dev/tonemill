@@ -223,7 +223,13 @@ async function test(browser, name) {
   await broken.addInitScript(silence);
   await broken.goto(`${address}#settings=nonsense`);
   await broken.locator("#shared").filter({ hasText: "no settings" }).waitFor();
-  await broken.locator("#message").filter({ hasText: "The link cannot be read" }).waitFor();
+  const said = broken.locator("#message").filter({ hasText: "The link cannot be read" });
+  await said.waitFor();
+  // The page sends commands by itself, and none of them takes the message away. The next action does.
+  await broken.waitForTimeout(1000);
+  assert.equal(await said.count(), 1, "the message about the link does not stay");
+  await broken.locator("#share > summary").click();
+  await said.waitFor({ state: "detached" });
   await broken.close();
 
   // On a phone, the chosen preset stays in sight, below the strip, and a value that changes moves nothing.
