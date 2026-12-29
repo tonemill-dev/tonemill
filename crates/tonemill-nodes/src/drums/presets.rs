@@ -405,6 +405,8 @@ fn quiet() -> Vec<Preset> {
                 "Taps and sweeps of brushes on the snare, with a soft kick and cymbals that are \
                  hardly touched, for ballads and quiet swing.",
             )
+            // With more, the hand that sweeps is too restless for quiet music.
+            .with_value(VARIATION, Ratio(0.25))
             .with_value(KIT_LEVEL, Decibels(3.0)),
             &[
                 Drum {
