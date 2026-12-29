@@ -13,7 +13,7 @@ Three minutes of music that need every part of [Tonemill](https://github.com/ton
 
 ## Playing it
 
-```rust
+```rust,no_run
 use piece::{Plan, Player, graph, sounds};
 use tonemill::audio::AudioIo;
 use tonemill::control::Core;

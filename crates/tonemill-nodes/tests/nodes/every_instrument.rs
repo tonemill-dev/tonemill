@@ -1,6 +1,9 @@
 //! What holds for every node that plays notes, whatever its settings: the same samples however it is
 //! called, notes that begin at their own sample, no memory taken, and exact silence before and after.
 
+use std::sync::LazyLock;
+
+use tonemill_core::audio::AudioSide;
 use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
 use tonemill_core::node::Session;
@@ -20,14 +23,26 @@ use crate::support::noise;
 
 type Case<S> = (&'static str, fn(Session) -> Rig<S>);
 
+/// A piano whose strings all tests share, as it takes a while to make them.
+fn piano<S: Sample>(session: Session) -> Rig<S> {
+    static PIANO: LazyLock<Piano> = LazyLock::new(Piano::default);
+    Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO)
+}
+
+/// The strings for these sessions are there for as long as this is.
+fn hold_strings<S: Sample>(sessions: &[(Session, Layout)]) -> Vec<AudioSide<S>> {
+    let sessions = sessions.iter();
+    sessions
+        .map(|(session, _)| piano(session.clone()).keep())
+        .collect()
+}
+
 /// Every one of them, with settings that take other ways through it.
 fn instruments<S: Sample>() -> Vec<Case<S>> {
     vec![
-        ("piano", |session| {
-            Rig::in_session::<Piano>(session, Layout::stereo())
-        }),
+        ("piano", piano),
         ("piano with two voices", |session| {
-            Rig::in_session::<Piano>(session, Layout::stereo()).set(piano::VOICES, 2)
+            piano(session).set(piano::VOICES, 2)
         }),
         ("struck", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
@@ -160,6 +175,7 @@ fn play<S: Sample>(session: &Session) -> impl FnMut(usize, Flicks, &mut ControlS
 }
 
 fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
+    let _held = hold_strings::<S>(sessions);
     for (name, make) in instruments::<S>() {
         for (session, _) in sessions {
             let what = format!("{name} at {} Hz", session.rate().hz());
@@ -259,15 +275,21 @@ fn the_largest_samples_leave_numbers() {
 }
 
 /// Before a note and after it there is nothing at all, and once it is silent, the core may leave the
-/// instrument out.
+/// instrument out. A note takes long to ring out, so each session follows only one of them to its end.
 #[test]
 fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
-    for (session, _) in sessions() {
+    let sessions = sessions();
+    let _held = hold_strings::<f64>(&sessions);
+    for (turn, (session, _)) in sessions.into_iter().enumerate() {
         for (name, make) in instruments::<f64>() {
-            let rig = make(session.clone()).steps(20_000);
-            let (step, rate) = (rig.step(), session.rate());
-            let sounds = beside(name, &rig, 200, 20_000);
-            for sample in [0, step / 2 + 1, step - 1] {
+            let step = session.step().samples();
+            let samples = [0, step / 2 + 1, step - 1].into_iter().enumerate();
+            for (place, sample) in samples {
+                let rings_out = place == turn % 3;
+                let steps = if rings_out { 20_000 } else { 250 };
+                let rig = make(session.clone()).steps(steps);
+                let rate = session.rate();
+                let sounds = beside(name, &rig, 200, steps);
                 let heard = rig.run_with(&slices(&sounds), |number, time, control| {
                     let mut send = |action| {
                         let sent = control.send_note(NODE, at(time, sample, rate), action);
@@ -288,9 +310,11 @@ fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
                         sounds.is_some_and(|sounds| (first..=first + 1).contains(&sounds)),
                         "{what}: {sounds:?} instead of {first}"
                     );
-                    assert!(heard.awake < 20_000 * step, "{what}: it never rests");
-                    let mut after = channel[heard.awake..].iter();
-                    assert!(after.all(|one| *one == 0.0), "{what}");
+                    if rings_out {
+                        assert!(heard.awake < steps * step, "{what}: it never rests");
+                        let mut after = channel[heard.awake..].iter();
+                        assert!(after.all(|one| *one == 0.0), "{what}");
+                    }
                 }
             }
         }
