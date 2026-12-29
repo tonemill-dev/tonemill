@@ -2072,8 +2072,9 @@ fn hand_over<S>(before: &Player<S>, player: &mut Player<S>) {
             moving.reading = old.reading;
             // From this one it can go on in yet another one before anything runs.
             moving.live = old.live.clone();
-            let transport = moving.past[0].1;
-            moving.past = vec![Rc::new((old.live.clone(), transport))];
+            // Who hears it later hears first what there was at the end of the last control step. Something
+            // that changes at the moment of the edit comes after that.
+            moving.past = old.past.last().cloned().into_iter().collect();
             // CV that fades can be rounded beyond the end of a range, but no node begins there.
             let own = player.description.parameters().get(name);
             let mut numbers = own.expect("it is there").kind().numbers();
