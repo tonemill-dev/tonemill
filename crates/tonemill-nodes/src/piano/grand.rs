@@ -168,7 +168,7 @@ pub(super) const KNOCK_RISES: f64 = -4.0;
 /// How many decibels less it is with each octave above the C in the middle, beside that, as the hammers
 /// and the ends of the strings get lighter. Less lets one hear the strikes of the high notes apart from
 /// their tone, more so the higher they are. More takes the wood out of the top.
-pub(super) const KNOCK_FALLS: f64 = 6.0;
+pub(super) const KNOCK_FALLS: f64 = 8.0;
 /// Below this in hertz the frame holds the push back. Lower thuds.
 pub(super) const KNOCK_FROM: f64 = 265.0;
 /// Above this in hertz as well. Higher clicks.
