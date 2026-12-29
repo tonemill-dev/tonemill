@@ -458,7 +458,7 @@ const DIGESTS: [&str; 25] = [
     "equalizer: 2625FEA10B0772D0",
     "limiter: 6062F08E214550C2",
     "compressor of peaks: E964071230723B54",
-    "reverb: E24E3FA6214113A4",
+    "reverb: 393E929DC4075B45",
     "delay: A016BAC566B50AD7",
     "delay in time with the music: C53296966FF87F3A",
     "delay while the tempo moves: 66972BA7A78BDB03",

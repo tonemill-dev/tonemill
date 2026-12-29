@@ -537,7 +537,7 @@ fn around(count: usize) -> Layout {
 /// No channel is louder than others, and none is like another, however many there are.
 #[test]
 fn every_channel_gets_a_mixture_of_its_own() {
-    for count in [2, 6, 12, 24, 64] {
+    for count in [2, 6, 7, 8, 12, 24, 64] {
         let layout = around(count);
         let heard = click(&room(48_000, layout, 0.5, 1.0), 48_000);
         // Beyond 31 channels, two of them can have a half in common.

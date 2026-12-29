@@ -89,6 +89,10 @@ pub const MIX: Key<Ratio> = Key::new("mix");
 const LONGEST_PRE_DELAY: Seconds = Seconds(0.5);
 /// Lines side by side.
 const LINES: usize = 32;
+/// Lines next to each other that are mixed at once.
+const NEAR: usize = 8;
+// `scatter` mixes four such groups.
+const _: () = assert!(LINES == 4 * NEAR);
 /// The most that a line takes away from lows or highs each time, in decibels.
 const DEEPEST: f64 = 80.0;
 /// Samples that are computed at once, at most.
@@ -584,31 +588,65 @@ impl<S: Sample> Shelf<S> {
         }
     }
 
-    /// Becomes a shelf on the way from one to another.
-    fn go_between(&mut self, from: &Self, to: &Self, share: S) {
-        let way = |row: &mut PerLine<S>, from: &PerLine<S>, to: &PerLine<S>| {
-            for line in 0..LINES {
-                row[line] = from[line] + (to[line] - from[line]) * share;
-            }
-        };
-        way(&mut self.own, &from.own, &to.own);
-        way(&mut self.cross, &from.cross, &to.cross);
-        way(&mut self.tuning, &from.tuning, &to.tuning);
-        for ((row, from), to) in self.mix.iter_mut().zip(&from.mix).zip(&to.mix) {
-            way(row, from, to);
+    /// The same with less to compute for each sample.
+    fn steps(&self) -> Steps<S> {
+        let [direct, from_one, from_two] = &self.mix;
+        let half = S::from_f64(0.5);
+        Steps {
+            own: self.own.map(|own| own + own),
+            cross: self.cross.map(|cross| cross + cross),
+            tuning: self.tuning,
+            mix: [
+                *direct,
+                std::array::from_fn(|line| {
+                    (from_one[line] + from_two[line] * self.tuning[line]) * half
+                }),
+                *from_two,
+            ],
+        }
+    }
+}
+
+/// What a [`Shelf`] does from one sample to the next. Its first state goes to the other side of a
+/// value between two samples. Everything follows from twice that value.
+#[derive(Debug, Clone, Copy)]
+struct Steps<S> {
+    own: PerLine<S>,
+    cross: PerLine<S>,
+    tuning: PerLine<S>,
+    /// How much of the sound, of that value and of the second state is in the result.
+    mix: [PerLine<S>; 3],
+}
+
+impl<S: Sample> Steps<S> {
+    /// Becomes those of a shelf on the way from one to another. They are written in place, as they
+    /// are large and this runs for each sample.
+    fn go_between(&mut self, from: &Shelf<S>, to: &Shelf<S>, share: S) {
+        let half = S::from_f64(0.5);
+        let [direct, from_twice, from_two] = &mut self.mix;
+        for line in 0..LINES {
+            let way =
+                |from: &PerLine<S>, to: &PerLine<S>| from[line] + (to[line] - from[line]) * share;
+            let [own, cross] = [way(&from.own, &to.own), way(&from.cross, &to.cross)];
+            self.own[line] = own + own;
+            self.cross[line] = cross + cross;
+            self.tuning[line] = way(&from.tuning, &to.tuning);
+            direct[line] = way(&from.mix[0], &to.mix[0]);
+            from_two[line] = way(&from.mix[2], &to.mix[2]);
+            let from_one = way(&from.mix[1], &to.mix[1]);
+            from_twice[line] = (from_one + from_two[line] * self.tuning[line]) * half;
         }
     }
 
     fn process(&self, [ones, twos]: &mut [PerLine<S>; 2], sound: &mut PerLine<S>) {
-        let [direct, from_one, from_two] = &self.mix;
+        let [direct, from_twice, from_two] = &self.mix;
         for line in 0..LINES {
-            let rest = sound[line] - twos[line];
-            let one = self.own[line] * ones[line] + self.cross[line] * rest;
-            let half = self.tuning[line] * one;
-            let two = twos[line] + half;
-            ones[line] = one + one - ones[line];
-            twos[line] = two + half;
-            sound[line] = direct[line] * sound[line] + from_one[line] * one + from_two[line] * two;
+            let (one, two) = (ones[line], twos[line]);
+            let twice = self.own[line] * one + self.cross[line] * (sound[line] - two);
+            ones[line] = twice - one;
+            twos[line] = two + self.tuning[line] * twice;
+            sound[line] =
+                direct[line] * sound[line] + from_twice[line] * twice + from_two[line] * two;
         }
     }
 }
@@ -842,6 +880,11 @@ impl<S: Sample> Room<S> {
         self.is_fading = false;
         self.faded = 0;
         let wanted = self.wanted.value();
+        let lines = self.reaches.as_flattened().iter();
+        let mut lines = lines.zip(wanted.as_flattened());
+        if lines.all(|(reach, wanted)| reach.to == *wanted) {
+            return;
+        }
         for _ in 0..TURNS {
             self.turn = (self.turn + 1) % TURNS;
             // The number of lines is a multiple of that of the groups.
@@ -883,38 +926,51 @@ impl<S: Sample> Room<S> {
         if first % self.chunk == 0 {
             self.go_on();
         }
-        let mut lines = self.enter(sound, first);
         let frames = sound.frames();
-        self.scale(&mut lines, |gains| &gains.entry, first);
+        let mut lines = self.enter(sound, first);
         scatter(&mut lines);
         for (line, sound) in self.spread.iter_mut().zip(&lines) {
             line.write(&sound[..frames]);
         }
-        self.read(
-            &self.spread,
-            &self.reaches[SPREAD],
-            &mut lines,
-            first,
-            frames,
-        );
-        self.scale(&mut lines, |gains| &gains.spread, first);
+        for (index, sound) in lines.iter_mut().enumerate() {
+            let gains = self.gains.each_ref().map(|gains| gains.spread[index]);
+            let reach = self.reaches[SPREAD][index];
+            self.read(
+                &self.spread[index],
+                reach,
+                gains,
+                first,
+                &mut sound[..frames],
+            );
+        }
         scatter(&mut lines);
 
         let mut round = [[S::ZERO; CHUNK]; LINES];
-        self.read(&self.round, &self.reaches[ROUND], &mut round, first, frames);
+        for ((line, reach), sound) in self
+            .round
+            .iter()
+            .zip(self.reaches[ROUND])
+            .zip(round.iter_mut())
+        {
+            self.read(line, reach, [S::ONE; 2], first, &mut sound[..frames]);
+        }
         self.turn(&mut round, first);
         self.leave(&round, sound, first);
         scatter(&mut round);
-        for (line, round) in lines
-            .as_flattened_mut()
-            .iter_mut()
-            .zip(round.as_flattened())
-        {
-            *line += *round;
+        // Each sample depends on the one before, so the lines are computed side by side.
+        let mut across = [[S::ZERO; LINES]; CHUNK];
+        for (index, (line, round)) in lines.iter().zip(&round).enumerate() {
+            for (across, (line, round)) in across.iter_mut().zip(line.iter().zip(round)) {
+                across[index] = *line + *round;
+            }
         }
-        self.damp(&mut lines, first, frames);
-        for (line, sound) in self.round.iter_mut().zip(&lines) {
-            line.write(&sound[..frames]);
+        self.damp(&mut across[..frames], first);
+        for (index, line) in self.round.iter_mut().enumerate() {
+            let sound = &mut lines[index][..frames];
+            for (sound, across) in sound.iter_mut().zip(&across) {
+                *sound = across[index];
+            }
+            line.write(sound);
         }
         for lines in [&mut self.entry, &mut self.spread, &mut self.round] {
             for line in lines {
@@ -931,20 +987,26 @@ impl<S: Sample> Room<S> {
                 self.entry[*channel].write(sound);
             }
         }
-        let mut lines = [[S::ZERO; CHUNK]; LINES];
         let channels = self.entry.len();
+        let mut lines = [[S::ZERO; CHUNK]; LINES];
+        let mut heard = [S::ZERO; CHUNK];
+        let heard = &mut heard[..sound.frames()];
         for source in 0..LINES.max(channels) {
-            let (line, channel) = (source % LINES, source % channels);
-            let mut heard = [S::ZERO; CHUNK];
-            let reach = self.reaches[ENTRY][line];
-            self.read_line(
-                &self.entry[channel],
-                reach,
-                first,
-                &mut heard[..sound.frames()],
-            );
-            for (sum, heard) in lines[line].iter_mut().zip(heard) {
-                *sum += heard * self.shares[channel];
+            let (index, channel) = (source % LINES, source % channels);
+            let share = self.shares[channel];
+            let gains = self
+                .gains
+                .each_ref()
+                .map(|gains| gains.entry[index] * share);
+            let line = &self.entry[channel];
+            self.read(line, self.reaches[ENTRY][index], gains, first, heard);
+            for (sample, heard) in lines[index].iter_mut().zip(&*heard) {
+                // Beyond 32 channels, some lines hear another one.
+                *sample = if source < LINES {
+                    *heard
+                } else {
+                    *sample + *heard
+                };
             }
         }
         lines
@@ -957,17 +1019,33 @@ impl<S: Sample> Room<S> {
     /// smaller width adds, has nothing in common with any of them either.
     fn leave(&self, round: &Lines<S>, sound: &mut AudioMut<'_, S>, first: usize) {
         const MIXTURES: usize = LINES - 1;
-        let mut heard = *round;
-        for (line, sound) in heard.iter_mut().enumerate() {
-            // These signs keep a mixture from being what goes back into one of the lines. Its
-            // first echo would be heard as a pitch.
-            if (line & (line >> 1) ^ (line >> 2) & (line >> 3)) & 1 == 1 {
-                for sample in sound {
-                    *sample = -*sample;
+        // These signs keep a mixture from being what goes back into one of the lines. Its first echo
+        // would be heard as a pitch.
+        let signs = |line: usize| {
+            let turns = line & (line >> 1) ^ (line >> 2) & (line >> 3);
+            if turns & 1 == 1 { -S::ONE } else { S::ONE }
+        };
+        let mut heard = [[S::ZERO; CHUNK]; LINES];
+        // The first mixtures come from sums of lines, and few layouts need more.
+        if self.entry.len() < NEAR {
+            for (index, sum) in heard[..NEAR].iter_mut().enumerate() {
+                let lines = [0, 1, 2, 3].map(|group| index + group * NEAR);
+                let ([a, b, c, d], signs) = (lines.map(|line| &round[line]), lines.map(signs));
+                for (frame, sum) in sum.iter_mut().enumerate() {
+                    *sum = (a[frame] * signs[0] + b[frame] * signs[1])
+                        + (c[frame] * signs[2] + d[frame] * signs[3]);
                 }
             }
+            scatter_near(&mut heard[..NEAR]);
+        } else {
+            for (line, (heard, round)) in heard.iter_mut().zip(round).enumerate() {
+                let sign = signs(line);
+                for (heard, sample) in heard.iter_mut().zip(round) {
+                    *heard = *sample * sign;
+                }
+            }
+            scatter(&mut heard);
         }
-        scatter(&mut heard);
         let ([common, mixtures @ ..], frames) = (&heard, sound.frames());
 
         let mut shares = [[S::ZERO; CHUNK]; 2];
@@ -995,67 +1073,53 @@ impl<S: Sample> Room<S> {
         }
     }
 
+    /// Reads a line, with a gain that goes from one to another in this control step.
     fn read(
         &self,
-        from: &[DelayLine<S>],
-        reaches: &[Reach; LINES],
-        lines: &mut Lines<S>,
+        line: &DelayLine<S>,
+        reach: Reach,
+        gains: [S; 2],
         first: usize,
-        frames: usize,
+        sound: &mut [S],
     ) {
-        for ((line, reach), sound) in from.iter().zip(reaches).zip(lines) {
-            self.read_line(line, *reach, first, &mut sound[..frames]);
-        }
-    }
-
-    fn read_line(&self, line: &DelayLine<S>, reach: Reach, first: usize, sound: &mut [S]) {
-        line.read(reach.from, sound);
-        if reach.from == reach.to {
+        let [from, to] = gains;
+        if reach.from == reach.to && from == to {
+            line.read_with_gain(reach.to, to, sound);
             return;
         }
+        line.read(reach.from, sound);
         let mut other = [S::ZERO; CHUNK];
         let other = &mut other[..sound.len()];
-        line.read(reach.to, other);
-        let length = number(self.fade * self.chunk);
-        let faded = self.faded * self.chunk + first % self.chunk + 1;
-        for ((sound, other), faded) in sound.iter_mut().zip(other).zip(faded..) {
-            *sound += (*other - *sound) * S::from_f64(number(faded) / length);
+        if reach.from != reach.to {
+            line.read(reach.to, other);
+            let length = number(self.fade * self.chunk);
+            let faded = self.faded * self.chunk + first % self.chunk + 1;
+            for ((sound, other), faded) in sound.iter_mut().zip(&*other).zip(faded..) {
+                *sound += (*other - *sound) * S::from_f64(number(faded) / length);
+            }
         }
-    }
-
-    fn scale(&self, lines: &mut Lines<S>, row: fn(&Gains<S>) -> &PerLine<S>, first: usize) {
-        let [from, to] = self.gains.each_ref().map(row);
-        for (line, sound) in lines.iter_mut().enumerate() {
-            let mut gains = [to[line]; CHUNK];
-            if self.is_moving {
-                Line::new(from[line], to[line], self.step).write(first, &mut gains);
-            }
-            for (sound, gain) in sound.iter_mut().zip(gains) {
-                *sound *= gain;
-            }
+        let gains = other;
+        Line::new(from, to, self.step).write(first, gains);
+        for (sound, gain) in sound.iter_mut().zip(gains) {
+            *sound *= *gain;
         }
     }
 
     /// Takes away from each line what the sound loses in it.
-    fn damp(&mut self, lines: &mut Lines<S>, first: usize, frames: usize) {
+    fn damp(&mut self, frames: &mut [PerLine<S>], first: usize) {
         let [from, to] = self.gains.each_ref().map(|gains| &gains.shelves);
-        let mut shelves = *to;
-        for frame in 0..frames {
-            // Each sample depends on the one before, so the lines are computed side by side.
-            let mut sound = std::array::from_fn(|line| lines[line][frame]);
-            let share = S::from_f64(number(first + frame + 1) / number(self.step.samples()));
-            let [low, high, high_again] = &mut self.states;
+        let mut steps = to.each_ref().map(Shelf::steps);
+        let [low, high, high_again] = &mut self.states;
+        for (sound, place) in frames.iter_mut().zip(first..) {
             if self.is_moving {
-                for ((shelf, from), to) in shelves.iter_mut().zip(from).zip(to) {
-                    shelf.go_between(from, to, share);
+                let share = S::from_f64(number(place + 1) / number(self.step.samples()));
+                for ((steps, from), to) in steps.iter_mut().zip(from).zip(to) {
+                    steps.go_between(from, to, share);
                 }
             }
-            shelves[0].process(low, &mut sound);
-            shelves[1].process(high, &mut sound);
-            shelves[1].process(high_again, &mut sound);
-            for (line, sound) in lines.iter_mut().zip(sound) {
-                line[frame] = sound;
-            }
+            steps[0].process(low, sound);
+            steps[1].process(high, sound);
+            steps[1].process(high_again, sound);
         }
     }
 
@@ -1112,42 +1176,46 @@ fn places(lengths: Lengths, rate: SampleRate, chunk: usize) -> [[usize; LINES]; 
 
 /// Mixes all lines evenly, by a Hadamard matrix: each of them gets the sum of all, with other signs.
 /// The caller has to divide by the square root of their number, which keeps the power.
+///
+/// Four and then eight lines at a time go to the memory and back less often than two.
 fn scatter<S: Sample>(lines: &mut Lines<S>) {
-    // Four lines at a time go to the memory and back less often than two.
-    for quarter in [8, 2] {
-        for group in lines.chunks_exact_mut(4 * quarter) {
-            let (first, second) = group.split_at_mut(2 * quarter);
-            let (a, b) = first.split_at_mut(quarter);
-            let (c, d) = second.split_at_mut(quarter);
-            for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
-                scatter_four(a, b, c, d);
-            }
+    for line in 0..NEAR {
+        for frame in 0..CHUNK {
+            let [a, b, c, d] = std::array::from_fn(|group| lines[line + group * NEAR][frame]);
+            let ((sum, difference), (other_sum, other_difference)) =
+                ((a + b, a - b), (c + d, c - d));
+            lines[line][frame] = sum + other_sum;
+            lines[line + NEAR][frame] = difference + other_difference;
+            lines[line + 2 * NEAR][frame] = sum - other_sum;
+            lines[line + 3 * NEAR][frame] = difference - other_difference;
         }
     }
-    for pair in lines.chunks_exact_mut(2) {
-        let (one, other) = pair.split_at_mut(1);
-        for (one, other) in one
-            .as_flattened_mut()
-            .iter_mut()
-            .zip(other.as_flattened_mut())
-        {
-            (*one, *other) = (*one + *other, *one - *other);
+    for near in lines.chunks_exact_mut(NEAR) {
+        scatter_near(near);
+    }
+}
+
+/// Mixes as many lines as [`NEAR`] says.
+fn scatter_near<S: Sample>(lines: &mut [[S; CHUNK]]) {
+    let lines: &mut [[S; CHUNK]; NEAR] = lines.try_into().expect("so many lines");
+    for frame in 0..CHUNK {
+        // Those that lie an even number of lines apart, and then each pair of neighbours.
+        let evens = scatter_four(std::array::from_fn(|pair| lines[2 * pair][frame]));
+        let odds = scatter_four(std::array::from_fn(|pair| lines[2 * pair + 1][frame]));
+        for (pair, (one, other)) in evens.into_iter().zip(odds).enumerate() {
+            lines[2 * pair][frame] = one + other;
+            lines[2 * pair + 1][frame] = one - other;
         }
     }
 }
 
-fn scatter_four<S: Sample>(
-    a: &mut [S; CHUNK],
-    b: &mut [S; CHUNK],
-    c: &mut [S; CHUNK],
-    d: &mut [S; CHUNK],
-) {
-    for frame in 0..CHUNK {
-        let (sum, difference) = (a[frame] + b[frame], a[frame] - b[frame]);
-        let (other_sum, other_difference) = (c[frame] + d[frame], c[frame] - d[frame]);
-        a[frame] = sum + other_sum;
-        b[frame] = difference + other_difference;
-        c[frame] = sum - other_sum;
-        d[frame] = difference - other_difference;
-    }
+#[inline]
+fn scatter_four<S: Sample>([a, b, c, d]: [S; 4]) -> [S; 4] {
+    let ((sum, difference), (other_sum, other_difference)) = ((a + b, a - b), (c + d, c - d));
+    [
+        sum + other_sum,
+        difference + other_difference,
+        sum - other_sum,
+        difference - other_difference,
+    ]
 }

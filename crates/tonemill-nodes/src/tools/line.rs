@@ -88,6 +88,18 @@ impl<S: Sample> DelayLine<S> {
         self.copy(0, delay.min(self.longest), sound);
     }
 
+    /// The same behind a gain, which saves the copy in between.
+    pub(crate) fn read_with_gain(&self, delay: usize, gain: S, sound: &mut [S]) {
+        let start = self.index(0_usize.wrapping_sub(delay.min(self.longest)));
+        let past = &self.samples[start..];
+        let (first, second) = sound.split_at_mut(sound.len().min(past.len()));
+        for (sound, past) in [(first, past), (second, &*self.samples)] {
+            for (sample, past) in sound.iter_mut().zip(past) {
+                *sample = *past * gain;
+            }
+        }
+    }
+
     /// Reads between the samples, while the delay in samples moves along a line. `first` is the
     /// place of the stretch in the control step of that line.
     ///
