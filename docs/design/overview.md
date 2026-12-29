@@ -48,7 +48,7 @@ One Cargo workspace. Its crates are in `crates` and are published on crates.io.
 | `tonemill-conformance` | The tests for built-in nodes and those of others |
 | Folder `examples` | The example application, for the browser and the command line |
 | Folder `docs` | Designs and glossary |
-| Folder `.claude/agents` | Reviewers with one narrow subject each |
+| Folder `.agents/skills` | Reviewers with one narrow subject each, and steps for other work |
 
 `tonemill-core` depends on none of the other crates.
 

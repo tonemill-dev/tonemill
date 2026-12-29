@@ -43,14 +43,17 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 | `crates/tonemill-core/src/math.rs` | Mathematics that gives the same bits everywhere |
 | `crates/tonemill-core/src/log.rs` | Records from the audio side |
 | `crates/tonemill-conformance` | The tests for nodes, and nodes that break each rule |
-| `.claude/agents/` | One file for each reviewer |
+| `AGENTS.md` | What holds for the whole repository, and what enforces it. `CLAUDE.md` only imports it |
+| `.agents/skills/` | Steps for one kind of work each, and what each reviewer looks for, for agents of any kind |
+| `.claude/agents/` | For each reviewer, the tools and the model with which its skill runs in Claude Code |
+| `.claude/skills` | A link to `.agents/skills`, where Claude Code looks for them |
 | `.claude/agents-trial/` | Planted faults, and the script that tries reviewers on them |
 | `.github/workflows/ci.yml` | Checks of each pull request |
 | `.github/workflows/weekly.yml` | Checks that take long |
 | `.github/workflows/pages.yml` | Builds the reports and the preset browser and publishes them with GitHub Pages, when they or the engine change on `main`, or by hand |
 | `.github/workflows/release.yml`, `release-plz.toml` | Releases |
 | `xtask` | What CI runs, as one command on a computer: `cargo xtask check`; speed against the last release: `cargo xtask speed`; and which reason stops a release: `cargo xtask may-release` |
-| `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | What holds for the whole repository |
+| `CONTRIBUTING.md`, `SECURITY.md` | How to contribute, and how to report a weakness |
 
 ## Boundaries and contracts
 
@@ -92,7 +95,7 @@ Every check has a node that breaks its rule, and a test that it is caught.
 | `sound` | False tones, sound that changes without intent, fixed rates, results that depend on block or platform, clicks |
 | `rust` | What an experienced Rust author would write differently, in designs as well as in code |
 | `speed` | Work that could be avoided, data laid out against the processor, claims without a measurement |
-| `tests` | Tests that check how and not what, tests that cannot fail, branches without intent, too many tests |
+| `tests` | Tests that check how and not what, tests that cannot fail, expectations that move without a reason, branches without intent, too many tests |
 | `logging` | Decisions that leave no trace, and messages that help nobody |
 
 Each reads the changes and what it needs around them, changes nothing, and reports at most ten findings with place, consequence and evidence. "Nothing found" is a good answer. The person who made the change runs `rust` always and the others when it touches their subject, decides what to do, and says so in the pull request. If they cannot, a maintainer does it before merging. `rust` also reads every design.
@@ -186,7 +189,7 @@ Smaller choices: [decisions file](01-practices.decisions.md).
 
 ## Build order
 
-1. Lints, forbidden functions, the checks of a pull request, `CLAUDE.md`, agents.
+1. Lints, forbidden functions, the checks of a pull request, `AGENTS.md`, agents.
 2. Mathematics and logging.
 3. The trial of the agents.
 4. The release workflow.
