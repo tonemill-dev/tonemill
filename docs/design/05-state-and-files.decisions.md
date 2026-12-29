@@ -10,3 +10,4 @@
 | 6 | The block size may differ between taking and continuing | design | The result does not depend on it |
 | 7 | WAV is written with our own code, MIDI with `midly` | design | `hound` 3.5.1 writes neither RF64 nor free speaker positions, and completes the head of a file that was only dropped |
 | 8 | The identity of a build given by the application, a checksum and no protection against forged bytes, a limit for snapshots during playback, the common latency of a bounce, how MIDI files treat what MIDI lacks, speaker positions for built-in layouts only, dither, sinks that go on from a snapshot without fading in | design | They came out of the reviews |
+| 9 | From 0.1.0 on, each release adds a saved graph with every node type, and a test opens all of them | owner | Files that were kept for one fault each leave most of a format untested. The workflow for releases writes the file, so nobody has to think of it |

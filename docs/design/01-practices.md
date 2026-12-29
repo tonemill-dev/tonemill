@@ -15,7 +15,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 - Every principle of the overview has a check that fails when somebody breaks it on purpose.
 - The checks of a pull request take less than five minutes.
 - A node type of somebody else goes through the same tests as the built-in ones, with one line of code.
-- A merged change reaches crates.io within a week without anyone doing anything, unless a check for faults on the audio side fails or a crate appears for the first time.
+- A merged change reaches crates.io within a week without anyone doing anything, unless a check for faults on the audio side has not succeeded lately or a crate appears for the first time.
 
 ## Approach
 
@@ -108,7 +108,11 @@ Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version o
 
 **Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there?
 
-**Weekly:** changed code that no test notices, the sanitizer, the lowest versions of dependencies, known weaknesses, long random tests, and speed. For speed, the last release and `main` are measured in turns on the same machine, and 10% slower is a failure. A failure opens an issue or adds to an open one. If the sanitizer or a random test fails, there is no release until that is cured.
+**Weekly:** changed code that no test notices, the sanitizer, the lowest versions of dependencies, known weaknesses, long random tests, and speed. For speed, the last release and `main` are measured in turns on the same machine, and 10% slower is a failure.
+
+These checks run on the day before the release. The release workflow then looks at the last run of each. Whatever is not a success opens an issue or adds to an open one: a check that failed, was cancelled or ran into its time limit, and one that has not run in the last week. The weekly workflow cannot do this, as a run that is missing or was cut off cannot tell of itself.
+
+Before a release, the sanitizer and the random tests must have succeeded on `main`, each in its latest finished run, and that run must have begun at most ten days ago. One can start a run by hand. After a failure that is no cure, since random tests draw other cases each time: the case that failed becomes a test first.
 
 ### Versions and releases
 
@@ -141,9 +145,9 @@ No message appears for each block. A condition that lasts is logged when it begi
 
 **A release** (protects against half a release, and against publishing what was not checked).
 
-1. If the last weekly run of the sanitizer or the random tests failed, or crates.io does not know one of the crates, it ends here and says so.
+1. The workflow opens the issues for the weekly checks. Its own right allows it to write issues and nothing else. Then `cargo xtask may-release` decides. If the sanitizer or the random tests have not succeeded as they must, or crates.io does not know one of the crates, it ends here and says so in an issue. A pull request of a release that is still open no longer merges itself then.
 2. If nothing in the crates has changed since the last release, it ends here.
-3. The pull request of the release opens, or is brought up to date. It holds the next version and the notes, and nothing else.
+3. The pull request of the release opens, or is brought up to date. It holds the next version, the notes and, from 0.1.0 on, the [saved graph](05-state-and-files.md#snapshots) of that version, and nothing else. `release-plz` writes only the first two and starts afresh each time, so the graph is added after it, by the code of that branch. Then the pull request may merge itself.
 4. All checks of a pull request run on it, and with them the packages are built from what was packed. If one fails, it stays open and nothing is released.
 5. When it is merged, crates.io gives the workflow a right that lasts for minutes. The crates whose version is missing there are uploaded, in the order of their dependencies. If this is interrupted, running the workflow again uploads the rest.
 6. The commit gets its tag, and the release appears on GitHub.
@@ -174,7 +178,7 @@ Smaller choices: [decisions file](01-practices.decisions.md).
 | `math.rs` | Error against exact values; the digest is the same on all platforms | 100% |
 | `log.rs` | Every record is written with its level; lost ones are counted | 95% |
 | `tonemill-conformance` | Each check catches the node that breaks it, and passes a correct node that looks suspicious | 90% |
-| `xtask` | What stops a release, and what does not; names in texts that exist, and names that do not; CI runs every part | 90% |
+| `xtask` | What stops a release, and what does not: a weekly run that succeeded ten days ago and one a day older, one that failed, was cancelled, ran into its time limit or is missing, and for which of them an issue opens; names in texts that exist, and names that do not; CI runs every part | 90% |
 
 **Integration tests**
 
