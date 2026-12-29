@@ -95,6 +95,18 @@ pub const FEEDBACK: Key<Ratio> = Key::new("feedback");
 ///
 /// In mono it does nothing.
 pub const PING_PONG: Key<bool> = Key::new("ping-pong");
+/// The parameter for how far a [`PING_PONG`] goes, from 0, where all echoes are in the middle, to 1 at
+/// the very sides. It begins at 1.
+///
+/// Echoes that sound already move along, and each keeps its power, as in a [`pan`](crate::basic::pan)
+/// with its usual law. So where both sides are added up to mono, echoes from the middle are 3 dB louder
+/// than those from a side. The [`PAN`] of a tap moves both of its ends.
+///
+/// Echoes from before the ping-pong was switched on are still on both sides, which a narrow width adds
+/// up: what is alike gets up to 3 dB louder, and what is opposite is lost.
+///
+/// Without a ping-pong it does nothing.
+pub const PING_PONG_WIDTH: Key<Ratio> = Key::new("ping-pong width");
 /// The parameter for the low cut in the loop, by 12 dB for each octave and with each repeat, from
 /// 20 Hz to 2 kHz. It begins at 20 Hz, where it is off.
 pub const FEEDBACK_LOW_CUT: Key<Hertz> = Key::new("feedback low cut");
@@ -308,7 +320,7 @@ fn of_taps(settings: &Settings) -> Result<[Description; 4], DescriptionError> {
 }
 
 /// What all taps share.
-fn of_all() -> Result<[Description; 9], DescriptionError> {
+fn of_all() -> Result<[Description; 10], DescriptionError> {
     let feedback = Ratio(0.0)..=Ratio(HIGHEST_FEEDBACK);
     let low_cut = Hertz(NO_LOW_CUT)..=Hertz(2_000.0);
     let high_cut = Hertz(200.0)..=Hertz(NO_HIGH_CUT);
@@ -329,6 +341,13 @@ fn of_all() -> Result<[Description; 9], DescriptionError> {
             "When on, the echoes jump from side to side.",
             false,
         ),
+        Description::number(
+            PING_PONG_WIDTH,
+            "More lets the ping-pong jump further, from the middle at 0 to the very sides at 1.",
+            Ratio(0.0)..=Ratio(1.0),
+            Ratio(1.0),
+        )?
+        .in_steps_of(Ratio(0.01))?,
         Description::number(
             FEEDBACK_LOW_CUT,
             "More takes bass away with each repeat, so that the echoes get thinner.",
@@ -480,6 +499,8 @@ impl<S: Sample> MakeNode<S> for Delay {
             mix: start.place(MIX)?,
             ping_pong: start.place(PING_PONG)?,
             crossing: Gliding::default(),
+            ping_pong_width: start.place(PING_PONG_WIDTH)?,
+            closeness: Gliding::default(),
             is_stereo: channels == 2,
             taps: (0..settings.taps).map(tap).collect::<Result<_, _>>()?,
             repeats: Repeats {
@@ -525,6 +546,10 @@ struct Running<S> {
     ping_pong: Place<bool>,
     /// How much of left and right changes places in the loop.
     crossing: Gliding,
+    ping_pong_width: Place<Ratio>,
+    /// How far both sides come together where the taps read them, up to 1 in the middle. The loop knows
+    /// nothing of it, so the repeats stay as they are.
+    closeness: Gliding,
     is_stereo: bool,
     taps: Box<[Tap]>,
     repeats: Repeats<S>,
@@ -615,12 +640,19 @@ impl<S: Sample> Node<S> for Running<S> {
             };
             tap.loudness.begin(level, most);
             let Plain(pan) = controls.parameter(tap.pan).now;
+            let pan = if self.is_stereo { pan } else { 0.0 };
             tap.side.begin(pan, most.filter(|_| !is_free));
             tap.reader.begin(wanted, &motion, is_free);
         }
-        let is_crossing = controls.parameter(self.ping_pong).now;
-        self.crossing
-            .begin(if is_crossing { 1.0 } else { 0.0 }, most);
+        let is_crossing = self.is_stereo && controls.parameter(self.ping_pong).now;
+        let Ratio(width) = controls.parameter(self.ping_pong_width).now;
+        let (crossing, closeness) = if is_crossing {
+            (1.0, 1.0 - width)
+        } else {
+            (0.0, 0.0)
+        };
+        self.crossing.begin(crossing, most);
+        self.closeness.begin(closeness, most);
         let Ratio(mix) = controls.parameter(self.mix).now;
         self.wet.begin(mix, most);
     }
@@ -640,6 +672,7 @@ impl<S: Sample> Node<S> for Running<S> {
         });
         // Whatever happens, it has to get to the end.
         let most = most.max(1);
+        let closer = self.closeness.ends().map(closer);
         let mut done = 0;
         while done < frames {
             let piece = Piece {
@@ -656,7 +689,7 @@ impl<S: Sample> Node<S> for Running<S> {
             let Scratch { cut, gains, .. } = &mut self.memory;
             let gains = &mut gains[..piece.samples];
             let crossing = self.crossing.ends();
-            if self.is_stereo && !self.crossing.stands_at(0.0) {
+            if !self.crossing.stands_at(0.0) {
                 let mut before = cut.write(0..piece.samples);
                 line(crossing, step).write(piece.first, gains);
                 for (before, fed) in before.channels_mut().zip(fed.channels_mut()) {
@@ -670,16 +703,8 @@ impl<S: Sample> Node<S> for Running<S> {
                 }
             }
             let input = input.slice(part.clone());
-            let side = crossing.map(|share| -share);
-            add_panned(
-                input,
-                &mut fed,
-                self.is_stereo,
-                side,
-                [1.0; 2],
-                piece,
-                gains,
-            );
+            let shares = crossing.map(|share| Tap::shares(-share));
+            add_shares(input, &mut fed, shares, piece, gains);
             for (line, fed) in self.past.lines.iter_mut().zip(fed.channels_mut()) {
                 line.write(fed);
             }
@@ -691,7 +716,7 @@ impl<S: Sample> Node<S> for Running<S> {
                     &self.past,
                     looped,
                     piece,
-                    self.is_stereo,
+                    closer,
                     &mut output,
                     &mut self.memory,
                 );
@@ -926,6 +951,16 @@ impl Reader {
     }
 }
 
+/// How much of the left and of the right goes to the left, and then to the right.
+type Shares = [[f64; 2]; 2];
+
+/// Brings both sides closer together, up to 1, where each is as loud on both. The power of each stays.
+fn closer(closeness: f64) -> Shares {
+    let angle = closeness * FRAC_PI_4;
+    let (stays, goes) = (math::cos(angle), math::sin(angle));
+    [[stays, goes], [goes, stays]]
+}
+
 /// Reads the lines for the output.
 #[derive(Debug)]
 struct Tap {
@@ -941,8 +976,8 @@ struct Tap {
 }
 
 impl Tap {
-    /// How much of the left and of the right goes to the left, and then to the right.
-    fn shares(pan: f64) -> [[f64; 2]; 2] {
+    /// Where a place between -1 and 1 puts both sides.
+    fn shares(pan: f64) -> Shares {
         if pan == 0.0 {
             return [[1.0, 0.0], [0.0, 1.0]];
         }
@@ -957,13 +992,14 @@ impl Tap {
         }
     }
 
-    /// Adds its sound to the output. Where the loop has read at the same places, it takes that path.
+    /// Adds its sound to the output, with both sides brought `closer` before they get their places. Where
+    /// the loop has read at the same places, it takes that path.
     fn add<S: Sample>(
         &self,
         past: &Past<S>,
         looped: Option<&Reader>,
         piece: Piece,
-        is_stereo: bool,
+        closer: [Shares; 2],
         output: &mut AudioMut<'_, S>,
         memory: &mut Scratch<S>,
     ) {
@@ -980,44 +1016,38 @@ impl Tap {
             .read(past, path, 0, piece, &mut sound, (other, &mut *gains));
         let sound = memory.sound.read(0..piece.samples);
         let (side, loudness) = (self.side.ends(), self.loudness.ends());
-        add_panned(sound, output, is_stereo, side, loudness, piece, gains);
+        let shares = std::array::from_fn(|end| {
+            let (panned, closer) = (Self::shares(side[end]), closer[end]);
+            panned.map(|[left, right]| {
+                [0, 1]
+                    .map(|from| (left * closer[0][from] + right * closer[1][from]) * loudness[end])
+            })
+        });
+        add_shares(sound, output, shares, piece, gains);
     }
 }
 
-/// Adds sound to another one, with a gain, and with left and right moved as a tap's [`PAN`] says. Both
-/// are given for the start and the end of the control step. `gains` is memory for the piece.
-fn add_panned<S: Sample>(
+/// Adds sound to another one, with the shares at the start and at the end of the control step. Of mono
+/// sound only the first one counts. `gains` is memory for the piece.
+fn add_shares<S: Sample>(
     sound: Audio<'_, S>,
     output: &mut AudioMut<'_, S>,
-    is_stereo: bool,
-    side: [f64; 2],
-    loudness: [f64; 2],
+    [before, now]: [Shares; 2],
     piece: Piece,
     gains: &mut [S],
 ) {
-    let mut add = |from: usize, to: usize, way: [f64; 2]| {
-        let gain = line(way, piece.step);
+    for (to, from) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let gain = line([before[to][from], now[to][from]], piece.step);
         if gain.is_still() && gain.end() == S::ZERO {
-            return;
+            continue;
         }
+        let (Some(from), Some(to)) = (sound.channel(from), output.channel_mut(to)) else {
+            continue;
+        };
         gain.write(piece.first, gains);
-        let (from, to) = (sound.channel(from), output.channel_mut(to));
-        let samples = to.into_iter().flatten().zip(from.into_iter().flatten());
-        for ((to, from), gain) in samples.zip(&*gains) {
+        for ((to, from), gain) in to.iter_mut().zip(from).zip(&*gains) {
             *to += *from * *gain;
         }
-    };
-    if !is_stereo || side.iter().all(|side| *side == 0.0) {
-        for channel in 0..sound.channels().len() {
-            add(channel, channel, loudness);
-        }
-        return;
-    }
-    let [before, now] = side.map(Tap::shares);
-    let [loudness_before, loudness] = loudness;
-    for (to, from) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-        let way = [before[to][from] * loudness_before, now[to][from] * loudness];
-        add(from, to, way);
     }
 }
 
