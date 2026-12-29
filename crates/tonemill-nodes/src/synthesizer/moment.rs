@@ -7,7 +7,7 @@ use tonemill_core::parameter::{Choice, Key, Reading};
 use tonemill_core::unit::{
     Decibels, Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Semitones,
 };
-use tonemill_core::{Flicks, Sample, math};
+use tonemill_core::{Sample, math};
 
 use super::unison::UNISON;
 use super::{
@@ -340,22 +340,6 @@ impl Places {
         controls: &Controls<'_, S>,
     ) -> [Option<QuarterNotes>; 2] {
         self.slow_rates.map(|place| controls.cycle(place))
-    }
-
-    /// Where the bars say that oscillators with these cycles are at the end of the control step.
-    pub(super) fn bars<S: Sample>(
-        cycles: [Option<QuarterNotes>; 2],
-        controls: &Controls<'_, S>,
-    ) -> [Option<f64>; 2] {
-        let transports = controls.transports();
-        let transport = transports.at_end();
-        let end = controls.sample() + controls.session().step().samples() as u64;
-        cycles.map(|cycle| {
-            let QuarterNotes(length) = cycle?;
-            let time = Flicks::from_sample(end, controls.session().rate());
-            let position = transport.position(time).as_quarter_notes_f64();
-            (transport.is_running() && length > 0.0).then_some(position / length)
-        })
     }
 }
 

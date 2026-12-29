@@ -23,6 +23,7 @@ mod partials;
 mod past;
 mod point;
 mod saturation;
+mod slow;
 mod tables;
 mod tail;
 mod voice_filter;
@@ -30,9 +31,10 @@ mod voices;
 
 pub use burst::{Blow, Burst, Reblow, Strokes};
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
+pub(crate) use envelope::{FALL, RISE};
 pub(crate) use filter::process_in_turn;
 pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
-pub use level::{MeanLevel, PeakLevel, TruePeak};
+pub use level::{Detector, MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
 pub use memory::{Memory, QUIETEST, settle};
 pub use noise::{Noise, NoiseColour};
@@ -42,6 +44,8 @@ pub use oversampler::{
 pub use partials::{Partial, Partials, Restrike, Tone};
 pub(crate) use point::Point;
 pub use saturation::{Bending, SoftSaturation};
+pub use slow::SlowWave;
+pub(crate) use slow::{LEAP, SlowPhase};
 pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};
 pub use tail::Tail;

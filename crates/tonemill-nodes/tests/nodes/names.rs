@@ -15,6 +15,9 @@ use tonemill_nodes::basic::{
     Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, split,
 };
 use tonemill_nodes::compressor::Compressor;
+use tonemill_nodes::control::{
+    AudioToCv, Constant, ConvertCv, CvToAudio, Envelope, Follower, MixCv, SlowOscillator, convert,
+};
 use tonemill_nodes::delay::Delay;
 use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
@@ -176,6 +179,9 @@ fn every_type() -> Vec<Shown> {
     let first = Values::new();
     // The names of all channels that come with the core.
     let large = Values::new().with(split::LAYOUT, Layout::surround_7_1_4());
+    let to_semitones = Values::new()
+        .with(convert::FROM, Unit::Hertz)
+        .with(convert::TO, Unit::Semitones);
     vec![
         show::<Source>(&first),
         show::<Sink>(&first),
@@ -202,6 +208,15 @@ fn every_type() -> Vec<Shown> {
         show::<Piano>(&first),
         show::<Struck>(&first),
         show::<Synthesizer>(&first),
+        show::<SlowOscillator>(&first),
+        show::<Envelope>(&first),
+        show::<Follower>(&first),
+        show::<Constant>(&first),
+        show::<MixCv>(&first),
+        show::<ConvertCv>(&first),
+        show::<ConvertCv>(&to_semitones),
+        show::<AudioToCv>(&first),
+        show::<CvToAudio>(&first),
     ]
 }
 

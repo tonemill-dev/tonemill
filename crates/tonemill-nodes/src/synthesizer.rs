@@ -20,7 +20,7 @@
 //! ```
 
 // The way of a note through these files: once in each control step, `instrument::Running` reads the
-// parameters (`moment`) and moves the slow oscillators (`slow`) and what each note moves of its own
+// parameters (`moment`) and moves the slow oscillators and what each note moves of its own
 // (`voice::Motion`). It hears notes at their samples, and `Voices` tells it which slot plays them. The
 // parameters decide which `sound::Stage` computes all voices, by the rate that they need. For each
 // voice it reads the tables of both oscillators (`oscillate`, from `waves` and `unison`), adds ring and
@@ -32,7 +32,6 @@ mod instrument;
 mod moment;
 #[cfg(feature = "presets")]
 mod presets;
-mod slow;
 mod sound;
 mod unison;
 mod voice;
@@ -53,6 +52,7 @@ use tonemill_core::{Layout, Sample};
 use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
+pub use crate::tools::SlowWave;
 use crate::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 use instrument::Running;
 
@@ -310,27 +310,6 @@ pub enum Filtering {
     High,
 }
 
-/// How a slow oscillator moves. Steps take about 2 ms, so that they do not click.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum SlowWave {
-    /// Smoothly from the middle up, down and back.
-    #[default]
-    Sine,
-    /// The same in straight lines.
-    Triangle,
-    /// Up in a line, and back at once.
-    Rise,
-    /// Down in a line, and back at once.
-    Fall,
-    /// High for one half of the cycle, and then low.
-    Square,
-    /// To another level at the start of each cycle.
-    Random,
-    /// To another level with each cycle as well, but smoothly all the way.
-    Wander,
-}
-
 names! {
     Waveform {
         Saw: "saw",
@@ -348,15 +327,6 @@ names! {
         Low: "low pass",
         Band: "band pass",
         High: "high pass",
-    }
-    SlowWave {
-        Sine: "sine",
-        Triangle: "triangle",
-        Rise: "rise",
-        Fall: "fall",
-        Square: "square",
-        Random: "random",
-        Wander: "wander",
     }
 }
 

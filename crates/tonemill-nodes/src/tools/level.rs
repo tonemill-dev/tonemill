@@ -11,6 +11,17 @@ use super::number;
 use super::oversampler::{Factor, PhaseResponse, Raiser};
 use super::past::WithPast;
 
+/// What counts as the level of a sound.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Detector {
+    /// The mean power over about 5 ms. This is close to how loud something seems.
+    #[default]
+    MeanLevel,
+    /// The peaks, which show each stroke.
+    Peaks,
+}
+
 /// Samples that are computed in one go. Longer stretches are cut.
 const LONGEST: usize = 32;
 

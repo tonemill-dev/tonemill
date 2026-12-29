@@ -7,13 +7,14 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, CvOutput, MakeNode, Node,
     NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Choice, Description, DescriptionError, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{AudioBuffer, Sample, math};
 
 use crate::common::{Delayed, Steering, activity, count, samples};
 pub use crate::common::{IN, OUT};
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
+pub use crate::tools::Detector;
 use crate::tools::{Band, Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
 
 /// The name of the type.
@@ -26,7 +27,9 @@ pub const REDUCTION: Key<CvOutput<Decibels>> = Key::new("reduction");
 /// The setting for how far ahead it hears the sound, from 0 to 20 ms. It begins at 0. The sound is
 /// late by as much. So a pad can make room before a kick begins.
 pub const LOOK_AHEAD: Key<Seconds> = Key::new("look ahead");
-/// The setting for the kind of level it goes by, which begins as [`Detector::MeanLevel`].
+/// The setting for the kind of level it goes by, which begins as [`Detector::MeanLevel`]. It is that of
+/// the loudest channel but those for low effects. Finding peaks takes some time, by which the sound is
+/// late.
 pub const DETECTOR: Key<Detector> = Key::new("detector");
 /// The parameter for the level from which on sound is reduced, from -60 to 0 dB. It begins at -18.
 /// A sine at full scale has 0.
@@ -67,30 +70,6 @@ pub const SLOW_STAGE: Key<bool> = Key::new("slow stage");
 pub const SLOW_STAGE_ATTACK: Key<Seconds> = Key::new("slow stage attack");
 /// The parameter for the time in which it lets go of 63%, from 0.1 to 30 s. It begins at 12 s.
 pub const SLOW_STAGE_RELEASE: Key<Seconds> = Key::new("slow stage release");
-
-/// What a compressor takes for the level of a sound.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Detector {
-    /// The mean power of the loudest channel but those for low effects, over about 5 ms. This is
-    /// close to how loud something seems.
-    #[default]
-    MeanLevel,
-    /// The peaks of the loudest channel but those for low effects. Finding them takes some time, by
-    /// which the sound is late.
-    Peaks,
-}
-
-impl Choice for Detector {
-    const ALL: &'static [Self] = &[Self::MeanLevel, Self::Peaks];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::MeanLevel => "mean level",
-            Self::Peaks => "peaks",
-        }
-    }
-}
 
 /// Reduces loud sound, to even out levels, to make room for another sound, or to hold a mix
 /// together.

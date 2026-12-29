@@ -4,13 +4,13 @@ use std::any::Any;
 use std::sync::{Arc, PoisonError, Weak};
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioKey, AudioOutput, NodeError, NoteInput, Place, Session, Start,
-    Stretch,
+    Activity, AudioInput, AudioKey, AudioOutput, Controls, NodeError, NoteInput, Place, Session,
+    Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Key};
-use tonemill_core::unit::{Decibels, Hertz, Ratio, Seconds, Semitones};
+use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semitones};
 use tonemill_core::{
-    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Line, Sample, SampleRate, math,
+    Audio, AudioBuffer, AudioMut, Channel, ControlStep, Flicks, Line, Sample, SampleRate, math,
 };
 
 use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
@@ -145,6 +145,22 @@ pub(crate) fn samples(time: Seconds, rate: SampleRate) -> usize {
 #[expect(clippy::cast_precision_loss, reason = "a control step is short")]
 pub(crate) fn steps_per_second(session: &Session) -> f64 {
     f64::from(session.rate().hz()) / session.step().samples() as f64
+}
+
+/// Where the bars say that something is at the end of a control step that repeats with a cycle of this
+/// length: in cycles from the start of the music. `None` without a length, and while the music stands
+/// still.
+pub(crate) fn cycles_by_bars<S: Sample>(
+    cycle: Option<QuarterNotes>,
+    controls: &Controls<'_, S>,
+) -> Option<f64> {
+    let QuarterNotes(length) = cycle?;
+    let session = controls.session();
+    let end = controls.sample() + session.step().samples() as u64;
+    let transports = controls.transports();
+    let transport = transports.at_end();
+    let position = transport.position(Flicks::from_sample(end, session.rate()));
+    (transport.is_running() && length > 0.0).then_some(position.as_quarter_notes_f64() / length)
 }
 
 /// What a node says at the end of a control step that left nothing but silence, or something else.
