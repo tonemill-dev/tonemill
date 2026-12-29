@@ -163,8 +163,8 @@ fn basses() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(2.0)),
         bass(
             "Woody bass",
-            "Woody and round with a light knock at the start, and it fades while a key is held, for \
-             walking lines.",
+            "Woody and round with a light knock at the start, and it fades while a key is held, \
+             for walking lines.",
         )
         .with_numbers(OWN_WAVE, &[1.0, 1.4, 0.35, 0.15, 0.0, 0.2, 0.1, 0.1])
         .with_value(START_PHASE, StartPhase::Fixed)
@@ -253,8 +253,8 @@ fn leads() -> Vec<Preset> {
     vec![
         lead(
             "Singing lead",
-            "Soft with a light vibrato that comes in late, sliding between notes that overlap, for calm \
-             melodies.",
+            "Soft with a light vibrato that comes in late, sliding between notes that overlap, \
+             for calm melodies.",
         )
         .with_setting(VOICES, 4)
         .with_value(MODE, VoiceMode::Legato)
@@ -343,8 +343,8 @@ fn leads() -> Vec<Preset> {
         .with_value(OSCILLATOR_LEVEL.at(1), Decibels(-10.0)),
         lead(
             "Whistling filter",
-            "The pure tone of the filter itself with a little breath and a vibrato that comes in late, \
-             for high and lonely melodies.",
+            "The pure tone of the filter itself with a little breath and a vibrato that comes in \
+             late, for high and lonely melodies.",
         )
         .with_setting(VOICES, 4)
         .with_value(MODE, VoiceMode::Legato)
@@ -553,8 +553,8 @@ fn strings_and_brass() -> Vec<Preset> {
     vec![
         ensemble(
             "Synth strings",
-            "Synthetic strings, silky and wide with a gentle vibrato that comes in late, for chords and \
-             long lines.",
+            "Synthetic strings, silky and wide with a gentle vibrato that comes in late, for \
+             chords and long lines.",
         )
         .with_value(UNISON_COUNT.at(0), 9)
         .with_value(UNISON_COUNT.at(1), 5)
@@ -679,8 +679,8 @@ fn winds() -> Vec<Preset> {
         .with_value(SLOW_TO_LEVEL.at(1), Decibels(1.5)),
         wind(
             "Airy flute",
-            "A synthetic flute with plenty of breath in the tone and air around it, for slow and sparse \
-             notes.",
+            "A synthetic flute with plenty of breath in the tone and air around it, for slow and \
+             sparse notes.",
             &[1.0, 0.24, 0.14, 0.08, 0.02, 0.012, 0.006],
             &[1.0, 0.5, 0.36, 0.28, 0.1, 0.09, 0.045, 0.035, 0.015, 0.012],
         )
@@ -700,7 +700,8 @@ fn winds() -> Vec<Preset> {
         .with_value(SLOW_TO_LEVEL.at(1), Decibels(1.5)),
         wind(
             "Blown bottle",
-            "Hollow and soft with breath around it, as if blown across a bottle, for low and slow notes.",
+            "Hollow and soft with breath around it, as if blown across a bottle, for low and slow \
+             notes.",
             &[1.0, 0.02, 0.12, 0.05],
             &[1.0, 0.06, 0.4, 0.25],
         )
@@ -774,7 +775,8 @@ fn keys() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(-1.0)),
         keys(
             "Tremolo keys",
-            "Bright at the stroke, then soft and round with a steady tremolo, for slow and sparse chords.",
+            "Bright at the stroke, then soft and round with a steady tremolo, for slow and sparse \
+             chords.",
         )
         .with_value(WAVE.at(0), Waveform::Sine)
         .with_value(WAVE.at(1), Waveform::Sine)
