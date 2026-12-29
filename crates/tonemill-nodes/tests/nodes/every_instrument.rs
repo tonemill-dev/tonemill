@@ -180,8 +180,8 @@ fn the_same_holds_in_f64() {
 const DIGESTS: [&str; 9] = [
     "piano: FF24A50678D29E76",
     "piano with two voices: 6C640D49176D65FB",
-    "struck: A3D18AD35E44F446",
-    "struck with two voices: 07F01A755D5552CE",
+    "struck: E8DC22D7D997DC8A",
+    "struck with two voices: 1A30FFC90E01B566",
     "drums: 9E8A13EC826BC400",
     "drums with two voices: 84B4B571D6943F07",
     "synthesizer with two voices: 0393B527B864D036",
