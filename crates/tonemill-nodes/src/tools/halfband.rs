@@ -72,7 +72,11 @@ fn points(count: usize, edge: f64) -> Vec<f64> {
 
 /// Adds up `LANES` outputs of the filter without its centre. The window begins with the oldest
 /// sample that the first output needs, and has `LANES + 2 * points.len() - 1` samples.
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "a call hands the outputs over in memory, which costs as much as the shortest filters"
+)]
+#[inline(always)]
 fn sums<S: Sample, const LANES: usize>(points: &[S], window: &[S]) -> [S; LANES] {
     let count = points.len();
     let mut sums = [S::ZERO; LANES];
@@ -133,10 +137,11 @@ impl<S: Sample> Doubler<S> {
         let count = self.points.len();
         let window = &self.sound.all()[place..place + LANES + 2 * count - 1];
         let between = sums::<S, LANES>(&self.points, window);
-        let pairs = raised.chunks_exact_mut(2);
-        for ((pair, between), sample) in pairs.zip(between).zip(&window[count..]) {
-            pair[0] = between;
-            pair[1] = *sample;
+        // With slices of a known length, the compiler writes several samples at once.
+        let (centre, raised) = (&window[count..count + LANES], &mut raised[..2 * LANES]);
+        for place in 0..LANES {
+            raised[2 * place] = between[place];
+            raised[2 * place + 1] = centre[place];
         }
     }
 }
@@ -200,12 +205,11 @@ impl<S: Sample> Halver<S> {
         let half = S::from_f64(0.5);
         let window = &self.first.all()[place..place + LANES + 2 * self.points.len() - 1];
         let sides = sums::<S, LANES>(&self.points, window);
-        for ((lowered, side), centre) in lowered
-            .iter_mut()
-            .zip(sides)
-            .zip(&self.second.all()[place..])
-        {
-            *lowered = side + *centre * half;
+        // As above.
+        let centre = &self.second.all()[place..place + LANES];
+        let lowered = &mut lowered[..LANES];
+        for place in 0..LANES {
+            lowered[place] = sides[place] + centre[place] * half;
         }
     }
 }

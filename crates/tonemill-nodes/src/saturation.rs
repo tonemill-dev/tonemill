@@ -70,8 +70,6 @@ const KEPT: f64 = 0.25;
 const PIVOT: f64 = 800.0;
 /// Below this, in hertz, what a bias adds is taken away.
 const LOWEST: f64 = 5.0;
-/// As many raised samples does a [`ChangeOversampler`] hand over at most.
-const LONGEST: usize = 32 * Factor::X32.get();
 
 /// How loud sound is bent.
 ///
@@ -339,7 +337,9 @@ impl<S: Sample> MakeNode<S> for Saturation {
             resting: [Bender::new(Curve::Soft); 2],
             biases: buffer.clone(),
             straight: [buffer.clone(), buffer.clone()],
-            shares: [buffer.clone(), buffer],
+            shares: [buffer.clone(), buffer.clone()],
+            replaced: buffer.clone(),
+            other: buffer,
             gains: vec![S::ZERO; session.step().samples()].into(),
             came: vec![S::ZERO; session.step().samples()].into(),
         })
@@ -427,6 +427,10 @@ struct Running<S> {
     biases: Box<[S]>,
     straight: [Box<[S]>; 2],
     shares: [Box<[S]>; 2],
+    /// The same for one channel: the part of the straight sound in whose place the bent one comes, and
+    /// what the curve before makes of the sound.
+    replaced: Box<[S]>,
+    other: Box<[S]>,
     /// For each sample of a stretch: a gain, and the sound of a channel as it came.
     gains: Box<[S]>,
     came: Box<[S]>,
@@ -573,7 +577,7 @@ impl<S: Sample> Node<S> for Running<S> {
             shares: &self.shares,
         };
         for (sound, channel) in output.channels_mut().zip(&mut self.channels) {
-            channel.process(sound, &shared);
+            channel.process(sound, &shared, &mut self.replaced, &mut self.other);
         }
         after.process(&mut output, first, gains);
 
@@ -614,7 +618,14 @@ struct Shared<'a, S> {
 }
 
 impl<S: Sample> Channel<S> {
-    fn process(&mut self, sound: &mut [S], shared: &Shared<'_, S>) {
+    /// `replaced` and `other` are memory for it.
+    fn process(
+        &mut self,
+        sound: &mut [S],
+        shared: &Shared<'_, S>,
+        replaced: &mut [S],
+        other: &mut [S],
+    ) {
         let begun = shared.begun;
         let Self {
             oversampler,
@@ -628,9 +639,8 @@ impl<S: Sample> Channel<S> {
                 *latest = [one, two];
             }
             let has_constant = begun.has_bias || constant.iter().any(|part| *part != 0.0);
-            // The part of the straight sound in whose place the bent one comes.
-            let mut replaced = [S::ZERO; LONGEST];
             if has_constant {
+                replaced[..raised.len()].fill(S::ZERO);
                 let count = if begun.is_changing { 2 } else { 1 };
                 for shares in &shared.shares[..count] {
                     let samples = raised.iter().zip(&shares[part.clone()]);
@@ -644,7 +654,6 @@ impl<S: Sample> Channel<S> {
                     *sample += *bias;
                 }
             }
-            let mut other = [S::ZERO; LONGEST];
             let other = &mut other[..raised.len()];
             if begun.is_changing {
                 other.copy_from_slice(raised);
