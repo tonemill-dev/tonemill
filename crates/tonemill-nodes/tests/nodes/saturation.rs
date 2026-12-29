@@ -8,7 +8,7 @@ use tonemill_nodes::saturation::{self, Curve, Saturation};
 use tonemill_nodes::tools::{ChangeOversampler, Factor};
 
 use crate::rig::{NODE, Rig};
-use crate::support::{bin, db, false_tones_beside, noise, sine, spectrum};
+use crate::support::{bin, db, false_tones_beside, noise, number, sine, spectrum};
 
 const SAMPLES: usize = 4_096;
 const CURVES: [Curve; 3] = [Curve::Soft, Curve::Cubic, Curve::Hard];
@@ -351,6 +351,46 @@ fn the_rate_is_raised_as_far_as_the_profile_allows() {
         let tool = ChangeOversampler::<f32>::new(factor, Fidelity::Full, 1);
         let rig = Rig::<f32>::in_session::<Saturation>(session, Layout::mono());
         assert_eq!(rig.latency(), tool.latency(), "at most {highest}");
+    }
+}
+
+/// One curve fades into the other along a straight line, which takes a control step.
+#[test]
+fn another_curve_fades_in() {
+    // A slow sine is near its top for all of the fade.
+    const CHANGE: usize = 95;
+    let sound = [(0..9_600)
+        .map(|place| 0.7 * sine(10, 9_600, place))
+        .collect::<Vec<_>>()];
+    let rig = |curve| {
+        quick()
+            .with(saturation::CURVE, curve)
+            .with(saturation::DRIVE, Decibels(12.0))
+    };
+    let [soft, hard] = [Curve::Soft, Curve::Hard].map(|curve| rig(curve).run(&[&sound]).sound);
+    let changed = rig(Curve::Soft).run_with(&[&sound], |step, time, control| {
+        if step == CHANGE {
+            let sent = control.send_value(NODE, saturation::CURVE, time, Curve::Hard);
+            sent.expect("it fits");
+        }
+    });
+    let changed = &changed.sound[0];
+    let step = quick().step();
+    let begin = CHANGE * step;
+    assert_eq!(changed[..begin], soft[0][..begin]);
+    // How much of the other curve is there.
+    let shares = (begin..begin + 5 * step).map(|place| {
+        let [from, to] = [soft[0][place], hard[0][place]];
+        assert!((to - from).abs() > 0.02, "{place}: {from}, {to}");
+        (changed[place] - from) / (to - from)
+    });
+    let shares: Vec<_> = shares.collect();
+    let half = shares.iter().position(|share| *share >= 0.5);
+    let half = number(half.expect("the other curve"));
+    for (place, share) in shares.iter().enumerate() {
+        let line = 0.5 + (number(place) - half) / number(step);
+        let line = math::clamp(line, 0.0, 1.0);
+        assert!((share - line).abs() < 0.06, "{place}: {share}, not {line}");
     }
 }
 

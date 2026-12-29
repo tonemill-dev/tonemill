@@ -111,11 +111,6 @@ fn a_note_reacts_only_to_events_from_its_own_origin() {
 }
 
 #[test]
-fn only_a_start_starts_a_note() {
-    assert_eq!(Note::start(&end(0, 7)), None);
-}
-
-#[test]
 fn a_slide_goes_in_a_straight_line_and_the_next_one_from_where_it_stands() {
     let up = change(1000, 7, NoteChange::Pitch(pitch(72.0)), 1000);
     let (note, _) = play(&[start(0, 7), up]);

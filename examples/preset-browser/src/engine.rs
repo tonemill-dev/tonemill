@@ -900,11 +900,19 @@ mod tests {
             .expect("a preset that is there");
         // The note that sounds at the change begins once more. All others are the same, over the end of
         // the loop too.
-        let [steady, changed] =
-            [&mut steady, &mut changed].map(|engine| run(engine, 25_000).events);
-        assert!(changed[0].is_strike && !changed[0].held.is_empty());
-        assert!(steady.len() > 20);
-        assert_eq!(steady, changed[1..]);
+        let [steady, mut changed] = [&mut steady, &mut changed].map(|engine| run(engine, 25_000));
+        assert!(changed.events[0].is_strike && !changed.events[0].held.is_empty());
+        assert!(steady.events.len() > 20);
+        assert_eq!(steady.events, changed.events[1..]);
+        // By a tenth of a second the sound of the other preset is gone, and no other note has begun.
+        let next = changed.events[1].sample - changed.events[0].sample;
+        let until = usize::try_from(next)
+            .expect("a short time")
+            .min(RATE as usize / 2);
+        changed.channels[0].truncate(until);
+        let loudest = changed.channels[0][RATE as usize / 10..].iter();
+        let loudest = loudest.fold(0.0, |most: f32, x| most.max(x.abs()));
+        assert!(loudest > 0.01, "the note that is held: {loudest}");
     }
 
     /// The largest step from one sample to the next.
@@ -1028,15 +1036,29 @@ mod tests {
     #[test]
     fn a_bend_goes_on_in_another_preset() {
         let mut steady = engine("Sub bass", "Bends and pressure");
-        let mut changed = engine("Sub bass", "Bends and pressure");
+        let mut changed = engine("Warm pad", "Bends and pressure");
         for engine in [&mut steady, &mut changed] {
             engine.play().expect("a valid melody");
             run(engine, 250);
         }
         changed
-            .select(&INSTRUMENTS[0], "Warm pad")
+            .select(&INSTRUMENTS[0], "Sub bass")
             .expect("a preset that is there");
-        let [steady, changed] = [&mut steady, &mut changed].map(|engine| run(engine, 500).events);
+        let heard = [&mut steady, &mut changed].map(|engine| {
+            let events = run(engine, 500).events;
+            // Both sound like a sine, and have arrived by now.
+            let sound = run(engine, 300).channels;
+            let signs = sound[0].windows(2);
+            (
+                events,
+                signs.filter(|two| two[0] < 0.0 && two[1] >= 0.0).count(),
+            )
+        });
+        let [(steady, wanted), (changed, cycles)] = heard;
+        assert!(
+            wanted > 30 && cycles.abs_diff(wanted) <= 1,
+            "{cycles}, not {wanted}"
+        );
         let last = |events: &[Event]| events.last().map(|event| event.held.clone());
         assert_eq!(last(&steady), last(&changed));
         for events in [steady, changed] {

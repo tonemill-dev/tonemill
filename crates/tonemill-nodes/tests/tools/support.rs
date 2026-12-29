@@ -49,6 +49,8 @@ pub(crate) fn noise<S: Sample>(samples: usize) -> Vec<S> {
 
 /// A level in decibels.
 pub(crate) fn db(gain: f64) -> f64 {
+    // It would count as silence.
+    assert!(!gain.is_nan(), "a level that is no number");
     math::gain_to_db(math::max(gain, 1e-15))
 }
 

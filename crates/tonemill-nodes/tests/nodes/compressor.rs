@@ -356,9 +356,12 @@ fn all_channels_get_the_same_gain() {
             for (heard, sound) in heard.iter().zip(&all) {
                 for place in (12_000..24_000).step_by(7) {
                     let sound = sound[place - latency];
+                    if sound.abs() < 1e-3 {
+                        continue;
+                    }
                     let gain = db(heard[place] / sound);
                     assert!(
-                        sound.abs() < 1e-3 || (gain + 9.0).abs() < 0.1,
+                        (gain + 9.0).abs() < 0.1,
                         "{detector:?}, channel {loud} is loud: {gain} dB"
                     );
                 }

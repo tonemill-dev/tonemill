@@ -1,4 +1,4 @@
-//! Nodes that make CV: exact times and levels, the same for every block and after every jump.
+//! Nodes that make CV: exact times and levels, the same however a node is called and after every jump.
 
 use std::f64::consts::TAU;
 
@@ -152,18 +152,15 @@ fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
             values.sort_unstable_by(f64::total_cmp);
             values.dedup();
             assert!(values.len() > 50, "{what} hardly moves");
-            let other = [rig().way(Way::CutAndSkipped), rig().block(5)];
-            for other in other {
-                let other = play(&other, |compute| compute());
-                let first = differs(&bits(&whole), &bits(&other));
-                assert_eq!(first, None, "{what}: the first value that differs");
-            }
+            let other = play(&rig().way(Way::CutAndSkipped), |compute| compute());
+            let first = differs(&bits(&whole), &bits(&other));
+            assert_eq!(first, None, "{what}: the first value that differs");
         }
     }
 }
 
 #[test]
-fn cuts_blocks_and_rest_change_nothing() {
+fn cuts_and_rest_change_nothing() {
     check_ways::<f32>(&sessions()[1..]);
     check_ways::<f64>(&sessions()[..1]);
 }

@@ -430,7 +430,7 @@ fn a_soft_strike_does_not_silence_a_loud_note() {
     let level = |sound: &[f64]| mean(part(sound, 1.3, 0.3));
     let alone = level(&play(down(), 1.7, &[loud]));
     let both = level(&play(down(), 1.7, &[loud, (SECOND, start(2, 48.0, 0.05))]));
-    within(-9.0..1.0, both - alone, "a loud note after a soft one");
+    within(-9.0..-3.0, both - alone, "a loud note after a soft one");
 
     // Many strikes do not pile up.
     let strikes: Vec<(usize, NoteAction)> = (0..12)

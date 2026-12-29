@@ -139,11 +139,21 @@ fn meters_and_tempos_are_where_the_piece_says() {
         (62, [4, 4], 96),
     ];
     for (bar, meter, tempo) in parts {
-        let begins = transports.iter().find(|(time, transport)| {
+        let begins = transports.iter().position(|(time, transport)| {
             let beat = transport.beat(*time);
             beat.bar == bar && beat.beat == 0
         });
-        let (time, transport) = begins.expect("a transport at the bar line");
+        let place = begins.expect("a transport at the bar line");
+        let (time, transport) = &transports[place];
+        // The one before it comes to the same bar line then, and not to another one or past it.
+        if let Some((_, before)) = place.checked_sub(1).map(|before| transports[before]) {
+            let last = before.beat(*time - Flicks::new(MILLISECOND));
+            assert_eq!(
+                (last.bar, before.beat(*time).bar),
+                (bar - 1, bar),
+                "bar {bar}"
+            );
+        }
         let found = transport.bars().meter;
         assert_eq!([found.numerator(), found.denominator()], meter, "bar {bar}");
         assert_eq!(

@@ -127,10 +127,11 @@ fn a_way_to_or_from_silence_follows_the_ratio() {
     let quarter = way(Unit::Decibels, Shape::Linear, SILENCE, 0.0)(250);
     assert_close(quarter, math::gain_to_db(0.25));
 
-    // A control point in silence is enough: 0.125 + 0.375 * 1 of the gain at half of the time.
+    // A control point in silence is enough: 0.125 + 0.375 * 0 + 0.375 + 0.125 of the gain at half of
+    // the time.
     let dip = Shape::Bezier(control(333, SILENCE), control(667, 0.0));
-    let dip = way(Unit::Decibels, dip, SILENCE, 0.0);
-    assert_close(dip(500), half);
+    let dip = way(Unit::Decibels, dip, 0.0, 0.0);
+    assert_close(dip(500), math::gain_to_db(0.625));
 
     let silent = way(Unit::Decibels, Shape::Linear, SILENCE, SILENCE);
     assert_eq!(silent(500), SILENCE);
