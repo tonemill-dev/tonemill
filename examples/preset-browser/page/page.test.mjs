@@ -105,6 +105,16 @@ test("a stroke stays where it begins", () => {
   for (const heard of [1000, 3000, 9000]) assert.equal(scope.view(heard, true).start, 1000);
 });
 
+test("a night in a hidden tab does not stop the page", () => {
+  const scope = new Scope(new Memory(RATE), RATE);
+  for (let index = 0; index < 300_000; index += 1) scope.add([{ frame: 100 * index, held: [50], isStrike: true }]);
+  const start = performance.now();
+  assert.equal(scope.view(2e7 + 50, true).start, 2e7);
+  assert.equal(scope.view(1e9, true).start, 29_999_900);
+  // It takes some milliseconds, and one after the other would take many seconds.
+  assert(performance.now() - start < 2000);
+});
+
 test("the height does not jump about", () => {
   const height = new Height();
   const seen = Array.from({ length: 600 }, (_, frame) => height.fit(0.2 + 0.1 * Math.sin(frame / 7), frame / 60));
