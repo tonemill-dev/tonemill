@@ -680,6 +680,19 @@ fn a_node_that_goes_says_what_it_had_no_room_for() {
     assert!(conditions.iter().any(is_dropped), "{conditions:?}");
 }
 
+#[test]
+fn a_fault_is_told_even_if_the_node_is_gone_when_the_application_asks() {
+    let graph = alone(VOICE, NodeSpec::new("faulty"), OUT);
+    let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    let preparer = control.preparer().expect("nothing is withdrawn");
+    let edit = preparer.prepare(Edit::new([Change::RemoveNode { id: VOICE }]));
+    let edit = edit.expect("it is there");
+    let gone = FADE as u64 + 64;
+    control.send_edit(edit, at(gone)).expect("room");
+    play(&mut audio, 3 * FADE);
+    assert_eq!(faults(&mut control, VOICE), [Phase::Begins, Phase::Ends]);
+}
+
 /// The sum of all that it hears, of which it forgets half in each control step. As in a filter, what is
 /// not a number stays.
 struct Sum;
