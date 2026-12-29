@@ -10,7 +10,7 @@ use crate::condition::ParameterNumber;
 use crate::crossing::step_of;
 use crate::edit::EditNumber;
 use crate::exchange::Returned;
-use crate::fade::{Stage, spans};
+use crate::fade::spans;
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::node::{NodeDescription, NodeLayouts, Session};
 use crate::parameter::Kind;
@@ -431,23 +431,28 @@ impl Link {
         }
     }
 
-    /// The stage of each layer in a control step, as far as the control side can tell, from the last
-    /// one to the first.
-    pub(crate) fn stages(
-        &self,
-        step: Range<u64>,
-        length: u64,
-    ) -> impl Iterator<Item = (&Layer, Stage)> {
-        let length = if self.is_for_notes() { 0 } else { length };
-        let layers = self.spans();
-        layers.map(move |(layer, span)| (layer, Stage::of(&span, &step, length)))
-    }
-
     /// The samples in which each layer [counts](spans), as far as the control side can tell, from the
     /// last one to the first.
     pub(crate) fn spans(&self) -> impl Iterator<Item = (&Layer, Range<u64>)> {
         let layers = self.layers.iter().rev();
         spans(layers.map(|layer| (layer, layer.begin())))
+    }
+
+    /// The first sample from which on one of its layers has faded in, as far as the control side can tell.
+    pub(crate) fn whole_from(&self, layer: &Layer, length: u64) -> u64 {
+        // Notes do not fade.
+        layer.begin() + if self.is_for_notes() { 0 } else { length }
+    }
+
+    /// The layers that count in this sample or later: the last one that is whole by then, and all that
+    /// come after it.
+    ///
+    /// This also holds if the edits of these layers and that sample are all later than the control side
+    /// can tell, as long as no edit is later by more than the sample.
+    pub(crate) fn remaining(&self, sample: u64, length: u64) -> &[Layer] {
+        let is_whole = |layer: &Layer| self.whole_from(layer, length) <= sample;
+        let first = self.layers.iter().rposition(is_whole);
+        &self.layers[first.unwrap_or(0)..]
     }
 
     /// Lets something take the place of what is there.

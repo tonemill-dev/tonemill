@@ -200,7 +200,13 @@ fn check(parts: &Parts, plan: &Plan, start: u64, session: &Session) -> Result<()
         for link in &part.links {
             // What has always been there for its reader leaves nothing of what came before it.
             let mut is_covered = false;
-            for (layer, stage) in link.stages(step.clone(), length(session)) {
+            let length = if link.is_for_notes() {
+                0
+            } else {
+                length(session)
+            };
+            for (layer, span) in link.spans() {
+                let stage = Stage::of(&span, &step, length);
                 let was_there = layer
                     .coming
                     .is_some_and(|coming| coming.entrance == Entrance::WasThere);
@@ -274,8 +280,9 @@ fn play(all: &[Next]) -> Result<(), TestCaseError> {
         let start = step_with(sample, &session);
         let step = start..start + step_of(&session);
         let mut pool = Pool::<f32>::new(&session);
-        let (mut plan, plans, _) = to.plans(step, length(&session), &mut pool);
-        let mut plans = plans.into_iter().peekable();
+        let plans = to.plans(step, length(&session), &mut pool);
+        let mut plan = plans.first;
+        let mut plans = plans.next.into_iter().peekable();
         let mut now = start;
         while now < to.over + step_of(&session) {
             let has_begun = |(coming, _): &(crate::parts::Coming, Plan)| {

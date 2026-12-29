@@ -477,7 +477,7 @@ impl Case {
             graphs: vec![Known {
                 first: 0,
                 asked: 0,
-                arrives: 0,
+                applies: 0,
                 number: None,
                 graph: self.graph.clone(),
             }],
@@ -564,12 +564,12 @@ struct Player<'a, S> {
 }
 
 struct Known {
-    /// The first sample for which it holds, unless its edit has to wait for the next control step.
+    /// The first sample for which its edit counts, which can have to wait longer.
     first: u64,
     /// The first sample for which its edit was sent.
     asked: u64,
-    /// The first control step in which the audio side can know of its edit.
-    arrives: usize,
+    /// The control step in which its edit applies.
+    applies: usize,
     number: Option<EditNumber>,
     graph: Graph,
 }
@@ -598,40 +598,25 @@ impl<S: Sample> Player<'_, S> {
 
     /// The control step in which something applies that is sent at present.
     fn arrives(&self, time: Flicks) -> usize {
+        self.next_step().max(self.step_of(time))
+    }
+
+    fn step_of(&self, time: Flicks) -> usize {
         let step = self.sample(time) / self.case.session.step().samples() as u64;
-        self.next_step()
-            .max(usize::try_from(step).expect("a short time"))
+        usize::try_from(step).expect("a short time")
     }
 
     fn sample(&self, time: Flicks) -> u64 {
         time.sample(self.case.session.rate())
     }
 
-    /// The graphs that something can reach that is sent for a time, as far as anybody can know then:
-    /// that of the last edit up to this time, unless a later edit has applied already. Whether it has
-    /// is known only up to a control step, as an edit can have to wait for the next one.
-    fn graphs_at(&self, time: Flicks) -> impl Iterator<Item = &Graph> {
-        let (sample, next) = (self.sample(time), self.next_step());
-        let step = self.case.session.step().samples();
-        let mut is_found = false;
-        let graphs = self.graphs.iter().rev().filter(move |known| {
-            if is_found {
-                return false;
-            }
-            // Its nodes run for a control step before it applies.
-            let first = usize::try_from(known.first).expect("a short time") / step;
-            let applies = first.max(known.arrives + 1);
-            is_found = known.asked <= sample || applies + 1 < next || known.number.is_none();
-            is_found || applies < next
-        });
-        graphs.map(|known| &known.graph)
-    }
-
+    /// The graph that something reaches that is sent for a time: that of the last edit up to this time,
+    /// unless a later edit has applied already.
     fn graph_at(&self, time: Flicks) -> &Graph {
-        let mut graphs = self.graphs_at(time);
-        graphs
-            .next()
-            .expect("the first graph is there from the start")
+        let (sample, next) = (self.sample(time), self.next_step());
+        let holds = |known: &&Known| known.asked <= sample || known.applies < next;
+        let known = self.graphs.iter().rfind(holds);
+        &known.expect("the first one is there from the start").graph
     }
 
     /// Sends something, and notes whether it was accepted.
@@ -659,7 +644,7 @@ impl<S: Sample> Player<'_, S> {
                 self.graphs.push(Known {
                     first: self.sample(time).max(last_edit),
                     asked: self.sample(time),
-                    arrives: self.next_step(),
+                    applies: self.step_of(sent.at),
                     number: Some(sent.number),
                     graph,
                 });
@@ -685,7 +670,7 @@ impl<S: Sample> Player<'_, S> {
                 }
                 _ => false,
             };
-            assert!(self.graphs_at(time).any(is_right), "{error}: {what:?}");
+            assert!(is_right(self.graph_at(time)), "{error}: {what:?}");
             return;
         }
         let is_edit = matches!(what, What::Edit(_));

@@ -335,7 +335,9 @@ impl<S: Sample> AudioSide<S> {
                 tell(&mut self.queue, &mut self.late, late);
             }
             let Schedule { book, memory, .. } = &self.schedule;
-            if let Some(moment) = memory.fades.first_with(message, book) {
+            // One that has not joined applies in the next control step at the earliest.
+            let queued = self.queue.edits().map(|edit| (edit, self.next_step));
+            if let Some(moment) = memory.fades.first_with(message, book, queued) {
                 self.queue.hold(waiting, moment);
                 continue;
             }
@@ -353,8 +355,11 @@ impl<S: Sample> AudioSide<S> {
     fn join_edits(&mut self, number: u64, begin: Flicks) {
         let transport = self.transports.present();
         let end = self.next_step + self.session.step().samples() as u64;
-        while let Some(mut edit) = self.queue.next_edit(end) {
-            let sample = edit.sample.max(self.next_step);
+        while let Some((mut edit, sample)) = {
+            let fades = &self.schedule.memory.fades;
+            let moment = |edit: &_| fades.moment_of(edit, self.next_step);
+            self.queue.next_edit(end, moment)
+        } {
             let applied = Back::Applied {
                 edit: edit.number,
                 sample,

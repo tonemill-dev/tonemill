@@ -413,12 +413,22 @@ impl<S: Sample> AudioEnd<S> {
         self.send_back(Back::Withdrawn(applied));
     }
 
-    /// The next edit that applies before a sample. From here on it cannot be withdrawn.
-    pub(crate) fn next_edit(&mut self, before: u64) -> Option<Box<Transition<S>>> {
-        self.edits.front().filter(|edit| edit.sample < before)?;
+    /// The edits that wait, in their order.
+    pub(crate) fn edits(&self) -> impl Iterator<Item = &Transition<S>> + Clone {
+        self.edits.iter().map(|edit| &**edit)
+    }
+
+    /// The next edit if it applies before a sample, and the sample at which it does. From here on it
+    /// cannot be withdrawn.
+    pub(crate) fn next_edit(
+        &mut self,
+        before: u64,
+        moment: impl Fn(&Transition<S>) -> u64,
+    ) -> Option<(Box<Transition<S>>, u64)> {
+        let moment = Some(moment(self.edits.front()?)).filter(|moment| *moment < before)?;
         let edit = self.edits.pop_front()?;
         self.applied = Some(edit.number);
-        Some(edit)
+        Some((edit, moment))
     }
 
     /// The next message that applies before a sample. Of several at the same sample, that is the one

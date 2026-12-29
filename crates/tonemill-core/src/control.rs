@@ -430,7 +430,7 @@ struct Moment {
     /// The sample of that time.
     asked: u64,
     /// The first sample for which it holds, unless it comes too late. It is a later one than that of
-    /// the time if this edit, or the one before it, has to wait for the next control step.
+    /// the time if this edit, or one before it, has to [wait](ControlSide::send_edit).
     sample: u64,
 }
 
@@ -782,11 +782,16 @@ impl<S: Sample> ControlSide<S> {
     /// the edit still comes through them. The [answer](SentEdit) gives the times. What has to come
     /// exactly at its time goes into an edit of its own.
     ///
-    /// No edit waits for the fades of another, and until they are over the audio side also computes
-    /// all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41 times. Their
-    /// fades also multiply: two effects one behind the other that come within a few milliseconds, each
-    /// with an edit of its own, let the sound dip by up to 2.5 dB, and five by up to 14 dB. So changes
-    /// that belong together go into one edit, which does not dip.
+    /// An edit waits for the fades of others only where effects or nodes for notes change places: if
+    /// what is there and what comes would form a loop, and the edit changes something on it, it applies
+    /// once everything there has faded in. So effects that change places one edit after the other do so
+    /// one after the other, and all later edits wait as well.
+    ///
+    /// Everything else goes on while others still fade, and until that is over the audio side also
+    /// computes all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41
+    /// times. Their fades also multiply: two effects one behind the other that come within a few
+    /// milliseconds, each with an edit of its own, let the sound dip by up to 2.5 dB, and five by up to
+    /// 14 dB. So changes that belong together go into one edit, which does not dip.
     ///
     /// An effect that makes noise of its own fades in at its input and at its output, and dips by up
     /// to 2.5 dB as well.
@@ -1108,7 +1113,7 @@ impl<S: Sample> ControlSide<S> {
         };
         let heard_after = (!is_same).then_some(heard_after);
         if edited.fade != fade {
-            debug!(edit = %number, "waits for the next control step, as old notes go the other way");
+            debug!(edit = %number, asked = fade.sample, sample, "waits, as others go the other way");
             moment.sample = edited.fade.sample;
         }
 
@@ -1123,7 +1128,6 @@ impl<S: Sample> ControlSide<S> {
         let ingredients = Ingredients {
             session,
             checked: &fitted.checked,
-            sample: moment.sample,
             transport: standing(session),
             made: nodes.collect(),
             hands,
@@ -1236,7 +1240,7 @@ pub struct SentEdit {
     /// Says in a [condition](crate::condition::Condition) which edit it is about.
     pub number: EditNumber,
     /// The time of its first sample. It is a later one than that for which it was sent if it comes too
-    /// late, or if it has to [wait](ControlSide::send_edit) for the next control step.
+    /// late, or if it has to [wait](ControlSide::send_edit).
     ///
     /// The audio side goes on meanwhile. So an edit that applies [now](When::Now) can still apply
     /// later, which its [condition](Condition::EditApplied) tells.

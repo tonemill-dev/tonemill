@@ -177,6 +177,19 @@ pub(crate) fn clusters(count: usize, edges: &[(usize, usize)]) -> Vec<Option<usi
         .collect()
 }
 
+/// The number of its [cluster](clusters) for each node that is on a loop of these edges. Nodes with
+/// the same number count as one.
+pub(crate) fn on_loops(numbers: &BySlot<usize>, edges: &[(Slot, Slot)]) -> BySlot<usize> {
+    let count = numbers.iter().map(|(_, number)| number + 1).max();
+    let edges = edges
+        .iter()
+        .map(|(from, to)| (numbers[*from], numbers[*to]));
+    let clusters = clusters(count.unwrap_or(0), &edges.collect::<Vec<_>>());
+    let nodes = numbers.iter();
+    let nodes = nodes.filter_map(|(slot, number)| Some((slot, clusters[*number]?)));
+    nodes.collect()
+}
+
 /// A place that nothing else takes for as long as something is in it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Slot {
@@ -220,6 +233,11 @@ impl<T> Default for BySlot<T> {
 }
 
 impl<T> BySlot<T> {
+    /// A number for each place in which something is, from 0 on.
+    pub(crate) fn numbers(&self) -> BySlot<usize> {
+        self.iter().map(|(slot, _)| slot).zip(0..).collect()
+    }
+
     pub(crate) fn get(&self, slot: Slot) -> Option<&T> {
         let segment = self.0.get(slot.segment as usize)?;
         segment.get(slot.index as usize)?.as_ref()

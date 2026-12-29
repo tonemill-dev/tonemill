@@ -208,22 +208,39 @@ impl<S: Sample> Fades<S> {
         !(self.coming.is_empty() && self.edits.is_empty())
     }
 
+    /// The sample at which an edit applies whose nodes begin to run a control step before `next` at the
+    /// earliest.
+    pub(crate) fn moment_of(&self, edit: &Transition<S>, next: u64) -> u64 {
+        let before = || self.edits.iter().chain(&self.coming);
+        let earliest = before().last().map_or(next, |last| last.moment.max(next));
+        if !edit.relies {
+            return edit.sample.max(earliest);
+        }
+        let most = before().map(|before| before.moment - before.sample).max();
+        let late = earliest.saturating_sub(edit.sample).max(most.unwrap_or(0));
+        // Later by whole control steps, in which all begins and ends in the same order as planned.
+        edit.sample + late.next_multiple_of(self.step)
+    }
+
     /// The first sample of the edit for which a message has to wait, as before that its recipient is
-    /// another one, or none.
-    pub(crate) fn first_with(&self, message: &Message, book: &Book) -> Option<u64> {
+    /// another one, or none. `queued` are the edits whose nodes are not there yet, each with a sample
+    /// before which it does not apply.
+    pub(crate) fn first_with<'a>(
+        &'a self,
+        message: &Message,
+        book: &Book,
+        queued: impl Iterator<Item = (&'a Transition<S>, u64)> + Clone,
+    ) -> Option<u64> {
         let (edit, to) = (message.edit?, message.content.recipient());
-        let coming = || {
-            self.coming
-                .iter()
-                .take_while(|coming| coming.number <= edit)
-        };
-        let place = coming().last()?.book.place(to);
+        let coming = self.coming.iter().map(|coming| (&**coming, coming.moment));
+        let coming = coming.chain(queued);
+        let mut coming = coming.take_while(|(coming, _)| coming.number <= edit);
+        let place = coming.clone().last()?.0.book.place(to);
         if place == book.place(to) {
             return None;
         }
-        let mut coming = coming();
-        let first = coming.find(|coming| coming.book.place(to) == place);
-        first.map(|first| first.moment)
+        let first = coming.find(|(coming, _)| coming.book.place(to) == place);
+        first.map(|(_, moment)| moment)
     }
 
     /// Lets the values of nodes under the same id go along with each other for as long as both are

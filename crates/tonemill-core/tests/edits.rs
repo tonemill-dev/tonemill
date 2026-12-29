@@ -3399,7 +3399,7 @@ fn an_edit_waits_only_for_old_notes_that_would_go_around() {
     assert_eq!(applied(&[cut(970), (980, back(5, 3))]), [970, 992]);
     assert_eq!(applied(&[cut(960), (980, back(5, 3))]), [960, 980]);
     assert_eq!(applied(&[cut(900), (980, back(5, 3))]), [900, 980]);
-    // An edge that is taken away before it has given anything is on no loop.
+    // An edge that is taken away before it has given anything makes no difference to that.
     let mut turned = vec![gone(23), gone(20)];
     turned.extend(back(5, 3));
     let twice = [
@@ -3407,12 +3407,13 @@ fn an_edit_waits_only_for_old_notes_that_would_go_around() {
         (980, turned),
     ];
     assert_eq!(applied(&twice), [980, 992]);
+    // But it counts itself, as the edit that takes it away can come late.
     let come_and_go = [
         cut(900),
         (980, vec![edge(23, between(3, 5))]),
         (980, vec![gone(23), edge(22, between(5, 3))]),
     ];
-    assert_eq!(applied(&come_and_go), [900, 980, 980]);
+    assert_eq!(applied(&come_and_go), [900, 980, 992]);
 }
 
 #[test]

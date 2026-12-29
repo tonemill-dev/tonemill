@@ -5,15 +5,15 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::edit::{Change, Checked, CheckedEdge, Edit, EditNumber};
-use crate::fade::{Stage, length};
+use crate::fade::length;
 use crate::graph::{EdgeId, Graph, NodeId};
 use crate::node::{Session, Signal};
 use crate::nodes::{sink, source};
 use crate::parts::{
-    Accounts, Coming, Entrance, Fade, Gain, Lag, Layer, Leaving, Link, LinkPlace, Part, PartKind,
-    Parts, Reach, Way,
+    Accounts, Coming, Entrance, Fade, Gain, Lag, Leaving, Link, LinkPlace, Part, PartKind, Parts,
+    Reach, Way,
 };
-use crate::schedule::{BySlot, Output, Slot, clusters};
+use crate::schedule::{BySlot, Output, Slot, on_loops};
 
 /// What an edit exchanges although it was there before.
 #[derive(Debug, Default)]
@@ -273,19 +273,18 @@ impl Edited {
         let gone = gone.filter(|(id, slot)| self.parts.nodes.get(id) != Some(slot));
         let gone: Vec<_> = gone.map(|(_, slot)| *slot).collect();
         let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh);
-        let (mut rewired, present) = loop {
+        let rewired = loop {
             let mut rewired = self.changes(before, &gone, checked, &edges_to, enters);
             if self.fade.edit == EditNumber::FIRST {
                 self.start_softly(&mut rewired);
             }
             let present = Present::new(&self.parts, before, &rewired, self.fade.sample, session);
-            if !present.has_loop_of_notes(&rewired) {
-                break (rewired, present);
-            }
-            // There, only the new edges are left.
-            self.fade.sample = present.step.end;
+            let Some(later) = present.waits_until(&rewired) else {
+                present.break_loops(&mut rewired);
+                break rewired;
+            };
+            self.fade.sample = later;
         };
-        present.break_loops(&mut rewired);
 
         let begins = rewired.iter().map(|new| match new.gap {
             Some(_) => before.lag(new.reader),
@@ -486,22 +485,6 @@ impl<'a> Present<'a> {
         }
     }
 
-    /// The stage of each layer at the beginning of the control step, from the last one to the first. An
-    /// old edge for notes that ends at once is needed only until the end of the step, so for it this
-    /// is that of the next one.
-    fn stages<'l>(
-        &self,
-        reader: Slot,
-        link: &'l Link,
-    ) -> impl Iterator<Item = (&'l Layer, Stage)> + use<'l> {
-        let sample = if self.ends_at_once(reader, link) {
-            self.step.end
-        } else {
-            self.step.start
-        };
-        link.stages(sample..sample + 1, self.length)
-    }
-
     fn is_changed(&self, reader: Slot, link: &Link) -> bool {
         self.changed.contains(&(reader, link.place))
     }
@@ -516,79 +499,96 @@ impl<'a> Present<'a> {
         link.is_for_notes() && self.lags(reader) == [0, 0]
     }
 
-    /// The nodes that a link still hears.
-    fn heard(&self, reader: Slot, link: &Link) -> impl Iterator<Item = Slot> {
-        let is_changed = self.is_changed(reader, link);
-        let ends_at_once = self.ends_at_once(reader, link);
-        let next = self.moment + self.lags(reader).into_iter().max().unwrap_or(0);
-        let layers = self.stages(reader, link).filter(move |(layer, stage)| {
-            // Of another edit at the same time. The place of what it brings is taken before that
-            // begins.
-            let is_twin = layer
-                .coming
-                .is_some_and(|coming| coming.fade.sample == self.moment && coming.begin() >= next);
-            let stays = !is_changed || !ends_at_once && !is_twin;
-            *stage != Stage::Gone && stays
-        });
-        layers.filter_map(|(layer, _)| Some(layer.way.as_ref()?.from.node))
+    /// All parts but those that are of no use any more.
+    fn parts_there(&self) -> impl Iterator<Item = (Slot, &Part)> {
+        let start = self.step.start;
+        let is_there = move |part: &Part| part.leaves.is_none_or(|leaves| leaves.end > start);
+        let parts = self.after.all.iter().map(|(slot, part)| (slot, &**part));
+        parts.filter(move |(_, part)| is_there(part))
     }
 
-    /// All edges that are heard or are going to be, from one node to another.
-    fn edges(&self, rewired: &[Rewired]) -> Vec<(Slot, Slot)> {
-        let mut edges = Vec::new();
-        let is_there = |part: &Part| {
-            part.leaves
-                .is_none_or(|leaves| leaves.end > self.step.start)
-        };
-        for (reader, part) in self.after.all.iter().filter(|(_, part)| is_there(part)) {
-            let links = part.links.iter();
-            let from = links.flat_map(|link| self.heard(reader, link));
-            edges.extend(from.map(|from| (from, reader)));
+    /// The nodes that a link can still hear, however far the fades of earlier edits are when this one
+    /// applies.
+    fn heard(&self, link: &Link) -> impl Iterator<Item = Slot> {
+        let layers = link.remaining(self.step.start, self.length).iter();
+        layers.filter_map(|layer| Some(layer.way.as_ref()?.from.node))
+    }
+
+    /// All edges that can still be heard, from one node to another. Those for notes that end at the
+    /// moment of the edit come second.
+    fn old_edges(&self) -> [Vec<(Slot, Slot)>; 2] {
+        let mut edges = [Vec::new(), Vec::new()];
+        for (reader, part) in self.parts_there() {
+            for link in &part.links {
+                let ends_now = self.is_changed(reader, link) && self.ends_at_once(reader, link);
+                let from = self.heard(link).map(|from| (from, reader));
+                edges[usize::from(ends_now)].extend(from);
+            }
         }
-        let new = rewired.iter();
-        edges.extend(new.filter_map(|new| Some((new.way.as_ref()?.from.node, new.reader))));
         edges
     }
 
-    /// Whether old edges for notes would form loops with others. In the control step in which others
-    /// take their places both are needed, so there would be no order in which it can be computed.
-    fn has_loop_of_notes(&self, rewired: &[Rewired]) -> bool {
-        let mut old = Vec::new();
-        for (reader, part) in self.after.all.iter() {
-            let links = part.links.iter();
-            for link in links.filter(|link| self.ends_at_once(reader, link)) {
-                let is_changed = self.is_changed(reader, link);
-                if link.layers.len() == 1 && !is_changed {
-                    continue;
-                }
-                let stages = link.stages(self.step.clone(), self.length);
-                for ((layer, now), (_, next)) in stages.zip(self.stages(reader, link)) {
-                    let has_given = layer.begin() < self.moment && self.moment > self.step.start;
-                    let ends = is_changed && has_given || next == Stage::Gone;
-                    if ends && now != Stage::Gone {
-                        old.extend(layer.way.as_ref().map(|way| (way.from.node, reader)));
-                    }
-                }
-            }
-        }
-        if old.is_empty() {
-            return false;
-        }
-        let places = self.after.all.iter().map(|(slot, _)| slot).zip(0..);
-        let places: BySlot<usize> = places.collect();
-        let edges = self.edges(rewired).into_iter().chain(old.iter().copied());
-        let edges: Vec<_> = edges.map(|(from, to)| (places[from], places[to])).collect();
-        let clusters = clusters(self.after.all.iter().count(), &edges);
-        let is_on_loop = |(from, to): &(Slot, Slot)| {
-            let [from, to] = [from, to].map(|slot| clusters[places[*slot]]);
-            from.is_some() && from == to
+    /// The first sample at which the edit can apply, if it has to wait.
+    ///
+    /// Where no loops are, one order holds for all edges that can be heard, however far the fades of
+    /// earlier edits are when this one applies. On loops, the order follows from what is heard when.
+    /// So an edit that changes something there waits until all that others have brought there is whole.
+    /// Then the fades of one edit alone say when the order changes, and those keep their distances
+    /// also if the edit comes late.
+    ///
+    /// Old edges for notes end within the control step in which others take their places. Both are
+    /// needed there, so an edit after which they would form a loop waits for the next one.
+    fn waits_until(&self, rewired: &[Rewired]) -> Option<u64> {
+        let [mut edges, old_notes] = self.old_edges();
+        edges.extend(&old_notes);
+        edges.extend(new_edges(rewired));
+        let loops = on_loops(&self.places(), &edges);
+        let is_on_loop = |slot: Slot| loops.get(slot).is_some();
+        let touches =
+            |reader: Slot, link: &Link| is_on_loop(reader) || self.heard(link).any(is_on_loop);
+        let is_new_there = |new: &Rewired| {
+            let link = self.after.all[new.reader].link(new.place);
+            let from = new.way.as_ref().map(|way| way.from.node);
+            is_on_loop(new.reader)
+                || from.is_some_and(is_on_loop)
+                || link.is_some_and(|link| touches(new.reader, link))
         };
-        old.iter().any(is_on_loop)
+        if !rewired.iter().any(is_new_there) {
+            return None;
+        }
+        let start = self.step.start;
+        let links = self.parts_there().flat_map(|(reader, part)| {
+            let links = part.links.iter();
+            links.filter(move |link| touches(reader, link))
+        });
+        let whole =
+            links.filter_map(|link| Some(link.whole_from(link.layers.last()?, self.length)));
+        if let Some(whole) = whole.max().filter(|whole| *whole > start) {
+            return Some(whole.next_multiple_of(self.step.end - start));
+        }
+        let loops = on_loops(&self.after.all.numbers(), &edges);
+        let is_on_loop = |(from, to): &(Slot, Slot)| {
+            let from = loops.get(*from);
+            from.is_some() && from == loops.get(*to)
+        };
+        let goes_around = self.moment > start && old_notes.iter().any(is_on_loop);
+        goes_around.then_some(self.step.end)
+    }
+
+    /// A number for each node of the graph, by its id: another node under the same id takes the place
+    /// of the one before it on a loop.
+    fn places(&self) -> BySlot<usize> {
+        let mut numbers = BTreeMap::new();
+        let nodes = self.after.all.iter().map(|(slot, part)| {
+            let next = numbers.len();
+            (slot, *numbers.entry(part.id).or_insert(next))
+        });
+        nodes.collect()
     }
 
     /// Finds the loops that old and new edges form together, and lets all that changes on them or
-    /// behind them come only when the old edges have faded out. That also goes for what earlier edits
-    /// have changed there, if it has not come yet.
+    /// behind them come only when the old edges have faded out. What earlier edits have brought there
+    /// is [whole](Self::waits_until) by then.
     ///
     /// Before the edit, each node hears the music later by its old lag, and after it by its new one.
     /// So its old edges end one after the other as the last sound comes through, and its new ones
@@ -601,84 +601,35 @@ impl<'a> Present<'a> {
     /// they can still be heard at the node where the new one comes from. This one's own new edges
     /// have not begun, and those behind it begin no earlier. So nobody hears the new edge yet, and
     /// there is no such loop.
-    fn break_loops(&self, rewired: &mut Vec<Rewired>) {
-        // Another node under the same id takes the place of the one before it on a loop.
-        let mut numbers = BTreeMap::new();
-        let nodes = self.after.all.iter().map(|(slot, part)| {
-            let next = numbers.len();
-            (slot, *numbers.entry(part.id).or_insert(next))
-        });
-        let nodes: BySlot<usize> = nodes.collect();
-        let edges = self.edges(rewired).into_iter();
-        let edges: Vec<_> = edges.map(|(from, to)| (nodes[from], nodes[to])).collect();
-        let clusters = clusters(numbers.len(), &edges);
-        let cluster = |slot: Slot| clusters[nodes[slot]];
+    fn break_loops(&self, rewired: &mut [Rewired]) {
+        let [mut edges, _] = self.old_edges();
+        edges.extend(new_edges(rewired));
+        let clusters = on_loops(&self.places(), &edges);
         let mut gaps = BTreeMap::new();
-        for (id, number) in &numbers {
-            let Some(cluster) = clusters[*number] else {
-                continue;
-            };
-            let gap = gaps.entry(cluster).or_insert(self.second);
-            let lags = [self.before, self.after].map(|parts| Some(parts.node(*id)?.lag));
+        for (slot, cluster) in clusters.iter() {
+            let id = self.after.all[slot].id;
+            let gap = gaps.entry(*cluster).or_insert(self.second);
+            let lags = [self.before, self.after].map(|parts| Some(parts.node(id)?.lag));
             if let [Some(old), Some(new)] = lags {
                 *gap = (old.saturating_sub(new) + self.second).max(*gap);
             }
         }
-        let gap = |loops: &[usize]| loops.iter().map(|cluster| gaps[cluster]).max();
-
-        let mut touched = BTreeSet::new();
-        for new in &mut *rewired {
+        for new in rewired {
             let link = self.after.all[new.reader].link(new.place);
+            let link = link.filter(|link| !self.ends_at_once(new.reader, link));
+            let old = link.into_iter().flat_map(|link| self.heard(link));
             let from = new.way.as_ref().map(|way| way.from.node);
-            let ends = link
-                .into_iter()
-                .flat_map(|link| self.heard(new.reader, link));
-            let ends = ends.chain(from).chain([new.reader]);
-            let loops: Vec<_> = ends.filter_map(cluster).collect();
-            new.gap = gap(&loops);
-            touched.extend(loops);
-        }
-        if touched.is_empty() {
-            return;
-        }
-        let mut others = Vec::new();
-        let stay = self.after.all.iter();
-        for (reader, part) in stay.filter(|(_, part)| part.leaves.is_none()) {
-            for link in &part.links {
-                let last = self.stages(reader, link).next();
-                if self.is_changed(reader, link)
-                    || last.is_some_and(|(_, stage)| stage == Stage::Whole)
-                {
-                    continue;
-                }
-                let ends = self.heard(reader, link).chain([reader]);
-                let loops: Vec<_> = ends.filter_map(cluster).collect();
-                others.push((reader, part, link.place, loops));
-            }
-        }
-        // One that leads from a loop to another one touches that as well.
-        loop {
-            let is_touched = |own: &usize| touched.contains(own);
-            let (next, rest): (Vec<_>, Vec<_>) = others
-                .into_iter()
-                .partition(|(.., loops)| loops.iter().any(is_touched));
-            if next.is_empty() {
-                break;
-            }
-            for (reader, part, place, loops) in next {
-                rewired.push(Rewired {
-                    reader,
-                    place,
-                    way: part.present(place).cloned(),
-                    entrance: Entrance::Begins,
-                    delay: part.lag,
-                    gap: gap(&loops),
-                });
-                touched.extend(loops);
-            }
-            others = rest;
+            let ends = old.chain(from).chain([new.reader]);
+            let loops = ends.filter_map(|end| clusters.get(end));
+            new.gap = loops.map(|cluster| gaps[cluster]).max();
         }
     }
+}
+
+/// The edges that an edit brings, from one node to another.
+fn new_edges(rewired: &[Rewired]) -> impl Iterator<Item = (Slot, Slot)> {
+    let new = rewired.iter();
+    new.filter_map(|new| Some((new.way.as_ref()?.from.node, new.reader)))
 }
 
 /// Something else that leads to a place of a node.
