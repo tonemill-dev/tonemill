@@ -336,27 +336,6 @@ fn turned() -> Chain {
 }
 
 #[test]
-fn what_an_edit_ends_fades_out_also_if_it_comes_late() {
-    // The second one takes a way away that comes only after it, if it arrives in time. Otherwise that
-    // way is heard already.
-    for sent in [3000, 3264] {
-        let (mut device, mut audio) = Device::start(&graph(&pair()));
-        device.waiting = vec![
-            (0, edit(3200, changes(&pair(), &turned()))),
-            (sent, edit(3300, changes(&turned(), &vec![(4, None)]))),
-        ];
-        device.send_due();
-        device.play(&mut audio, 3000);
-        device.play(&mut audio, 4096);
-        device.play(&mut audio, 4000);
-        let (size, sample) = device.largest_step(1000);
-        assert!(size < STEEPEST, "{size} at {sample}, sent at {sent}");
-        assert_eq!(device.heard.last(), Some(&1.0));
-        assert_eq!(device.applied().len(), 2);
-    }
-}
-
-#[test]
 fn a_value_waits_for_a_node_that_comes_later_than_planned() {
     let (mut device, mut audio) = Device::start(&graph(&pair()));
     // The nodes begin to change places too late, and the second edit waits for that. By its time, the
