@@ -366,7 +366,8 @@ impl<S: Sample> Key<S> {
         let mut aside = vec![S::ZERO; samples];
         Crossing::new(rate).process([&mut force, &mut aside]);
         let [mut middle, mut side] = [(); 2].map(|()| vec![S::ZERO; samples]);
-        bank.clone().add([&force, &aside], [&mut middle, &mut side]);
+        bank.clone()
+            .add([&force, &aside], |_| S::ONE, [&mut middle, &mut side]);
         let product = |one: &[S], other: &[S]| -> f64 {
             let products = one.iter().zip(other);
             products

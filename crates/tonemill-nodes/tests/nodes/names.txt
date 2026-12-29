@@ -412,6 +412,8 @@ piano, late by 0
     How long notes ring, as a multiple of what is natural.
   parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5
     More stops a note sooner after its end, none lets it ring on, and half is usual.
+  parameter "ringing along": -inf to 18 decibels, by 0.1 decibels; 0
+    How loud the strings that are not struck ring along while the pedal is down, where 0 is usual.
   parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
     Moves all notes up or down.
   parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0

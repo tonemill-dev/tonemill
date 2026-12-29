@@ -95,8 +95,14 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         self.kept = S::from_f64(math::exp(-loss / f64::from(rate.hz())));
     }
 
-    /// Lets sounds move the tones, and adds what they give to the middle and to the sides.
-    pub(super) fn add(&mut self, inputs: [&[S]; INPUTS], mut output: [&mut [S]; 2]) {
+    /// Lets sounds move the tones, and adds what they give to the middle and to the sides, with a gain
+    /// for each sample.
+    pub(super) fn add(
+        &mut self,
+        inputs: [&[S]; INPUTS],
+        gain: impl Fn(usize) -> S,
+        mut output: [&mut [S]; 2],
+    ) {
         let mut samples = inputs.iter().copied().flatten();
         if self.is_silent && samples.all(|sample| *sample == S::ZERO) {
             return;
@@ -110,8 +116,8 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
                 group.add(inputs, self.kept, &mut sums);
             }
             for (output, sums) in output.iter_mut().zip(&sums) {
-                for (sample, sum) in output[from..].iter_mut().zip(sums) {
-                    *sample += sum.sum();
+                for ((sample, sum), at) in output[from..].iter_mut().zip(sums).zip(from..) {
+                    *sample += gain(at) * sum.sum();
                 }
             }
         }

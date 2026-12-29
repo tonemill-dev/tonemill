@@ -29,3 +29,4 @@
 | 25 | Noise does not go past the filter | synthesizer | Breath lies behind the filter already, and a hiss at the strike would need an envelope of its own |
 | 26 | Tones are over at -100 dB, and what rings along at -120 dB | piano | With -80 dB soft high notes break off |
 | 27 | The parameter is the sustain pedal, and the type is the piano | design | Another pedal can come later, and an upright can become a setting |
+| 28 | How loud the other strings ring along is a gain behind them, and not on what sets them in motion | piano | Turning it down also quietens what rings already, as one expects of a level. What sets them in motion is the business of the pedal |

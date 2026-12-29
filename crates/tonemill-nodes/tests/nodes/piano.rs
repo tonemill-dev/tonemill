@@ -498,6 +498,35 @@ fn the_other_strings_go_with_the_piano() {
     assert!(later < -10.0, "{later}");
 }
 
+/// One can turn them up and down alone, also while they ring, and down to nothing.
+#[test]
+fn the_other_strings_have_a_level() {
+    let held = [(0, start(1, 64.0, 0.8))];
+    let sound = |level: f64| {
+        let rig = with_knock()
+            .with(piano::SUSTAIN_PEDAL, Ratio(1.0))
+            .with(piano::RINGING_ALONG, Decibels(level));
+        play(rig, 1.0, &held)
+    };
+    let none = sound(f64::NEG_INFINITY);
+    let [usual, more] = [0.0, 13.0].map(|level| mean(&without(&sound(level), &none)));
+    within(12.9..13.1, more - usual, "how much louder they are");
+
+    let rig = with_knock().with(piano::SUSTAIN_PEDAL, Ratio(1.0));
+    let turned = rig.steps(SECOND).run_with(&[], |step, time, control| {
+        if step == 0 {
+            control.send_note(NODE, time, held[0].1).expect("room");
+        } else if step == SECOND / 2 {
+            let nothing = Decibels(f64::NEG_INFINITY);
+            let sent = control.send_value(NODE, piano::RINGING_ALONG, time, nothing);
+            sent.expect("room");
+        }
+    });
+    let left = without(&mono(&turned.sound), &none);
+    let level = |from| mean(part(&left, from, 0.1));
+    assert!(level(0.8) < level(0.4) - 60.0, "what rings already");
+}
+
 /// When there are too many notes, one hardly hears which one is gone.
 #[test]
 fn the_quietest_note_gives_way() {

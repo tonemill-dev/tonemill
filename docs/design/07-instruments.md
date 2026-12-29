@@ -149,7 +149,7 @@ A hammer of felt meets the strings of a key, is pressed and is thrown back. How 
 
 Each partial is a pair of tones that lose their sound to the bridge, fast and slowly, and a weak one that lasts. All notes go through one soundboard, a bank of tones that all start in the same direction, as otherwise soft notes would fade and come back. It makes keys and partials uneven, always in the same way: a piano belongs to no seed.
 
-With the sustain pedal, a second bank stands for the other strings. They belong to the same piano, so the tuning, the decay and the dampers hold for them as well. The highest keys have no dampers.
+With the sustain pedal, a second bank stands for the other strings. They belong to the same piano, so the tuning, the decay and the dampers hold for them as well. The highest keys have no dampers. How loud these strings ring along is a parameter in decibels, where 0 is usual. It acts behind them, so what rings already follows it at once.
 
 The hardness of the felt, the noise of the hammer and the depth of velocity act at the strike. Timbre begins when the hammer has left the strings, and gets to where it is to be within some milliseconds.
 

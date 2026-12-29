@@ -43,6 +43,10 @@ pub const DECAY: Key<Plain> = Key::new("decay");
 /// The parameter for how firmly the dampers stop a note when it ends, and all that rings along when the
 /// pedal goes up, from 0 to 1. It begins at 0.5.
 pub const DAMPING: Key<Ratio> = Key::new("damping");
+/// The parameter for how loud the strings that are not struck ring along, from silence to 18 dB, where 0 is
+/// what is usual, at which it begins. With the [`SUSTAIN_PEDAL`] these are all strings, and without it only
+/// the highest ones, which have no dampers. Those that ring already follow it at once.
+pub const RINGING_ALONG: Key<Decibels> = Key::new("ringing along");
 /// The parameter for the tuning, from -24 to 24 semitones. It begins at 0.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how much wider each octave is than a tuner makes it on this piano, from -0.5 to 0.5
@@ -171,7 +175,7 @@ impl NodeType for Piano {
 }
 
 /// The descriptions of all parameters.
-fn parameters() -> Result<[Description; 14], NodeError> {
+fn parameters() -> Result<[Description; 15], NodeError> {
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         share(
@@ -203,6 +207,12 @@ fn parameters() -> Result<[Description; 14], NodeError> {
             DAMPING,
             "More stops a note sooner after its end, none lets it ring on, and half is usual.",
             0.5,
+        )?,
+        level(
+            RINGING_ALONG,
+            "How loud the strings that are not struck ring along while the pedal is down, where 0 is usual.",
+            18.0,
+            0.0,
         )?,
         semitones(
             TUNING,
@@ -269,6 +279,7 @@ impl<S: Sample> MakeNode<S> for Piano {
                 noise: start.place(NOISE)?,
                 decay: start.place(DECAY)?,
                 damping: start.place(DAMPING)?,
+                ringing_along: start.place(RINGING_ALONG)?,
                 tuning: start.place(TUNING)?,
                 stretch: start.place(STRETCH)?,
                 velocity: start.place(VELOCITY)?,
@@ -307,6 +318,7 @@ struct Places {
     noise: Place<Decibels>,
     decay: Place<Plain>,
     damping: Place<Ratio>,
+    ringing_along: Place<Decibels>,
     tuning: Place<Semitones>,
     stretch: Place<Semitones>,
     velocity: Place<Ratio>,
@@ -553,8 +565,10 @@ impl<S: Sample> Node<S> for Running<S> {
             }
             let [damped, open] = &mut self.along_banks;
             first.copy_from_slice(force);
-            damped.add([&*input], [&mut *force, &mut *aside]);
-            open.add([&*first], [&mut *force, &mut *aside]);
+            // Behind the strings, so that those that ring already get quieter as well.
+            piece.write_line(piece.parameter(self.places.ringing_along), second);
+            damped.add([&*input], |at| second[at], [&mut *force, &mut *aside]);
+            open.add([&*first], |at| second[at], [&mut *force, &mut *aside]);
             // What is heard of the strings themselves does not cross the soundboard.
             input.copy_from_slice(force);
             self.crossing.process([&mut *force, &mut *aside]);
@@ -563,7 +577,7 @@ impl<S: Sample> Node<S> for Running<S> {
             middle.fill(S::ZERO);
             side.fill(S::ZERO);
             self.board
-                .add([&*force, &*aside], [&mut *middle, &mut *side]);
+                .add([&*force, &*aside], |_| S::ONE, [&mut *middle, &mut *side]);
             piece.write_line(piece.parameter(self.places.distance), first);
             self.air
                 .process(self.now.seat, input, first, [&mut *middle, &mut *side]);

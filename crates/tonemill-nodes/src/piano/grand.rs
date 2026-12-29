@@ -176,8 +176,8 @@ pub(super) const KNOCK_TO: f64 = 3_350.0;
 
 // The strings that ring along while the dampers are up.
 
-/// How loud they get within a second, in decibels against what moves them. More sounds larger and more
-/// blurred.
+/// How loud they get within a second, in decibels against what moves them, where the parameter is at 0.
+/// More sounds larger and more blurred.
 pub(super) const ALONG: f64 = -12.0;
 /// Their loss. Less rings longer.
 pub(super) const ALONG_LOSS: f64 = 0.6;
