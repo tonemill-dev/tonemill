@@ -245,15 +245,49 @@ fn in_long_steps(hz: u32, step: usize) -> Rig<f64> {
     Rig::in_session::<Reverb>(session.with_step(step), Layout::stereo())
 }
 
-/// Many chunks fit into so long a step, and a part of it may end within one.
+/// Many chunks fit into so long a step, and a part of it may end within one. The size leaps once, so
+/// that lines fade and come to rest within a step.
 #[test]
 fn it_makes_no_difference_how_a_long_control_step_is_cut() {
+    fn check(rig: Rig<f64>) {
+        let sound = [noise::<f64>(65_536), noise(65_536)];
+        let run = |rig: &Rig<f64>| {
+            rig.run_with(&[&sound], |number, time, control| {
+                if number == 3 {
+                    let sent = control.send_value(NODE, reverb::SIZE, time, Ratio(0.0));
+                    sent.expect("it fits");
+                }
+            })
+            .sound
+        };
+        let rig = rig.way(Way::Whole);
+        let whole = run(&rig);
+        assert_eq!(whole, run(&rig.way(Way::CutAndSkipped)));
+    }
+    check(in_long_steps(48_000, 4_096));
+    check(in_long_steps(48_000, 4_096).moved());
+}
+
+/// In a longer step more samples are computed at once, but lines turn and fade at the same pace. Only
+/// the pre-delay leaps, as a step sets the pace of the others.
+#[test]
+fn a_room_is_the_same_in_short_and_long_control_steps() {
+    const LEAP: usize = 16_384;
     let sound = [noise::<f64>(65_536), noise(65_536)];
-    let heard = |way| {
-        let rig = in_long_steps(48_000, 4_096).moved().way(way);
-        rig.run(&[&sound]).sound
+    let heard = |step: usize| {
+        let rig = in_long_steps(48_000, step).with(reverb::MOVEMENT, Ratio(1.0));
+        rig.run_with(&[&sound], |number, time, control| {
+            if number * step == LEAP {
+                let sent = control.send_value(NODE, reverb::PRE_DELAY, time, Seconds(0.05).into());
+                sent.expect("it fits");
+            }
+        })
+        .sound
     };
-    assert_eq!(heard(Way::Whole), heard(Way::CutAndSkipped));
+    let short = heard(32);
+    for step in [64, 128, 4_096] {
+        assert_eq!(short, heard(step), "steps of {step}");
+    }
 }
 
 /// Lows last for four minutes here.
