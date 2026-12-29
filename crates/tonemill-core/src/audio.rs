@@ -335,8 +335,10 @@ impl<S: Sample> AudioSide<S> {
                 tell(&mut self.queue, &mut self.late, late);
             }
             let Schedule { book, memory, .. } = &self.schedule;
-            // One that has not joined applies in the next control step at the earliest.
-            let queued = self.queue.edits().map(|edit| (edit, self.next_step));
+            // One that has not joined applies in the next control step at the earliest, and never before
+            // its time.
+            let queued = self.queue.edits();
+            let queued = queued.map(|edit| (edit, edit.sample.max(self.next_step)));
             if let Some(moment) = memory.fades.first_with(message, book, queued) {
                 self.queue.hold(waiting, moment);
                 continue;
