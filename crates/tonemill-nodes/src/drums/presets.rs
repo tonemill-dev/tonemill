@@ -401,6 +401,78 @@ fn quiet() -> Vec<Preset> {
         ),
         kit(
             named(
+                "Wire brushes",
+                "Taps and sweeps of brushes on the snare, with a soft kick and cymbals that are \
+                 hardly touched, for ballads and quiet swing.",
+            )
+            .with_value(KIT_LEVEL, Decibels(3.0)),
+            &[
+                Drum {
+                    keys: KICKS,
+                    decay: 0.7,
+                    tone: -0.4,
+                    noise: -5.0,
+                    level: -4.0,
+                    ..USUAL
+                },
+                // A tap, a sweep that lasts for two beats, and one for a single beat.
+                Drum {
+                    keys: &[38],
+                    sound: Some(Sound::BrushTap),
+                    ..USUAL
+                },
+                Drum {
+                    keys: &[39],
+                    sound: Some(Sound::BrushSweep),
+                    decay: 2.0,
+                    level: -7.0,
+                    ..USUAL
+                },
+                Drum {
+                    keys: &[40],
+                    sound: Some(Sound::BrushSweep),
+                    level: -3.0,
+                    ..USUAL
+                },
+                Drum {
+                    keys: TOMS,
+                    decay: 0.8,
+                    tone: -0.4,
+                    noise: 3.0,
+                    level: -4.0,
+                    ..USUAL
+                },
+                Drum {
+                    keys: HI_HATS,
+                    tone: -0.2,
+                    noise: -4.0,
+                    level: -4.0,
+                    ..USUAL
+                },
+                Drum {
+                    keys: CRASHES,
+                    tone: -0.3,
+                    noise: -6.0,
+                    level: -5.0,
+                    ..USUAL
+                },
+                Drum {
+                    keys: RIDES,
+                    tone: -0.2,
+                    noise: -12.0,
+                    level: -1.0,
+                    ..USUAL
+                },
+                Drum {
+                    tone: -0.2,
+                    noise: -2.0,
+                    level: -4.0,
+                    ..USUAL
+                },
+            ],
+        ),
+        kit(
+            named(
                 "Swept skins",
                 "Soft noise that sweeps in place of a snare, rather than brushes, with a gentle \
                  kick and a ride with hardly any stroke, for calm electronic beats.",

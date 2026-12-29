@@ -39,6 +39,8 @@ drums
     Large skins tuned low that ring for long under dark cymbals, for slow music.
   Under felt (quiet)
     Dark and round, as if a cloth lay on every drum, for calm music.
+  Wire brushes (quiet)
+    Taps and sweeps of brushes on the snare, with a soft kick and cymbals that are hardly touched, for ballads and quiet swing.
   Swept skins (quiet)
     Soft noise that sweeps in place of a snare, rather than brushes, with a gentle kick and a ride with hardly any stroke, for calm electronic beats.
   Drum machine (electronic)
