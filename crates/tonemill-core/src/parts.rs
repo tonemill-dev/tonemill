@@ -609,7 +609,6 @@ impl Parts {
             self.old_gains.remove(slot);
         }
         self.reach.forget(gone);
-        self.rest.forget(gone);
     }
 
     /// The most events for notes that edges can bring to one node in one control step. It hears old
