@@ -14,6 +14,7 @@ use tonemill_nodes::delay::{self, Delay};
 use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
+use tonemill_nodes::piano::{Piano, SUSTAIN_PEDAL};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::struck::{MATERIAL, Material, PARTIALS, Struck};
@@ -182,6 +183,49 @@ fn a_bass_line_of_the_struck_instrument_leaves_headroom() {
         let rig = rig.play(notes.clone()).steps(4_000);
         let loudest = loudest_moment(&rig.run(&[]).sound);
         assert!(loudest < -8.5, "{name} has {loudest} dB");
+    }
+}
+
+/// Low, middle and high keys count alike, as how long they ring differs most between them.
+#[test]
+fn sounds_of_the_piano_are_about_equally_loud() {
+    let piano = Piano::default();
+    let mean = |preset: &Preset| {
+        let level = |lowest: f64| {
+            let keys = [0.0, 7.0, 4.0, 12.0].map(|above| lowest + above);
+            // Each is held until the next one.
+            let note = |((from, key), id)| {
+                let begin = (12_000 * from, start(id, key, 0.7));
+                [begin, (12_000 * (from + 1), end(id))]
+            };
+            let notes = (0_usize..).zip(keys).zip(1..).flat_map(note);
+            let rig = Rig::<f32>::new::<Piano>(HZ, Layout::stereo()).sharing(&piano);
+            let rig = rig.preset(preset).play(notes).steps(2_000);
+            levels(&rig.run(&[]).sound).1
+        };
+        [36.0, 60.0, 84.0].map(level).iter().sum::<f64>() / 3.0
+    };
+    let usual = mean(&Preset::new("as it is"));
+    for preset in piano.presets() {
+        let differs = mean(&preset) - usual;
+        assert!(differs.abs() < 1.5, "{}: {differs} dB", preset.name);
+    }
+}
+
+/// As hard as it goes, again and again, while every string is free to ring along.
+#[test]
+fn hard_chords_of_the_piano_stay_below_full_scale() {
+    let chords = (0..6).flat_map(|_| [33.0, 45.0, 52.0, 57.0, 60.0, 64.0, 69.0, 76.0]);
+    let strikes = (0..).zip(chords).zip(1..);
+    let strikes = strikes.map(|((place, key), id)| (24_000 * (place / 8), start(id, key, 1.0)));
+    let strikes: Vec<_> = strikes.collect();
+    let piano = Piano::default();
+    for preset in piano.presets() {
+        let rig = Rig::<f32>::new::<Piano>(HZ, Layout::stereo()).sharing(&piano);
+        let rig = rig.preset(&preset).with(SUSTAIN_PEDAL, Ratio(1.0));
+        let rig = rig.play(strikes.clone());
+        let (peak, _) = levels(&rig.steps(5_000).run(&[]).sound);
+        assert!(peak < 0.0, "{} has a peak of {peak} dB", preset.name);
     }
 }
 
