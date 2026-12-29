@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::iter::repeat_n;
 use std::ops::Range;
 
+use crate::crossing::Heir;
 use crate::curve::s_shape;
 use crate::edit::EditNumber;
 use crate::exchange::Transition;
@@ -272,6 +273,20 @@ impl<S: Sample> Fades<S> {
         for &(from, to) in self.coming.iter().flat_map(|edit| &edit.kept) {
             values.go_along(to, from, end);
         }
+    }
+
+    /// The nodes that can go on from others in the control step that begins here, each with the sample
+    /// of its edit. They are in the order of their edits, so that one that is itself exchanged has what
+    /// it hands on.
+    pub(crate) fn heirs(&self, start: u64) -> impl Iterator<Item = (u64, &Heir)> {
+        let edits = self.edits.iter();
+        let edits = edits.filter(move |edit| edit.moment < start + self.step);
+        edits.flat_map(|edit| edit.heirs.iter().map(|heir| (edit.moment, heir)))
+    }
+
+    /// Whether something that begins at a sample has not faded in by another one.
+    pub(crate) const fn is_fading_in(&self, begin: u64, sample: u64) -> bool {
+        sample < begin + self.length
     }
 
     /// The next edit whose fades are over at the beginning of a control step, and whether it is the

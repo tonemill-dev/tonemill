@@ -294,6 +294,13 @@ impl<S: Sample> AudioSide<S> {
         memory.values.stir(nodes, number);
         memory.values.keep(number, step.end, transport);
         memory.values.step(step.end, transport, &mut self.queue);
+        for (moment, heir) in memory.fades.heirs(start) {
+            // Another edit since then can let sound reach the new node sooner.
+            let begin = nodes[heir.new].wiring.first_sound(&memory.fades);
+            if memory.fades.is_fading_in(begin.unwrap_or(moment), start) {
+                nodes.hand_over(heir, number);
+            }
+        }
         let mut run = |turns: &[Turn], buffers: &[usize], memory: &mut Memory<S>, waits: bool| {
             for turn in turns {
                 let node = &mut nodes[turn.node];

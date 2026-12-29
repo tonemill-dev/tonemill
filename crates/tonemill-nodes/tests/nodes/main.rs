@@ -9,6 +9,7 @@ mod drums;
 mod equalizer;
 mod every_instrument;
 mod every_node;
+mod going_on;
 mod limiter;
 mod measure;
 mod names;

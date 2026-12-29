@@ -92,9 +92,9 @@ In `crates/tonemill-nodes/src`:
 
   | Effect | What it takes over, or why nothing |
   |---|---|
-  | Compressor | The mean level, if both find one, and all three parts of the reduction in decibels, each time the higher one |
-  | Equalizer | The same for each band that reacts to a level, by its number |
-  | Limiter | The gain and that of the slow stage, each time the lower one. So the ceiling holds for whatever has come in |
+  | Compressor | The mean level if both find one, and the reduction in decibels, each time the higher one. What the slow stage holds of the reduction comes with it |
+  | Equalizer | The reaction of each band with the same number, the stronger one. The level itself is found again within milliseconds |
+  | Limiter | The gain and that of the slow stage, each time the lower one. So the ceiling holds during the fade as well if the look ahead is about 5 ms or longer. With a shorter one, a stroke that begins within the fade can pass it by some decibels: the gain is taken over once for each control step, and the peak is through before |
   | Meter | The peak and the mean level, each time the higher one |
   | Gain, pan, width, mix, convert, split, combine | They remember nothing. Their parameters move in the core, which hands them over for every node |
   | Filters, in the equalizer and elsewhere | They hear the sound fade in, and most have found it again within milliseconds. A low and narrow band needs some hundred milliseconds, in which it does less than it should |

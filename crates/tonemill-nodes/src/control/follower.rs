@@ -184,6 +184,13 @@ impl<S: Sample> Node<S> for Running<S> {
         stretch.set_cv(self.output, Decibels(math::gain_to_db(self.next)));
     }
 
+    fn go_on_from(&mut self, old: &Self) {
+        if let (Some(own), Some(old)) = (&mut self.mean, &old.mean) {
+            own.go_on_from(old);
+        }
+        self.level = math::max(self.level, old.level);
+    }
+
     fn end_step(&mut self) -> Activity {
         self.level = self.next;
         let is_forgotten = self.mean.as_mut().is_none_or(MeanLevel::end_step);

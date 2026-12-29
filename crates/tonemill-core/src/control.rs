@@ -17,7 +17,7 @@ use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
 use crate::exchange::{Ingredients, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::heard::Heard;
-use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
+use crate::node::{AnyNode, EndLayouts, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
 use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
@@ -98,11 +98,11 @@ struct Made<S> {
     layouts: NodeLayouts,
     /// A node is not `Sync`, but an error that holds one has to be, so that `?` works with the usual
     /// types for all errors.
-    node: std::sync::Mutex<Box<dyn Node<S>>>,
+    node: std::sync::Mutex<Box<dyn AnyNode<S>>>,
 }
 
 impl<S> Made<S> {
-    fn into_node(self) -> Box<dyn Node<S>> {
+    fn into_node(self) -> Box<dyn AnyNode<S>> {
         let node = self.node.into_inner();
         node.unwrap_or_else(PoisonError::into_inner)
     }

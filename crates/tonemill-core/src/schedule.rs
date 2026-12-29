@@ -6,11 +6,12 @@ use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
 use crate::condition::{ParameterNumber, Recipient};
+use crate::crossing::Heir;
 use crate::edit::EditNumber;
 use crate::fade::{Arrival, Fades};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::{LiveValue, Stand};
-use crate::node::{Node, Session, Signal};
+use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::{self, Description, Descriptions};
 use crate::parts::{Coming, EdgeKey, Layer, LinkPlace, Name, Part, PartKind, Parts, Way};
 use crate::past::{NotePast, Onset, Past, Taken};
@@ -645,9 +646,26 @@ pub(crate) struct Fault {
 pub(crate) enum Role<S> {
     Source(Gathered<S>),
     Sink,
-    Node(Box<dyn Node<S>>),
+    Node(Box<dyn AnyNode<S>>),
     /// There is no node.
     Vacant,
+}
+
+impl<S: Sample> Places<Running<S>> {
+    /// Lets a new node go on from the one in whose place it comes, before it computes this control step.
+    pub(crate) fn hand_over(&mut self, heir: &Heir, number: u64) {
+        let mut role = std::mem::replace(&mut self[heir.new].role, Role::Vacant);
+        if let (Role::Node(new), Role::Node(old)) = (&mut role, &self[heir.old].role) {
+            // Not that of the box.
+            new.go_on_from_any((**old).as_any());
+        }
+        let new = &mut self[heir.new];
+        new.role = role;
+        // What it has taken over can fall also while nothing reaches it.
+        new.rests = false;
+        // It can have worked something out from what it had before.
+        new.stirred = number;
+    }
 }
 
 /// What the application has brought for the next control step of a source.
@@ -1323,6 +1341,14 @@ impl Plan {
 }
 
 impl<S: Sample> Wiring<S> {
+    /// The first sample at which something reaches the inputs for sound of a new node. `None` if nothing
+    /// leads there.
+    pub(crate) fn first_sound(&self, fades: &Fades<S>) -> Option<u64> {
+        let edges = self.inputs.audio.iter().flat_map(|input| &input.edges);
+        let ways = edges.filter(|edge| edge.way.is_some());
+        ways.map(|edge| fades.first(edge.arrival.coming)).min()
+    }
+
     /// What the audio side needs of the links of a node.
     pub(crate) fn new(part: &Part, pool: &mut Pool<'_, S>) -> Self {
         let mut wiring = Self {

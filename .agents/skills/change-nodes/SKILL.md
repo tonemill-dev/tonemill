@@ -8,7 +8,7 @@ Read the README of the crate first, `crates/tonemill-nodes/README.md`: what it s
 ## A node
 
 1. The design comes first: `docs/design/06-effects.md` or `docs/design/07-instruments.md`.
-2. The documentation at the top of `crates/tonemill-core/src/node.rs` shows a whole node. `crates/tonemill-nodes/src/basic/gain.rs` is the smallest real one, and `crates/tonemill-nodes/src/basic/README.md` says what belongs beside it.
+2. The documentation at the top of `crates/tonemill-core/src/node.rs` shows a whole node. `crates/tonemill-nodes/src/basic/gain.rs` is the smallest real one, and `crates/tonemill-nodes/src/basic/README.md` says what belongs beside it. If the node follows a level, it also needs `go_on_from`, and a case in `crates/tonemill-nodes/tests/nodes/going_on.rs`. No test notices when that is missing.
 3. Add its type to `fill` in `crates/tonemill-nodes/src/lib.rs` and to `every_type` in `crates/tonemill-nodes/tests/nodes/names.rs`. A test fails when one is missing.
 4. Add it to `nodes` in `crates/tonemill-nodes/tests/nodes/every_node.rs`, or to `instruments` in `every_instrument.rs` beside it, once more for each setting that takes another way through the code. **No test notices when it is missing there,** and those are the tests for block sizes, rates, layouts, memory and platforms.
 5. Give it a file of its own in `crates/tonemill-nodes/tests/nodes` for what it promises, with its neutral values among it, and name that file in `main.rs` there. **Without that line its tests never run, and nothing says so.**

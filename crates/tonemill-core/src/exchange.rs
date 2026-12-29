@@ -9,12 +9,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::condition::{Condition, ParameterNumber, Phase};
-use crate::crossing::{Edited, step_of};
+use crate::crossing::{Edited, Heir, step_of};
 use crate::edit::{Checked, EditNumber};
 use crate::fade::length;
 use crate::graph::NodeId;
 use crate::live::{LiveValue, Stand};
-use crate::node::{Node, Session, Signal};
+use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::Kind;
 use crate::parts::{Coming, Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms};
 use crate::past::{NotePast, Past, Taken, events_for, steps_for};
@@ -465,6 +465,8 @@ pub(crate) struct Transition<S> {
     pub(crate) buffers: Vec<AudioBuffer<S>>,
     /// The values of old nodes and those of new ones under the same ids that go on from there.
     pub(crate) kept: Vec<(Slot, Slot)>,
+    /// The new nodes that go on from others.
+    pub(crate) heirs: Vec<Heir>,
     /// Without it, the edit has come back before its memory.
     pub(crate) pasts: Option<Box<Pasts<S>>>,
     /// Takes away what has faded out.
@@ -478,7 +480,7 @@ pub(crate) struct Ingredients<'a, S> {
     /// Any one, as the audio side knows which.
     pub(crate) transport: Transport,
     /// The nodes that were made for this edit.
-    pub(crate) made: BTreeMap<NodeId, Box<dyn Node<S>>>,
+    pub(crate) made: BTreeMap<NodeId, Box<dyn AnyNode<S>>>,
     /// The size of longer lists, if the audio side needs them.
     pub(crate) hands: Option<HandSize>,
 }
@@ -547,6 +549,7 @@ impl<S: Sample> Transition<S> {
             book: Book::new(&to),
             buffers: pool.buffers,
             kept: edited.kept,
+            heirs: edited.heirs,
             pasts: Some(Box::new(Pasts {
                 edit: fade.edit,
                 first: first_pasts,

@@ -1025,6 +1025,12 @@ impl<S: Sample, N: Node<S>> Node<S> for WithinNode<N> {
         }
     }
 
+    fn go_on_from(&mut self, old: &Self) {
+        self.inner.go_on_from(&old.inner);
+        // The core does not leave it out after that.
+        self.rests = false;
+    }
+
     fn end_step(&mut self) -> Activity {
         if !std::mem::take(&mut self.has_begun) {
             return Activity::Resting;

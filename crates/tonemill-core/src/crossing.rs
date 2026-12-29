@@ -22,6 +22,8 @@ pub(crate) struct Touched {
     replaced: BTreeSet<NodeId>,
     /// Nodes that keep the values of those before them.
     renewed: BTreeSet<NodeId>,
+    /// Those of them that begin as after silence.
+    cleared: BTreeSet<NodeId>,
     edges: BTreeSet<EdgeId>,
 }
 
@@ -33,8 +35,12 @@ impl Touched {
                 Change::AddNode { id, .. } | Change::ReplaceNode { id, .. } => {
                     touched.replaced.insert(*id);
                 }
-                Change::ChangeSettings { id, .. } | Change::ClearNode { id } => {
+                Change::ChangeSettings { id, .. } => {
                     touched.renewed.insert(*id);
+                }
+                Change::ClearNode { id } => {
+                    touched.renewed.insert(*id);
+                    touched.cleared.insert(*id);
                 }
                 Change::AddEdge { id, .. } | Change::ReplaceEdge { id, .. } => {
                     touched.edges.insert(*id);
@@ -109,6 +115,14 @@ pub(crate) struct Fitted {
     pub(crate) renewed: Vec<NodeId>,
 }
 
+/// A new node that [goes on from](crate::node::Node::go_on_from) another one until its input has faded
+/// in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Heir {
+    pub(crate) old: Slot,
+    pub(crate) new: Slot,
+}
+
 /// The parts after an edit, and what is to be done on the way there.
 #[derive(Debug)]
 pub(crate) struct Edited {
@@ -119,6 +133,8 @@ pub(crate) struct Edited {
     pub(crate) gains: Vec<(usize, Slot)>,
     /// From which parameter another one takes its value.
     pub(crate) kept: Vec<(Slot, Slot)>,
+    /// The new nodes that go on from others.
+    pub(crate) heirs: Vec<Heir>,
     /// When it applies, as far as the control side can tell.
     pub(crate) fade: Fade,
     /// How many samples after that its first fade begins, and its last one is over.
@@ -163,6 +179,7 @@ impl Parts {
             fresh: Vec::new(),
             gains: Vec::new(),
             kept: Vec::new(),
+            heirs: Vec::new(),
             fade,
             fades: 0..0,
             gap: 0,
@@ -203,6 +220,13 @@ impl Parts {
                 }
             }
             let slot = accounts.rooms.nodes.take_one();
+            let takes_over = node.kind == PartKind::Node
+                && !touched.replaced.contains(&node.id)
+                && !touched.cleared.contains(&node.id);
+            if let Some(&old) = self.nodes.get(&node.id).filter(|_| takes_over) {
+                let new = slot;
+                edited.heirs.push(Heir { old, new });
+            }
             edited.parts.all.insert(slot, Arc::new(part));
             edited.parts.nodes.insert(node.id, slot);
             edited.fresh.push((place, slot));
