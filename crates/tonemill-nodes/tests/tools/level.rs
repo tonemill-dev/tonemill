@@ -239,3 +239,21 @@ fn a_true_peak_comes_with_its_latency_from_any_channel() {
         );
     }
 }
+
+#[test]
+fn a_level_is_a_number_even_where_the_sound_is_none() {
+    let mut sound = noise::<f64>(256);
+    sound[100] = f64::NAN;
+    let mut levels = [0.0; 512];
+    MeanLevel::new(2, rate(48_000), 0.005, 30.0).process([&sound[..]; 2], &mut levels[..256]);
+    assert!(levels[..256].iter().all(|level| !level.is_nan()), "mean");
+    for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        PeakLevel::new(2, rate(48_000), fidelity).process([&sound[..]; 2], &mut levels);
+        assert!(levels.iter().all(|level| !level.is_nan()), "peaks");
+        TruePeak::new(2, fidelity).process([&sound[..]; 2], &mut levels[..256]);
+        assert!(
+            levels[..256].iter().all(|level| !level.is_nan()),
+            "true peaks"
+        );
+    }
+}
