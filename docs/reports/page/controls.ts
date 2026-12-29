@@ -83,7 +83,7 @@ function choice(id: string, control: ChoiceControl, change: (control: Control, v
 }
 
 export function slider(id: string, control: NumberControl, change: (control: Control, value: number) => void): Part<number> {
-  const STEPS = 400;
+  const STEPS = control.step ? (control.high - control.low) / control.step : 400;
   const name = `${id}-${control.name}`;
   const range: [number, number] = [control.low, control.high];
   // As many digits as tell one step from the next.
@@ -94,7 +94,7 @@ export function slider(id: string, control: NumberControl, change: (control: Con
   };
   let last = control.default;
   const input = element("input", {
-    id: name, type: "number", step: "any", min: control.low, max: control.high, inputmode: "decimal",
+    id: name, type: "number", step: control.step ?? "any", min: control.low, max: control.high, inputmode: "decimal",
   });
   const slide = element("input", {
     type: "range", min: 0, max: STEPS, step: 1, "aria-label": `${control.label}, slider`,

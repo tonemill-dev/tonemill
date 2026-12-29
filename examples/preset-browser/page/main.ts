@@ -1,8 +1,8 @@
 /// The page: chooses instruments, presets and melodies, and keeps what is seen in step with the engine.
 
-import { element, slider } from "../../../docs/reports/page/controls.ts";
+import { button, element, slider } from "../../../docs/reports/page/controls.ts";
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
-import type { Catalog, State } from "./messages.ts";
+import type { Catalog, Reach, State } from "./messages.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
 import { Settings } from "./settings.ts";
@@ -23,6 +23,20 @@ function part<T extends Element = HTMLElement>(id: string): T {
   return found as unknown as T;
 }
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/// The name of a key, where C4 is in the middle of a piano.
+function named(key: number): string {
+  const names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+  return `${names[key % 12]}${Math.floor(key / 12) - 1}`;
+}
+
+function reached({ keys, leftOut, all }: Reach): string {
+  if (!keys) return "No key is as low or as high as this melody, so it is silent.";
+  const range = `From ${named(keys[0])} to ${named(keys[1])}.`;
+  // A melody is not so wide that notes could be missing at both ends.
+  const end = keys[0] < 127 - keys[1] ? "low" : "high";
+  return leftOut === 0 ? range : `${range} ${leftOut} of ${all} notes are too ${end} for a key and left out.`;
+}
 
 /// The line beside the Play button has one message at a time: the first of these that there is.
 const messages = { failure: "", error: "", missing: "", loud: "", usual: "The engine is loading." };
@@ -112,7 +126,7 @@ function check(group: string, value: string) {
 }
 
 async function begin() {
-  const { instruments, notes, tempos } = await player.ask<Catalog>("catalog");
+  const { instruments, notes, tempos, transpositions } = await player.ask<Catalog>("catalog");
   const now = () => instruments.find(({ name }) => name === state.instrument) ?? instruments[0];
   /// What was last chosen for each instrument.
   const melodies = new Map<string, string>();
@@ -159,7 +173,10 @@ async function begin() {
         ...instrument.presets.filter((preset) => preset.category === category)
           .map(({ name }) => choice("preset", name, name, select(name))))),
     );
-    melody.replaceChildren(...instrument.melodies.map(({ name }) => element("option", { value: name }, name)));
+    const groups = [...new Set(instrument.melodies.map(({ group }) => group))];
+    melody.replaceChildren(...groups.map((group) => element("optgroup", { label: group },
+      ...instrument.melodies.filter((one) => one.group === group)
+        .map(({ name }) => element("option", { value: name }, name)))));
     drawing.rule(instrument.isStruck);
   }
 
@@ -176,6 +193,12 @@ async function begin() {
     part("chosen").textContent = (preset?.name ?? BASIC) + (changes > 0 ? ", changed" : "");
     part("about").textContent = preset?.text ?? "Every setting at its default.";
     part("suits").textContent = preset?.melody ? `Suits this preset: ${preset.melody}` : "";
+    for (const input of transposition.part.querySelectorAll("input")) input.disabled = instrument?.isStruck ?? false;
+    unmoved.disabled = semitones === 0 || (instrument?.isStruck ?? false);
+    transposition.part.classList.toggle("idle", instrument?.isStruck ?? false);
+    part("reach").textContent = instrument?.isStruck
+      ? "Each key is another drum, so there is nothing to transpose."
+      : reached(state.reach);
     say("usual", instrument?.melodies.find(({ name }) => name === state.melody)?.text ?? "");
     void share.show();
   };
@@ -199,10 +222,30 @@ async function begin() {
     speed.set(Math.round(value));
     void change("tempo", `tempo ${Math.round(value)}`);
   });
+  const [lowest, highest] = transpositions;
+  const transpose: NumberControl = {
+    name: "transpose", label: "Transpose", unit: "semitones",
+    low: lowest, high: highest, default: 0, isLogarithmic: false, step: 1,
+  };
+  let semitones = transpose.default;
+  const move = (value: number) => {
+    semitones = Math.round(value);
+    transposition.set(semitones);
+    void change("transpose", `transpose ${semitones}`);
+  };
+  const transposition = slider("play", transpose, (_, value) => move(value));
+  const unmoved = button("Back to 0", () => {
+    // The button goes to sleep, and the keyboard would start again at the top of the page.
+    transposition.part.querySelector("input")?.focus();
+    move(0);
+  });
+  transposition.part.classList.add("wide");
+  transposition.part.querySelector("label")?.after(unmoved);
+  transposition.set(semitones);
   volume.set(VOLUME.default);
   player.firstVolume = VOLUME.default;
   speed.set(tempo.default);
-  part("playback").append(volume.part, speed.part);
+  part("playback").append(volume.part, speed.part, transposition.part);
 
   await run(`select ${instruments[0]?.name}\n`);
   await run(`tempo ${tempo.default}`);
@@ -216,9 +259,9 @@ async function begin() {
   await useAddress();
   window.addEventListener("hashchange", () => void useAddress());
 
-  const button = part<HTMLButtonElement>("play");
-  button.addEventListener("click", () => void (isPlaying ? stop() : play()));
-  button.disabled = messages.failure !== "";
+  const playing = part<HTMLButtonElement>("play");
+  playing.addEventListener("click", () => void (isPlaying ? stop() : play()));
+  playing.disabled = messages.failure !== "";
 
   function frame(time: number) {
     const isStruck = now()?.isStruck ?? false;

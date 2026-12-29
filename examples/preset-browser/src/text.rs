@@ -462,7 +462,8 @@ mod tests {
                 };
                 let described = Described::new(&sound, &types, &session).expect("a valid sound");
                 let text = sound.write(&described);
-                assert!(text.len() < 2_000, "{}: {}", preset.name, text.len());
+                // A link holds it.
+                assert!(text.len() < 4_000, "{}: {}", preset.name, text.len());
                 let (back, problems) = read(&text, &types, &session).expect("a valid text");
                 assert_eq!(problems, [""; 0], "{}", preset.name);
                 let [one, other] = [&preset, &back.values];

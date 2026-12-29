@@ -1,16 +1,20 @@
-//! What the instruments play: short loops in 4/4, as data.
+//! What the instruments play: short loops, as data.
 
 /// A loop.
 #[derive(Debug)]
 pub(crate) struct Melody {
     /// Its name.
     pub(crate) name: &'static str,
+    /// The heading under which it is listed, together with its neighbours.
+    pub(crate) group: &'static str,
     /// What one hears with it.
     pub(crate) text: &'static str,
-    /// Its length in bars.
-    pub(crate) bars: u32,
+    /// Its length in sixteenths.
+    pub(crate) length: u32,
     /// Its notes, in any order.
     pub(crate) notes: fn() -> Vec<Written>,
+    /// What changes while they are held, in the order of time.
+    pub(crate) moves: &'static [Move],
 }
 
 /// A note. All times are in sixteenths from the start of the loop.
@@ -24,15 +28,47 @@ pub(crate) struct Written {
     pub(crate) velocity: f64,
 }
 
-/// Sixteenths in a bar.
-pub(crate) const BAR: u32 = 16;
+/// Something about a note goes elsewhere in a straight line. Times are in sixteenths from the start of
+/// the loop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Move {
+    /// The place of the note in the list.
+    pub(crate) note: usize,
+    pub(crate) start: u32,
+    /// How long it takes. A move of length 0 at the start of a note says how the note begins.
+    pub(crate) length: u32,
+    pub(crate) to: To,
+}
+
+/// What a note goes to. It begins with no bend, pressure 0 and timbre 0.5.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum To {
+    /// So many semitones from its key.
+    Bend(f64),
+    /// How hard the key is held down, from 0 to 1.
+    Pressure(f64),
+    /// From 0 to 1.
+    Timbre(f64),
+}
+
+/// Sixteenths in a bar of 4/4.
+const BAR: u32 = 16;
+/// And of 6/8.
+const SIX_EIGHTHS: u32 = 12;
+
+const LINES: &str = "Melodies";
+const HARMONY: &str = "Chords";
+const BASS: &str = "Bass";
+const COMPARING: &str = "To compare sounds";
+const RHYTHM: &str = "Beats";
 
 /// For everything with a pitch.
 pub(crate) const TUNES: &[Melody] = &[
     Melody {
         name: "Slow line",
+        group: LINES,
         text: "A calm melody. Some of its notes overlap, so that a glide is heard.",
-        bars: 8,
+        length: 8 * BAR,
         notes: || {
             written(&[
                 (0, 9, 69, 0.7),
@@ -50,11 +86,13 @@ pub(crate) const TUNES: &[Melody] = &[
                 (112, 11, 69, 0.6),
             ])
         },
+        moves: &[],
     },
     Melody {
         name: "Low line",
+        group: LINES,
         text: "Long, low notes with room between them.",
-        bars: 8,
+        length: 8 * BAR,
         notes: || {
             written(&[
                 (0, 14, 45, 0.7),
@@ -68,23 +106,209 @@ pub(crate) const TUNES: &[Melody] = &[
                 (112, 13, 45, 0.6),
             ])
         },
+        moves: &[],
+    },
+    Melody {
+        name: "Bends and pressure",
+        group: LINES,
+        text: "Notes that bend, swell and change their colour while they are held.",
+        length: 8 * BAR,
+        notes: || {
+            written(&[
+                (0, 12, 69, 0.7),
+                (12, 4, 72, 0.65),
+                (16, 14, 74, 0.7),
+                (32, 15, 71, 0.7),
+                (48, 14, 64, 0.6),
+                (64, 6, 67, 0.7),
+                (69, 12, 69, 0.75),
+                (84, 11, 76, 0.8),
+                (96, 14, 74, 0.75),
+                (112, 12, 69, 0.6),
+            ])
+        },
+        moves: &[
+            moved(0, 0, 0, To::Bend(-2.0)),
+            moved(0, 1, 2, To::Bend(0.0)),
+            moved(0, 6, 4, To::Pressure(0.7)),
+            moved(0, 10, 2, To::Pressure(0.0)),
+            moved(2, 22, 2, To::Bend(2.0)),
+            moved(2, 26, 2, To::Bend(0.0)),
+            moved(3, 34, 5, To::Timbre(1.0)),
+            moved(3, 41, 5, To::Timbre(0.5)),
+            moved(4, 50, 8, To::Pressure(1.0)),
+            moved(4, 58, 4, To::Pressure(0.0)),
+            moved(6, 74, 2, To::Bend(3.0)),
+            moved(6, 78, 2, To::Bend(0.0)),
+            moved(7, 88, 1, To::Bend(-2.0)),
+            moved(7, 91, 1, To::Bend(0.0)),
+            moved(8, 98, 6, To::Timbre(0.0)),
+            moved(8, 104, 4, To::Timbre(0.5)),
+            moved(9, 113, 5, To::Pressure(0.8)),
+            moved(9, 119, 5, To::Bend(-12.0)),
+        ],
+    },
+    Melody {
+        name: "Call and answer",
+        group: LINES,
+        text: "A short phrase, an answer below it, and long rests in which each sound dies away.",
+        length: 8 * BAR,
+        notes: || {
+            written(&[
+                (0, 2, 76, 0.85),
+                (2, 2, 74, 0.7),
+                (4, 4, 72, 0.8),
+                (32, 2, 60, 0.6),
+                (34, 2, 62, 0.6),
+                (36, 4, 57, 0.7),
+                (64, 1, 79, 0.9),
+                (66, 1, 79, 0.7),
+                (68, 3, 76, 0.85),
+                (96, 2, 55, 0.6),
+                (98, 2, 59, 0.6),
+                (100, 6, 57, 0.65),
+            ])
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Two hands",
+        group: LINES,
+        text: "A melody above a moving bass, high and low at once.",
+        length: 4 * BAR,
+        notes: || {
+            written(&[
+                (0, 8, 38, 0.6),
+                (8, 4, 45, 0.5),
+                (12, 4, 53, 0.5),
+                (16, 8, 43, 0.6),
+                (24, 4, 50, 0.5),
+                (28, 4, 59, 0.5),
+                (32, 8, 36, 0.6),
+                (40, 4, 48, 0.5),
+                (44, 4, 55, 0.5),
+                (48, 8, 45, 0.6),
+                (56, 4, 52, 0.5),
+                (60, 4, 61, 0.5),
+                (0, 6, 77, 0.8),
+                (6, 2, 76, 0.6),
+                (8, 4, 74, 0.7),
+                (12, 4, 69, 0.6),
+                (16, 8, 71, 0.75),
+                (24, 2, 74, 0.6),
+                (26, 2, 76, 0.65),
+                (28, 4, 77, 0.75),
+                (32, 6, 76, 0.8),
+                (38, 2, 72, 0.6),
+                (40, 6, 67, 0.65),
+                (46, 2, 69, 0.55),
+                (48, 4, 73, 0.75),
+                (52, 4, 76, 0.7),
+                (56, 6, 69, 0.65),
+            ])
+        },
+        moves: &[],
     },
     Melody {
         name: "Chords",
+        group: HARMONY,
         text: "Four notes at a time, each chord a bar long.",
-        bars: 8,
+        length: 8 * BAR,
         notes: || chords(&PROGRESSION, &[(0, 15)], 0.6),
+        moves: &[],
     },
     Melody {
         name: "Short chords",
+        group: HARMONY,
         text: "The same chords, played briefly between the beats.",
-        bars: 8,
+        length: 8 * BAR,
         notes: || chords(&PROGRESSION, &[(2, 2), (6, 1), (10, 2), (13, 1)], 0.75),
+        moves: &[],
+    },
+    Melody {
+        name: "Slow chords",
+        group: HARMONY,
+        text: "Some of the five voices hold on while the others move.",
+        length: 8 * BAR,
+        notes: || {
+            written(&[
+                (0, 32, 45, 0.6),
+                (32, 32, 41, 0.6),
+                (64, 32, 48, 0.6),
+                (96, 30, 43, 0.6),
+                (0, 96, 52, 0.55),
+                (96, 30, 50, 0.55),
+                (0, 64, 60, 0.55),
+                (64, 62, 55, 0.55),
+                (0, 32, 67, 0.55),
+                (32, 32, 69, 0.55),
+                (64, 62, 67, 0.55),
+                (0, 32, 71, 0.6),
+                (32, 64, 72, 0.6),
+                (96, 30, 71, 0.6),
+            ])
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Rising arpeggio",
+        group: HARMONY,
+        text: "Broken chords from low to high, where each note is held for the next ones.",
+        length: 4 * BAR,
+        notes: || {
+            const CHORDS: [[u8; 8]; 4] = [
+                [50, 57, 60, 65, 69, 72, 76, 81],
+                [46, 53, 60, 62, 65, 69, 74, 77],
+                [48, 55, 60, 64, 67, 71, 74, 79],
+                [45, 52, 57, 61, 64, 69, 73, 76],
+            ];
+            let bars = (0..).step_by(BAR as usize).zip(CHORDS);
+            let notes = bars.flat_map(|(bar, chord)| {
+                (0..)
+                    .step_by(2)
+                    .zip(chord)
+                    .map(move |(step, pitch)| Written {
+                        start: bar + step,
+                        length: BAR - step,
+                        pitch,
+                        velocity: if step == 0 { 0.75 } else { 0.55 },
+                    })
+            });
+            notes.collect()
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Fast notes",
+        group: HARMONY,
+        text: "Broken chords in even sixteenths, up and down.",
+        length: 4 * BAR,
+        notes: || {
+            const CHORDS: [[u8; 5]; 4] = [
+                [57, 64, 69, 72, 76],
+                [53, 60, 65, 69, 72],
+                [60, 64, 67, 72, 76],
+                [55, 62, 67, 71, 74],
+            ];
+            const WAY: [usize; 16] = [0, 1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 2, 1];
+            let bars = (0..).step_by(BAR as usize).zip(CHORDS);
+            let notes = bars.flat_map(|(bar, chord)| {
+                (0..).zip(WAY).map(move |(step, place)| Written {
+                    start: bar + step,
+                    length: 1,
+                    pitch: chord[place],
+                    velocity: if step % 4 == 0 { 0.8 } else { 0.55 },
+                })
+            });
+            notes.collect()
+        },
+        moves: &[],
     },
     Melody {
         name: "Bass line",
+        group: BASS,
         text: "Low notes, soft and hard ones, short and slurred.",
-        bars: 4,
+        length: 4 * BAR,
         notes: || {
             written(&[
                 (0, 3, 33, 0.9),
@@ -112,36 +336,99 @@ pub(crate) const TUNES: &[Melody] = &[
                 (60, 3, 32, 0.7),
             ])
         },
+        moves: &[],
     },
     Melody {
-        name: "Fast notes",
-        text: "Broken chords in even sixteenths, up and down.",
-        bars: 4,
+        name: "Leaping bass",
+        group: BASS,
+        text: "Off the beat, with rests and octaves, for how fast a sound begins and ends.",
+        length: 4 * BAR,
         notes: || {
-            const CHORDS: [[u8; 5]; 4] = [
-                [57, 64, 69, 72, 76],
-                [53, 60, 65, 69, 72],
-                [60, 64, 67, 72, 76],
-                [55, 62, 67, 71, 74],
-            ];
-            const WAY: [usize; 16] = [0, 1, 2, 3, 4, 3, 2, 1, 2, 3, 4, 3, 2, 3, 2, 1];
-            let bars = (0..).step_by(BAR as usize).zip(CHORDS);
-            let notes = bars.flat_map(|(bar, chord)| {
-                (0..).zip(WAY).map(move |(step, place)| Written {
-                    start: bar + step,
-                    length: 1,
-                    pitch: chord[place],
-                    velocity: if step % 4 == 0 { 0.8 } else { 0.55 },
+            written(&[
+                (0, 2, 38, 0.9),
+                (3, 1, 50, 0.6),
+                (6, 2, 38, 0.7),
+                (10, 1, 50, 0.65),
+                (11, 2, 45, 0.7),
+                (16, 2, 38, 0.9),
+                (19, 1, 50, 0.6),
+                (23, 3, 41, 0.8),
+                (28, 1, 53, 0.65),
+                (30, 2, 43, 0.7),
+                (35, 3, 43, 0.85),
+                (39, 1, 55, 0.6),
+                (42, 2, 43, 0.7),
+                (46, 1, 55, 0.6),
+                (47, 3, 46, 0.8),
+                (54, 1, 45, 0.7),
+                (55, 1, 57, 0.6),
+                (58, 2, 45, 0.75),
+                (62, 1, 40, 0.6),
+                (63, 1, 37, 0.65),
+            ])
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Long note",
+        group: COMPARING,
+        text: "One note for three bars and a bar of rest, for sounds that move by themselves.",
+        length: 4 * BAR,
+        notes: || written(&[(0, 3 * BAR, 45, 0.8)]),
+        moves: &[],
+    },
+    Melody {
+        name: "Five octaves",
+        group: COMPARING,
+        text: "One long note in each octave, from low to high.",
+        length: 10 * BAR,
+        notes: || {
+            written(&[
+                (0, 24, 33, 0.75),
+                (32, 24, 45, 0.75),
+                (64, 24, 57, 0.75),
+                (96, 24, 69, 0.75),
+                (128, 24, 81, 0.75),
+            ])
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Rising strength",
+        group: COMPARING,
+        text: "The same key from soft to hard, first low and then high.",
+        length: 4 * BAR,
+        notes: || {
+            let notes = (1..=8).flat_map(|level| {
+                [(0, 45), (2 * BAR, 69)].map(|(start, pitch)| Written {
+                    start: start + 4 * (level - 1),
+                    length: 3,
+                    pitch,
+                    velocity: f64::from(level) / 8.0,
                 })
             });
             notes.collect()
         },
+        moves: &[],
     },
     Melody {
-        name: "Long note",
-        text: "One note for three bars and a bar of rest, for sounds that move by themselves.",
-        bars: 4,
-        notes: || written(&[(0, 3 * BAR, 45, 0.8)]),
+        name: "Whole range",
+        group: COMPARING,
+        text: "A scale over five octaves, for what changes with the height and what stays.",
+        length: 5 * BAR,
+        notes: || {
+            let scale = (36..=96).filter(|key| [0, 2, 4, 5, 7, 9, 11].contains(&(key % 12)));
+            let notes = (0..).step_by(2).zip(scale);
+            notes
+                .map(|(start, pitch)| Written {
+                    start,
+                    length: 2,
+                    pitch,
+                    velocity: 0.7,
+                })
+                .collect()
+        },
+        moves: &[],
     },
 ];
 
@@ -149,8 +436,9 @@ pub(crate) const TUNES: &[Melody] = &[
 pub(crate) const BEATS: &[Melody] = &[
     Melody {
         name: "Plain beat",
+        group: RHYTHM,
         text: "Bass drum, snare and hi-hat.",
-        bars: 2,
+        length: 2 * BAR,
         notes: || {
             strokes(&[
                 (36, 0.9, &[0, 7, 10, 16, 26]),
@@ -163,11 +451,30 @@ pub(crate) const BEATS: &[Melody] = &[
                 (46, 0.6, &[30]),
             ])
         },
+        moves: &[],
+    },
+    Melody {
+        name: "Sparse beat",
+        group: RHYTHM,
+        text: "Few strokes with room between them, so that each one rings out.",
+        length: 4 * BAR,
+        notes: || {
+            strokes(&[
+                (36, 0.9, &[0, 22, 32, 54]),
+                (37, 0.65, &[8, 40]),
+                (38, 0.7, &[24, 56]),
+                (44, 0.4, &[4, 12, 20, 28, 36, 44, 52, 60]),
+                (53, 0.45, &[14, 46]),
+                (41, 0.6, &[62]),
+            ])
+        },
+        moves: &[],
     },
     Melody {
         name: "Busy beat",
+        group: RHYTHM,
         text: "Soft and hard strokes close together, with cymbals and toms.",
-        bars: 4,
+        length: 4 * BAR,
         notes: || {
             strokes(&[
                 (49, 0.8, &[0]),
@@ -186,11 +493,83 @@ pub(crate) const BEATS: &[Melody] = &[
                 (43, 0.85, &[60, 61, 62]),
             ])
         },
+        moves: &[],
+    },
+    Melody {
+        name: "Beat in six",
+        group: RHYTHM,
+        text: "Six eighths in a bar, with soft strokes between the loud ones.",
+        length: 4 * SIX_EIGHTHS,
+        notes: || {
+            strokes(&[
+                (36, 0.9, &[0, 10, 12, 24, 34, 36, 40]),
+                (38, 0.85, &[6, 18, 30, 42]),
+                (38, 0.25, &[4, 9, 16, 21, 28, 33]),
+                (42, 0.6, &[0, 6, 12, 18, 24, 30, 36, 42]),
+                (
+                    42,
+                    0.35,
+                    &[2, 4, 8, 10, 14, 16, 20, 22, 26, 28, 32, 34, 38, 40],
+                ),
+                (48, 0.7, &[43, 44]),
+                (45, 0.75, &[45]),
+                (41, 0.8, &[46, 47]),
+            ])
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Hand drums",
+        group: RHYTHM,
+        text: "Congas, bongos, maracas, claves and a cowbell.",
+        length: 2 * BAR,
+        notes: || {
+            strokes(&[
+                (62, 0.5, &[0, 2, 8, 16, 18, 24]),
+                (63, 0.75, &[3, 10, 12, 19, 26]),
+                (64, 0.8, &[6, 14, 22, 27, 30]),
+                (60, 0.6, &[4, 5, 21]),
+                (61, 0.65, &[15, 31]),
+                (70, 0.5, &[0, 4, 8, 12, 16, 20, 24, 28]),
+                (70, 0.3, &[2, 6, 10, 14, 18, 22, 26, 30]),
+                (75, 0.5, &[0, 5, 11, 20, 25]),
+                (56, 0.4, &[8, 24]),
+            ])
+        },
+        moves: &[],
+    },
+    Melody {
+        name: "Rolls and cymbals",
+        group: COMPARING,
+        text: "A snare and a cymbal from soft to loud, and a cymbal that a hand stops.",
+        length: 4 * BAR,
+        notes: || {
+            let mut notes = written(&[
+                (16, 12, 49, 0.9),
+                (48, 12, 49, 0.9),
+                (16, 2, 36, 0.9),
+                (48, 2, 36, 0.9),
+            ]);
+            for (first, pitch) in [(0, 38), (32, 57)] {
+                notes.extend((0..BAR).map(|step| Written {
+                    start: first + step,
+                    length: 1,
+                    pitch,
+                    velocity: 0.1 + 0.05 * f64::from(step),
+                }));
+            }
+            notes
+        },
+        moves: &[
+            moved(0, 22, 1, To::Pressure(1.0)),
+            moved(1, 50, 8, To::Timbre(0.0)),
+        ],
     },
     Melody {
         name: "One after the other",
+        group: COMPARING,
         text: "Every sound of the kit in the order of its keys, one on each beat.",
-        bars: 12,
+        length: 12 * BAR,
         notes: || {
             let keys = (0..).step_by(4).zip(35..=81);
             let notes = keys.map(|(start, pitch)| Written {
@@ -201,6 +580,7 @@ pub(crate) const BEATS: &[Melody] = &[
             });
             notes.collect()
         },
+        moves: &[],
     },
 ];
 
@@ -227,6 +607,15 @@ fn written(notes: &[(u32, u32, u8, f64)]) -> Vec<Written> {
             velocity,
         });
     notes.collect()
+}
+
+const fn moved(note: usize, start: u32, length: u32, to: To) -> Move {
+    Move {
+        note,
+        start,
+        length,
+        to,
+    }
 }
 
 /// Every chord at each of these starts in its bar, with these lengths.
@@ -262,6 +651,41 @@ fn strokes(lines: &[(u8, f64, &[u32])]) -> Vec<Written> {
 mod tests {
     use super::*;
 
+    /// A move would do nothing before or after its note, and two at once would be one.
+    #[test]
+    fn every_move_belongs_to_a_note_that_is_held() {
+        for melody in TUNES.iter().chain(BEATS) {
+            let notes = (melody.notes)();
+            assert!(melody.moves.is_sorted_by_key(|one| one.start));
+            for (index, one) in melody.moves.iter().enumerate() {
+                let (note, end) = (notes[one.note], one.start + one.length);
+                assert!(note.start <= one.start && end <= note.start + note.length);
+                let kind = std::mem::discriminant(&one.to);
+                let mut later = melody.moves[index + 1..].iter();
+                let next = later.find(|other| {
+                    other.note == one.note && std::mem::discriminant(&other.to) == kind
+                });
+                assert!(next.is_none_or(|next| next.start >= end), "{one:?}");
+            }
+        }
+    }
+
+    /// A list shows each group once.
+    #[test]
+    fn groups_stay_together_and_names_differ() {
+        for melodies in [TUNES, BEATS] {
+            let mut groups: Vec<_> = melodies.iter().map(|melody| melody.group).collect();
+            groups.dedup();
+            let mut names: Vec<_> = melodies.iter().map(|melody| melody.name).collect();
+            for list in [&mut groups, &mut names] {
+                let count = list.len();
+                list.sort_unstable();
+                list.dedup();
+                assert_eq!(list.len(), count, "{list:?}");
+            }
+        }
+    }
+
     /// Otherwise a note would hang over into the next round, or be cut off by itself.
     #[test]
     fn every_note_ends_within_its_loop_and_before_it_is_played_again() {
@@ -270,7 +694,7 @@ mod tests {
             assert!(!notes.is_empty(), "{}", melody.name);
             notes.sort_by_key(|note| (note.pitch, note.start));
             for note in &notes {
-                assert!(note.length > 0 && note.start + note.length <= BAR * melody.bars);
+                assert!(note.length > 0 && note.start + note.length <= melody.length);
                 assert!(note.velocity > 0.0 && note.velocity <= 1.0);
             }
             for pair in notes.windows(2) {

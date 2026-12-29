@@ -5,6 +5,7 @@
 //! ahead of the loudspeaker that is.
 
 use std::num::NonZeroU32;
+use std::ops::{Range, RangeInclusive};
 
 use tonemill::audio::{AudioIo, AudioSide};
 use tonemill::condition::Condition;
@@ -19,11 +20,12 @@ use tonemill::preset::Preset;
 use tonemill::registry::Registry;
 use tonemill::unit::{Decibels, Plain, Seconds};
 use tonemill::{
-    Amount, Audio, Flicks, Meter, NoteAction, NoteId, Pitch, Position, SampleRate, Tempo, Transport,
+    Amount, Audio, Flicks, Meter, NoteAction, NoteChange, NoteId, Pitch, Position, SampleRate,
+    Tempo, Transport,
 };
 
 use crate::instruments::{INSTRUMENTS, Instrument};
-use crate::melodies::{BAR, Melody};
+use crate::melodies::{Melody, Move, To};
 use crate::text::{self, At, Described, Sound};
 
 const INSTRUMENT: NodeId = NodeId::from_name("instrument");
@@ -38,6 +40,10 @@ const LOUDEST: f64 = -9.0;
 const GLIDE: Flicks = Flicks::new(Flicks::PER_SECOND / 50);
 /// The slowest and the fastest tempo, in quarter notes in a minute.
 pub(crate) const TEMPOS: [u32; 2] = [40, 200];
+/// How far a melody can be moved down and up, in semitones.
+pub(crate) const TRANSPOSITIONS: [i32; 2] = [-36, 36];
+/// The keys of MIDI.
+const KEYS: RangeInclusive<i32> = 0..=127;
 /// What counts as silence, as a peak: -100 dB.
 const SILENT: f32 = 1e-5;
 
@@ -61,6 +67,8 @@ pub(crate) struct Engine {
     transport: Transport,
     tempo: Tempo,
     melody: &'static Melody,
+    /// How far notes with a pitch are moved, in semitones.
+    transposition: i32,
     playing: Option<Playing>,
     /// When the present node comes in. What is sent for an earlier time would go to the one before.
     since: Flicks,
@@ -70,7 +78,7 @@ pub(crate) struct Engine {
 
 /// The way through a melody that is repeated.
 struct Playing {
-    /// Its starts and ends in the order of time, with ends before starts.
+    /// What happens, in the order of time. At one time, ends come before starts and moves after them.
     steps: Vec<Step>,
     /// How often the melody was played to its end, and the next step.
     rounds: i64,
@@ -86,16 +94,47 @@ struct Step {
     at: u32,
     /// The place of the note in the melody.
     note: usize,
-    /// How it is struck, or `None` for its end.
-    start: Option<(Pitch, Amount)>,
+    what: What,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum What {
+    End,
+    /// A note of this key begins.
+    Start(i32, Amount),
+    Move(Move),
 }
 
 /// A note that sounds.
 #[derive(Debug, Clone, Copy)]
 struct Held {
     id: NoteId,
-    pitch: Pitch,
+    /// Where its key is, after transposing.
+    key: f64,
     velocity: Amount,
+    /// In semitones from the key.
+    bend: Way,
+    pressure: Way,
+    timbre: Way,
+}
+
+/// A value of a note that goes somewhere in a straight line, and stays there.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    from: f64,
+    to: f64,
+    start: Flicks,
+    end: Flicks,
+}
+
+/// Where the notes of the melody lie after transposing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reach {
+    /// The lowest and the highest key that is played, unless there is none.
+    pub(crate) keys: Option<[i32; 2]>,
+    /// How many notes are left out, as there are no such keys, and how many there are in all.
+    pub(crate) left_out: usize,
+    pub(crate) all: usize,
 }
 
 /// What changes for somebody who looks at the sound.
@@ -149,6 +188,7 @@ impl Engine {
             transport: Transport::new(rate, tempo, meter),
             tempo,
             melody: &instrument.melodies[0],
+            transposition: 0,
             playing: None,
             since: Flicks::ZERO,
             events: Vec::new(),
@@ -170,6 +210,24 @@ impl Engine {
 
     pub(crate) const fn melody(&self) -> &'static Melody {
         self.melody
+    }
+
+    /// Where the melody lies. For an instrument without pitches, this says nothing.
+    pub(crate) fn reach(&self) -> Reach {
+        let notes = (self.melody.notes)();
+        let keys = notes
+            .iter()
+            .map(|note| i32::from(note.pitch) + self.transposition);
+        let mut played: Vec<_> = keys.filter(|key| KEYS.contains(key)).collect();
+        played.sort_unstable();
+        Reach {
+            keys: played
+                .first()
+                .zip(played.last())
+                .map(|(low, high)| [*low, *high]),
+            left_out: notes.len() - played.len(),
+            all: notes.len(),
+        }
     }
 
     pub(crate) const fn types(&self) -> &Registry<f32> {
@@ -359,9 +417,11 @@ impl Engine {
         let held = self.playing.iter().flat_map(|playing| playing.held.clone());
         let held: Vec<_> = held.collect();
         for note in &held {
-            self.control
-                .send_note(INSTRUMENT, time, note.start())
-                .map_err(told)?;
+            for action in note.again(time) {
+                self.control
+                    .send_note(INSTRUMENT, time, action)
+                    .map_err(told)?;
+            }
         }
         if !held.is_empty() {
             self.tell(time, true);
@@ -422,6 +482,16 @@ impl Engine {
         self.control.send_transport(self.transport).map_err(told)
     }
 
+    /// Moves the melody by so many semitones. Notes that sound stay where they are.
+    pub(crate) fn transpose(&mut self, semitones: i32) -> Result<(), String> {
+        let [lowest, highest] = TRANSPOSITIONS;
+        if !(lowest..=highest).contains(&semitones) {
+            return Err(format!("{semitones} is not from {lowest} to {highest}."));
+        }
+        self.transposition = semitones;
+        Ok(())
+    }
+
     /// Computes the next samples.
     pub(crate) fn compute(&mut self, frames: u32) -> Result<Computed, String> {
         let rate = self.session().rate();
@@ -451,17 +521,37 @@ impl Engine {
 
     /// Sends everything of the melody before a time that the core does not have yet.
     fn play_until(&mut self, end: Flicks) -> Result<(), String> {
+        // Each key of a kit is a drum, and not a pitch.
+        let is_struck = self.sound.instrument.is_struck;
+        let transposition = if is_struck { 0 } else { self.transposition };
+        let now = self.now();
+        // The eye follows a bend from piece to piece, and a little longer, to where it ends.
+        let held = self.playing.iter().flat_map(|playing| &playing.held);
+        let mut bends = held.map(|note| note.bend.start..note.bend.end + GLIDE);
+        if bends.any(|bend| bend.contains(&now)) {
+            self.tell(now, false);
+        }
         while let Some(playing) = &mut self.playing {
             let (step, position) = playing.next();
             let time = self.transport.time(position).filter(|time| *time < end);
             let Some(time) = time else { break };
-            let action = playing.take(step);
             // It may lie within the reach of an edit that was sent before it.
-            let time = time.max(self.now());
-            self.control
-                .send_note(INSTRUMENT, time, action)
-                .map_err(told)?;
-            self.tell(time, step.start.is_some());
+            let time = time.max(now);
+            let until = match step.what {
+                What::Move(one) => {
+                    let end = self
+                        .transport
+                        .time(playing.position(one.start + one.length));
+                    end.map_or(time, |end| end.max(time))
+                }
+                _ => time,
+            };
+            if let Some(action) = playing.take(step, transposition, time..until) {
+                self.control
+                    .send_note(INSTRUMENT, time, action)
+                    .map_err(told)?;
+                self.tell(time, matches!(step.what, What::Start(..)));
+            }
         }
         Ok(())
     }
@@ -470,7 +560,7 @@ impl Engine {
     fn tell(&mut self, time: Flicks, is_strike: bool) {
         let sample = time.sample(self.session().rate());
         let held = self.playing.iter().flat_map(|playing| &playing.held);
-        let held: Vec<_> = held.map(|note| note.pitch.hertz()).collect();
+        let held: Vec<_> = held.map(|note| note.pitch(time).hertz()).collect();
         match self.events.last_mut() {
             Some(last) if last.sample == sample => {
                 last.held = held;
@@ -485,18 +575,82 @@ impl Engine {
     }
 }
 
-impl Held {
-    const fn start(&self) -> NoteAction {
-        let Self {
-            id,
-            pitch,
-            velocity,
-        } = *self;
-        NoteAction::Start {
-            id,
-            pitch,
-            velocity,
+impl Way {
+    /// It has always been there.
+    const fn at_rest(value: f64) -> Self {
+        Self {
+            from: value,
+            to: value,
+            start: Flicks::ZERO,
+            end: Flicks::ZERO,
         }
+    }
+
+    fn at(&self, time: Flicks) -> f64 {
+        if time >= self.end {
+            return self.to;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "a few seconds are exact")]
+        let [passed, all] =
+            [time.max(self.start), self.end].map(|to| (to - self.start).get() as f64);
+        self.from + (self.to - self.from) * passed / all
+    }
+
+    /// Leaves from where it is at the beginning of a time, and arrives at its end.
+    fn go(&mut self, to: f64, over: &Range<Flicks>) {
+        *self = Self {
+            from: self.at(over.start),
+            to,
+            start: over.start,
+            end: over.end,
+        };
+    }
+}
+
+impl Held {
+    fn new(id: NoteId, key: i32, velocity: Amount) -> Self {
+        Self {
+            id,
+            key: f64::from(key),
+            velocity,
+            bend: Way::at_rest(0.0),
+            pressure: Way::at_rest(0.0),
+            timbre: Way::at_rest(0.5),
+        }
+    }
+
+    fn pitch(&self, time: Flicks) -> Pitch {
+        self.bent(self.bend.at(time))
+    }
+
+    fn bent(&self, bend: f64) -> Pitch {
+        Pitch::new(self.key + bend).expect("a bend of a few octaves at most")
+    }
+
+    /// What starts it at this time, with everything where it is by then and on its way.
+    fn again(&self, time: Flicks) -> impl Iterator<Item = NoteAction> {
+        let Self { id, velocity, .. } = *self;
+        let start = NoteAction::Start {
+            id,
+            pitch: self.pitch(time),
+            velocity,
+        };
+        let change = move |to, end: Flicks| NoteAction::Change {
+            id,
+            to,
+            over: end.max(time) - time,
+        };
+        let pressure = |value| NoteChange::Pressure(Amount::clamped(value));
+        let timbre = |value| NoteChange::Timbre(Amount::clamped(value));
+        [
+            start,
+            change(pressure(self.pressure.at(time)), time),
+            change(timbre(self.timbre.at(time)), time),
+            change(NoteChange::Pitch(self.bent(self.bend.to)), self.bend.end),
+            change(pressure(self.pressure.to), self.pressure.end),
+            change(timbre(self.timbre.to), self.timbre.end),
+        ]
+        .into_iter()
     }
 }
 
@@ -504,55 +658,94 @@ impl Playing {
     fn new(melody: &Melody) -> Self {
         let notes = (melody.notes)();
         let steps = notes.iter().enumerate().flat_map(|(note, written)| {
-            let pitch = Pitch::new(written.pitch.into()).expect("a key of MIDI");
-            let start = Some((pitch, Amount::clamped(written.velocity)));
+            let start = What::Start(written.pitch.into(), Amount::clamped(written.velocity));
             let end = written.start + written.length;
-            [(written.start, start), (end, None)].map(|(at, start)| Step { at, note, start })
+            [(written.start, start), (end, What::End)].map(|(at, what)| Step { at, note, what })
         });
-        let mut steps: Vec<_> = steps.collect();
-        steps.sort_by_key(|step| (step.at, step.start.is_some()));
+        let moves = melody.moves.iter().map(|one| Step {
+            at: one.start,
+            note: one.note,
+            what: What::Move(*one),
+        });
+        let mut steps: Vec<_> = steps.chain(moves).collect();
+        steps.sort_by_key(|step| {
+            let order = match step.what {
+                What::End => 0,
+                What::Start(..) => 1,
+                What::Move(_) => 2,
+            };
+            (step.at, order)
+        });
         Self {
             steps,
             rounds: 0,
             next: 0,
-            length: melody.bars * BAR,
+            length: melody.length,
             held: Vec::new(),
         }
     }
 
     /// The step that comes next, and its place in the music.
     fn next(&self) -> (Step, Position) {
-        const QUARTER: NonZeroU32 = NonZeroU32::new(4).expect("not 0");
         let step = self.steps[self.next];
-        let sixteenths = self.rounds * i64::from(self.length) + i64::from(step.at);
-        let position = Position::from_ticks(sixteenths, QUARTER);
-        (step, position.unwrap_or(Position::MAX))
+        (step, self.position(step.at))
     }
 
-    /// Does the next step. The id of a note says which one of the melody it is, as chance in the
-    /// instrument follows from it.
-    fn take(&mut self, step: Step) -> NoteAction {
+    /// The place of a sixteenth of this round.
+    fn position(&self, sixteenth: u32) -> Position {
+        const QUARTER: NonZeroU32 = NonZeroU32::new(4).expect("not 0");
+        let sixteenths = self.rounds * i64::from(self.length) + i64::from(sixteenth);
+        Position::from_ticks(sixteenths, QUARTER).unwrap_or(Position::MAX)
+    }
+
+    /// Does the next step, a move over some time and everything else at its beginning. There is
+    /// nothing to do for a note that is left out. The id of a note says which one of the melody it is,
+    /// as chance in the instrument follows from it.
+    fn take(&mut self, step: Step, transposition: i32, over: Range<Flicks>) -> Option<NoteAction> {
         self.next += 1;
         if self.next == self.steps.len() {
             self.next = 0;
             self.rounds += 1;
         }
         let id = NoteId(step.note as u64);
-        if let Some((pitch, velocity)) = step.start {
-            let note = Held {
-                id,
-                pitch,
-                velocity,
-            };
+        if let What::Start(key, velocity) = step.what {
+            let key = key + transposition;
+            if !KEYS.contains(&key) {
+                return None;
+            }
+            let note = Held::new(id, key, velocity);
             self.held.push(note);
-            note.start()
-        } else {
-            self.held.retain(|note| note.id != id);
-            NoteAction::End {
+            return Some(NoteAction::Start {
+                id,
+                pitch: note.pitch(over.start),
+                velocity,
+            });
+        }
+        let place = self.held.iter().position(|note| note.id == id)?;
+        let What::Move(one) = step.what else {
+            self.held.remove(place);
+            return Some(NoteAction::End {
                 id,
                 velocity: Amount::HALF,
+            });
+        };
+        let note = &mut self.held[place];
+        let to = match one.to {
+            To::Bend(to) => {
+                note.bend.go(to, &over);
+                NoteChange::Pitch(note.bent(to))
             }
-        }
+            To::Pressure(to) => {
+                note.pressure.go(to, &over);
+                NoteChange::Pressure(Amount::clamped(to))
+            }
+            To::Timbre(to) => {
+                note.timbre.go(to, &over);
+                NoteChange::Timbre(Amount::clamped(to))
+            }
+        };
+        let over = over.end - over.start;
+        Some(NoteAction::Change { id, to, over })
     }
 }
 
@@ -641,10 +834,11 @@ mod tests {
             for preset in presets {
                 let mut engine = engine("", "Chords");
                 engine.play().expect("a valid melody");
-                engine
-                    .select(instrument, &preset.name)
-                    .expect("a valid preset");
                 for melody in instrument.melodies {
+                    // Each time again, or a gong would ring on through all of them.
+                    engine
+                        .select(instrument, &preset.name)
+                        .expect("a valid preset");
                     engine.choose(melody.name).expect("a melody of its own");
                     let heard = run(&mut engine, 1_000);
                     assert!(!heard.is_held_down, "{} is too loud", preset.name);
@@ -744,6 +938,82 @@ mod tests {
         let end = run(&mut engine, 15_000);
         assert!(end.is_silent);
         assert_eq!(end.events.last().map(|event| event.held.len()), Some(0));
+    }
+
+    /// Notes that sound end in their old pitch, and only later ones are moved.
+    #[test]
+    fn a_melody_is_transposed_from_the_next_note_on() {
+        let mut steady = engine("Sub bass", "Slow line");
+        let mut moved = engine("Sub bass", "Slow line");
+        for engine in [&mut steady, &mut moved] {
+            engine.play().expect("a valid melody");
+            run(engine, 500);
+        }
+        moved.transpose(12).expect("a valid step");
+        let [steady, moved] = [&mut steady, &mut moved].map(|engine| run(engine, 4_000).events);
+        assert_eq!(steady.len(), moved.len());
+        // The first note is held for a while beside the second one.
+        let old = steady[0].held[0];
+        assert_eq!(moved[0].held[0], old);
+        assert!(moved[1..].iter().all(|event| !event.held.contains(&old)));
+        for (steady, moved) in steady.iter().zip(&moved) {
+            for (one, other) in steady.held.iter().zip(&moved.held) {
+                assert!((other / one - 2.0).abs() < 1e-9 || (*one, *other) == (old, old));
+            }
+        }
+    }
+
+    #[test]
+    fn keys_that_do_not_exist_are_left_out_and_counted() {
+        let mut engine = engine("Sub bass", "Whole range");
+        engine.transpose(37).expect_err("too far");
+        engine.transpose(36).expect("the farthest");
+        let reach = engine.reach();
+        assert_eq!((reach.keys, reach.left_out), (Some([72, 127]), 3));
+        engine.play().expect("a valid melody");
+        let heard = run(&mut engine, 12_000);
+        let strikes = heard.events.iter().filter(|event| event.is_strike);
+        assert_eq!(strikes.count(), reach.all - reach.left_out);
+        engine.transpose(-36).expect("the farthest");
+        assert_eq!(engine.reach().keys, Some([0, 60]));
+        engine.stop().expect("it plays");
+        assert!(run(&mut engine, 3_000).is_silent);
+
+        // Another key would be another drum.
+        let drums = instruments::find("drums").expect("it is there");
+        engine.select(drums, "").expect("the defaults");
+        let beats = [-36, 0].map(|semitones| {
+            engine.transpose(semitones).expect("a valid step");
+            engine.play().expect("a valid beat");
+            let events = run(&mut engine, 1_000).events;
+            events
+                .into_iter()
+                .map(|event| event.held)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(beats[0], beats[1]);
+    }
+
+    /// The picture follows a bend, and another preset takes over the note where it is.
+    #[test]
+    fn a_bend_goes_on_in_another_preset() {
+        let mut steady = engine("Sub bass", "Bends and pressure");
+        let mut changed = engine("Sub bass", "Bends and pressure");
+        for engine in [&mut steady, &mut changed] {
+            engine.play().expect("a valid melody");
+            run(engine, 250);
+        }
+        changed
+            .select(&INSTRUMENTS[0], "Warm pad")
+            .expect("a preset that is there");
+        let [steady, changed] = [&mut steady, &mut changed].map(|engine| run(engine, 500).events);
+        let last = |events: &[Event]| events.last().map(|event| event.held.clone());
+        assert_eq!(last(&steady), last(&changed));
+        for events in [steady, changed] {
+            let heard: Vec<_> = events.iter().map(|event| event.held[0]).collect();
+            assert!(heard.is_sorted() && heard.len() > 15, "{heard:?}");
+            assert!(heard[0] < 415.0 && (heard[heard.len() - 1] - 440.0).abs() < 1e-9);
+        }
     }
 
     /// Whatever somebody sets, or takes from a stranger, it must not hurt.

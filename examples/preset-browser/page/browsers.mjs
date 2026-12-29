@@ -150,6 +150,30 @@ async function test(browser, name) {
   await page.waitForTimeout(500);
   assert(new Set((await pictures(page, 30)).map(String)).size > 5, "the picture stands still for everything");
 
+  // The melody moves by whole semitones, also with the keys, and back to 0. Drums have nothing to move.
+  const transpose = page.getByRole("spinbutton", { name: "Transpose" });
+  const back = page.getByRole("button", { name: "Back to 0" });
+  const reach = (text) => page.locator("#reach").filter({ hasText: text }).waitFor();
+  await page.locator("#melody").selectOption("Whole range");
+  await reach("From C2 to C7.");
+  const still = await places();
+  await page.getByRole("slider", { name: "Transpose, slider" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await reach("From C♯2 to C♯7.");
+  assert.equal(await transpose.inputValue(), "1");
+  await page.keyboard.press("End");
+  await reach("3 of 36 notes are too high");
+  assert.deepEqual(await places(), still, "something moved while transposing");
+  await page.locator('#instruments label:has(input[value="drums"])').click();
+  await reach("nothing to transpose");
+  assert(await transpose.isDisabled() && await back.isDisabled());
+  await page.locator('#instruments label:has(input[value="synthesizer"])').click();
+  await reach("3 of 36 notes are too high");
+  await back.click();
+  await reach("From C2 to C7.");
+  assert.equal(await transpose.inputValue(), "0");
+  assert(await back.isDisabled());
+
   // The number of drums can be changed with the keys, one step after the other, and the values of
   // those that are gone go with them.
   await page.locator('#instruments label:has(input[value="drums"])').click();

@@ -5,7 +5,7 @@ use tonemill::parameter::{Description, Kind, Number, Scale, Value};
 use tonemill::registry::Registry;
 use tonemill::unit::NoteValue;
 
-use crate::engine::{Computed, Engine, TEMPOS};
+use crate::engine::{Computed, Engine, Reach, TEMPOS, TRANSPOSITIONS};
 use crate::instruments::{INSTRUMENTS, Instrument};
 use crate::json::Json;
 use crate::text::{At, Sound};
@@ -31,6 +31,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
         let melodies = instrument.melodies.iter().map(|melody| {
             Json::Object(vec![
                 ("name", Json::text(melody.name)),
+                ("group", Json::text(melody.group)),
                 ("text", Json::text(melody.text)),
             ])
         });
@@ -55,6 +56,10 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
         ("instruments", Json::list(instruments)),
         ("notes", Json::list(notes)),
         ("tempos", Json::list(TEMPOS.map(Json::from))),
+        (
+            "transpositions",
+            Json::list(TRANSPOSITIONS.map(|end| Json::Number(end.into()))),
+        ),
     ])
 }
 
@@ -92,10 +97,21 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
         ("instrument", Json::text(instrument.name)),
         ("preset", Json::text(&*engine.sound().values.name)),
         ("melody", Json::text(engine.melody().name)),
+        ("reach", reach(engine.reach())),
         ("controls", Json::List(controls)),
         ("values", Json::List(values)),
         ("problems", Json::list(problems.into_iter().map(Json::Text))),
     ]))
+}
+
+fn reach(reach: Reach) -> Json {
+    let count = |notes: usize| u32::try_from(notes).map_or(Json::Null, Json::from);
+    let keys = |keys: [i32; 2]| Json::list(keys.map(|key| Json::Number(key.into())));
+    Json::Object(vec![
+        ("keys", reach.keys.map_or(Json::Null, keys)),
+        ("leftOut", count(reach.left_out)),
+        ("all", count(reach.all)),
+    ])
 }
 
 fn heading_at(instrument: &Instrument, name: &str) -> Option<&'static str> {

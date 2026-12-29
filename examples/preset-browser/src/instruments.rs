@@ -28,8 +28,9 @@ pub(crate) struct Instrument {
     pub(crate) headings: &'static [(&'static str, &'static str)],
 }
 
-/// For what only a keyboard with pressure can play.
-const UNPLAYED: &str = "Pressure and timbre, which these melodies do not use";
+/// For what only a keyboard with pressure can play, and the melodies that do.
+const PRESSED_KEYS: &str = "Pressure and timbre, for “Bends and pressure”";
+const PRESSED_DRUMS: &str = "Pressure and timbre, for “Rolls and cymbals”";
 
 /// All of them, in the order of the page.
 pub(crate) const INSTRUMENTS: &[Instrument] = &[
@@ -40,14 +41,20 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         is_struck: false,
         suggestions: &[
             ("Blown bottle", "Low line"),
-            ("winds", "Slow line"),
+            ("Chord stab", "Short chords"),
+            ("Crisp pluck", "Fast notes"),
+            ("Metal chime", "Call and answer"),
+            ("Random steps", "Long note"),
+            ("Deep kick", "Rising strength"),
+            ("Falling zap", "Call and answer"),
             ("bass", "Bass line"),
-            ("lead", "Slow line"),
-            ("pad", "Chords"),
+            ("lead", "Bends and pressure"),
+            ("pad", "Slow chords"),
             ("strings and brass", "Chords"),
-            ("keys", "Short chords"),
-            ("plucks and bells", "Fast notes"),
-            ("rhythm", "Long note"),
+            ("winds", "Slow line"),
+            ("keys", "Two hands"),
+            ("plucks and bells", "Rising arpeggio"),
+            ("rhythm", "Slow chords"),
             ("effect", "Long note"),
         ],
         headings: &[
@@ -66,7 +73,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("attack", "Envelopes"),
             ("slow rate", "Slow movement"),
             ("velocity to level", "Velocity"),
-            ("pressure to level", UNPLAYED),
+            ("pressure to level", PRESSED_KEYS),
             ("level", "Notes and level"),
         ],
     },
@@ -82,7 +89,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("decay", "Ringing"),
             ("tuning", "Tuning"),
             ("velocity", "Notes and level"),
-            ("pressure", UNPLAYED),
+            ("pressure", PRESSED_KEYS),
             ("width", "Notes and level"),
         ],
     },
@@ -96,7 +103,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("voices", "The whole kit"),
             ("pitch", "Each drum"),
             ("variation", "The whole kit"),
-            ("pressure", UNPLAYED),
+            ("pressure", PRESSED_DRUMS),
         ],
     },
 ];
@@ -145,6 +152,11 @@ mod tests {
                 places.is_sorted() && places.iter().all(Option::is_some),
                 "{places:?}"
             );
+
+            for (_, heading) in instrument.headings {
+                let melody = heading.split(['“', '”']).nth(1);
+                assert!(melody.is_none_or(|name| instrument.melody(name).is_some()));
+            }
 
             let presets = types.presets(instrument.name).expect("the type itself");
             for (about, melody) in instrument.suggestions {

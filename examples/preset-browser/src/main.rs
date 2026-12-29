@@ -85,11 +85,8 @@ fn print(bytes: &[u8]) {
 fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
     let (line, rest) = command.split_once('\n').unwrap_or((command, ""));
     let (word, argument) = line.split_once(' ').unwrap_or((line, ""));
-    let number = || {
-        argument
-            .parse()
-            .map_err(|_| format!("“{argument}” is no number."))
-    };
+    let no_number = || format!("“{argument}” is no number.");
+    let number = || argument.parse().map_err(|_| no_number());
     let mut problems = Vec::new();
     match word {
         "catalog" => return Ok(state::catalog(engine.types()).to_string().into_bytes()),
@@ -114,6 +111,7 @@ fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
         "stop" => engine.stop()?,
         "melody" => engine.choose(argument)?,
         "tempo" => engine.set_tempo(number()?)?,
+        "transpose" => engine.transpose(argument.parse().map_err(|_| no_number())?)?,
         _ => return Err(format!("There is no command “{word}”.")),
     }
     Ok(state::state(engine, problems)?.to_string().into_bytes())

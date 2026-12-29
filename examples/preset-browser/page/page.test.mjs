@@ -25,7 +25,7 @@ test("the program answers commands, and goes on after a wrong one", async () => 
   assert(instruments.length >= 3 && instruments[0].presets.length >= 39);
   const [preset] = instruments[0].presets;
   assert.equal(json(ask(`select ${instruments[0].name}\n${preset.name}`)).preset, preset.name);
-  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "compute x", "load\n{}"]) {
+  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "compute x", "load\n{}"]) {
     assert(json(ask(wrong)).error, wrong);
   }
   ask("play");

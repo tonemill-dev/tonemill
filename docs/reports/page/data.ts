@@ -23,6 +23,8 @@ export interface NumberControl extends Named {
   high: number;
   default: number;
   isLogarithmic: boolean;
+  /// The distance between two values, if there is nothing between them.
+  step?: number;
 }
 
 export interface ChoiceControl extends Named {

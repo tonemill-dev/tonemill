@@ -1,6 +1,6 @@
 # The preset browser
 
-A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody runs while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
+A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody runs, transposed if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
 
 ## Build and open
 
@@ -34,7 +34,7 @@ Fonts, colors, sliders and the few system calls for the program are those of the
 - **A preset** or **a parameter** of an instrument needs nothing here. Both appear by themselves.
 - **An instrument** needs an entry in the list in `src/instruments.rs`: its type, what it plays, and headings for its parameters.
 - **A melody that suits** a category or a preset can be named in the same entry. Without one, the page suggests nothing.
-- **A melody** needs an entry in `src/melodies.rs`.
+- **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre.
 
 ## From a text to a preset
 
@@ -62,6 +62,7 @@ It holds every value that differs from the defaults of the instrument, whatever 
 - `[settings]` are settings of the node, and `[parameters]` are its parameters.
 - Units are written out. `silence` is a level of minus infinity.
 - `preset` says from which preset the sound came. It changes nothing.
+- What plays the sound is not part of it: melody, tempo, transposition and volume.
 
 `src/text.rs` says how a text is read that is damaged, or from another version.
 

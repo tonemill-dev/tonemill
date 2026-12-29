@@ -28,10 +28,20 @@ export interface Control {
   list?: string;
 }
 
+export interface Reach {
+  /// As in MIDI, where 60 is C4.
+  keys: [lowest: number, highest: number] | null;
+  /// How many notes there are no keys for, and how many there are in all.
+  leftOut: number;
+  all: number;
+}
+
 export interface State {
   instrument: string;
   preset: string;
   melody: string;
+  /// Where the notes of the melody lie after transposing.
+  reach: Reach;
   controls: Control[];
   /// For each control and each of its places the value that it has, and the one of the preset.
   values: [present: Value, preset: Value][][];
@@ -53,7 +63,7 @@ export interface Instrument {
   /// Whether each strike has a sound of its own, without a pitch to follow.
   isStruck: boolean;
   presets: Preset[];
-  melodies: { name: string; text: string }[];
+  melodies: { name: string; group: string; text: string }[];
 }
 
 export interface Catalog {
@@ -61,6 +71,8 @@ export interface Catalog {
   /// The lengths of notes that have a name, in quarter notes.
   notes: [name: string, quarterNotes: number][];
   tempos: [slowest: number, fastest: number];
+  /// In semitones.
+  transpositions: [lowest: number, highest: number];
 }
 
 /// What the program says about some sound.
