@@ -302,6 +302,18 @@ input[type="checkbox"] {
   border-top: 1px solid var(--faint-ruling);
 }
 
+/* The count has a place of its own, so that it never makes a heading longer by a line. */
+.group > summary {
+  position: relative;
+  padding-right: 6.5rem;
+}
+
+.group .count {
+  position: absolute;
+  top: 0.75rem;
+  right: 0;
+}
+
 .which {
   display: flex;
   align-items: center;
@@ -487,18 +499,6 @@ footer {
 }
 
 @media (width < 48rem) {
-  /* The count has a place of its own, so that it never makes a heading longer by a line. */
-  .group > summary {
-    position: relative;
-    padding-right: 6.5rem;
-  }
-
-  .group .count {
-    position: absolute;
-    top: 0.75rem;
-    right: 0;
-  }
-
   .keys-of {
     grid-template-columns: repeat(auto-fill, minmax(8.6rem, 1fr));
   }
