@@ -2,6 +2,8 @@
 //!
 //! The kick, the snare and the toms follow recordings of one jazz kit, Virtuosity Drums
 //! (<https://github.com/sfzinstruments/virtuosity_drums>), which are in the public domain under CC0.
+//! The brushes follow those of another one, Swirly Drums
+//! (<https://github.com/sfzinstruments/karoryfer.swirly-drums>), under CC0 as well.
 //! Where a name of someone else stands beside a table, the pitches are from there. All other numbers
 //! are set by comparing and by ear, and so are the level and the place of each sound: a kit of our
 //! own, about as loud from drum to drum.
@@ -66,7 +68,7 @@ pub(super) const PLACE_COUNT: usize = 47;
 
 macro_rules! sounds {
     ($($sound:ident, $name:literal, $text:literal;)*) => {
-        /// What a place of the kit sounds like, in the order of General MIDI.
+        /// What a place of the kit sounds like: those of General MIDI in its order, and then others.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[non_exhaustive]
         pub enum Sound {
@@ -129,6 +131,8 @@ sounds! {
     OpenCuica, "open cuica", "A drum whose skin is rubbed, with a pitch that rises.";
     MuteTriangle, "mute triangle", "A triangle that is held.";
     OpenTriangle, "open triangle", "A triangle that rings.";
+    BrushTap, "brush tap", "Brushes of wire that tap a snare drum.";
+    BrushSweep, "brush sweep", "Brushes of wire that are drawn over a snare drum.";
 }
 
 impl Sound {
@@ -733,6 +737,32 @@ impl Sound {
                 choke_group: 5,
                 ..BLOCK
             },
+            Self::BrushTap => Recipe {
+                body: Body::Tones(BRUSHED_SKIN),
+                noises: const {
+                    &[
+                        // The wires arrive one after the other. Those of both halves are never at the same
+                        // pace, which would be heard as a tone.
+                        fan(0.003_7),
+                        fan(0.005_3),
+                        // The wires below the drum.
+                        Blow {
+                            band: [600.0, 3_600.0],
+                            rise: 0.006,
+                            fall: 0.5,
+                            level: 0.4,
+                            ..NOISE
+                        },
+                    ]
+                },
+                level: 1.0,
+                ..SNARE
+            },
+            Self::BrushSweep => Recipe {
+                noises: &[SWEEP, SWEEP, SWEPT_SKIN],
+                level: 2.0,
+                ..SNARE
+            },
         }
     }
 }
@@ -812,6 +842,39 @@ const SNARE: Recipe = Recipe {
     ..PLAIN
 };
 
+/// A brush that falls on the skin, whose wires arrive so many seconds apart. A lower end of the band makes
+/// it heavier, and a higher one more like a shaker. More strokes make the tap broader and softer.
+const fn fan(apart: f64) -> Blow {
+    Blow {
+        band: [600.0, 3_600.0],
+        rise: 0.001,
+        fall: 0.16,
+        level: 1.0,
+        strokes: Strokes {
+            count: 3,
+            apart,
+            fall: 0.03,
+            together: f64::INFINITY,
+        },
+    }
+}
+/// A brush that is drawn over the skin, from one end of its way to the other. It rises as the hand gets
+/// faster, and together with the fall that decides where in the sweep it is loudest.
+const SWEEP: Blow = Blow {
+    band: [750.0, 3_800.0],
+    rise: 0.15,
+    fall: 1.3,
+    level: 1.0,
+    ..NOISE
+};
+/// What it moves of the skin, which tells a sweep on a drum from a breath.
+const SWEPT_SKIN: Blow = Blow {
+    band: [190.0, 480.0],
+    rise: 0.12,
+    fall: 1.1,
+    level: 0.4,
+    ..NOISE
+};
 /// A larger `ratio` of the drop makes it sound struck harder, and with 1 it is a plain tone.
 const TOM: Recipe = Recipe {
     noises: &[
@@ -1020,6 +1083,34 @@ const SNARE_SKINS: Tones = &[
         hertz: 627.0,
         level: 0.12,
         seconds: 0.08,
+    },
+];
+/// The skins under a brush, which is too light to move the lowest tone much.
+const BRUSHED_SKIN: Tones = &[
+    Single {
+        hertz: 185.0,
+        level: 0.4,
+        seconds: 0.45,
+    },
+    Single {
+        hertz: 310.0,
+        level: 1.0,
+        seconds: 0.45,
+    },
+    Single {
+        hertz: 445.0,
+        level: 0.6,
+        seconds: 0.35,
+    },
+    Single {
+        hertz: 565.0,
+        level: 0.35,
+        seconds: 0.28,
+    },
+    Single {
+        hertz: 680.0,
+        level: 0.25,
+        seconds: 0.22,
     },
 ];
 const ELECTRIC_SNARE: Tones = &[

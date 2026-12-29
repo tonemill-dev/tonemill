@@ -14,9 +14,11 @@ use crate::support::{db, number, rate};
 const HZ: u32 = 48_000;
 const SILENT: Decibels = Decibels(f64::NEG_INFINITY);
 
-/// The key of a sound in General MIDI, and its place in the kit.
+/// The key of a sound in General MIDI, and its place in the kit. Sounds beyond those begin again at the
+/// first place, where [`kit_with`] puts them.
 fn key(sound: Sound) -> (f64, u32) {
-    let place = (0..).zip(Sound::ALL).find(|(_, one)| **one == sound);
+    let mut places = (0..47).cycle().zip(Sound::ALL);
+    let place = places.find(|(_, one)| **one == sound);
     let (place, _) = place.expect("one of them");
     (f64::from(35 + place), place)
 }
@@ -24,6 +26,11 @@ fn key(sound: Sound) -> (f64, u32) {
 /// A kit whose strikes are all the same.
 fn kit(hz: u32) -> Rig<f64> {
     Rig::new::<Drums>(hz, Layout::stereo()).with(drums::VARIATION, Ratio(0.0))
+}
+
+/// The same, in which this sound has its place whether or not it is one of General MIDI.
+fn kit_with(hz: u32, sound: Sound) -> Rig<f64> {
+    kit(hz).set(drums::SOUND.at(key(sound).1), sound)
 }
 
 /// Both sides when these things happen, each at a sample of a control step.
@@ -117,12 +124,13 @@ fn a_kit_can_be_put_together() {
 /// The whole attack, whatever the control steps are and whatever sounded before.
 #[test]
 fn an_attack_is_the_same_at_every_sample() {
-    for (sound, pitch) in Sound::ALL.iter().zip(35_u8..) {
+    for sound in Sound::ALL {
+        let (pitch, _) = key(*sound);
         let hit = |sample| {
             let sound = play(
-                kit(HZ),
+                kit_with(HZ, *sound),
                 0.12,
-                &[(2, sample, start(1, f64::from(pitch), 0.9))],
+                &[(2, sample, start(1, pitch, 0.9))],
             );
             sound[2 * 32 + sample..][..4_800].to_vec()
         };
@@ -558,6 +566,23 @@ fn sounds_of_a_group_stop_each_other() {
     assert!(fading[0] > fading[1] && fading[1] > fading[2] && fading[1] > -75.0);
 }
 
+/// A tap is there at once and soon over. A sweep swells, and lasts for a beat.
+#[test]
+fn brushes_tap_and_sweep() {
+    let levels = |sound| {
+        let sound = strike(kit_with(HZ, sound), 1.0, sound);
+        sound.chunks(960).map(mean).collect::<Vec<_>>()
+    };
+    let loudest = |levels: &[f64]| levels.iter().copied().fold(-300.0, math::max);
+    let (tap, sweep) = (levels(Sound::BrushTap), levels(Sound::BrushSweep));
+    assert!(
+        tap[0] > loudest(&tap) - 3.0 && tap[5] < tap[0] - 10.0,
+        "{tap:?}"
+    );
+    assert!(sweep[0] < loudest(&sweep) - 10.0, "{sweep:?}");
+    assert!(sweep[15] > loudest(&sweep) - 10.0, "{sweep:?}");
+}
+
 /// Those that are blown or rubbed stop at once, and the long ones much later than the short ones.
 #[test]
 fn what_is_blown_ends() {
@@ -599,11 +624,11 @@ fn no_bend_makes_a_strike_louder() {
             NoteChange::Pitch(Pitch::new(pitch).expect("in range"))
         };
         let hit = (1, 0, start(1, pitch, 1.0));
-        let plain = peak(&play(kit(HZ), 0.2, &[hit]));
+        let plain = peak(&play(kit_with(HZ, *sound), 0.2, &[hit]));
         for away in [-1_000.0, -48.0, -24.0, 24.0, 48.0, 1_000.0] {
             let away = (1, 0, change(1, to(pitch + away)));
             let back = (2, 0, change(1, to(pitch)));
-            let bent = peak(&play(kit(HZ), 0.2, &[hit, away, back]));
+            let bent = peak(&play(kit_with(HZ, *sound), 0.2, &[hit, away, back]));
             assert!(bent < 1.4 * plain, "{sound:?}, {away:?}: {bent} of {plain}");
         }
     }
@@ -699,7 +724,8 @@ fn strikes_differ_by_chance_as_much_as_asked() {
 #[test]
 fn every_rate_gives_the_same_kit() {
     let rates = [44_100, 48_000, 96_000, 192_000];
-    for (sound, place) in Sound::ALL.iter().zip(0..) {
+    for sound in Sound::ALL {
+        let (_, place) = key(*sound);
         let levels = rates.map(|hz| {
             let level = |rig| {
                 let sound = strike(rig, 0.12, *sound);
@@ -708,8 +734,8 @@ fn every_rate_gives_the_same_kit() {
                 mean(&sound[..rate / 10])
             };
             [
-                level(kit(hz)),
-                level(kit(hz).with(drums::NOISE.at(place), SILENT)),
+                level(kit_with(hz, *sound)),
+                level(kit_with(hz, *sound).with(drums::NOISE.at(place), SILENT)),
             ]
         });
         for [whole, ringing] in levels {

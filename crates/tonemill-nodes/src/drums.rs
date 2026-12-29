@@ -71,7 +71,7 @@ pub const TIMBRE: Key<Ratio> = Key::new("timbre");
 /// The parameter for the level of the whole kit, from silence to 12 dB. It begins at 0.
 pub const KIT_LEVEL: Key<Decibels> = Key::new("kit level");
 
-/// A drum kit with 47 sounds in the order of General MIDI, or any choice of them.
+/// A drum kit with the 47 sounds of General MIDI in their order, or any choice of what is in [`Sound`].
 ///
 /// Each sound is made of partials that decay, as those of a skin or a plate of metal, and of noise. It
 /// rings until it has decayed: the end of a note means nothing. A sound of the same choke group ends
