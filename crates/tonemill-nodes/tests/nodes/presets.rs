@@ -11,6 +11,7 @@ use tonemill_core::unit::Ratio;
 use tonemill_core::{Layout, Sample, SampleRate, math};
 use tonemill_nodes::compressor::Compressor;
 use tonemill_nodes::delay::{self, Delay};
+use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::reverb::{self, Reverb};
@@ -181,6 +182,73 @@ fn a_bass_line_of_the_struck_instrument_leaves_headroom() {
         let rig = rig.play(notes.clone()).steps(4_000);
         let loudest = loudest_moment(&rig.run(&[]).sound);
         assert!(loudest < -8.5, "{name} has {loudest} dB");
+    }
+}
+
+/// In one beat for all, with a drum on every eighth and room below full scale.
+#[test]
+fn kits_are_about_equally_loud() {
+    // Each with the eighth at which it is struck.
+    let beat = [
+        (0, 49.0),
+        (0, 36.0),
+        (2, 38.0),
+        (3, 36.0),
+        (4, 36.0),
+        (4, 51.0),
+        (5, 50.0),
+        (6, 38.0),
+        (6, 41.0),
+        (7, 46.0),
+    ];
+    let hits = beat
+        .into_iter()
+        .chain((0..8).map(|eighth| (eighth, 42.0)))
+        .zip(1..)
+        .map(|((eighth, key), id)| (12_000 * eighth, start(id, key, 0.8)));
+    let hits: Vec<_> = hits.collect();
+    for (name, rig) in rigs::<f32, Drums>() {
+        let rig = rig.play(hits.clone()).steps(3_000);
+        let (peak, mean) = levels(&rig.run(&[]).sound);
+        assert!(peak < 0.0, "{name} has a peak of {peak} dB");
+        assert!((-28.0..-19.0).contains(&mean), "{name} has {mean} dB");
+    }
+}
+
+/// A second of these keys, each with the sample at which it is struck.
+fn strike(kit: &Preset, notes: &[(usize, f64)]) -> Vec<Vec<f32>> {
+    let hits = notes.iter().zip(1..);
+    let hits = hits.map(|((from, key), id)| (*from, start(id, *key, 0.8)));
+    let rig = Rig::<f32>::new::<Drums>(HZ, Layout::stereo()).preset(kit);
+    rig.play(hits).steps(750).run(&[]).sound
+}
+
+/// Among 47 keys, nobody would miss one that is silent by mistake.
+#[test]
+fn every_key_of_a_kit_is_heard() {
+    for kit in Drums.presets() {
+        let is_silent = |key: &u32| levels(&strike(&kit, &[(0, f64::from(*key))])).1 < -60.0;
+        let silent: Vec<_> = (35..=81).filter(is_silent).collect();
+        // It has nothing but the cymbals of a set, and says so.
+        let first = if kit.name == "Only cymbals" { 60 } else { 82 };
+        let expected: Vec<_> = (first..=81).collect();
+        assert_eq!(silent, expected, "{}", kit.name);
+    }
+}
+
+/// Sounds bring their choke groups along, so the two could come to stop each other.
+#[test]
+fn a_crash_rings_on_under_the_hi_hat() {
+    let power = |sound: &[Vec<f32>]| -> f64 {
+        let late = sound.iter().flat_map(|channel| &channel[14_400..]);
+        late.map(|one| f64::from(one * one)).sum()
+    };
+    for kit in Drums.presets() {
+        for crash in [49.0, 57.0] {
+            let alone = power(&strike(&kit, &[(0, crash)]));
+            let both = power(&strike(&kit, &[(0, crash), (4_800, 42.0)]));
+            assert!(both > 0.8 * alone, "{}: {both} of {alone}", kit.name);
+        }
     }
 }
 

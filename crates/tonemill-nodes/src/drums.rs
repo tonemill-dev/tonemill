@@ -14,6 +14,8 @@ use tonemill_core::{
 };
 
 mod kit;
+#[cfg(feature = "presets")]
+mod presets;
 mod recipe;
 
 pub use self::kit::Sound;
@@ -161,6 +163,11 @@ impl NodeType for Drums {
                 Channels::Fixed(Layout::stereo()),
             )
             .with_parameters(Descriptions::parameters(parameters(settings)?)?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

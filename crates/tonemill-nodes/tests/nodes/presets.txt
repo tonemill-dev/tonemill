@@ -28,6 +28,29 @@ delay
     Echoes whose middle stays until the feedback is turned down, to build walls of sound.
   Doubling (insert)
     A copy on each side, too soon to be heard as an echo, to make a sound wide where mono does not matter.
+drums
+  Dry and close (acoustic)
+    Damped skins and short cymbals with clear strokes, for tight grooves and small rooms.
+  High and tight (acoustic)
+    Small drums tuned high, bright and snapping, for fast beats with many strokes.
+  Loose and loud (acoustic)
+    Rattling wires, open skins and cymbals that wash over everything, for choruses.
+  Deep and heavy (acoustic)
+    Large skins tuned low that ring for long under dark cymbals, for slow music.
+  Under felt (quiet)
+    Dark and round, as if a cloth lay on every drum, for calm music.
+  Swept skins (quiet)
+    Short and long breaths of soft noise in place of a snare, with a gentle kick and a ride with hardly any stroke, for ballads.
+  Drum machine (electronic)
+    A long humming kick, toms that sweep and thin cymbals, each stroke like the one before, for electronic beats.
+  Clicks and hiss (electronic)
+    Tiny ticks, blips and puffs of noise in place of drums, for sparse electronic music.
+  Played by hand (percussion)
+    Congas, bongos, shakers and jingles on the keys of a drum kit, to turn any beat into a lighter one.
+  Bare metal (percussion)
+    Bells, bars and plates of metal on every key, for sparse and cold patterns.
+  Only cymbals (percussion)
+    Plates of metal from a low clang to a short splash, with nothing from key 60 up, for swells and restless backgrounds.
 equalizer
   Clear voice (voice)
     Less rumble and boom and more of the consonants, for speech and singing.
