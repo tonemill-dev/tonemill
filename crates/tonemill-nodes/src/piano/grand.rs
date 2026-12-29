@@ -62,7 +62,8 @@ pub(super) const MUTED: f64 = 1.5;
 /// between the softest ones.
 pub(super) const SOFT: f64 = -3.4;
 /// How much softer than that the softest one is. More makes the softest notes darker, until the high ones
-/// are a thump that a tone follows late.
+/// are a thump that a tone follows late. Strokes are only computed down to the least of `STROKES`, in
+/// `strings.rs`, so [`SOFT`] less this has to stay above it. Otherwise the softest notes are all alike.
 pub(super) const SOFTER: f64 = 1.7;
 /// Its mass in kilograms. A heavier one stays longer, which is darker.
 pub(super) const MASS: f64 = 0.008_6;
@@ -97,9 +98,9 @@ pub(super) const TILT: f64 = -0.54;
 pub(super) const DULL_FROM: f64 = 6_000.0;
 /// By how many times 6 dB for each octave. More is softer to the ear.
 pub(super) const DULL: f64 = 3.4;
-/// The least part of its usual level that the soundboard leaves of a partial, from 0 to 1. Less lets it
-/// swallow some of them.
-pub(super) const LEFT: f64 = 0.65;
+/// A partial that moves the soundboard by less than this is weaker by what is missing, where 1 is usual.
+/// More lets the board swallow more of them, so the keys are less alike. At 0 it gives all of them back.
+pub(super) const LEFT: f64 = 0.93;
 
 // How a note rings. The strings of a key pull at the bridge together, and lose their sound fast. As they
 // are not tuned quite alike, some of it is left that hardly moves the bridge, and lasts.
@@ -124,7 +125,7 @@ pub(super) const PULL_RISES: f64 = 0.53;
 pub(super) const PULL_PARTIALS: f64 = 0.085;
 /// How uneven the soundboard makes this and the levels of the partials, from 0 to 1. At 0 all partials
 /// fade alike, as in an electric piano. Too much lets single keys stick out.
-pub(super) const UNEVEN: f64 = 0.2;
+pub(super) const UNEVEN: f64 = 0.4;
 /// How far the soundboard moves the pitch of what it pulls at. More lets the first and the last part of
 /// a partial beat with each other. Too much sounds out of tune.
 pub(super) const SHIFT: f64 = 0.5;
@@ -161,9 +162,13 @@ pub(super) const BOARD_LOSS_RISES: f64 = 0.048;
 pub(super) const CROSSES: f64 = 500.0;
 /// How loud the push of the hammer is that reaches the board through key and frame, in decibels. More
 /// sounds closer and more like wood.
-pub(super) const KNOCK: f64 = 28.0;
-/// How many decibels more it is. More makes the highest notes woodier.
+pub(super) const KNOCK: f64 = -65.6;
+/// How many decibels more it is. Less brings the thump of the bass forward.
 pub(super) const KNOCK_RISES: f64 = -4.0;
+/// How many decibels less it is with each octave above the C in the middle, beside that, as the hammers
+/// and the ends of the strings get lighter. Less lets one hear the strikes of the high notes apart from
+/// their tone, more so the higher they are. More takes the wood out of the top.
+pub(super) const KNOCK_FALLS: f64 = 6.0;
 /// Below this in hertz the frame holds the push back. Lower thuds.
 pub(super) const KNOCK_FROM: f64 = 265.0;
 /// Above this in hertz as well. Higher clicks.
@@ -234,7 +239,7 @@ pub(super) const LOUD: f64 = 0.0715;
 /// to play evenly.
 pub(super) const DYNAMICS: f64 = 1.1;
 /// How many decibels the treble is quieter with each octave up. More makes it milder.
-pub(super) const TREBLE_FALLS: f64 = 1.5;
+pub(super) const TREBLE_FALLS: f64 = 1.8;
 /// By how many times 6 dB for each octave the partials move when timbre goes from one end to the other.
 /// More makes it reach further.
 pub(super) const TIMBRE: f64 = 2.0;

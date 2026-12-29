@@ -196,11 +196,26 @@ impl<S: Sample> Part<S> {
 }
 
 impl<S: Sample> Crossing<S> {
-    pub(super) fn new(rate: SampleRate) -> Self {
+    /// How far a tone at a pitch in hertz is behind when it has crossed. Its level stays.
+    pub(super) fn gives(hertz: f64, rate: SampleRate) -> Point {
+        let [once, twice] = Self::holds(rate);
+        let back = Point::at(1.0, -TAU * hertz / f64::from(rate.hz()));
+        let further = back.by(back);
+        let comes = Point::ONE * twice + back * once + further;
+        let went = Point::ONE + back * once + further * twice;
+        let part = comes.over(went);
+        (0..CROSSINGS).fold(Point::ONE, |way, _| way.by(part))
+    }
+
+    fn holds(rate: SampleRate) -> [f64; 2] {
         let slope = math::tan(PI * grand::CROSSES / f64::from(rate.hz()));
         let holds = (slope - 1.0) / (slope + 1.0);
+        [2.0 * holds, holds * holds]
+    }
+
+    pub(super) fn new(rate: SampleRate) -> Self {
         Self {
-            holds: [2.0 * holds, holds * holds].map(S::from_f64),
+            holds: Self::holds(rate).map(S::from_f64),
             parts: [Part::SILENT; CROSSINGS],
         }
     }
@@ -307,6 +322,10 @@ impl Board {
             tone.gains = tone.gains.map(|gain| gain / usual);
         }
         board
+    }
+
+    pub(super) fn rate(&self) -> SampleRate {
+        self.rate
     }
 
     /// What it gives in the middle and at the sides for a tone at a pitch in hertz.

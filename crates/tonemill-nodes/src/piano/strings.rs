@@ -8,7 +8,7 @@ use tonemill_core::{Sample, SampleRate, math};
 
 use super::board::{Bank, Board, Crossing, Tone, highest, turn};
 use super::four::Four;
-use super::{grand, uneven};
+use super::{close_by, grand, uneven};
 use crate::tools::{Point, TIMES, number, whole};
 
 /// Cents in a factor of e.
@@ -454,6 +454,7 @@ impl Strings<'_> {
     /// The name of a partial for what chance decides: one that no other key has, and no tone of the
     /// soundboard.
     fn name(&self, partial: usize) -> u64 {
+        const { assert!(PARTIALS <= 100) };
         (1_000 + 100 * self.key + partial) as u64
     }
 
@@ -477,12 +478,15 @@ impl Strings<'_> {
             / math::powf(1.0 + dull * dull, grand::DULL / 2.0)
             * math::powf(self.board.yields(hertz).across, grand::UNEVEN);
         let force = level / math::max(middle.level(), grand::LEFT);
+        let crossed = middle.by(Crossing::<f64>::gives(hertz, self.board.rate()));
+        let close = close_by(hertz, self.board.rate());
         // The wave comes from the other end of the string, where each second partial is upside down.
         let way = if partial % 2 == 0 { -1.0 } else { 1.0 };
         Partial {
             force: way * force,
             levels: [force * middle.level(); 2],
-            heard: force * middle.level() * crate::strike::heard(hertz),
+            // The strings themselves are heard as well, and swing with the soundboard or against it.
+            heard: force * (crossed + close).level() * crate::strike::heard(hertz),
             lean: side.over(middle).across,
         }
     }
@@ -609,7 +613,8 @@ impl Strings<'_> {
                 (0..each).for_each(|_| blow.ways.go_on(0.0));
             }
         }
-        let gain = math::db_to_gain(grand::KNOCK + grand::KNOCK_RISES * self.octaves);
+        let falls = grand::KNOCK_FALLS * math::max(self.octaves, 0.0);
+        let gain = math::db_to_gain(grand::KNOCK + grand::KNOCK_RISES * self.octaves - falls);
         let settled = longest + samples(SETTLED, rate);
         let knocks: Vec<_> = blows
             .iter()
@@ -683,8 +688,6 @@ impl Hammer {
         /// No hammer stays longer, in seconds, and it has left for good when it has been away this long.
         const LONGEST: f64 = 0.015;
         const AWAY: f64 = 0.000_6;
-        /// The sample rate at which the knock is as loud as [`grand::KNOCK`] says.
-        const USUAL: f64 = 48_000.0;
 
         let steps = f64::from(rate.hz()) * number(each);
         let (mut place, mut speed) = (0.0, 1.0);
@@ -707,7 +710,7 @@ impl Hammer {
                 push += force;
             }
             // The more steps there are in a second, the further they move the string.
-            pushes.push(push * f64::from(rate.hz()) / USUAL);
+            pushes.push(push * f64::from(rate.hz()));
         }
         Blow {
             onset,

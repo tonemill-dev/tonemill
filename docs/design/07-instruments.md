@@ -145,7 +145,7 @@ The materials follow recordings in the public domain, which the file of numbers 
 
 ### Piano
 
-A hammer of felt meets the strings of a key, is pressed and is thrown back. How long that takes decides which partials sound, so soft notes are dark without a filter. This is computed once for each key at some strengths, and a strike lies between two of them. The softest strikes come closer and closer to a last strength, as with softer felt still, the high keys would be a thump without a tone.
+A hammer of felt meets the strings of a key, is pressed and is thrown back. How long that takes decides which partials sound, so soft notes are dark without a filter. This is computed once for each key at some strengths, and a strike lies between two of them. Below a certain strength, strikes get darker by less and less. With softer felt still, the high keys would be a thump without a tone. What the hammer pushes also goes through key and frame into the soundboard: that is the knock. It gets weaker towards the top, as hammers and strings get lighter, so one hears it as a part of each note and not beside it.
 
 Each partial is a pair of tones that lose their sound to the bridge, fast and slowly, and a weak one that lasts. All notes go through one soundboard, a bank of tones that all start in the same direction, as otherwise soft notes would fade and come back. It makes keys and partials uneven, always in the same way: a piano belongs to no seed.
 

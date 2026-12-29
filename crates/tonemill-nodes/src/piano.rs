@@ -22,7 +22,7 @@ use crate::choices::names;
 use crate::common::{Library, activity, level, ratio, semitones};
 pub use crate::common::{NOTES, OUT};
 use crate::strike::{Strike, Strikes, spread};
-use crate::tools::{Memory, Playing, VoiceAction, Voices};
+use crate::tools::{Memory, Playing, Point, VoiceAction, Voices};
 
 /// The name of the type.
 pub const NAME: &str = "piano";
@@ -32,7 +32,7 @@ pub const VOICES: Key<u32> = Key::new("voices");
 /// dampers only touch the strings.
 pub const SUSTAIN_PEDAL: Key<Ratio> = Key::new("sustain pedal");
 /// The parameter for how hard the felt of the hammers is, from 0 to 1, for the notes that start from then
-/// on. It begins at 0.5.
+/// on. It begins at 0.5. Soft notes are dark as they are, and change little below half.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
 /// The parameter for the knock of the hammers, from silence to 12 dB, for the notes that start from then
 /// on. It begins at 0.
@@ -182,7 +182,7 @@ fn parameters() -> Result<[Description; 14], NodeError> {
         share(
             HARDNESS,
             "How hard the felt of the hammers is, where more is brighter and half is usual, for notes \
-             that start from then on.",
+             that start from then on, while soft notes are dark as they are and change little below half.",
             0.5,
         )?,
         level(
@@ -242,7 +242,7 @@ fn parameters() -> Result<[Description; 14], NodeError> {
         share(
             DISTANCE,
             "Less has more hammer and edge, and more is darker, narrower and more of the soundboard.",
-            0.25,
+            USUAL_DISTANCE,
         )?,
         share(
             WIDTH,
@@ -375,6 +375,23 @@ impl Now {
     }
 }
 
+/// The distance at which it begins, and for which all keys are equally loud.
+const USUAL_DISTANCE: f64 = 0.25;
+
+/// How fast a filter with one pole follows, with each sample.
+fn follows(hertz: f64, rate: SampleRate) -> f64 {
+    1.0 - math::exp(-std::f64::consts::TAU * hertz / f64::from(rate.hz()))
+}
+
+/// What is heard of the strings themselves, beside the soundboard, of a tone at a pitch in hertz: how much,
+/// and how far it is behind, from the usual distance.
+fn close_by(hertz: f64, rate: SampleRate) -> Point {
+    let back = Point::at(1.0, -std::f64::consts::TAU * hertz / f64::from(rate.hz()));
+    let follows = follows(grand::CLOSE_FROM, rate);
+    let held = (Point::ONE * follows).over(Point::ONE - back * (1.0 - follows));
+    (Point::ONE - held) * (math::db_to_gain(grand::CLOSE) * (1.0 - USUAL_DISTANCE))
+}
+
 /// What the air and the microphones do.
 #[derive(Debug)]
 struct Air<S> {
@@ -391,9 +408,7 @@ impl<S: Sample> Air<S> {
     fn new(rate: SampleRate) -> Self {
         /// In hertz, slow enough that nobody hears a click when the seat changes.
         const TURNS: f64 = 5.0;
-        let follow = |hertz: f64| {
-            S::from_f64(1.0 - math::exp(-std::f64::consts::TAU * hertz / f64::from(rate.hz())))
-        };
+        let follow = |hertz: f64| S::from_f64(follows(hertz, rate));
         Self {
             follow: [grand::CLOSE_FROM, grand::FAR_FROM].map(follow),
             held: [S::ZERO; 3],

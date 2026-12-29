@@ -405,7 +405,7 @@ piano, late by 0
   parameter "sustain pedal": 0 to 1 ratio, by 0.01 ratio; 0
     Lifts the dampers, so that notes ring on after their end.
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
-    How hard the felt of the hammers is, where more is brighter and half is usual, for notes that start from then on.
+    How hard the felt of the hammers is, where more is brighter and half is usual, for notes that start from then on, while soft notes are dark as they are and change little below half.
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
     How loud the knock of the hammers is, where 0 is usual, for notes that start from then on.
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
@@ -445,7 +445,7 @@ struck, late by 0
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
     How hard the strike is, from dull felt to metal that clicks, where half is usual for the material, for notes that start from then on.
   parameter "place": 0 to 1 ratio, by 0.01 ratio; 0.5
-    Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, which sounds rounder or hollow.
+    Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, which sounds rounder or hollow, for notes that start from then on.
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
     How loud the knock of the strike is, where 0 is usual for the material, for notes that start from then on.
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1

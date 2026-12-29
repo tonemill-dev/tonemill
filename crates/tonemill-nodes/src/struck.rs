@@ -37,8 +37,8 @@ pub const MATERIAL: Key<Material> = Key::new("material");
 /// The parameter for how hard the mallet is, from something like felt at 0 to metal at 1, for the notes
 /// that start from then on. It begins at 0.5, as is usual for the material.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
-/// The parameter for the place that is struck, from 0 at the edge to 1 in the middle. It begins at
-/// 0.5, as is usual for the material.
+/// The parameter for the place that is struck, from 0 at the edge to 1 in the middle, for the notes that
+/// start from then on. It begins at 0.5, as is usual for the material.
 pub const PLACE: Key<Ratio> = Key::new("place");
 /// The parameter for the noise of the strike, from silence to 12 dB, for the notes that start from then
 /// on. It begins at 0, as is usual for the material.
@@ -221,7 +221,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 13], NodeError> {
         share(
             PLACE,
             "Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, \
-             which sounds rounder or hollow.",
+             which sounds rounder or hollow, for notes that start from then on.",
             0.5,
         )?,
         level(
