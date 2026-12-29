@@ -64,9 +64,11 @@ impl Motion {
 /// Tones that ring side by side.
 #[derive(Debug, Clone, Copy)]
 struct Group<S> {
-    /// Where each one is on its circle, and how it turns with each sample.
+    /// Where each one is on its circle, how it turns with each sample, and how all samples that are
+    /// computed from one place move it.
     places: Lanes<S>,
     turns: Lanes<S>,
+    moves: Lanes<S>,
     is_silent: bool,
 }
 
@@ -75,7 +77,15 @@ impl<S: Sample> Group<S> {
         is_silent: true,
         places: Lanes::ZERO,
         turns: Lanes::ZERO,
+        moves: Lanes::ZERO,
     };
+
+    /// Lets one of them turn in another way with each sample.
+    fn turn(&mut self, lane: usize, turn: Point) {
+        let all = (1..TOGETHER).fold(turn, |all, _| all.by(turn));
+        self.turns.set(lane, turn);
+        self.moves.set(lane, all - Point::ONE);
+    }
 
     /// Adds the next samples, each in four parts, of which the first is so many samples behind where the
     /// tones are.
@@ -87,7 +97,7 @@ impl<S: Sample> Group<S> {
         let by_one = self.turns;
         let by_two = by_one.by(&by_one);
         let by_three = by_two.by(&by_one);
-        let next = by_two.by(&by_two);
+        let next = self.moves;
         let mut places = self.places;
         let at_once = |places: &Lanes<S>, sum: &mut Four<S>| {
             for place in &places.0 {
@@ -112,7 +122,7 @@ impl<S: Sample> Group<S> {
                     _ => up(places, &by_three, sum),
                 }
                 if behind + 1 == TOGETHER {
-                    *places = places.by(&next);
+                    *places = places.moved(&next);
                 }
             }
         };
@@ -125,13 +135,13 @@ impl<S: Sample> Group<S> {
             up(&places, &by_one, two);
             up(&places, &by_two, three);
             up(&places, &by_three, four);
-            places = places.by(&next);
+            places = places.moved(&next);
         }
         one_by_one(&mut places, 0, parts.into_remainder());
         self.places = places;
     }
 
-    /// Moves the tones by so many samples.
+    /// Moves the tones by so many samples, for once.
     fn settle(&mut self, behind: usize) {
         for _ in 0..behind {
             self.places = self.places.by(&self.turns);
@@ -345,9 +355,7 @@ impl<S: Sample> Sound<S> {
             let lane = self.count % LANES;
             group.is_silent = false;
             group.places.set(lane, start);
-            group
-                .turns
-                .set(lane, self.motion.turn(part, 0.0, self.rate));
+            group.turn(lane, self.motion.turn(part, 0.0, self.rate));
             self.parts[self.count] = index;
             self.gains.used = self.gains.used.max(part.partial + 1);
             self.count += 1;
@@ -421,7 +429,7 @@ impl<S: Sample> Sound<S> {
             if !group.is_silent {
                 let part = &parts[usize::from(*part)];
                 let turn = motion.turn(part, self.gains.grows[part.partial], self.rate);
-                group.turns.set(tone % LANES, turn);
+                group.turn(tone % LANES, turn);
             }
         }
     }
@@ -501,7 +509,11 @@ impl<S: Sample> Strike<S> for Sound<S> {
     }
 
     fn end_step(&mut self) -> bool {
-        self.settle();
+        // So that the next step begins with whole stretches. In steps that are shorter than one the tones
+        // would only ever turn sample by sample, in which small errors add up.
+        if self.step >= TOGETHER {
+            self.settle();
+        }
         self.lean_on();
         self.steps = self.steps.wrapping_add(1);
         if self.steps % CHECKS != 0 {

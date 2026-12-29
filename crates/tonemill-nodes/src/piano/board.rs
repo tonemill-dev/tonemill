@@ -24,16 +24,16 @@ pub(super) fn highest(rate: SampleRate) -> f64 {
 #[derive(Debug, Clone)]
 pub(super) struct Bank<S, const INPUTS: usize> {
     groups: Box<[Group<S, INPUTS>]>,
-    /// What is left of all tones with each sample beside their own loss.
-    kept: S,
+    /// What is left of all tones with each sample beside their own loss, and what is different from 1.
+    kept: [S; 2],
     is_silent: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Group<S, const INPUTS: usize> {
-    /// Where each one is on its circle, for each sound, and how it turns with each sample.
+    /// Where each one is on its circle, for each sound, and how each sample moves it.
     places: [Lanes<S>; INPUTS],
-    turns: Lanes<S>,
+    moves: Lanes<S>,
     /// How it is heard in the middle and at the sides.
     gains: [[Four<S>; FOURS]; 2],
     /// The square of the highest of these gains.
@@ -59,13 +59,13 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
     pub(super) fn new(tones: &[Tone]) -> Self {
         let empty = Group {
             places: [Lanes::ZERO; INPUTS],
-            turns: Lanes::ZERO,
+            moves: Lanes::ZERO,
             gains: [[Four::ZERO; FOURS]; 2],
             loudest: 0.0,
         };
         let mut bank = Self {
             groups: vec![empty; tones.len().div_ceil(LANES)].into(),
-            kept: S::ONE,
+            kept: [S::ONE, S::ZERO],
             is_silent: true,
         };
         for (group, tones) in bank.groups.iter_mut().zip(tones.chunks(LANES)) {
@@ -76,7 +76,9 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
                 }
             }
         }
-        bank.turn_by(tones.iter().map(|tone| tone.turn));
+        // Where there is no tone, nothing is left of what comes in.
+        let none = std::iter::repeat(Point::ZERO);
+        bank.turn_by(tones.iter().map(|tone| tone.turn).chain(none));
         bank
     }
 
@@ -85,14 +87,15 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         let mut turns = turns.into_iter();
         for group in &mut self.groups {
             for (lane, turn) in (0..LANES).zip(turns.by_ref()) {
-                group.turns.set(lane, turn);
+                group.moves.set(lane, turn - Point::ONE);
             }
         }
     }
 
     /// Adds something to the loss of all of them from now on.
     pub(super) fn damp(&mut self, loss: f64, rate: SampleRate) {
-        self.kept = S::from_f64(math::exp(-loss / f64::from(rate.hz())));
+        let kept = math::exp(-loss / f64::from(rate.hz()));
+        self.kept = [kept, kept - 1.0].map(S::from_f64);
     }
 
     /// Lets sounds move the tones, and adds what they give to the middle and to the sides, with a gain
@@ -146,11 +149,11 @@ impl<S: Sample, const INPUTS: usize> Memory for Bank<S, INPUTS> {
 
 impl<S: Sample, const INPUTS: usize> Group<S, INPUTS> {
     #[inline]
-    fn add(&mut self, inputs: [&[S]; INPUTS], kept: S, sums: &mut [[Four<S>; BLOCK]; 2]) {
-        let kept = Four::all(kept);
-        let turns = Lanes(self.turns.0.map(|turn| Points {
-            across: turn.across * kept,
-            up: turn.up * kept,
+    fn add(&mut self, inputs: [&[S]; INPUTS], kept: [S; 2], sums: &mut [[Four<S>; BLOCK]; 2]) {
+        let [kept, lost] = kept.map(Four::all);
+        let moves = Lanes(self.moves.0.map(|by| Points {
+            across: by.across * kept + lost,
+            up: by.up * kept,
         }));
         let [middle_gains, side_gains] = &self.gains;
         let [middle, side] = sums;
@@ -158,7 +161,7 @@ impl<S: Sample, const INPUTS: usize> Group<S, INPUTS> {
             let mut now = *places;
             for ((input, middle), side) in input.iter().zip(&mut *middle).zip(&mut *side) {
                 let input = Four::all(*input);
-                now = now.by(&turns);
+                now = now.moved(&moves);
                 for four in 0..FOURS {
                     now.0[four].across += input;
                     let up = now.0[four].up;
@@ -178,82 +181,59 @@ impl<S: Sample, const INPUTS: usize> Group<S, INPUTS> {
 /// The way of the waves across the soundboard. High ones run faster than low ones, so a note builds up
 /// within some thousandths of a second and nothing cracks. Steady tones pass as they are.
 #[derive(Debug)]
-pub(super) struct Crossing<S> {
-    /// How far each part of the way holds back, once and twice.
-    holds: [S; 2],
-    parts: [Part<S>; CROSSINGS],
+pub(super) struct Crossing {
+    /// How far each turn holds back.
+    holds: f64,
+    parts: [Part; CROSSINGS],
 }
 
 /// The parts of the way that waves take across the soundboard. Each one turns a sound twice.
 const CROSSINGS: usize = 6;
 
-/// What went into a part of the way and came out of it last and before, in the middle and at the sides.
-#[derive(Debug, Clone, Copy)]
-struct Part<S> {
-    came: [[S; 2]; 2],
-    went: [[S; 2]; 2],
-}
+/// What came last before the first turn of a part, after it, and after the second one, in the middle and
+/// at the sides. They are in `f64` for every type of sample: at so low a pitch `f32` would add noise.
+type Part = [[f64; 2]; 3];
 
-impl<S: Sample> Part<S> {
-    const SILENT: Self = Self {
-        came: [[S::ZERO; 2]; 2],
-        went: [[S::ZERO; 2]; 2],
-    };
-}
-
-impl<S: Sample> Crossing<S> {
+impl Crossing {
     /// How far a tone at a pitch in hertz is behind when it has crossed. Its level stays.
     pub(super) fn gives(hertz: f64, rate: SampleRate) -> Point {
-        let [once, twice] = Self::holds(rate);
+        let holds = Self::holds(rate);
         let back = Point::at(1.0, -TAU * hertz / f64::from(rate.hz()));
-        let further = back.by(back);
-        let comes = Point::ONE * twice + back * once + further;
-        let went = Point::ONE + back * once + further * twice;
-        let part = comes.over(went);
-        (0..CROSSINGS).fold(Point::ONE, |way, _| way.by(part))
+        let turn = (Point::ONE * holds + back).over(Point::ONE + back * holds);
+        (0..2 * CROSSINGS).fold(Point::ONE, |way, _| way.by(turn))
     }
 
-    fn holds(rate: SampleRate) -> [f64; 2] {
+    fn holds(rate: SampleRate) -> f64 {
         let slope = math::tan(PI * grand::CROSSES / f64::from(rate.hz()));
-        let holds = (slope - 1.0) / (slope + 1.0);
-        [2.0 * holds, holds * holds]
+        (slope - 1.0) / (slope + 1.0)
     }
 
     pub(super) fn new(rate: SampleRate) -> Self {
         Self {
-            holds: Self::holds(rate).map(S::from_f64),
-            parts: [Part::SILENT; CROSSINGS],
+            holds: Self::holds(rate),
+            parts: Default::default(),
         }
     }
 
-    pub(super) fn process(&mut self, [middle, side]: [&mut [S]; 2]) {
-        let [once, twice] = self.holds;
+    pub(super) fn process<S: Sample>(&mut self, [middle, side]: [&mut [S]; 2]) {
+        let holds = self.holds;
         // Part by part, as the processor would wait for each of them with every sample otherwise.
         for part in &mut self.parts {
-            let Part {
-                came: [mut came, mut came_before],
-                went: [mut went, mut went_before],
-            } = *part;
+            let [mut came, mut between, mut went] = *part;
             for (middle, side) in middle.iter_mut().zip(&mut *side) {
-                let comes = [*middle, *side];
-                let goes = [0, 1].map(|of| {
-                    let moved = twice * comes[of] + once * came[of] + came_before[of];
-                    (moved - twice * went_before[of]) - once * went[of]
-                });
-                (came, came_before) = (comes, came);
-                (went, went_before) = (goes, went);
-                [*middle, *side] = goes;
+                let comes: [f64; 2] = [(*middle).into(), (*side).into()];
+                let turned = [0, 1].map(|of| holds * (comes[of] - between[of]) + came[of]);
+                went = [0, 1].map(|of| holds * (turned[of] - went[of]) + between[of]);
+                (came, between) = (comes, turned);
+                [*middle, *side] = went.map(S::from_f64);
             }
-            *part = Part {
-                came: [came, came_before],
-                went: [went, went_before],
-            };
+            *part = [came, between, went];
         }
     }
 
     /// Forgets what is left.
     pub(super) fn rest(&mut self) {
-        self.parts = [Part::SILENT; CROSSINGS];
+        self.parts = Default::default();
     }
 }
 

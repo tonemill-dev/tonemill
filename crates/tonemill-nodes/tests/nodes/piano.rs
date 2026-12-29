@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, math};
+use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, math};
 use tonemill_nodes::piano::{self, Piano, Seat};
 use tonemill_nodes::tools::FilterKind;
 
@@ -952,4 +952,28 @@ fn notes_bend_and_pressure_and_timbre_change_them() {
     assert!(pressed(0.4) < pressed(0.2) - 5.0 && pressed(0.2) < mean(&usual) - 5.0);
     let long = end(&later(rig().with(piano::DECAY, Plain(4.0)), None));
     assert!(mean(&long) > mean(&usual) + 2.0);
+}
+
+/// In `f32` a note fades and beats as in `f64`, also at the highest rate, where each sample takes the least
+/// from a tone. What is left of a difference is too far below the note to be heard.
+#[test]
+fn notes_ring_as_exactly_in_f32() {
+    fn late<S: Sample>(rig: Rig<S>, hz: u32, pitch: f64) -> Vec<f64> {
+        // The other strings at their loudest, so that they count as well.
+        let rig = rig
+            .with(piano::SUSTAIN_PEDAL, Ratio(1.0))
+            .with(piano::RINGING_ALONG, Decibels(18.0));
+        let steps = whole(2.0 * f64::from(hz)) / rig.step();
+        let rig = rig.steps(steps).play([(0, start(1, pitch, 0.7))]);
+        let left = rig.run(&[]).sound.swap_remove(0);
+        let sound = left.into_iter().map(Into::into);
+        sound.skip(whole(1.5 * f64::from(hz))).collect()
+    }
+    let hz = 192_000;
+    for pitch in [45.0, 72.0] {
+        let exact = late(at_rate(hz), hz, pitch);
+        let sound = late(Rig::<f32>::new::<Piano>(hz, Layout::stereo()), hz, pitch);
+        let differs = mean(&without(&sound, &exact)) - mean(&exact);
+        assert!(differs < -68.0, "key {pitch}: {differs}");
+    }
 }
