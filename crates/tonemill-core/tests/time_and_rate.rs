@@ -776,7 +776,11 @@ fn started_behind_latency() -> (ControlSide<f64>, AudioSide<f64>) {
     let edge = Edge::new((late, PLAIN_CV_OUT), target);
     graph.edges.insert(EdgeId::new(12), edge);
     let (control, audio) = started(&graph);
-    assert!(control.latency_of(SWING).is_some_and(|latency| latency > 0));
+    assert!(
+        control
+            .latency_of(SWING)
+            .is_some_and(|latency| latency > Flicks::ZERO)
+    );
     (control, audio)
 }
 

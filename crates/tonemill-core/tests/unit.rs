@@ -51,6 +51,14 @@ fn a_level_in_decibels_is_a_gain() {
     assert_eq!(gain(20.0), 10.0);
     assert!((gain(-6.0) - 0.501_187_233_627).abs() < 1e-12);
     assert_eq!(gain(f64::NEG_INFINITY), 0.0);
+
+    let level = |gain| Decibels::from(Ratio(gain)).0;
+    assert_eq!(level(1.0), 0.0);
+    assert_eq!(level(10.0), 20.0);
+    assert!((level(gain(-6.0)) + 6.0).abs() < 1e-12);
+    assert_eq!(level(0.0), f64::NEG_INFINITY);
+    // What is turned over is as loud.
+    assert_eq!(level(-10.0), 20.0);
 }
 
 #[test]

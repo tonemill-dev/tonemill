@@ -15,6 +15,7 @@ use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec, Owner, Target};
 use tonemill::node::Session;
 use tonemill::nodes::basic::gain;
 use tonemill::nodes::{self, reverb, sink, synthesizer};
+use tonemill::unit::{Decibels, Ratio};
 use tonemill::{Amount, Audio, Flicks, NoteAction, NoteId, Pitch, SampleRate, Transport};
 
 /// Where high tones do not matter, so that minutes of music take seconds.
@@ -458,7 +459,8 @@ impl AudioIo<f32> for Limited {
 }
 
 fn decibels(gain: f32) -> f64 {
-    20.0 * f64::from(gain).log10()
+    let Decibels(level) = Ratio(f64::from(gain)).into();
+    level
 }
 
 fn larger(one: f32, other: f32) -> f32 {
@@ -467,15 +469,14 @@ fn larger(one: f32, other: f32) -> f32 {
 
 /// Plays the piece from its start. The core must have nothing to report. Gives the latency, by which
 /// the sound comes later than the music.
-fn play(graph: &Graph, how: &How, io: &mut impl AudioIo<f32>) -> usize {
+fn play(graph: &Graph, how: &How, io: &mut impl AudioIo<f32>) -> Flicks {
     let core = core(how.rate, how.queue);
     let (mut control, mut audio) = core.start(graph).expect("the graph is accepted");
     let mut player = Player::new(Plan::new(rate(how.rate), Flicks::ZERO));
     let ring_out = Flicks::from_seconds(10);
     let until = how.until.unwrap_or(player.plan().end() + ring_out);
     let latency = control.latency();
-    let until = until + Flicks::from_sample(latency as u64, rate(how.rate));
-    while audio.time() < until {
+    while audio.time() < until + latency {
         let sent = player.send_until(&mut control, audio.time() + how.ahead);
         sent.expect("nothing is refused");
         audio.compute(how.frames, io);
@@ -488,7 +489,7 @@ fn play(graph: &Graph, how: &How, io: &mut impl AudioIo<f32>) -> usize {
 fn hear(graph: &Graph, how: &How, sink: NodeId) -> Vec<[f32; 2]> {
     let mut heard = Heard(sink, Vec::new());
     let latency = play(graph, how, &mut heard);
-    heard.1.drain(..latency);
+    heard.1.drain(..frames(latency, how.rate));
     let until = how.until.expect("a time");
     heard.1.truncate(frames(until, how.rate));
     heard.1

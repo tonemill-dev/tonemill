@@ -22,7 +22,7 @@ use crate::past::{events_for, steps_for};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{self, GAIN, NotePlace};
 use crate::unit::Unit;
-use crate::{Layout, Layouts, NoteEvent, Sample};
+use crate::{Flicks, Layout, Layouts, NoteEvent, Sample};
 
 /// Changes of a graph that belong together: all of them are made, or none.
 ///
@@ -573,6 +573,8 @@ pub(crate) struct Checked {
     /// By how many samples each node hears the music [later](schedule::lags), in the order of their
     /// ids.
     pub(crate) lags: Vec<u64>,
+    /// By how much all sinks do. 0 without a sink.
+    pub(crate) latency: Flicks,
 }
 
 #[derive(Debug)]
@@ -675,8 +677,9 @@ impl Checked {
             edges,
             order,
             lags: Vec::new(),
+            latency: Flicks::ZERO,
         };
-        checked.line_up();
+        checked.line_up(session);
         let (bytes, most) = (checked.delay_memory::<S>(session), session.delay_memory());
         if bytes.is_none_or(|bytes| bytes > most) {
             let refusal = Refusal::DelayMemory { bytes, most };
@@ -687,14 +690,16 @@ impl Checked {
 
     /// Finds out how much later each node hears the music, and how long each edge waits. All sinks are
     /// lined up with each other.
-    fn line_up(&mut self) {
+    fn line_up(&mut self, session: &Session) {
         let latencies = self.nodes.iter().map(|node| node.description.latency());
         let latencies: Vec<_> = latencies.map(|samples| samples as u64).collect();
         let edges = self.edges.iter().map(|edge| (edge.from, edge.to));
         let sinks = self.nodes.iter().enumerate();
         let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
         let sinks = sinks.map(|(place, _)| place);
-        self.lags = schedule::lags(&self.order, &latencies, edges, sinks);
+        self.lags = schedule::lags(&self.order, &latencies, edges, sinks.clone());
+        let lag = sinks.map(|sink| self.lags[sink]).next();
+        self.latency = Flicks::from_sample(lag.unwrap_or(0), session.rate());
         for edge in &mut self.edges {
             let given = self.lags[edge.from].saturating_add(latencies[edge.from]);
             edge.delay = self.lags[edge.to].saturating_sub(given);

@@ -63,6 +63,10 @@ const PAUSE: Seconds = Seconds(0.9);
 ///
 /// A ceiling that moves holds for the sound that comes in from then on.
 ///
+/// It has no drive of its own: the gain of the edge that leads to it is that, and can be written in
+/// decibels. Each decibel more there makes all that stays below the ceiling louder by one, and takes one
+/// more off the peaks above it.
+///
 /// Where a mix is dense and the sound dips at every stroke, the [slow stage](SLOW_STAGE) with a short
 /// release makes it steadier, and somewhat quieter. Sound that has only single peaks does not need
 /// it. Going into the limiter less loud helps more than any release. An
