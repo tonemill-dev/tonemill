@@ -92,7 +92,7 @@ A report names its graphs in Rust, and the page draws what it finds. The first o
 | Whether a neutral node changes anything | `unchanged` |
 | Cost | `share` |
 
-`rig.rs` plays sound, or notes, through one node in a graph and only through public parts. It lines the output up with the input when a node has latency, and `latency_found` measures whether it reports the right one. For that it wraps the node (`hidden.rs`) and declares no latency to the graph. `impulse_response(quiet_for)` listens until so many samples in a row are silent. Give more than the longest gap between two echoes.
+`rig.rs` plays sound, or notes, through one node in a graph and only through public parts. It lines the output up with the input when a node has latency, and `latency_found` measures whether it reports the right one: it finds the loudest sample of what a single one becomes. `impulse_response(quiet_for)` listens until so many samples in a row are silent. Give more than the longest gap between two echoes.
 
 A measurement needs something to compare it with: a formula, or a second way to measure.
 
