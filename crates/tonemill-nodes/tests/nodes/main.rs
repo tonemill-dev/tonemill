@@ -13,6 +13,7 @@ mod measure;
 mod names;
 #[cfg(feature = "presets")]
 mod presets;
+mod resonators;
 mod reverb;
 mod rig;
 mod saturation;

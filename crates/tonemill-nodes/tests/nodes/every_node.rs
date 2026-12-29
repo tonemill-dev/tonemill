@@ -15,15 +15,18 @@ use tonemill_nodes::compressor::{self, Compressor};
 use tonemill_nodes::delay::{self, Delay};
 use tonemill_nodes::equalizer::{self, Equalizer};
 use tonemill_nodes::limiter::{self, Limiter};
+use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::{self, Saturation};
 
+use crate::every_instrument::start;
 use crate::rig::{Heard, Rig, Way};
 use crate::support::{noise, sine};
 
 type Case<S> = (&'static str, fn(Session, Layout) -> Rig<S>);
 
 /// Every node that hears sound, with settings that take other ways through it.
+#[expect(clippy::too_many_lines, reason = "it is a list")]
 fn nodes<S: Sample>() -> Vec<Case<S>> {
     vec![
         ("gain", Rig::in_session::<Gain>),
@@ -104,6 +107,14 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
                 .set(delay::OUTPUT_LAYOUT, delay::OutputLayout::Stereo)
                 .set(delay::LONGEST, Seconds(0.05))
                 .with(delay::MIX, Ratio(0.0))
+        }),
+        // A chord that is held, so that it rings with each sound anew.
+        ("resonators", |session, layout| {
+            let chord = [48.0, 64.0, 67.0].into_iter().zip(1..);
+            Rig::in_session::<Resonators>(session, layout)
+                .play(chord.map(|(pitch, id)| (0, start(id, pitch, 1.0))))
+                .with(resonators::DECAY, Seconds(0.1))
+                .with(resonators::MIX, Ratio(0.0))
         }),
         ("compressor beside stereo", |session, layout| {
             Rig::in_session::<Compressor>(session, layout)
@@ -298,6 +309,7 @@ fn nothing_rests_before_all_is_forgotten() {
         "saturation" => rig
             .with(saturation::DRIVE, Decibels(12.0))
             .with(saturation::BIAS, Plain(0.5)),
+        "resonators" => rig.with(resonators::MIX, Ratio(1.0)),
         _ => rig,
     };
     let [_, (session, _), ..] = sessions();
@@ -431,7 +443,7 @@ fn jumps_of_parameters_leave_no_step() {
 /// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
 /// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 24] = [
+const DIGESTS: [&str; 25] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: E251508D6DE726D4",
@@ -451,6 +463,7 @@ const DIGESTS: [&str; 24] = [
     "delay in time with the music: C53296966FF87F3A",
     "delay while the tempo moves: 66972BA7A78BDB03",
     "delay from mono to stereo: C38EBC47DE2E874F",
+    "resonators: F58695E9113B083B",
     "compressor beside stereo: C32F65753079F6F1",
     "equalizer beside stereo: 7492CF28EC39FE3E",
     "convert: 600074D4739EF0C0",
@@ -595,7 +608,7 @@ fn check_forgotten<S: Sample>(all: &[S]) {
     for (name, make) in nodes::<S>() {
         for loud in all.iter().copied() {
             // The slowest ones need half a minute from more than 6,000 dB down to silence.
-            let is_slow = ["meter", "compressor", "reverb", "delay"]
+            let is_slow = ["meter", "compressor", "reverb", "delay", "resonators"]
                 .iter()
                 .any(|slow| name.starts_with(slow));
             if is_slow && loud.into() > 1e39 {

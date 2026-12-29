@@ -1,5 +1,5 @@
-//! What holds for every instrument, whatever its settings: the same samples however it is called,
-//! notes that begin at their own sample, no memory taken, and exact silence before and after.
+//! What holds for every node that plays notes, whatever its settings: the same samples however it is
+//! called, notes that begin at their own sample, no memory taken, and exact silence before and after.
 
 use tonemill_core::control::ControlSide;
 use tonemill_core::node::Session;
@@ -8,15 +8,17 @@ use tonemill_core::{
     Amount, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, Sample, SampleRate, math,
 };
 use tonemill_nodes::drums::{self, Drums};
+use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::struck::{self, Material, Struck};
 use tonemill_nodes::synthesizer::{self, Synthesizer};
 
 use crate::every_node::{bits, differs, digest, sessions, slices, sounds};
 use crate::rig::{NODE, Rig, Way, chance};
+use crate::support::noise;
 
 type Case<S> = (&'static str, fn(Session) -> Rig<S>);
 
-/// Every instrument, with settings that take other ways through it.
+/// Every one of them, with settings that take other ways through it.
 fn instruments<S: Sample>() -> Vec<Case<S>> {
     vec![
         ("struck", |session| {
@@ -44,7 +46,21 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         ("synthesizer without drive", |session| {
             Rig::in_session::<Synthesizer>(session, Layout::stereo()).still(synthesizer::DRIVE)
         }),
+        ("resonators with two voices", |session| {
+            Rig::in_session::<Resonators>(session, Layout::stereo()).set(resonators::VOICES, 2)
+        }),
     ]
+}
+
+/// What a node hears that plays notes out of a sound: noise for so many control steps. All others need
+/// none.
+fn beside<S: Sample>(name: &str, rig: &Rig<S>, steps: usize, most: usize) -> Vec<Vec<Vec<S>>> {
+    if !name.starts_with("resonators") {
+        return Vec::new();
+    }
+    let mut sound = noise::<S>(steps * rig.step());
+    sound.resize(most * rig.step(), S::ZERO);
+    vec![vec![sound; 2]]
 }
 
 pub(crate) fn amount(share: f64) -> Amount {
@@ -154,13 +170,14 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 6] = [
+const DIGESTS: [&str; 7] = [
     "struck: 12E994FD65D3627C",
     "struck with two voices: A184B070B3CF845B",
     "drums: CC408D428E84D6EF",
     "drums with two voices: 4BC6E86BE6529BFA",
     "synthesizer with two voices: 0393B527B864D036",
     "synthesizer without drive: 6689070B7DF9726B",
+    "resonators with two voices: 1A9F7F19FF2F4143",
 ];
 
 #[test]
@@ -226,8 +243,9 @@ fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
         for (name, make) in instruments::<f64>() {
             let rig = make(session.clone()).steps(20_000);
             let (step, rate) = (rig.step(), session.rate());
+            let sounds = beside(name, &rig, 200, 20_000);
             for sample in [0, step / 2 + 1, step - 1] {
-                let heard = rig.run_with(&[], |number, time, control| {
+                let heard = rig.run_with(&slices(&sounds), |number, time, control| {
                     let mut send = |action| {
                         let sent = control.send_note(NODE, at(time, sample, rate), action);
                         sent.expect("room");
@@ -264,7 +282,8 @@ fn every_instrument_works_at_8_khz() {
         let session = Session::new(rate).with_profile(profile);
         for (name, make) in instruments::<f32>() {
             let rig = make(session.clone()).moved().steps(300);
-            let heard = rig.run_with(&[], play(&session));
+            let sounds = beside(name, &rig, 300, 300);
+            let heard = rig.run_with(&slices(&sounds), play(&session));
             let samples = heard.sound.iter().flatten();
             let loudest = samples.fold(0.0, |loudest, one| math::max(loudest, one.abs()));
             assert!((0.01..12.0).contains(&loudest), "{name}: {loudest}");
@@ -278,7 +297,8 @@ fn a_thousand_notes_at_once_stay_in_bounds() {
     let [_, (session, _), ..] = sessions();
     for (name, make) in instruments::<f32>() {
         let rig = make(session.clone()).steps(100);
-        let heard = rig.run_with(&[], |number, time, control| {
+        let sounds = beside(name, &rig, 100, 100);
+        let heard = rig.run_with(&slices(&sounds), |number, time, control| {
             let floods = [(3, 0), (20, 5), (20, 6), (21, 0)];
             for (_, sample) in floods.iter().filter(|(step, _)| *step == number) {
                 for id in 0..250 {
@@ -295,7 +315,13 @@ fn a_thousand_notes_at_once_stay_in_bounds() {
             let highest = channel
                 .iter()
                 .fold(0.0, |most, one| math::max(most, one.abs()));
-            assert!((0.05..8.0).contains(&highest), "{name}: {highest}");
+            // The resonators ring out of white noise, of which only a small part is near a pitch.
+            let least = if name.starts_with("resonators") {
+                0.02
+            } else {
+                0.05
+            };
+            assert!((least..8.0).contains(&highest), "{name}: {highest}");
         }
     }
 }
