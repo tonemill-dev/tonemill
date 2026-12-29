@@ -177,3 +177,13 @@ proptest! {
         prop_assert_eq!(values(line, 32), [value; 32]);
     }
 }
+
+/// A whole number becomes the nearest value, also where not all of them have one of their own.
+#[test]
+fn whole_numbers_are_rounded_to_the_nearest() {
+    let start = 1 << 24;
+    for number in [0, 1, 32, start - 1, start + 1, start + 3, u32::MAX] {
+        assert_eq!(f32::from_u32(number), f32::from_f64(number.into()));
+        assert_eq!(f64::from_u32(number), number.into());
+    }
+}

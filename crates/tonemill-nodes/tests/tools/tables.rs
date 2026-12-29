@@ -422,6 +422,59 @@ fn a_jump_within_a_step_takes_its_own_tables() {
     assert_ne!(jump[21..], read(&[(0.002, 0)])[21..]);
 }
 
+/// A whole control step reads the tables that each of its samples would read alone, to the last bit.
+/// So it makes no difference that a step may need only one table.
+#[test]
+fn each_sample_has_the_tables_of_its_pitch() {
+    fn check<S: Sample + Into<f64>>(factor: Factor) {
+        let own = [Harmonic {
+            cosine: 0.5,
+            sine: 0.5,
+        }; 3];
+        let own = Wave::<S>::from_harmonics(&own, rate(48_000)).expect("finite levels");
+        let waves = [Wave::saw(rate(48_000)), Wave::sine(rate(48_000)), own];
+        let choice = TableChoice::new(factor, rate(48_000), step());
+        let samples = STEP * factor.get();
+        let phases = (0_u32..).map(|place| place.wrapping_mul(0x0123_4567));
+        let phases: Vec<_> = phases.take(samples).collect();
+        // By how far a pitch moves in the step: not at all, within a table, and through several.
+        for moves in [1.0, 1.001, 1.1, 1.4, 2.0, 0.3] {
+            // Through two octaves in small steps, and at both ends of the range.
+            let hertz = (0..48).map(|place| 700.0 * math::exp2(number(place) / 24.0));
+            for hertz in hertz.chain([5.0, 21.0, 15_000.0, 40_000.0]) {
+                let start = hertz / (48_000.0 * number(factor.get()));
+                let line = Line::new(start, start * moves, raised_step(factor));
+                let mut pitches = vec![0.0; samples];
+                line.write(0, &mut pitches);
+                for wave in &waves {
+                    for width in [None, Some(0.3)] {
+                        let read = |line, first, phases: &[u32], sound: &mut [S]| {
+                            let tables = choice.follow(line);
+                            match width {
+                                None => wave.read(tables, first, phases, sound),
+                                Some(width) => {
+                                    let width = Line::new(width, width, raised_step(factor));
+                                    wave.read_pulse(tables, width, first, phases, sound);
+                                }
+                            }
+                        };
+                        let mut whole = vec![S::ZERO; samples];
+                        read(line, 0, &phases, &mut whole);
+                        for (place, sample) in whole.iter().enumerate() {
+                            let mut alone = [S::ZERO];
+                            let here = still(pitches[place], factor);
+                            read(here, place, &phases[place..=place], &mut alone);
+                            assert!(*sample == alone[0], "{hertz} Hz by {moves}: {place}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check::<f32>(Factor::X2);
+    check::<f64>(Factor::X8);
+}
+
 #[test]
 fn neighbouring_tables_fade_into_each_other() {
     let wave = Wave::<f64>::saw(rate(48_000));

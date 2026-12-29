@@ -291,9 +291,10 @@ impl<S: Sample> Line<S> {
             values.len().min(before_end)
         };
         let (on_way, arrived) = values.split_at_mut(on_way);
-        let length = S::from_f64(self.step.get().into());
+        let length = S::from_u32(self.step.get());
+        // A place that is too large for a `u32` lies beyond every step, where nothing is on the way.
         let first = u32::try_from(first).unwrap_or(u32::MAX);
-        let samples = (first..).map(|sample| S::from_f64(f64::from(sample) + 1.0));
+        let samples = (first.saturating_add(1)..).map(S::from_u32);
         let on_way = on_way.iter_mut().zip(samples);
         let silence = S::from_f64(f64::NEG_INFINITY);
         // The divisions by the length are exact, as the step is a power of two.
