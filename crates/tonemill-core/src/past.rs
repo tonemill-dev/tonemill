@@ -303,14 +303,14 @@ impl NotePast {
         std::mem::swap(self, there);
     }
 
-    /// Keeps an event, for which it can forget one to which nobody looks back any more. `false` if
+    /// Keeps an event, for which it can forget those to which nobody looks back any more. `false` if
     /// there is no room for it.
     pub(crate) fn push(&mut self, event: &NoteEvent) -> bool {
         if self.is_empty() {
             return true;
         }
         let is_over = |other: &NoteEvent| other.sample.saturating_add(self.depth) < event.sample;
-        if self.events.len() >= self.most && self.events.front().is_some_and(is_over) {
+        while self.events.len() >= self.most && self.events.front().is_some_and(is_over) {
             self.events.pop_front();
         }
         if self.events.len() < self.most {
