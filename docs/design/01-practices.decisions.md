@@ -15,3 +15,4 @@
 | 11 | Whoever changes an expected value of a test gives a reason, which the reviewer `tests` judges. No check asks for it | owner | A check would accept any text as a reason |
 | 12 | The list of checks is in `xtask`, and CI runs its parts by name, each as a step of its own | design | Two lists would drift apart. Building `xtask` takes moments, as it has no dependencies |
 | 13 | Designs are left out where names are checked | design | They name what is still to be built |
+| 14 | A release needs a weekly run that succeeded and is at most ten days old. Everything else opens an issue | owner | A run that was cancelled or never began has not failed, and would let every release pass unnoticed. Ten days leave room for one late run. The cost: when GitHub fails on that day, somebody has to start the run again |

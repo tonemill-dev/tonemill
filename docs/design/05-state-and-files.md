@@ -16,6 +16,7 @@ An application wants to go back to a moment and play on from there, write a mix 
 - On a fast computer, taking 8 MB of state needs less than a tenth of a block of 128 samples at 48 kHz. On every computer the application sets the limit, so a larger one never comes as a surprise.
 - The parts of a mix, bounced one by one, add up to the mix where nothing after them changes their sound.
 - An audio editor and a digital audio workstation open the files, and everything starts at the right place.
+- Every graph that a release has saved can be opened by all later ones, unless a change that breaks something for users says otherwise.
 
 ## Approach
 
@@ -37,6 +38,7 @@ An application wants to go back to a moment and play on from there, write a mix 
 | `crates/tonemill-core/src/snapshot.rs` | Taking, keeping and starting from snapshots; behind the feature `snapshots` |
 | `crates/tonemill-core/src/tap.rs` | Copies of outputs for the application |
 | `crates/tonemill-core/src/bounce.rs` | Runs without a device, from a start to an end, in time with the sound |
+| `crates/tonemill/tests/graphs/` | A saved graph of each release from 0.1.0 on |
 | `crates/tonemill-files/src/wav.rs` | Audio files |
 | `crates/tonemill-files/src/midi.rs` | MIDI files, from notes and changes of the transport |
 
@@ -49,6 +51,8 @@ An application wants to go back to a moment and play on from there, write a mix 
 The head can be read without starting a core. It gives the clock time, the transport at that time, and what a core must match.
 
 **Graphs last.** The graph, edits, settings, values and the small types of the core, such as times and ids, can be written and read with `serde`. The names of their fields are part of the public interface, and a field that is added has a default. So an application chooses its own file format.
+
+From 0.1.0 on, each release adds one saved graph, written by that release, which uses every node type and gives every setting and parameter a value that is not its default. It never changes afterwards. A test opens all of them: a core accepts each, with the values that were saved. A file goes only with a change that breaks something for users and says so.
 
 **What a node owes.** Its state is a type of its own that can be written and read with `serde`, for both sample types. The documentation shows how, also for long arrays. Everything that affects later sound is in it. What follows from settings and rate, such as tables, is not, and is computed again. Lists that grow while playing need their full room again after a snapshot: the core offers one that keeps it.
 
@@ -140,6 +144,7 @@ Smaller choices: [decisions file](05-state-and-files.decisions.md).
 | The same on two threads in real time, counting allocations and frees on the audio side | Taking it during playback |
 | A click on every beat is bounced from outputs with different latencies, while an edit changes one of them, and the files are compared with the beats and with each other | Beginning of a bounce, changing latency |
 | All channel strips bounced at once and added up, against a mix without effects on the sum | Taps, one result |
+| The saved graphs of all releases are opened, every value in the file is found in the graph, and a core starts with it | Graphs last |
 | Audio, CV and notes of the same run opened by two independent programs in CI | Files |
 
 Nothing is faked. Real time runs on the computer that tests, so its time limits are generous.
