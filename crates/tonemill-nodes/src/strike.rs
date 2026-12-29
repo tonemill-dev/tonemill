@@ -1,5 +1,5 @@
-//! What the struck instrument and the drum kit share: what is heard of a partial, and the sounds of all
-//! strikes.
+//! What the struck instrument, the piano and the drum kit share: what is heard of a partial, and the
+//! sounds of all strikes.
 
 use tonemill_core::node::Activity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
@@ -58,6 +58,28 @@ pub(crate) fn tilted(octaves: f64, tilt: f64) -> f64 {
     }
 }
 
+/// How loud a note is against how it was struck.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct Loudness {
+    tilt: f64,
+    gain: f64,
+}
+
+impl Loudness {
+    /// That of a note which was struck at one pitch in hertz and is at another one, and which is raised
+    /// by `tilt` times 6 dB for each octave above its lowest partial.
+    pub(crate) fn new([struck, now]: [f64; 2], tilt: f64) -> Self {
+        // A bend to where the ear hears more makes it no louder.
+        let gain = math::min(heard(struck) / heard(now), 1.0);
+        Self { tilt, gain }
+    }
+
+    /// The gain of a partial so many octaves above the lowest one.
+    pub(crate) fn of(self, octaves: f64) -> f64 {
+        self.gain * tilted(octaves, self.tilt)
+    }
+}
+
 /// How often 60 dB are taken away in a second when a key is pressed further down.
 pub(crate) fn pressed(pressure: f64) -> f64 {
     /// For a key that is pressed fully. More chokes faster, down to a click.
@@ -70,6 +92,24 @@ pub(crate) fn pressed(pressure: f64) -> f64 {
 /// something else takes them away `damped` times in a second.
 pub(crate) fn seconds(natural: f64, damped: f64) -> f64 {
     1.0 / (1.0 / natural + damped)
+}
+
+/// Writes the middle and the side to the left and the right, for each sample as wide and as loud as it is
+/// said to be.
+pub(crate) fn spread<S: Sample>(
+    [left, right]: [&mut [S]; 2],
+    [middle, side]: [&[S]; 2],
+    [widths, levels]: [&[S]; 2],
+) {
+    let sound = middle.iter().zip(side);
+    let gains = widths.iter().zip(levels);
+    let samples = left.iter_mut().zip(right).zip(sound.zip(gains));
+    for ((left, right), ((middle, side), (width, level))) in samples {
+        let middle = *middle * *level;
+        let side = *side * (*width * *level);
+        *left = middle - side;
+        *right = middle + side;
+    }
 }
 
 /// The sound of one strike, as [`Strikes`] sees it.

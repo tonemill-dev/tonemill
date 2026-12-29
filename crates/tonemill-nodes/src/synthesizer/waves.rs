@@ -1,8 +1,7 @@
 //! The tables of the waves, which all synthesizers share.
 
-use std::any::Any;
 use std::f64::consts::TAU;
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::Arc;
 
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
 
@@ -171,33 +170,13 @@ impl<S: Sample> Waves<S> {
     }
 }
 
-/// The waves for a sample rate, in one sample type or the other.
-type Known = (SampleRate, Weak<dyn Any + Send + Sync>);
-
-/// The waves of all rates and sample types in use, which are freed with the last node that has them.
+/// The waves of all rates and sample types in use.
 #[derive(Debug, Default, Clone)]
-pub(super) struct Library {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "only who makes a node locks it, and never the audio side"
-    )]
-    waves: Arc<std::sync::Mutex<Vec<Known>>>,
-}
+pub(super) struct Library(crate::common::Library);
 
 impl Library {
     pub(super) fn waves<S: Sample>(&self, rate: SampleRate) -> Arc<Waves<S>> {
-        // Whoever failed while it was locked has left a list that still holds.
-        let mut all = self.waves.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|(_, waves)| waves.strong_count() > 0);
-        let known = all.iter().filter(|(other, _)| *other == rate);
-        let mut known = known.filter_map(|(_, waves)| waves.upgrade()?.downcast().ok());
-        if let Some(waves) = known.next() {
-            return waves;
-        }
-        let waves = Arc::new(Waves::<S>::new(rate));
-        let weak: Weak<Waves<S>> = Arc::downgrade(&waves);
-        all.push((rate, weak));
-        waves
+        self.0.get(rate, || Waves::new(rate))
     }
 }
 

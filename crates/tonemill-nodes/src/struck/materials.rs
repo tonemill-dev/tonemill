@@ -1,6 +1,6 @@
 //! What the materials are, as numbers. To tune them, nothing else has to be read.
 //!
-//! The bars, the tubes and the piano follow recordings of the Versilian Community Sample Library
+//! The bars and the tubes follow recordings of the Versilian Community Sample Library
 //! (<https://github.com/sgossner/VCSL>), which are in the public domain under CC0, and the theory of
 //! bars, tubes and strings. The ear has decided the rest.
 //!
@@ -26,16 +26,12 @@ pub(super) struct Recipe {
     pub(super) knock: Knock,
     /// How long a note rings after its end, in seconds, if the control for that is in the middle.
     pub(super) release: Curve,
-    /// From this pitch in hertz on, nothing damps a note when it ends.
-    pub(super) undamped_from: f64,
     /// The key in the middle of those that such an instrument usually has, which lies neither to the left
     /// nor to the right.
     pub(super) middle: f64,
     /// How far notes three octaves from there, and all beyond, lie to one side, from 0 to 0.5. More makes
     /// the keys wider, and a part that stays among low or high ones leans as a whole.
     pub(super) wide: f64,
-    /// By how many semitones each octave is wider than pure, counted from the A at 440 Hz.
-    pub(super) stretch: f64,
     /// In decibels, against a level that is as loud for each material at the strike.
     pub(super) level: f64,
 }
@@ -52,7 +48,7 @@ pub(super) struct Curve {
     pub(super) within: [f64; 2],
 }
 
-/// The usual mallet, hammer, clapper or pick.
+/// The usual mallet, clapper or pick.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Mallet {
     /// Up to about here it excites everything, in hertz. It is half the inverse of the time for which
@@ -191,37 +187,14 @@ pub(super) struct Above {
     pub(super) rings: f64,
 }
 
-/// A string, or the strings of one note.
+/// A string.
 #[derive(Debug)]
 pub(super) struct Strings {
     pub(super) partials: u8,
-    pub(super) stiffness: Stiffness,
-    /// How many times the level of the partials halves with each octave, before the hammer.
+    /// How far they are from whole multiples: at 0 not at all.
+    pub(super) stiffness: f64,
+    /// How many times the level of the partials halves with each octave, before the mallet.
     pub(super) falls: f64,
-    /// Below this pitch in hertz, the soundboard is too small to be loud.
-    pub(super) radiates: f64,
-    /// While the strings swing together.
-    pub(super) ring: Ring,
-    pub(super) after: Option<After>,
-}
-
-/// How far the partials of a string are from whole multiples.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Stiffness {
-    Of(f64),
-    /// Two curves over the keys, for the bass with its wound strings and for the treble.
-    OfPiano,
-}
-
-/// What is left once the strings of a note swing against each other.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct After {
-    /// Its level against that of the start.
-    pub(super) level: f64,
-    /// Its pitch against that of the start.
-    pub(super) detuned: f64,
-    /// How many of the partials have it. In the others nobody hears it.
-    pub(super) partials: u8,
     pub(super) ring: Ring,
 }
 
@@ -268,7 +241,6 @@ impl Material {
             Self::ChurchBell => &CHURCH_BELL,
             Self::SmallBell => &SMALL_BELL,
             Self::PluckedString => &PLUCKED_STRING,
-            Self::Piano => &PIANO,
             Self::Own => &OWN,
         }
     }
@@ -322,11 +294,9 @@ static VIBRAPHONE: Recipe = Recipe {
         clicks: false,
     },
     release: Curve::flat(0.35),
-    undamped_from: f64::INFINITY,
     middle: 71.0,
     // Nearly all of a note is its first partial, so only its place makes a part wide.
     wide: 0.5,
-    stretch: 0.0,
     level: -2.0,
 };
 
@@ -384,10 +354,8 @@ static MARIMBA: Recipe = Recipe {
     },
     // Nobody damps it.
     release: Curve::flat(4.0),
-    undamped_from: f64::INFINITY,
     middle: 62.0,
     wide: 0.5,
-    stretch: 0.0,
     level: 0.0,
 };
 
@@ -447,10 +415,8 @@ static GLOCKENSPIEL: Recipe = Recipe {
         clicks: false,
     },
     release: Curve::flat(2.5),
-    undamped_from: f64::INFINITY,
     middle: 94.0,
     wide: 0.25,
-    stretch: 0.0,
     level: 0.0,
 };
 
@@ -492,10 +458,8 @@ static TUBULAR_BELL: Recipe = Recipe {
         clicks: true,
     },
     release: Curve::flat(1.2),
-    undamped_from: f64::INFINITY,
     middle: 69.0,
     wide: 0.25,
-    stretch: 0.0,
     level: -3.0,
 };
 
@@ -700,10 +664,8 @@ static CHURCH_BELL: Recipe = Recipe {
         clicks: true,
     },
     release: Curve::flat(4.0),
-    undamped_from: f64::INFINITY,
     middle: 57.0,
     wide: 0.25,
-    stretch: 0.0,
     level: -1.0,
 };
 
@@ -835,10 +797,8 @@ static SMALL_BELL: Recipe = Recipe {
         clicks: true,
     },
     release: Curve::flat(0.6),
-    undamped_from: f64::INFINITY,
     middle: 78.0,
     wide: 0.25,
-    stretch: 0.0,
     level: 0.5,
 };
 
@@ -847,9 +807,8 @@ static PLUCKED_STRING: Recipe = Recipe {
     body: Body::String(Strings {
         partials: 64,
         // More makes the string sound like a bar.
-        stiffness: Stiffness::Of(0.000_06),
+        stiffness: 0.000_06,
         falls: 1.0,
-        radiates: 0.0,
         ring: Ring {
             first: Curve {
                 at: 110.0,
@@ -861,7 +820,6 @@ static PLUCKED_STRING: Recipe = Recipe {
             quality: 3_000.0,
             radiated: NOTHING,
         },
-        after: None,
     }),
     mallet: Mallet {
         contact: Curve {
@@ -883,85 +841,9 @@ static PLUCKED_STRING: Recipe = Recipe {
         clicks: false,
     },
     release: Curve::flat(0.12),
-    undamped_from: f64::INFINITY,
     middle: 60.0,
     wide: 0.25,
-    stretch: 0.0,
     level: -1.5,
-};
-
-/// Strings of steel and a hammer of felt. The stiffness is that of published curves.
-static PIANO: Recipe = Recipe {
-    body: Body::String(Strings {
-        partials: 64,
-        stiffness: Stiffness::OfPiano,
-        falls: 0.5,
-        radiates: 60.0,
-        // The start of a note, which falls fast, and faster towards the top.
-        ring: Ring {
-            first: Curve {
-                doubles: -0.75,
-                within: [0.2, 20.0],
-                ..Curve::at_middle_c(4.2)
-            },
-            falls: 0.3,
-            quality: 8_000.0,
-            radiated: NOTHING,
-        },
-        // What sings on after that. More `level` makes a note sing sooner and louder.
-        after: Some(After {
-            level: 0.25,
-            detuned: 1.000_4,
-            partials: 16,
-            ring: Ring {
-                first: Curve {
-                    doubles: -0.5,
-                    within: [0.35, 40.0],
-                    ..Curve::at_middle_c(17.0)
-                },
-                falls: 0.3,
-                quality: 15_000.0,
-                radiated: NOTHING,
-            },
-        }),
-    }),
-    // The felt keeps the higher partials behind the first one. A higher `contact` is a harder hammer.
-    mallet: Mallet {
-        contact: Curve {
-            doubles: 0.1,
-            ..Curve::at_middle_c(700.0)
-        },
-        falls: 3.0,
-        reach: REACH,
-    },
-    // A hammer strikes at about an eighth.
-    places: Places {
-        edge: 0.03,
-        usual: 0.12,
-        middle: 0.5,
-    },
-    // The thud of the keys and the frame, which is heard most in high notes.
-    knock: Knock {
-        level: Curve {
-            doubles: 0.6,
-            within: [0.18, 0.55],
-            ..Curve::at_middle_c(0.18)
-        },
-        band: [60.0, 700.0],
-        seconds: 0.45,
-        clicks: false,
-    },
-    release: Curve {
-        doubles: -0.25,
-        ..Curve::at_middle_c(0.25)
-    },
-    // The highest strings have no dampers.
-    undamped_from: 1_450.0,
-    // Octaves are a little wider than pure, as on a grand piano.
-    middle: 64.0,
-    wide: 0.25,
-    stretch: 0.03,
-    level: 0.0,
 };
 
 /// What an application gives has its own levels. This is what strikes it.
@@ -984,9 +866,7 @@ static OWN: Recipe = Recipe {
         clicks: false,
     },
     release: Curve::flat(0.5),
-    undamped_from: f64::INFINITY,
     middle: 60.0,
     wide: 0.25,
-    stretch: 0.0,
     level: 0.0,
 };

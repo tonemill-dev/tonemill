@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use tonemill_core::math;
 
 use super::MOST;
-use super::materials::{Above, Bar, Bell, Body, Recipe, Ring, Stiffness, Strings, Tube, Tuning};
+use super::materials::{Above, Bar, Bell, Body, Recipe, Ring, Strings, Tube, Tuning};
 use crate::strike::seconds;
 use crate::tools::number;
 
@@ -148,40 +148,14 @@ impl Modes {
         }
     }
 
-    /// The strings of a note first swing together and lose much to the soundboard. What is left swings
-    /// against each other, or along the board, and loses little.
     fn set_string(&mut self, string: &Strings, hertz: f64, place: f64) {
-        let stiffness = match string.stiffness {
-            Stiffness::Of(stiffness) => stiffness,
-            Stiffness::OfPiano => {
-                let key = 69.0 + math::ratio_to_semitones(hertz / 440.0);
-                math::exp(0.092_6 * key - 13.64) + math::exp(-0.084_7 * key - 5.82)
-            }
-        };
+        let stiffness = string.stiffness;
         for partial in 1..=string.partials {
             let number = f64::from(partial);
             // The first one of a stiff string is somewhat sharp as well.
             let ratio = number * ((1.0 + stiffness * number * number) / (1.0 + stiffness)).sqrt();
-            let here = ratio * hertz;
-            let radiated = here * here / (here * here + string.radiates * string.radiates);
-            let level =
-                radiated * math::sin(PI * place * number).abs() / math::powf(number, string.falls);
-            let together = (ratio, level, string.ring.seconds(ratio, hertz));
-            let Some(after) = string.after.filter(|after| partial <= after.partials) else {
-                self.push([together]);
-                continue;
-            };
-            let against = (
-                ratio * after.detuned,
-                after.level * level,
-                after.ring.seconds(ratio, hertz),
-            );
-            // Every other partial goes to the other side.
-            self.push(if partial % 2 == 1 {
-                [together, against]
-            } else {
-                [against, together]
-            });
+            let level = math::sin(PI * place * number).abs() / math::powf(number, string.falls);
+            self.push([(ratio, level, string.ring.seconds(ratio, hertz))]);
         }
     }
 }

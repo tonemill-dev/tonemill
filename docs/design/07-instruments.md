@@ -6,9 +6,9 @@
 
 ## Problem
 
-An instrument turns notes into sound. Most of the work is the same in all of them: starting notes at the exact sample, holding many at once, giving up one when there are too many, following a finger that bends or presses. Three instruments that differ as much as possible show whether the core serves them all.
+An instrument turns notes into sound. Most of the work is the same in all of them: starting notes at the exact sample, holding many at once, giving up one when there are too many, following a finger that bends or presses. Four instruments that differ as much as possible show whether the core serves them all.
 
-**Goals.** Voices solved once, for these instruments and for those of others. Tones that are clean up to the top of the range at every rate. Three instruments that make music.
+**Goals.** Voices solved once, for these instruments and for those of others. Tones that are clean up to the top of the range at every rate. Four instruments that make music.
 
 **Done when**
 
@@ -27,17 +27,18 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 **Tones from tables.** A periodic wave is read from tables that hold a fixed number of harmonics, one table for each octave. The voices of the synthesizer compute at twice the rate, so harmonics that come and go do so above Nyquist, where the oversampler removes them. The sum of all voices comes down once. The control side computes the tables, and all instruments share them.
 
-**Three instruments.**
+**Four instruments.**
 
 | Instrument | Method | Proves |
 |---|---|---|
 | Synthesizer | Two oscillators and noise, a filter with drive, envelopes, slow oscillators | Tables, voices, glide, the oversampler, audio-rate inputs |
-| Struck | Decaying partials, set at the strike: bells, mallets, plucks, a simple piano | Long tails, rest, hundreds of tones at once |
+| Struck | Decaying partials, set at the strike: bells, mallets, plucks | Long tails, rest, hundreds of tones at once |
+| Piano | Hammer, strings and one soundboard, computed from what is known of them | Many long notes at once, a pedal, an instrument that is the same in every session |
 | Drum kit | A sound for each pitch: tuned decay, noise, click | Exact attacks, chance, noise at every rate |
 
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
-**Presets.** The synthesizer lists such sounds as places to start from, each with a name, a category and one sentence on how it sounds and when to use it. An application copies the values into a node, so a saved graph does not depend on them. Names are as permanent as those of parameters, and values may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in. The struck instrument and the drum kit have none.
+**Presets.** The synthesizer lists such sounds as places to start from, each with a name, a category and one sentence on how it sounds and when to use it. An application copies the values into a node, so a saved graph does not depend on them. Names are as permanent as those of parameters, and values may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in. The other instruments have none.
 
 ## Structure
 
@@ -52,11 +53,12 @@ In `crates/tonemill-nodes/src`:
 | `tools/partials.rs` | Many decaying sines at once |
 | `tools/burst.rs` | Short noise, as of a stick or of wires |
 | `tools/tail.rs` | The ends of voices that lost their place |
-| `synthesizer.rs`, `struck.rs`, `drums.rs` | One instrument each, with a folder for its parts |
-| `struck/materials.rs`, `drums/kit.rs` | What the materials and the drums are, as numbers. To tune a sound, nothing else has to be read |
+| `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs` | One instrument each, with a folder for its parts |
+| `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `synthesizer/presets.rs` | The presets of the synthesizer. Each effect has such a file as well |
-| `strike.rs` | What the struck instrument and the drum kit share |
+| `piano/strings.rs`, `piano/board.rs`, `piano/sound.rs` | The keys with their strings and hammers, the soundboard, and the sound of one note |
+| `strike.rs` | What the struck instrument, the piano and the drum kit share |
 
 ## Boundaries and contracts
 
@@ -76,9 +78,10 @@ In `crates/tonemill-nodes/src`:
 |---|---|---|
 | Synthesizer | Raises level and cutoff | Moves cutoff and the width of the pulse |
 | Struck | Damps the note | Changes its brightness |
+| Piano | Damps the note, with a depth that begins at 0, as a key does nothing more once it is down | Changes its brightness |
 | Drum kit | Chokes the sound | Moves its tone |
 
-**Chords** in the note signal are ignored by these three instruments. They are there for nodes that follow the harmony.
+**Chords** in the note signal are ignored by these instruments. They are there for nodes that follow the harmony.
 
 **Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note, where it came from and the time at which it starts, so a key can be the id of its notes.
 
@@ -134,11 +137,25 @@ Unison spreads voices between left and right so that the sum in mono keeps its l
 
 A set of partials with their ratio, level and decay, from a choice of materials or given by the application. Hardness of the strike, place of the strike, damping when released, stretch of the tuning, and noise of the strike. Velocity changes brightness as well as level.
 
-Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. The stretch adds to what is usual for the material, as octaves of a piano are a little wider than pure.
+Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. The stretch makes octaves wider or narrower than pure.
 
 The partials of a note lie by turns to the left and to the right, and the half that sounds more lies closer to the middle. The keys spread only a little, around the middle of those that are usual for the material, and further where nearly all of a note is one partial, as in a marimba. So a part leans to neither side, and where it lies is up to the mixer.
 
 The materials follow recordings in the public domain, which the file of numbers names. The church bell and the small bell follow what founders tune and how such bells ring. The two halves of each partial are unequal, so a partial sways and never vanishes, and each partial sways at a rate of its own. A strike on a bell is one short push, and how long it lasts decides what it starts. Metal lets go at once, so the many high partials of a bell begin in step: they add up to a click and ring on. Felt stays longer and leaves them out, so the start is dull. The hardness goes from one to the other. The bells and the tubes are made this way. The bars and the strings have a short noise for the mallet or the pick. In the low notes of the church bell, the minor third and the prime below it step back, as the ear cannot part them there and hears them rub against each other. Tubular bells above C5 are smaller copies of the one there, as tubes of the same thickness would sound more and more like a minor third towards the top.
+
+### Piano
+
+A hammer of felt meets the strings of a key, is pressed and is thrown back. How long that takes decides which partials sound, so soft notes are dark without a filter. This is computed once for each key at some strengths, and a strike lies between two of them. Below a certain strength, strikes get darker by less and less. With softer felt still, the high keys would be a thump without a tone. What the hammer pushes also goes through key and frame into the soundboard: that is the knock. It gets weaker towards the top, as hammers and strings get lighter, so one hears it as a part of each note and not beside it.
+
+Each partial is a pair of tones that lose their sound to the bridge, fast and slowly, and a weak one that lasts. All notes go through one soundboard, a bank of tones that all start in the same direction, as otherwise soft notes would fade and come back. It makes keys and partials uneven, always in the same way: a piano belongs to no seed.
+
+With the sustain pedal, a second bank stands for the other strings. They belong to the same piano, so the tuning, the decay and the dampers hold for them as well. The highest keys have no dampers. How loud these strings ring along is a parameter in decibels, where 0 is usual. It acts behind them, so what rings already follows it at once.
+
+The hardness of the felt, the noise of the hammer and the depth of velocity act at the strike. Timbre begins when the hammer has left the strings, and gets to where it is to be within some milliseconds.
+
+The C in the middle is in the middle, in the attack and after it. Seat, distance and width say from where one hears the piano, and in mono nothing is lost.
+
+What is computed of the keys follows from the sample rate and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables.
 
 ### Drum kit
 
@@ -180,7 +197,8 @@ The kick, the snare and the toms follow recordings of one jazz kit in the public
 | Eight times the rate while modulated, and a held pitch | Twice; a table for every step or every sample | Deep modulation stays clean, where twice the rate leaves false tones that can be heard |
 | Pressure and timbre with usual targets | None, or fixed ones | An expressive keyboard works at once, and a depth of zero turns it off |
 | Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
-| Three instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
+| Four instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
+| A piano of its own | A material of the struck instrument; recordings | What makes a piano is what its parts do to each other: hammer and string, strings and bridge, all notes and one soundboard. A list of partials for each note has none of this. Recordings need files and memory |
 | Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
 
 Smaller choices: [decisions file](07-instruments.decisions.md).
@@ -218,7 +236,8 @@ Nothing is faked.
 2. The whole synthesizer.
 3. The struck instrument.
 4. The drum kit.
-5. Eight sounds, as parameter values in `examples/piece`. They belong to the piece and are not part of the public interface.
+5. The piano.
+6. Eight sounds, as parameter values in `examples/piece`. They belong to the piece and are not part of the public interface.
 
 ## Out of scope
 

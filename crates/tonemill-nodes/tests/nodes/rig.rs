@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tonemill_core::audio::AudioIo;
+use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
 use tonemill_core::data::{Data, DataId, DataStore};
@@ -80,9 +80,12 @@ pub(crate) struct Rig<S> {
     data: Vec<(DataId, Data)>,
     /// The tempo from the first sound on. Without it, it is 120 all the time.
     tempo: Option<TempoLine>,
-    insert: fn(&mut Registry<S>, Way, Arc<AtomicU64>),
+    insert: Insert<S>,
     describe: fn(&Values, &Session) -> Result<NodeDescription, NodeError>,
 }
+
+/// Adds the type of the node that is tested to others.
+type Insert<S> = Arc<dyn Fn(&mut Registry<S>, Way, Arc<AtomicU64>)>;
 
 /// What came out of a graph.
 pub(crate) struct Heard<S> {
@@ -94,17 +97,6 @@ pub(crate) struct Heard<S> {
     pub(crate) cv: Vec<Vec<f64>>,
     /// The sample from which on the node rested for good.
     pub(crate) awake: usize,
-}
-
-fn insert<S: Sample, T: MakeNode<S> + Default>(
-    types: &mut Registry<S>,
-    way: Way,
-    awake: Arc<AtomicU64>,
-) {
-    let inner = T::default();
-    types
-        .insert(Within { inner, way, awake })
-        .expect("a new name");
 }
 
 fn describe<T: NodeType + Default>(
@@ -139,8 +131,26 @@ impl<S: Sample> Rig<S> {
             block: usize::MAX,
             data: Vec::new(),
             tempo: None,
-            insert: insert::<S, T>,
+            insert: Self::inserts(T::default),
             describe: describe::<T>,
+        }
+    }
+
+    fn inserts<T: MakeNode<S>>(make: impl Fn() -> T + 'static) -> Insert<S> {
+        Arc::new(move |types, way, awake| {
+            let inner = make();
+            types
+                .insert(Within { inner, way, awake })
+                .expect("a new name");
+        })
+    }
+
+    /// Takes the node from a type that others have as well, who share what its nodes share.
+    pub(crate) fn sharing<T: MakeNode<S> + Clone>(self, node_type: &T) -> Self {
+        let node_type = node_type.clone();
+        Self {
+            insert: Self::inserts(move || node_type.clone()),
+            ..self
         }
     }
 
@@ -381,6 +391,28 @@ impl<S: Sample> Rig<S> {
         (graph, counts)
     }
 
+    /// Both sides of the graph, and how many channels each sink has.
+    fn start(
+        &self,
+        description: &NodeDescription,
+        awake: &Arc<AtomicU64>,
+    ) -> (ControlSide<S>, AudioSide<S>, Vec<usize>) {
+        let mut types = Registry::new();
+        (self.insert)(&mut types, self.way, Arc::clone(awake));
+        let (graph, counts) = self.graph(description, &mut types);
+        let core = Core::new(self.session.clone(), types)
+            .with_seed(self.seed)
+            .with_data(self.store());
+        let (control, audio) = core.start(&graph).expect("a graph that is right");
+        (control, audio, counts)
+    }
+
+    /// A graph that nobody computes. While it is there, the node keeps what it shares.
+    pub(crate) fn keep(&self) -> AudioSide<S> {
+        let (_, audio, _) = self.start(&self.description(), &Arc::default());
+        audio
+    }
+
     /// Lets the node hear these sounds, one for each audio input.
     pub(crate) fn run(&self, inputs: &[&[Vec<S>]]) -> Heard<S> {
         self.run_with(inputs, |_, _, _| {})
@@ -414,14 +446,7 @@ impl<S: Sample> Rig<S> {
             .next_multiple_of(step);
         let description = self.description();
         let awake = Arc::new(AtomicU64::new(0));
-        let mut types = Registry::new();
-        (self.insert)(&mut types, self.way, Arc::clone(&awake));
-        let (graph, counts) = self.graph(&description, &mut types);
-
-        let core = Core::new(self.session.clone(), types)
-            .with_seed(self.seed)
-            .with_data(self.store());
-        let (mut control, mut audio) = core.start(&graph).expect("a graph that is right");
+        let (mut control, mut audio, counts) = self.start(&description, &awake);
         let mut device = Device {
             is_awake: self.way == Way::Awake,
             inputs,

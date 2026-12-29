@@ -3,6 +3,7 @@
 use tonemill::data::{Data, DataId, DataStore};
 use tonemill::graph::NodeSpec;
 use tonemill::nodes::drums::{self, Sound};
+use tonemill::nodes::piano;
 use tonemill::nodes::struck::{self, Material};
 use tonemill::nodes::synthesizer::{self, StartPhase, Waveform};
 use tonemill::nodes::tools::{Slope, VoiceMode};
@@ -114,11 +115,9 @@ pub fn bell() -> NodeSpec {
 /// A piano with soft hammers.
 #[must_use]
 pub fn piano() -> NodeSpec {
-    NodeSpec::new(struck::NAME)
-        .with_setting(struck::VOICES, 32)
-        .with_value(struck::MATERIAL, Material::Piano)
-        .with_value(struck::HARDNESS, Ratio(0.6))
-        .with_value(struck::VELOCITY, Ratio(0.75))
+    NodeSpec::new(piano::NAME)
+        .with_value(piano::HARDNESS, Ratio(0.4))
+        .with_value(piano::VELOCITY, Ratio(0.75))
 }
 
 /// The list of harmonics that the organ plays.
