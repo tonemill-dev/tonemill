@@ -600,3 +600,99 @@ synthesizer, late by 0
     How far the timbre of a note moves the width of a pulse.
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
     How loud everything is, down to silence.
+slow oscillator, late by 0
+    Swings slowly (LFO), to move what a knob would turn, such as a pan or a filter.
+  input "notes": notes
+    Notes that can start it anew.
+  output "out": CV in plain number
+    Where it is, from -1 to 1.
+  parameter "rate": 0.01 to 20 hertz, logarithmic, by 0.01 hertz, or 0.0625 to 64 quarter notes, logarithmic; 0.2 hertz
+    How fast it swings, or how long a swing takes in time with the bars of the music.
+  parameter "wave": sine | triangle | rise | fall | square | random | wander; sine
+    How it moves: smoothly, in lines, in steps, or by chance, where random jumps and wander drifts.
+  parameter "restart": off | on; off
+    When on, it starts anew with each note, and otherwise it runs on or follows the bars.
+envelope, late by 0
+    Rises and falls with each note, to move what a knob would turn.
+  input "notes": notes
+    The notes with which it rises and falls.
+  output "out": CV in plain number
+    Where it is, from 0 to 1.
+  parameter "delay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.001 seconds
+    How long it waits after the start of a note, where 1 ms is not at all.
+  parameter "attack": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.01 seconds
+    How long it then takes up to the top, where 1 ms lets it jump.
+  parameter "hold": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.001 seconds
+    How long it stays at the top, where 1 ms lets it fall at once.
+  parameter "decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.3 seconds
+    How long it then takes down to the level at which it is held.
+  parameter "sustain": 0 to 1 ratio, by 0.01 ratio; 0.5
+    Where it stays for as long as the note is held.
+  parameter "release": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.3 seconds
+    How long it takes back to the bottom after the end of the note.
+follower, late by 0
+    Follows how loud a sound is, so that this can move something else.
+  input "in": audio
+    The sound to follow.
+  output "level": CV in decibels
+    How loud the loudest channel is.
+  setting "detector": mean level | peaks; mean level
+    The mean level is close to how loud a sound seems, and peaks show each stroke.
+  parameter "attack": 0.0001 to 1 seconds, logarithmic, by 0.0001 seconds; 0.01
+    How fast it follows a sound that gets louder.
+  parameter "release": 0.001 to 10 seconds, logarithmic, by 0.001 seconds; 0.2
+    How fast it follows a sound that gets quieter.
+constant, late by 0
+    Gives one value, so that a single knob can turn several others.
+  output "out": CV in plain number
+    The value that it gives.
+  setting "unit": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
+    What the value counts, such as hertz or decibels.
+  parameter "value": -1 to 1 plain number, by 0.01 plain number; 0
+    The value that it gives.
+cv mix, late by 0
+    Adds up several values, so that all of them move the same thing.
+  input "in": CV in plain number, repeats
+    One of any number of values to add up.
+  output "out": CV in plain number
+    The sum of all values.
+  setting "unit": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
+    What the values count, which is the same for all of them.
+cv convert, late by 0
+    Brings a value into another unit, such as decibels into a ratio.
+  input "in": CV in plain number
+    The value to convert.
+  output "out": CV in plain number
+    The same value in the other unit.
+  setting "from": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
+    What the value counts that comes in.
+  setting "to": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
+    What the value counts that comes out.
+  parameter "scale": -100 to 100 plain number, by 0.01 plain number; 1
+    How much a value of 1 becomes.
+  parameter "offset": -100 to 100 plain number, by 0.01 plain number; 0
+    What a value of 0 becomes.
+cv convert, late by 0
+    Brings a value into another unit, such as decibels into a ratio.
+  input "in": CV in hertz
+    The value to convert.
+  output "out": CV in semitones
+    The same value in the other unit.
+  setting "from": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
+    What the value counts that comes in.
+  setting "to": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
+    What the value counts that comes out.
+  parameter "reference": 1 to 20000 hertz, logarithmic, by 1 semitones; 440
+    The frequency that counts as 0 semitones.
+audio to cv, late by 0
+    Takes a slow signal that comes as sound, so that it can move what a knob would turn.
+  input "in": audio in mono
+    The signal, as sound in mono.
+  output "out": CV in plain number
+    The signal at the end of each control step.
+cv to audio, late by 0
+    Gives a value that moves as sound, for inputs that take nothing else.
+  input "in": CV in plain number
+    The value to give as sound.
+  output "out": audio in mono
+    The value at each sample, in mono.

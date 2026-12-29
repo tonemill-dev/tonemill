@@ -22,7 +22,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::math;
-use crate::parameter::ParameterType;
+use crate::parameter::{Choice, ParameterType};
 
 /// What a number counts.
 ///
@@ -97,10 +97,22 @@ impl Unit {
     }
 }
 
-impl fmt::Display for Unit {
-    /// The name in plain words, such as "quarter notes".
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
+/// For a setting that says in which unit a node works.
+impl Choice for Unit {
+    const ALL: &'static [Self] = &[
+        Self::Plain,
+        Self::Hertz,
+        Self::Decibels,
+        Self::Seconds,
+        Self::QuarterNotes,
+        Self::Semitones,
+        Self::Octaves,
+        Self::Degrees,
+        Self::Ratio,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
             Self::Plain => "plain number",
             Self::Hertz => "hertz",
             Self::Decibels => "decibels",
@@ -110,7 +122,14 @@ impl fmt::Display for Unit {
             Self::Octaves => "octaves",
             Self::Degrees => "degrees",
             Self::Ratio => "ratio",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Unit {
+    /// The name in plain words, such as "quarter notes".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.name())
     }
 }
 

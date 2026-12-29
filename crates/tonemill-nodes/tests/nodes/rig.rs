@@ -27,11 +27,15 @@ use tonemill_core::{
     Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteEvent, NoteOrigin, Sample, SampleRate,
     TempoLine, Transport, math,
 };
+use tonemill_nodes::control::{ConvertCv, Follower, SlowOscillator, slow_oscillator};
 
 /// The node that is tested.
 pub(crate) const NODE: NodeId = NodeId::new(1);
 const CHANCE: NodeId = NodeId::new(2);
+const SLOW: NodeId = NodeId::new(3);
 const FIRST_SOURCE: u64 = 100;
+/// Where the first sound comes from that the node hears.
+pub(crate) const SOURCE: NodeId = NodeId::new(FIRST_SOURCE);
 const FIRST_SINK: u64 = 200;
 const FIRST_READER: u64 = 300;
 
@@ -72,6 +76,10 @@ pub(crate) struct Rig<S> {
     is_moved: bool,
     /// The parameters that nothing moves, by name.
     still: Vec<&'static str>,
+    /// The CV that inputs for it hear all the time, by name and number.
+    given: Vec<(&'static str, u32, f64)>,
+    /// Nodes for CV beside the node, and the edges from and to them.
+    beside: (Vec<(NodeId, NodeSpec)>, Vec<Edge>),
     /// What is played, each event with its sample.
     melody: Vec<(usize, NoteAction)>,
     /// The samples that the device asks for at once, within a control step.
@@ -127,6 +135,8 @@ impl<S: Sample> Rig<S> {
             steps: 0,
             is_moved: false,
             still: Vec::new(),
+            given: Vec::new(),
+            beside: Default::default(),
             melody: Vec::new(),
             block: usize::MAX,
             data: Vec::new(),
@@ -198,7 +208,36 @@ impl<S: Sample> Rig<S> {
         Self { steps, ..self }
     }
 
-    /// Lets random CV move every number, and random values everything else.
+    /// Gives one of the inputs for CV this value.
+    pub(crate) fn give<T>(mut self, input: Key<T>, value: f64) -> Self {
+        self.given.push((input.name(), input.place(), value));
+        self
+    }
+
+    /// Lets a slow oscillator move a parameter around its value, by as much as `depth` says.
+    pub(crate) fn swing<T: ParameterType>(
+        self,
+        slow: NodeSpec,
+        key: Key<T>,
+        depth: impl Into<Value>,
+    ) -> Self {
+        let to = Target::parameter(NODE, key, CvAction::Moves);
+        let edge = Edge::new((SLOW, slow_oscillator::OUT), to).with_gain(depth);
+        self.beside([(SLOW, slow)], [edge])
+    }
+
+    /// Puts nodes for CV beside the node, with the edges from and to them.
+    pub(crate) fn beside(
+        mut self,
+        nodes: impl IntoIterator<Item = (NodeId, NodeSpec)>,
+        edges: impl IntoIterator<Item = Edge>,
+    ) -> Self {
+        self.beside.0.extend(nodes);
+        self.beside.1.extend(edges);
+        self
+    }
+
+    /// Lets random CV move every number and every input for CV, and random values everything else.
     pub(crate) fn moved(self) -> Self {
         Self {
             is_moved: true,
@@ -368,27 +407,72 @@ impl<S: Sample> Rig<S> {
             edges.push(Edge::new(from, (sink, sink::IN)));
         }
 
-        let mut moved = moved(description.parameters(), &self.spec.values);
+        let (beside, between) = &self.beside;
+        if !beside.is_empty() {
+            types.insert(SlowOscillator).expect("a new name");
+            types.insert(Follower).expect("a new name");
+            types.insert(ConvertCv).expect("a new name");
+            graph.nodes.extend(beside.iter().cloned());
+            edges.extend(between.iter().cloned());
+        }
+
+        let mut moved = if self.is_moved {
+            moved(description.parameters(), &self.spec.values)
+        } else {
+            Vec::new()
+        };
         moved.retain(|one| !self.still.contains(&one.name.as_str()));
+        moved.extend(self.moved_inputs(description));
         if self.way == Way::CutAndSkipped {
             edges.push(Edge::new((CHANCE, CUTS_OUT), (NODE, CUTS)));
         }
-        if self.is_moved {
-            edges.extend(moved.iter().map(|one| {
-                let to = Target::Parameter {
-                    end: End::new(NODE, one.name.clone()),
-                    place: one.place,
-                    action: CvAction::Replaces,
-                };
-                Edge::new(End::new(CHANCE, one.output), to)
-            }));
-        }
+        edges.extend(moved.iter().map(|one| {
+            let (end, place) = (End::new(NODE, one.name.clone()), one.place);
+            let to = if one.is_input {
+                Target::Input { end, number: place }
+            } else {
+                let action = CvAction::Replaces;
+                Target::Parameter { end, place, action }
+            };
+            Edge::new(End::new(CHANCE, one.output), to)
+        }));
         // One step earlier, so that something has moved by the first sound.
         let begin = (self.first() - 1) * self.step();
         types.insert(Chance { moved, begin }).expect("a new name");
         graph.nodes.insert(CHANCE, NodeSpec::new("chance"));
         graph.edges = (1_000..).map(EdgeId::new).zip(edges).collect();
         (graph, counts)
+    }
+
+    /// What inputs for CV hear: what the test gives, or what chance does. One that repeats is there
+    /// three times then.
+    fn moved_inputs(&self, description: &NodeDescription) -> Vec<Moved> {
+        let mut moved = Vec::new();
+        for end in description.inputs() {
+            let Signal::Cv(unit) = end.signal else {
+                continue;
+            };
+            for place in 0..if end.repeats { 3 } else { 1 } {
+                let mut given = self.given.iter();
+                let given = given.find(|(name, number, _)| *name == end.name && *number == place);
+                let (low, high) = match given {
+                    Some((_, _, value)) => (*value, *value),
+                    None if self.is_moved => (-100.0, 100.0),
+                    None => continue,
+                };
+                moved.push(Moved {
+                    // The few names live as long as the test.
+                    output: String::leak(format!("to {} {place}", end.name)),
+                    is_input: true,
+                    name: end.name.to_string(),
+                    place,
+                    unit,
+                    low,
+                    high,
+                });
+            }
+        }
+        moved
     }
 
     /// Both sides of the graph, and how many channels each sink has.
@@ -571,10 +655,12 @@ impl<S: Sample> AudioIo<S> for Device<'_, S> {
     }
 }
 
-/// A number that chance moves.
+/// A parameter or an input that chance moves.
 struct Moved {
     /// The output of [`Chance`] that moves it.
     output: &'static str,
+    /// Whether it is an input for CV, and not a parameter.
+    is_input: bool,
     name: String,
     place: u32,
     unit: Unit,
@@ -597,6 +683,7 @@ fn moved(parameters: &Descriptions, values: &Values) -> Vec<Moved> {
         Some(Moved {
             // The few names live as long as the test.
             output: String::leak(format!("{} {place}", one.name())),
+            is_input: false,
             name: one.name().to_owned(),
             place,
             unit: number.unit,
@@ -753,7 +840,9 @@ impl<S: Sample> Node<S> for ChanceNode {
 
 /// A value of a range by a number from 0 to 1.
 fn within(share: f64, low: f64, high: f64) -> f64 {
-    if low == f64::NEG_INFINITY {
+    if low >= high {
+        low
+    } else if low == f64::NEG_INFINITY {
         if share == 0.0 {
             low
         } else {

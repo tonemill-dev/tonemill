@@ -145,7 +145,7 @@ A node that joins the graph starts at the value that its base and its CV give to
 | Envelope | Started by notes: delay, attack, hold, decay, sustain, release, from 0 to 1 |
 | Follower | The mean level or the peaks of a sound in any layout, by its loudest channel, in decibels, with attack and release |
 | Constant, mix | In one unit, which is a setting |
-| Conversion | Hertz and semitones, decibels and ratio, seconds and quarter notes; a plain number into any unit by a scale and an offset |
+| Conversion | Hertz and semitones, decibels and ratio, seconds and quarter notes; a plain number into any unit and back, by a scale and an offset. Silence counts as -300 dB on the way into a plain number |
 | Audio into CV, CV into audio | The sample at the end of a step; the straight line between steps |
 
 ## Decisions

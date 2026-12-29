@@ -8,4 +8,4 @@ What needs care here:
 - A gain moves in a straight line from step to step, as a ratio, also from and to silence. `tests/nodes/every_node.rs` puts all parameters through random CV and jumps.
 - Whatever multiplies or adds ends with `common::hold`, so that it gives numbers also for the loudest sound that its type can hold.
 - A node says that it rests as soon as it would stay silent without input. For a node without memory that is always.
-- Effects belong one folder up, and nodes that only make or change CV into a folder of their own.
+- Effects belong one folder up, and nodes that only make or change CV in [`control`](../control).

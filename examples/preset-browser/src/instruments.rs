@@ -198,7 +198,8 @@ mod tests {
             let node = types.describe(name, &Values::new(), &session);
             let node = node.unwrap_or_else(|error| panic!("{name}: {error}"));
             let takes = |signal| node.inputs().any(|input| input.signal == signal);
-            if takes(Signal::Notes) && !takes(Signal::Audio) {
+            let sounds = node.outputs().any(|output| output.signal == Signal::Audio);
+            if takes(Signal::Notes) && !takes(Signal::Audio) && sounds {
                 assert!(find(name).is_some(), "{name}");
             }
         }

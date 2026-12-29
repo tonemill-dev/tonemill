@@ -3,6 +3,7 @@
 mod basic;
 mod chance;
 mod compressor;
+mod control;
 mod delay;
 mod drums;
 mod equalizer;
@@ -20,6 +21,5 @@ mod rig;
 mod saturation;
 mod struck;
 #[path = "../tools/support.rs"]
-#[expect(dead_code, reason = "tools need more of it")]
 mod support;
 mod synthesizer;

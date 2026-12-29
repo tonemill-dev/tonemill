@@ -5,6 +5,11 @@ use tonemill_core::{Line, Sample, SampleRate, math};
 use super::memory::{Memory, QUIETEST};
 use super::voices::Voices;
 
+/// How deep the exponentials reach that an attack follows, and what falls: by a factor of *e* to the
+/// power of this. The second is the logarithm of 1,000, which is 60 dB.
+pub(crate) const RISE: f64 = 1.5;
+pub(crate) const FALL: f64 = 6.907_755;
+
 /// How long the parts of an [`Envelope`] take, in seconds. One that is not a number, or below 0, is
 /// 0.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -37,9 +42,8 @@ impl EnvelopeTimes {
     #[must_use]
     pub fn rates(&self, rate: SampleRate) -> EnvelopeRates {
         let long = |seconds| math::max(seconds, Self::SHORTEST);
-        let attack = |seconds| Bend::new(1.5, seconds, rate);
-        // The logarithm of 1,000, which is 60 dB.
-        let fall = |seconds| Bend::new(6.907_755, seconds, rate);
+        let attack = |seconds| Bend::new(RISE, seconds, rate);
+        let fall = |seconds| Bend::new(FALL, seconds, rate);
         EnvelopeRates {
             attack: attack(long(self.attack)),
             short_attack: if self.attack >= Self::SHORTEST {

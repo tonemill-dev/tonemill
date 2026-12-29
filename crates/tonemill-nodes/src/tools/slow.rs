@@ -28,7 +28,7 @@ pub enum SlowWave {
 }
 
 /// How long a step takes, in seconds, so that it does not click.
-const LEAP: f64 = 0.002;
+pub(crate) const LEAP: f64 = 0.002;
 
 /// The phase of a slow oscillator through a control step.
 #[derive(Debug, Default, Clone, Copy)]
@@ -87,6 +87,11 @@ impl SlowPhase {
             way: self.way * (to - from),
             hertz: self.hertz,
         }
+    }
+
+    /// How many cycles go by in the control step at its rate.
+    pub(crate) fn way(&self) -> f64 {
+        self.way
     }
 
     /// The phase after a share of the control step.
