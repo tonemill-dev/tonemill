@@ -28,6 +28,29 @@ delay
     Echoes whose middle stays until the feedback is turned down, to build walls of sound.
   Doubling (insert)
     A copy on each side, too soon to be heard as an echo, to make a sound wide where mono does not matter.
+drums
+  Dry and close (acoustic)
+    Damped skins and short cymbals with clear strokes, for tight grooves and small rooms.
+  High and tight (acoustic)
+    Small drums tuned high, bright and snapping, for fast beats with many strokes.
+  Loose and loud (acoustic)
+    Rattling wires, open skins and cymbals that wash over everything, for choruses.
+  Deep and heavy (acoustic)
+    Large skins tuned low that ring for long under dark cymbals, for slow music.
+  Under felt (quiet)
+    Dark and round, as if a cloth lay on every drum, for calm music.
+  Swept skins (quiet)
+    Short and long breaths of soft noise in place of a snare, with a gentle kick and a ride with hardly any stroke, for ballads.
+  Drum machine (electronic)
+    A long humming kick, toms that sweep and thin cymbals, each stroke like the one before, for electronic beats.
+  Clicks and hiss (electronic)
+    Tiny ticks, blips and puffs of noise in place of drums, for sparse electronic music.
+  Played by hand (percussion)
+    Congas, bongos, shakers and jingles on the keys of a drum kit, to turn any beat into a lighter one.
+  Bare metal (percussion)
+    Bells, bars and plates of metal on every key, for sparse and cold patterns.
+  Only cymbals (percussion)
+    Plates of metal from a low clang to a short splash, with nothing from key 60 up, for swells and restless backgrounds.
 equalizer
   Clear voice (voice)
     Less rumble and boom and more of the consonants, for speech and singing.
@@ -84,6 +107,43 @@ saturation
     Bends and lifts the highs more than the rest, which wakes up dull drums and strings.
   Bass for small speakers (bass)
     Gives a deep bass overtones, by which a telephone or a laptop lets it be heard.
+struck
+  Soft mallets (bars)
+    Bars of metal under felt, round and without a stroke, and they ring on after each note, for calm chords.
+  Hard mallets (bars)
+    Bars of metal under hard mallets, bright at the stroke and round soon after, for melodies that lead.
+  Muted bar (bars)
+    Short and dull like a bar with a hand on it, for patterns that stay behind.
+  Deep wood (bars)
+    Large bars of wood under soft mallets, warm and low, for bass lines and slow patterns.
+  Dry wood (bars)
+    Small bars of wood under hard mallets, high, knocking and gone at once, for fast figures.
+  Steel bars (bars)
+    Two octaves above the key, thin and glittering, to double a melody.
+  Music box (bars)
+    Small and clear with a faint click, and notes ring into each other, for lullabies.
+  Tower bell (bells)
+    Heavy and dark with a minor third in its ring, for single strokes that have time to fade.
+  Handbell (bells)
+    Bright for a moment and then nearly one pure tone, for clear and simple melodies.
+  Tube chimes (bells)
+    Solemn and bright, with a pitch that seems to come from below, for accents.
+  Wine glasses (glass and metal)
+    Thin and clear with a slight waver and short highs, for sparse notes.
+  Singing bowl (glass and metal)
+    A few tones that swell and ebb slowly for half a minute, for moments of rest.
+  Dark gong (glass and metal)
+    Deep, dense and without a clear pitch, and its highs go long before its lows, for the start of something large.
+  Steel string (strings)
+    Plucked near its end, thin and bright, for broken chords that cut through.
+  Soft harp (strings)
+    Plucked nearer to the middle with a soft finger, round and ringing on, for slow figures.
+  Long wire (strings)
+    Two octaves below the key, buzzing with all its overtones and slow to fall, for drones.
+  Undertones (texture)
+    Its partials lie below the key instead of above it and add up to a minor chord, for strange and dark melodies.
+  Glass dust (texture)
+    Only fine high tones that shimmer without a clear pitch, to lay over other sounds.
 synthesizer
   Round bass (bass)
     Round and short of highs, for lines that carry a song without drawing attention.

@@ -38,7 +38,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
-**Presets.** The synthesizer lists such sounds as places to start from, each with a name, a category and one sentence on how it sounds and when to use it. An application copies the values into a node, so a saved graph does not depend on them. Names are as permanent as those of parameters, and values may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in. The other instruments have none.
+**Presets.** Each instrument but the piano lists such sounds as places to start from, each with a name, a category and one sentence on how it sounds and when to use it. For the drum kit, each is a kit on the keys of General MIDI, and one that leaves some of them silent says so. An application copies the values into a node, so a saved graph does not depend on them. Names are as permanent as those of parameters, and values may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in.
 
 ## Structure
 
@@ -56,7 +56,7 @@ In `crates/tonemill-nodes/src`:
 | `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs` | One instrument each, with a folder for its parts |
 | `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
-| `synthesizer/presets.rs` | The presets of the synthesizer. Each effect has such a file as well |
+| `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
 | `piano/strings.rs`, `piano/board.rs`, `piano/sound.rs` | The keys with their strings and hammers, the soundboard, and the sound of one note |
 | `strike.rs` | What the struck instrument, the piano and the drum kit share |
 
@@ -159,7 +159,7 @@ What is computed of the keys follows from the sample rate and the type of the sa
 
 ### Drum kit
 
-The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Each sound has tuning, decay, tone, noise, level and place. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
+The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Each sound has tuning, decay, tone, noise, level and place, and one level moves the whole kit. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
 
 A sound rings until it has decayed, so the end of a note means nothing. The choke group is a parameter that begins with what is usual for the sound. Sounds that start at the same sample do not end each other.
 

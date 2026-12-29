@@ -14,6 +14,8 @@ use tonemill_core::{
 };
 
 mod kit;
+#[cfg(feature = "presets")]
+mod presets;
 mod recipe;
 
 pub use self::kit::Sound;
@@ -66,6 +68,8 @@ pub const VELOCITY: Key<Ratio> = Key::new("velocity");
 pub const PRESSURE: Key<Ratio> = Key::new("pressure");
 /// The parameter for how much timbre moves the tone, from 0 to 1. It begins at 1.
 pub const TIMBRE: Key<Ratio> = Key::new("timbre");
+/// The parameter for the level of the whole kit, from silence to 12 dB. It begins at 0.
+pub const KIT_LEVEL: Key<Decibels> = Key::new("kit level");
 
 /// A drum kit with 47 sounds in the order of General MIDI, or any choice of them.
 ///
@@ -160,10 +164,15 @@ impl NodeType for Drums {
             )
             .with_parameters(Descriptions::parameters(parameters(settings)?)?))
     }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
+    }
 }
 
 /// The descriptions of all parameters.
-fn parameters(settings: &Settings) -> Result<[Description; 11], NodeError> {
+fn parameters(settings: &Settings) -> Result<[Description; 12], NodeError> {
     let places = u32::try_from(settings.places.len()).unwrap_or(u32::MAX);
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     let recipes = settings.places.iter().map(|place| place.sound.recipe());
@@ -240,6 +249,7 @@ fn parameters(settings: &Settings) -> Result<[Description; 11], NodeError> {
             "How much the timbre of each note makes its sound brighter or darker.",
             1.0,
         )?,
+        level(KIT_LEVEL, "How loud the whole kit is.", 12.0, 0.0)?,
     ])
 }
 
@@ -275,6 +285,7 @@ impl<S: Sample> MakeNode<S> for Drums {
         let cymbals = cymbals.collect();
         Ok(Running {
             output: start.place(OUT)?,
+            level: start.place(KIT_LEVEL)?,
             kit: Kit {
                 rate,
                 step: step.samples(),
@@ -1129,6 +1140,7 @@ impl<S: Sample> Sounds<S> {
 #[derive(Debug)]
 struct Running<S> {
     output: Place<AudioOutput>,
+    level: Place<Decibels>,
     kit: Kit,
     voices: Voices,
     sounds: Sounds<S>,
@@ -1221,9 +1233,13 @@ impl<S: Sample> Node<S> for Running<S> {
                 let memory = memory.each_mut().map(|memory| &mut **memory);
                 ring.play(&hand, parts, &self.kit, &piece, sum, memory);
             }
+            let [levels, ..] = memory;
+            piece.write_line(piece.parameter(self.level), levels);
             let mut output = piece.output(self.output);
             for (output, sum) in output.channels_mut().zip(sum) {
-                output.copy_from_slice(sum);
+                for ((output, sample), level) in output.iter_mut().zip(sum).zip(&*levels) {
+                    *output = *sample * *level;
+                }
             }
         }
     }

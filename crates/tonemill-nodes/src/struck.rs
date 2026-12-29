@@ -12,6 +12,8 @@ use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, ma
 
 mod materials;
 mod modes;
+#[cfg(feature = "presets")]
+mod presets;
 
 use self::modes::{Mode, Modes};
 use crate::choices::names;
@@ -195,6 +197,11 @@ impl NodeType for Struck {
                 Channels::Fixed(Layout::stereo()),
             )
             .with_parameters(Descriptions::parameters(parameters(settings)?)?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 

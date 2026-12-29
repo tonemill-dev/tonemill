@@ -11,13 +11,15 @@ use tonemill_core::unit::Ratio;
 use tonemill_core::{Layout, Sample, SampleRate, math};
 use tonemill_nodes::compressor::Compressor;
 use tonemill_nodes::delay::{self, Delay};
+use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
+use tonemill_nodes::struck::{MATERIAL, Material, PARTIALS, Struck};
 use tonemill_nodes::synthesizer::{OWN_WAVE, START_PHASE, StartPhase, Synthesizer, WAVE, Waveform};
 
-use crate::every_instrument::start;
+use crate::every_instrument::{end, start};
 use crate::measure::pad;
 use crate::names::check_sentence;
 use crate::rig::Rig;
@@ -47,6 +49,16 @@ fn levels(sound: &[Vec<f32>]) -> (f64, f64) {
     let froms = (0..=sound[0].len() - 19_200).step_by(4_800);
     let loudest = froms.map(power).fold(0.0, math::max);
     (db(peak), db(loudest.sqrt()))
+}
+
+/// The mean level of the loudest 10 ms of a channel, in decibels, where a sine at full scale has 0 dB.
+fn loudest_moment(sound: &[Vec<f32>]) -> f64 {
+    let pieces = sound.iter().flat_map(|channel| channel.chunks(480));
+    let power = |piece: &[f32]| {
+        let squares = piece.iter().map(|one| f64::from(one * one));
+        squares.sum::<f64>() / number(piece.len())
+    };
+    db((2.0 * pieces.map(power).fold(0.0, math::max)).sqrt())
 }
 
 /// Lists of favourites hold the names, and people know them, so a name stays. The rest of
@@ -142,6 +154,104 @@ fn sounds_of_the_synthesizer_are_about_equally_loud() {
     }
 }
 
+/// A note of the struck instrument as well, and as loud as in the synthesizer.
+#[test]
+fn sounds_of_the_struck_instrument_are_about_equally_loud() {
+    for (name, rig) in rigs::<f32, Struck>() {
+        let rig = rig.play([(0, start(1, 60.0, 1.0))]).steps(750);
+        let (peak, mean) = levels(&rig.run(&[]).sound);
+        assert!(peak < -6.0, "{name} has a peak of {peak} dB");
+        assert!((-29.0..-20.0).contains(&mean), "{name} has {mean} dB");
+    }
+}
+
+/// Long low tones that follow each other pile up, which a single note does not show.
+#[test]
+fn a_bass_line_of_the_struck_instrument_leaves_headroom() {
+    let line = [
+        33.0, 45.0, 43.0, 40.0, 36.0, 38.0, 41.0, 41.0, 45.0, 48.0, 45.0, 43.0, 36.0, 48.0, 43.0,
+        40.0,
+    ];
+    // Each note is held until the next one.
+    let note = |((from, key), id)| {
+        let begin = (15_000 * from, start(id, key, 0.8));
+        [begin, (15_000 * (from + 1), end(id))]
+    };
+    let notes: Vec<_> = (0_usize..).zip(line).zip(1..).flat_map(note).collect();
+    for (name, rig) in rigs::<f32, Struck>() {
+        let rig = rig.play(notes.clone()).steps(4_000);
+        let loudest = loudest_moment(&rig.run(&[]).sound);
+        assert!(loudest < -8.5, "{name} has {loudest} dB");
+    }
+}
+
+/// In one beat for all, with a drum on every eighth and room below full scale.
+#[test]
+fn kits_are_about_equally_loud() {
+    // Each with the eighth at which it is struck.
+    let beat = [
+        (0, 49.0),
+        (0, 36.0),
+        (2, 38.0),
+        (3, 36.0),
+        (4, 36.0),
+        (4, 51.0),
+        (5, 50.0),
+        (6, 38.0),
+        (6, 41.0),
+        (7, 46.0),
+    ];
+    let hits = beat
+        .into_iter()
+        .chain((0..8).map(|eighth| (eighth, 42.0)))
+        .zip(1..)
+        .map(|((eighth, key), id)| (12_000 * eighth, start(id, key, 0.8)));
+    let hits: Vec<_> = hits.collect();
+    for (name, rig) in rigs::<f32, Drums>() {
+        let rig = rig.play(hits.clone()).steps(3_000);
+        let (peak, mean) = levels(&rig.run(&[]).sound);
+        assert!(peak < 0.0, "{name} has a peak of {peak} dB");
+        assert!((-28.0..-19.0).contains(&mean), "{name} has {mean} dB");
+    }
+}
+
+/// A second of these keys, each with the sample at which it is struck.
+fn strike(kit: &Preset, notes: &[(usize, f64)]) -> Vec<Vec<f32>> {
+    let hits = notes.iter().zip(1..);
+    let hits = hits.map(|((from, key), id)| (*from, start(id, *key, 0.8)));
+    let rig = Rig::<f32>::new::<Drums>(HZ, Layout::stereo()).preset(kit);
+    rig.play(hits).steps(750).run(&[]).sound
+}
+
+/// Among 47 keys, nobody would miss one that is silent by mistake.
+#[test]
+fn every_key_of_a_kit_is_heard() {
+    for kit in Drums.presets() {
+        let is_silent = |key: &u32| levels(&strike(&kit, &[(0, f64::from(*key))])).1 < -60.0;
+        let silent: Vec<_> = (35..=81).filter(is_silent).collect();
+        // It has nothing but the cymbals of a set, and says so.
+        let first = if kit.name == "Only cymbals" { 60 } else { 82 };
+        let expected: Vec<_> = (first..=81).collect();
+        assert_eq!(silent, expected, "{}", kit.name);
+    }
+}
+
+/// Sounds bring their choke groups along, so the two could come to stop each other.
+#[test]
+fn a_crash_rings_on_under_the_hi_hat() {
+    let power = |sound: &[Vec<f32>]| -> f64 {
+        let late = sound.iter().flat_map(|channel| &channel[14_400..]);
+        late.map(|one| f64::from(one * one)).sum()
+    };
+    for kit in Drums.presets() {
+        for crash in [49.0, 57.0] {
+            let alone = power(&strike(&kit, &[(0, crash)]));
+            let both = power(&strike(&kit, &[(0, crash), (4_800, 42.0)]));
+            assert!(both > 0.8 * alone, "{}: {both} of {alone}", kit.name);
+        }
+    }
+}
+
 /// Without the numbers it would be a sine, and nothing would say so.
 #[test]
 fn an_own_wave_comes_with_its_numbers() {
@@ -154,6 +264,21 @@ fn an_own_wave_comes_with_its_numbers() {
             "{}",
             preset.name
         );
+    }
+}
+
+/// Without its numbers an own material would be silent. With them it is the default, and another one
+/// would leave them unused.
+#[test]
+fn own_partials_come_with_their_numbers() {
+    for preset in Struck.presets() {
+        let material = preset.values.get(MATERIAL).ok();
+        let is_right = if preset.settings.get(PARTIALS).is_ok() {
+            material.is_none()
+        } else {
+            material != Some(Material::Own)
+        };
+        assert!(is_right, "{}: {material:?}", preset.name);
     }
 }
 
