@@ -1,10 +1,12 @@
 //! How a sound of the kit is made, and what follows from that.
 
+use std::f64::consts::PI;
+
 use tonemill_core::chance::Chance;
 use tonemill_core::math;
 
 use crate::strike::{heard, seconds};
-use crate::tools::{Blow, Strokes, TIMES, number};
+use crate::tools::{Blow, Strokes, TIMES, number, whole};
 
 /// The mean level of what rings at full velocity, before the level of the sound itself. It moves the
 /// whole kit, so that a dense beat has room below full scale.
@@ -19,7 +21,8 @@ pub(super) struct Recipe {
     pub(super) noises: &'static [Blow],
     pub(super) drop: Drop,
     pub(super) trill: Trill,
-    /// The seconds after which it stops, for what is blown or rubbed.
+    pub(super) sweep: Option<Sweep>,
+    /// The seconds after which it stops, for what is blown or rubbed. A sweep ends with its way instead.
     pub(super) hold: f64,
     /// Sounds with the same number stop each other, and 0 is for none.
     pub(super) choke_group: u32,
@@ -54,6 +57,105 @@ pub(super) struct Trill {
     pub(super) hertz: f64,
     /// From 0 to 1.
     pub(super) depth: f64,
+}
+
+/// How a hand draws a brush over a skin. The nearer it is to its highest speed, the louder and the brighter
+/// that sounds.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Sweep {
+    /// The seconds that it takes.
+    pub(super) seconds: f64,
+    /// How many ways it goes from one side to the other. Where it turns, it is slow.
+    pub(super) ways: f64,
+}
+
+/// A brush on its way.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Brush {
+    sweep: Sweep,
+    chance: Chance,
+    /// How unevenly the hand presses, from 0 to 1.
+    pub(super) uneven: f64,
+    /// The share of its way that is behind it, and the seconds that it has taken for that.
+    part: f64,
+    seconds: f64,
+    /// The gains that follow from its speed, at both ends of a step.
+    pub(super) gains: [f64; 2],
+}
+
+impl Brush {
+    /// One that lands.
+    pub(super) fn new(sweep: Sweep, chance: Chance, uneven: f64) -> Self {
+        let lands = Self {
+            sweep,
+            chance,
+            uneven,
+            part: 0.0,
+            seconds: 0.0,
+            gains: [0.0; 2],
+        };
+        Self {
+            gains: [lands.gain(); 2],
+            ..lands
+        }
+    }
+
+    /// Goes on by a step of so many seconds, if the whole takes `longer` than usual by this multiple.
+    pub(super) fn go_on(&mut self, step: f64, longer: f64) {
+        if !self.rests() {
+            self.part += step / (self.sweep.seconds * longer);
+            self.seconds += step;
+        }
+        self.gains = [self.gains[1], self.gain()];
+    }
+
+    pub(super) fn rests(&self) -> bool {
+        self.part >= 1.0
+    }
+
+    /// Against the highest one.
+    fn speed(&self) -> f64 {
+        /// The share of its first way that is behind it when it lands, as it lands in motion. With less the
+        /// sound begins softer.
+        const LANDS: f64 = 0.15;
+        /// The speed at a turn, as a hand goes round there and does not stop. More makes one breath of all
+        /// ways.
+        const TURN: f64 = 0.15;
+
+        let part = math::min(self.part, 1.0);
+        let across = math::sin(PI * (LANDS + (self.sweep.ways - LANDS) * part));
+        (TURN * TURN + (1.0 - TURN * TURN) * across * across).sqrt()
+    }
+
+    fn gain(&self) -> f64 {
+        /// To which power of the speed it goes. With 0 only the tone tells how fast the hand is.
+        const LOUDER: f64 = 0.4;
+
+        math::powf(self.speed(), LOUDER)
+    }
+
+    /// How many times 6 dB are added for each octave.
+    pub(super) fn tone(&self) -> f64 {
+        /// How much double speed adds. With 0 only the level tells how fast the hand is.
+        const BRIGHTER: f64 = 0.6;
+        /// How much the most uneven hand adds or takes away by chance.
+        const UNEVEN: f64 = 0.7;
+
+        let uneven = UNEVEN * self.uneven * wander(self.chance, self.seconds);
+        BRIGHTER * math::log2(self.speed()) + uneven
+    }
+}
+
+/// Goes by chance between -1 and 1 as time passes, smoothly.
+fn wander(chance: Chance, seconds: f64) -> f64 {
+    /// How often in a second it goes somewhere else. More sounds like grains.
+    const OFTEN: f64 = 9.0;
+
+    let passed = seconds * OFTEN;
+    let (place, part) = (passed.floor(), passed.fract());
+    let [from, to] =
+        [place, place + 1.0].map(|place| 2.0 * chance.of(whole(place) as u64).share() - 1.0);
+    from + (to - from) * part * part * (3.0 - 2.0 * part)
 }
 
 /// What rings.
@@ -322,12 +424,12 @@ impl Recipe {
         } else {
             0.0
         };
-        let trills = if self.trill.depth > 0.0 {
+        let goes_on = if self.trill.depth > 0.0 || self.sweep.is_some() {
             f64::INFINITY
         } else {
             0.0
         };
-        math::max(math::max(drops, holds), trills)
+        math::max(math::max(drops, holds), goes_on)
     }
 }
 

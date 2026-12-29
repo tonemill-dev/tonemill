@@ -374,12 +374,12 @@ drums, late by 0
     How many sounds the kit has, each with controls of its own.
   setting "pitch", 47 times: 0 to 127; 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81
     The key that plays this sound, by its number in MIDI.
-  setting "sound", 47 times: acoustic bass drum | bass drum | side stick | acoustic snare | hand clap | electric snare | low floor tom | closed hi-hat | high floor tom | pedal hi-hat | low tom | open hi-hat | low-mid tom | high-mid tom | crash cymbal | high tom | ride cymbal | chinese cymbal | ride bell | tambourine | splash cymbal | cowbell | second crash cymbal | vibraslap | second ride cymbal | high bongo | low bongo | mute high conga | open high conga | low conga | high timbale | low timbale | high agogo | low agogo | cabasa | maracas | short whistle | long whistle | short guiro | long guiro | claves | high wood block | low wood block | mute cuica | open cuica | mute triangle | open triangle; acoustic bass drum, bass drum, side stick, acoustic snare, hand clap, electric snare, low floor tom, closed hi-hat, high floor tom, pedal hi-hat, low tom, open hi-hat, low-mid tom, high-mid tom, crash cymbal, high tom, ride cymbal, chinese cymbal, ride bell, tambourine, splash cymbal, cowbell, second crash cymbal, vibraslap, second ride cymbal, high bongo, low bongo, mute high conga, open high conga, low conga, high timbale, low timbale, high agogo, low agogo, cabasa, maracas, short whistle, long whistle, short guiro, long guiro, claves, high wood block, low wood block, mute cuica, open cuica, mute triangle, open triangle
+  setting "sound", 47 times: acoustic bass drum | bass drum | side stick | acoustic snare | hand clap | electric snare | low floor tom | closed hi-hat | high floor tom | pedal hi-hat | low tom | open hi-hat | low-mid tom | high-mid tom | crash cymbal | high tom | ride cymbal | chinese cymbal | ride bell | tambourine | splash cymbal | cowbell | second crash cymbal | vibraslap | second ride cymbal | high bongo | low bongo | mute high conga | open high conga | low conga | high timbale | low timbale | high agogo | low agogo | cabasa | maracas | short whistle | long whistle | short guiro | long guiro | claves | high wood block | low wood block | mute cuica | open cuica | mute triangle | open triangle | brush tap | brush sweep | brush double sweep; acoustic bass drum, bass drum, side stick, acoustic snare, hand clap, electric snare, low floor tom, closed hi-hat, high floor tom, pedal hi-hat, low tom, open hi-hat, low-mid tom, high-mid tom, crash cymbal, high tom, ride cymbal, chinese cymbal, ride bell, tambourine, splash cymbal, cowbell, second crash cymbal, vibraslap, second ride cymbal, high bongo, low bongo, mute high conga, open high conga, low conga, high timbale, low timbale, high agogo, low agogo, cabasa, maracas, short whistle, long whistle, short guiro, long guiro, claves, high wood block, low wood block, mute cuica, open cuica, mute triangle, open triangle
     Which drum this is.
   parameter "tuning", for each of "places": -24 to 24 semitones, by 0.01 semitones; 0
     Tightens the skin or loosens it, which moves this sound up or down.
   parameter "decay", for each of "places": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
-    How long this sound rings, as a multiple of what is natural for it.
+    How long this sound rings, and how long the sweep of a brush takes, as a multiple of what is natural for it.
   parameter "tone", for each of "places": -1 to 1 plain number, by 0.01 plain number; 0
     Below 0 this sound gets darker, and above 0 brighter.
   parameter "noise", for each of "places": -inf to 12 decibels, by 0.1 decibels; 0
@@ -391,7 +391,7 @@ drums, late by 0
   parameter "choke group", for each of "places": 0 to 16; 0, 1, 0, 1, 0, 1, 0, 2, 3, 0, 4, 5
     Sounds with the same number stop each other, as an open and a closed hi-hat do, and 0 is for none.
   parameter "variation": 0 to 1 ratio, by 0.01 ratio; 0.5
-    How much each strike differs from the one before, as with a hand that holds the stick.
+    How much each strike differs from the one before, as with a hand that holds the stick, and how unevenly a hand presses that draws a brush, which no other sound has.
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
     More makes soft strikes quieter and darker than hard ones, and at 0 all are the same.
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1
