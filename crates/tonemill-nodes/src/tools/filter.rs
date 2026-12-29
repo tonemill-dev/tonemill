@@ -79,20 +79,7 @@ impl Band {
     #[must_use]
     pub fn response(&self, rate: SampleRate) -> Response {
         let boost = Boost::new(self);
-        let (above, below) = boost.fit(rate.hz().into());
-        let (above, below) = if boost.is_turned {
-            (below, above)
-        } else {
-            (above, below)
-        };
-        // Only the quotient counts. With this scale, the frequency moves evenly on the way from one
-        // response to another: the first part goes with its square, and the last one with one over
-        // it.
-        let scale = 1.0 / (below.0[0] * below.0[2]).sqrt();
-        Response::new(
-            above.raised(scale * math::db_to_gain(2.0 * boost.raised)),
-            below.raised(scale),
-        )
+        boost.response(&Places::new(boost.hertz, rate))
     }
 }
 
@@ -261,7 +248,25 @@ impl Boost {
         }
     }
 
-    /// The digital filter whose curve comes closest, as the powers above and below the line.
+    /// The digital filter whose curve comes closest, at places for the frequency of this one.
+    fn response(&self, places: &Places) -> Response {
+        let (above, below) = self.fit(places);
+        let (above, below) = if self.is_turned {
+            (below, above)
+        } else {
+            (above, below)
+        };
+        // Only the quotient counts. With this scale, the frequency moves evenly on the way from one
+        // response to another: the first part goes with its square, and the last one with one over
+        // it.
+        let scale = 1.0 / (below.0[0] * below.0[2]).sqrt();
+        Response::new(
+            above.raised(scale * math::db_to_gain(2.0 * self.raised)),
+            below.raised(scale),
+        )
+    }
+
+    /// The powers of that filter above and below the line.
     ///
     /// It begins with the poles and zeros of the analog filter, brought to the sample rate, which
     /// is exact far below Nyquist. From there one step of a fit corrects it. `above / below` shall
@@ -269,12 +274,11 @@ impl Boost {
     /// how far the two move. Dividing it by `wanted * below` makes its error that of the level.
     /// Every move costs a little, so poles and zeros that hide each other stay where they are. As
     /// nothing is chosen or tried, the result follows the band smoothly.
-    fn fit(&self, rate: f64) -> (Power, Power) {
-        const PLACES: usize = 16;
+    fn fit(&self, places: &Places) -> (Power, Power) {
         /// What it costs to move, against an error of the same size at every place.
         const COST: f64 = 0.001;
 
-        let angle = TAU * self.hertz / rate;
+        let angle = TAU * self.hertz / places.rate;
         let below = match self.kind {
             FilterKind::Bell => Power::sampled(angle, self.damping / self.half_gain),
             FilterKind::LowShelf | FilterKind::HighShelf => {
@@ -283,22 +287,13 @@ impl Boost {
             FilterKind::LowCut | FilterKind::HighCut => Power::sampled(angle, self.damping),
         };
 
-        // The last bit below Nyquist cannot be had.
-        let top = 0.49 * rate;
-        let octaves = math::log2(math::max(top / self.hertz, 1.0) * 7.0);
-        let places: [Place; PLACES] = std::array::from_fn(|place| {
-            // Most of them are far up, where there is most to correct.
-            let below_top = 1.0 - (number(place) / number(PLACES - 1)).sqrt();
-            let hertz = top * math::exp2(-octaves * below_top);
-            let relative = hertz / self.hertz;
-            let tangent = math::tan(0.5 * TAU * hertz / rate);
-            let x = tangent * tangent;
-            let wanted = self.above.at(relative * relative) / self.below.at(relative * relative);
-            Place {
+        let places = places.all.map(|Place { x, square, weight }| {
+            let level = self.above.at(square) / self.below.at(square);
+            Compared {
                 x,
-                wanted: wanted * below.at(x),
-                weight: 0.4 + 0.6 * math::clamp((21_000.0 - hertz) / 1_000.0, 0.0, 1.0),
-                level: wanted,
+                wanted: level * below.at(x),
+                weight,
+                level,
             }
         });
 
@@ -371,10 +366,52 @@ impl Boost {
     }
 }
 
-/// A frequency at which the fit compares.
-#[derive(Debug, Clone, Copy)]
+/// The frequencies at which the fit compares. They depend on that of the filter, and on nothing else
+/// that can move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Places {
+    hertz: f64,
+    rate: f64,
+    all: [Place; PLACES],
+}
+
+const PLACES: usize = 16;
+
+/// One of them, whichever filter is compared there.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Place {
     /// The square of the tangent of half the angle that a sample takes.
+    x: f64,
+    /// The square of the frequency in parts of that of the filter.
+    square: f64,
+    weight: f64,
+}
+
+impl Places {
+    fn new(hertz: f64, rate: SampleRate) -> Self {
+        let rate = rate.hz().into();
+        // The last bit below Nyquist cannot be had.
+        let top = 0.49 * rate;
+        let octaves = math::log2(math::max(top / hertz, 1.0) * 7.0);
+        let all = std::array::from_fn(|place| {
+            // Most of them are far up, where there is most to correct.
+            let below_top = 1.0 - (number(place) / number(PLACES - 1)).sqrt();
+            let compared = top * math::exp2(-octaves * below_top);
+            let relative = compared / hertz;
+            let tangent = math::tan(0.5 * TAU * compared / rate);
+            Place {
+                x: tangent * tangent,
+                square: relative * relative,
+                weight: 0.4 + 0.6 * math::clamp((21_000.0 - compared) / 1_000.0, 0.0, 1.0),
+            }
+        });
+        Self { hertz, rate, all }
+    }
+}
+
+/// What the fit compares at one place.
+#[derive(Debug, Clone, Copy)]
+struct Compared {
     x: f64,
     /// The power of the analog filter, and that times the power below the line.
     level: f64,
@@ -487,9 +524,10 @@ impl ResponseLine {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MovingBand {
     rate: SampleRate,
-    /// The latest band with what was computed from it. It is no state: without it, the result
-    /// would be the same.
+    /// The latest band with what was computed from it, and where its fit compares. Both are no
+    /// state: without them, the result would be the same.
     latest: (Band, Response),
+    places: Places,
     line: ResponseLine,
 }
 
@@ -497,10 +535,13 @@ impl MovingBand {
     /// A band that stands still until it begins a control step.
     #[must_use]
     pub fn new(band: Band, rate: SampleRate, step: ControlStep) -> Self {
-        let response = band.response(rate);
+        let boost = Boost::new(&band);
+        let places = Places::new(boost.hertz, rate);
+        let response = boost.response(&places);
         Self {
             rate,
             latest: (band, response),
+            places,
             line: ResponseLine::new(response, response, step),
         }
     }
@@ -509,7 +550,12 @@ impl MovingBand {
     pub fn begin(&mut self, before: Band, now: Band) {
         let [from, to] = [before, now].map(|band| {
             if band != self.latest.0 {
-                self.latest = (band, band.response(self.rate));
+                let boost = Boost::new(&band);
+                // Where only the gain or the `q` moves, they stay.
+                if boost.hertz.to_bits() != self.places.hertz.to_bits() {
+                    self.places = Places::new(boost.hertz, self.rate);
+                }
+                self.latest = (band, boost.response(&self.places));
             }
             self.latest.1
         });
@@ -684,29 +730,6 @@ fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
             *state = values.into();
         }
     }
-}
-
-/// Lets the samples at some places go through all filters, each with its numbers there.
-fn follow<'n, S: Sample, const FILTERS: usize, const LANES: usize>(
-    mut states: [Lanes<LANES>; FILTERS],
-    are_neutral: [bool; FILTERS],
-    sound: &mut [&mut [S]; LANES],
-    places: impl Iterator<Item = (usize, [&'n Next; FILTERS])>,
-) -> [Lanes<LANES>; FILTERS] {
-    for (place, numbers) in places {
-        let mut values = sound.each_ref().map(|sound| sound[place].into());
-        for ((states, numbers), is_neutral) in states.iter_mut().zip(numbers).zip(are_neutral) {
-            let result = states.next(numbers, values);
-            // The states go on listening, so that nothing clicks once the band changes something.
-            if !is_neutral {
-                values = result;
-            }
-        }
-        for (sound, value) in sound.iter_mut().zip(values) {
-            sound[place] = S::from_f64(value);
-        }
-    }
-    states
 }
 
 /// What a filter does in a stretch of a control step.
