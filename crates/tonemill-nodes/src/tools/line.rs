@@ -384,6 +384,8 @@ impl<S: Sample> Default for Interpolator<S> {
 fn shape(distance: f64) -> f64 {
     /// Trades the width of the slope at Nyquist for the error below it.
     const BETA: f64 = 9.0;
+    /// The height of the window before it is brought to 1.
+    const HIGHEST: f64 = bessel(BETA);
 
     let inside = 1.0 - (distance / HALF) * (distance / HALF);
     if distance == 0.0 {
@@ -393,17 +395,19 @@ fn shape(distance: f64) -> f64 {
         0.0
     } else {
         let sinc = math::sin(PI * distance) / (PI * distance);
-        sinc * bessel(BETA * inside.sqrt()) / bessel(BETA)
+        sinc * bessel(BETA * inside.sqrt()) / HIGHEST
     }
 }
 
 /// The modified Bessel function of order 0, as its power series.
-fn bessel(x: f64) -> f64 {
+const fn bessel(x: f64) -> f64 {
     let quarter = x * x / 4.0;
     let (mut sum, mut term) = (1.0, 1.0);
-    for n in 1..40 {
-        term *= quarter / (f64::from(n) * f64::from(n));
+    let mut n = 1.0;
+    while n < 40.0 {
+        term *= quarter / (n * n);
         sum += term;
+        n += 1.0;
     }
     sum
 }

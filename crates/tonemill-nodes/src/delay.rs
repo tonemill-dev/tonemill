@@ -19,6 +19,7 @@ mod presets;
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
 use std::iter;
+use std::sync::Arc;
 
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
@@ -31,8 +32,8 @@ use tonemill_core::{
 };
 
 use crate::common::{
-    Cut, Gliding, NO_HIGH_CUT, NO_LOW_CUT, activity, count, fade, fade_all, hold, is, is_zero,
-    line, mix, samples, steps_per_second,
+    Cut, Gliding, Library, NO_HIGH_CUT, NO_LOW_CUT, activity, count, fade, fade_all, hold, is,
+    is_zero, line, mix, samples, steps_per_second,
 };
 pub use crate::common::{IN, OUT};
 use crate::tools::{
@@ -264,8 +265,13 @@ impl Choice for Change {
 /// first echo is the sound as it came.
 ///
 /// While a time bends, highs above 0.8 of Nyquist get quieter, and false tones stay below -90 dB.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Delay;
+///
+/// All delays that are made by one value of this type, or by its clones, share the table that
+/// computes sound between samples.
+#[derive(Debug, Default, Clone)]
+pub struct Delay {
+    interpolators: Library,
+}
 
 /// The settings of a [`Delay`].
 #[derive(Debug, Clone)]
@@ -517,7 +523,7 @@ impl<S: Sample> MakeNode<S> for Delay {
             past: Past {
                 lines: vec![DelayLine::new(longest, step); channels].into(),
                 longest,
-                interpolator: Interpolator::new(),
+                interpolator: self.interpolators.get(session.rate(), Interpolator::new),
             },
             is_silent: true,
             is_input_zero: true,
@@ -572,7 +578,7 @@ struct Past<S> {
     lines: Box<[DelayLine<S>]>,
     /// In samples.
     longest: usize,
-    interpolator: Interpolator<S>,
+    interpolator: Arc<Interpolator<S>>,
 }
 
 /// Memory for a piece of a stretch, which means nothing afterwards.
@@ -1336,5 +1342,31 @@ impl<S: Sample> Saturator<S> {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tonemill_core::SampleRate;
+    use tonemill_core::control::Core;
+    use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+    use tonemill_core::registry::Registry;
+
+    use super::*;
+
+    /// The table takes longer to compute than all else that a delay needs, so it is there once for
+    /// all of them.
+    #[test]
+    fn delays_share_the_table_of_their_interpolator() {
+        let delay = Delay::default();
+        let mut types = Registry::<f32>::new();
+        types.insert(delay.clone()).expect("a new name");
+        let mut graph = Graph::default();
+        graph.nodes.insert(NodeId::new(1), NodeSpec::new(NAME));
+        let rate = SampleRate::new(48_000).expect("a valid rate");
+        let _sides = Core::new(Session::new(rate), types).start(&graph);
+        let is_there =
+            || -> Interpolator<f32> { unreachable!("the delay in the graph has made it") };
+        let _interpolator = delay.interpolators.get(rate, is_there);
     }
 }

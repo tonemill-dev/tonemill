@@ -56,7 +56,7 @@ fn fill<S: Sample>() -> Result<Registry<S>, RegistryError> {
     types.insert(control::Follower)?;
     types.insert(control::MixCv)?;
     types.insert(control::SlowOscillator)?;
-    types.insert(delay::Delay)?;
+    types.insert(delay::Delay::default())?;
     types.insert(drums::Drums)?;
     types.insert(equalizer::Equalizer)?;
     types.insert(limiter::Limiter)?;
