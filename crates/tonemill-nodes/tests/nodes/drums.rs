@@ -398,7 +398,7 @@ fn a_ride_has_a_bell() {
 /// None hides the others in a beat: with the same velocity, no drum is far from the rest.
 #[test]
 fn the_kit_is_balanced() {
-    let loud = |sound| mean(&strike(kit(HZ), 0.4, sound));
+    let loud = |sound| mean(&strike(kit_with(HZ, sound), 0.4, sound));
     let drums = [
         Sound::AcousticBassDrum,
         Sound::BassDrum,
@@ -418,6 +418,8 @@ fn the_kit_is_balanced() {
         Sound::PedalHiHat,
         Sound::OpenHiHat,
         Sound::RideCymbal,
+        Sound::BrushTap,
+        Sound::BrushSweep,
     ] {
         let level = loud(sound);
         assert!(
