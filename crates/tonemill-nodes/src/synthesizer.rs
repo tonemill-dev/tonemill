@@ -164,7 +164,7 @@ pub const RESONANCE: Key<Ratio> = Key::new("resonance");
 /// up to 24 dB. It begins at 0, where nothing is bent. A loud sound keeps about its level. What is
 /// quiet, or leaves little behind the filter, gets louder, by the whole drive at most.
 ///
-/// A driven voice takes about ten times as long to compute.
+/// A driven voice takes about six times as long to compute, and longer if its frequency is modulated.
 pub const DRIVE: Key<Decibels> = Key::new("drive");
 /// The parameter for how much the filter follows the pitch, around C4, often called key tracking or
 /// key follow. 0 is off, and 1 is full. It begins at 0.4.
@@ -337,9 +337,10 @@ names! {
 /// own. Without a note it gives exact silence and rests.
 ///
 /// Voices are computed at twice the rate of the session. While something modulates a frequency at
-/// audio rate, or rings, it is eight times the rate, and with [`DRIVE`] 32 times, or 16 times from
-/// 88.2 kHz up. A profile with less oversampling lowers these. When a parameter leads from one of
-/// them to another, both are heard for 5 ms, one fading into the other.
+/// audio rate, or rings, it is eight times the rate. With [`DRIVE`] it is 32 times, or 16 times from
+/// 88.2 kHz up. A driven voice whose frequency nothing modulates at audio rate only comes to that
+/// behind its filter, from a quarter of it. A profile with less oversampling lowers these. When a
+/// parameter leads from one of them to another, both are heard for 5 ms, one fading into the other.
 ///
 /// All synthesizers that are made by one value of this type, or by its clones, share the tables of
 /// their waves.
@@ -661,7 +662,7 @@ fn filter() -> Described {
         decibels(
             DRIVE,
             "More makes each note warmer at first and then distorted, and quiet or dark sound louder, \
-             for about ten times as much computing.",
+             for about six times as much computing.",
             24.0,
             0.0,
         )?,

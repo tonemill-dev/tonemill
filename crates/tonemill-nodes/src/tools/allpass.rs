@@ -62,33 +62,58 @@ pub(super) enum Sections {
     Five = 5,
 }
 
-/// The two chains, in `f64` for every type of sample: close to the edge, `f32` would add noise.
+/// The last two inputs of each section, the latest first. They are the outputs of the section before
+/// it, so those of the last section come at the end.
+type Past = [[Both; 2]];
+
+/// The two chains without a past, for any number of sounds. They compute in `f64` for every type of
+/// sample: close to the edge, `f32` would add noise.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Chains {
+struct Filter {
     count: Sections,
     sections: Box<[Section]>,
-    /// The last two inputs of each section, the latest first. They are the outputs of the section
-    /// before it, so those of the last section come at the end.
-    past: Box<[[Both; 2]]>,
+}
+
+/// The two chains for one sound.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Chains {
+    filter: Filter,
+    past: Box<Past>,
 }
 
 impl Chains {
     /// Chains of so many sections each. They pass frequencies up to `edge` times the lower rate and
     /// stop their mirror images.
     pub(super) fn new(count: Sections, edge: f64) -> Self {
-        let sections = count as usize;
         Self {
-            count,
-            sections: points(2 * sections, edge)
-                .chunks_exact(2)
-                .map(|pair| Section::new([pair[0], pair[1]]))
-                .collect(),
-            past: vec![[[0.0; 2]; 2]; sections + 1].into(),
+            filter: Filter::new(count, edge),
+            past: vec![[[0.0; 2]; 2]; count as usize + 1].into(),
         }
     }
 
     /// Doubles the rate of a stretch in place: the second half of `sound` is what comes in.
     pub(super) fn double<S: Sample>(&mut self, sound: &mut [S]) {
+        self.filter.double(&mut self.past, sound);
+    }
+
+    /// Halves the rate of a stretch in place: the first half of `sound` is the result.
+    pub(super) fn halve<S: Sample>(&mut self, sound: &mut [S]) {
+        self.filter.halve(&mut self.past, sound);
+    }
+}
+
+impl Filter {
+    fn new(count: Sections, edge: f64) -> Self {
+        Self {
+            count,
+            sections: points(2 * count as usize, edge)
+                .chunks_exact(2)
+                .map(|pair| Section::new([pair[0], pair[1]]))
+                .collect(),
+        }
+    }
+
+    fn double<S: Sample>(&self, past: &mut Past, sound: &mut [S]) {
         let samples = sound.len() / 2;
         let mut pairs = [[0.0; 2]; LONGEST];
         for start in (0..samples).step_by(LONGEST) {
@@ -96,7 +121,7 @@ impl Chains {
             for (pair, sample) in pairs.iter_mut().zip(&sound[samples + start..]) {
                 *pair = [(*sample).into(); 2];
             }
-            self.run(pairs);
+            self.run(past, pairs);
             // This never overwrites a sample that is still to be read.
             for (raised, pair) in sound[2 * start..].chunks_exact_mut(2).zip(pairs) {
                 raised[0] = S::from_f64(pair[0]);
@@ -105,8 +130,7 @@ impl Chains {
         }
     }
 
-    /// Halves the rate of a stretch in place: the first half of `sound` is the result.
-    pub(super) fn halve<S: Sample>(&mut self, sound: &mut [S]) {
+    fn halve<S: Sample>(&self, past: &mut Past, sound: &mut [S]) {
         let samples = sound.len() / 2;
         let mut pairs = [[0.0; 2]; LONGEST];
         for start in (0..samples).step_by(LONGEST) {
@@ -115,7 +139,7 @@ impl Chains {
                 // The later sample goes through the chain that is not late.
                 *pair = [raised[1].into(), raised[0].into()];
             }
-            self.run(pairs);
+            self.run(past, pairs);
             for (lowered, pair) in sound[start..].iter_mut().zip(pairs) {
                 // Their sum may be too large for the type.
                 *lowered = S::from_f64(0.5 * pair[0] + 0.5 * pair[1]);
@@ -124,20 +148,24 @@ impl Chains {
     }
 
     /// Replaces the inputs of both chains by their outputs.
-    fn run(&mut self, pairs: &mut [Both]) {
+    fn run(&self, past: &mut Past, pairs: &mut [Both]) {
         match self.count {
-            Sections::One => self.run_known::<1, 2>(pairs),
-            Sections::Two => self.run_known::<2, 3>(pairs),
-            Sections::Four => self.run_known::<4, 5>(pairs),
-            Sections::Five => self.run_known::<5, 6>(pairs),
+            Sections::One => self.run_known::<1, 2>(past, pairs),
+            Sections::Two => self.run_known::<2, 3>(past, pairs),
+            Sections::Four => self.run_known::<4, 5>(past, pairs),
+            Sections::Five => self.run_known::<5, 6>(past, pairs),
         }
     }
 
     /// The same for a number of sections that the compiler knows, and one more. So it can keep all
     /// that they remember in registers.
-    fn run_known<const SECTIONS: usize, const PASTS: usize>(&mut self, pairs: &mut [Both]) {
+    fn run_known<const SECTIONS: usize, const PASTS: usize>(
+        &self,
+        past: &mut Past,
+        pairs: &mut [Both],
+    ) {
         let sections: [Section; SECTIONS] = std::array::from_fn(|place| self.sections[place]);
-        let mut pasts: [[Both; 2]; PASTS] = std::array::from_fn(|place| self.past[place]);
+        let mut pasts: [[Both; 2]; PASTS] = std::array::from_fn(|place| past[place]);
         for pair in pairs {
             for (place, section) in sections.iter().enumerate() {
                 let past = pasts[place];
@@ -146,7 +174,7 @@ impl Chains {
             }
             pasts[SECTIONS] = [*pair, pasts[SECTIONS][0]];
         }
-        self.past.copy_from_slice(&pasts);
+        past.copy_from_slice(&pasts);
     }
 }
 
@@ -157,6 +185,67 @@ impl Memory for Chains {
 
     fn end_step(&mut self) -> bool {
         settle(self.past.as_flattened_mut().as_flattened_mut(), QUIETEST)
+    }
+}
+
+/// Raises the rate of any number of sounds that leave the upper half of what their rate allows as
+/// good as empty, by up to four times.
+///
+/// So its filters need few sections, and delay all that is heard by the same time.
+#[derive(Debug, Clone)]
+pub(crate) struct VoiceRaiser(Vec<Filter>);
+
+/// What a [`VoiceRaiser`] remembers of one sound: as much as its filters need, for each of them.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct VoiceRaiserPast([[[Both; 2]; 3]; 2]);
+
+impl VoiceRaiser {
+    /// For so many doublings of the rate. None if there is nothing to raise.
+    ///
+    /// # Panics
+    ///
+    /// If there are more than two.
+    pub(crate) fn new(doublings: usize) -> Option<Self> {
+        // They pass a quarter of the lower rate. The first one stops its mirror image at -118 dB, and
+        // the second one what is left at -95 dB.
+        let filters = [
+            Filter::new(Sections::Two, 0.2466),
+            Filter::new(Sections::One, 0.1233),
+        ];
+        (doublings > 0).then(|| Self(filters[..doublings].to_vec()))
+    }
+
+    /// Raises the rate of a stretch in place: the start of `sound`, shorter by the factor, is what
+    /// comes in.
+    pub(crate) fn process<S: Sample>(&self, past: &mut VoiceRaiserPast, sound: &mut [S]) {
+        let end = sound.len();
+        let mut samples = end >> self.0.len();
+        sound.copy_within(..samples, end - samples);
+        for (filter, past) in self.0.iter().zip(&mut past.0) {
+            samples *= 2;
+            let past = &mut past[..=filter.count as usize];
+            filter.double(past, &mut sound[end - samples..]);
+        }
+    }
+}
+
+impl VoiceRaiserPast {
+    /// Whether this past differs from another one by no more than this.
+    pub(crate) fn is_close_to(&self, other: &Self, most: f64) -> bool {
+        let [one, other] = [self, other].map(|past| past.0.as_flattened().as_flattened());
+        let mut pairs = one.as_flattened().iter().zip(other.as_flattened());
+        pairs.all(|(one, other)| (one - other).abs() <= most)
+    }
+}
+
+impl Memory for VoiceRaiserPast {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn end_step(&mut self) -> bool {
+        let values = self.0.as_flattened_mut().as_flattened_mut();
+        settle(values.as_flattened_mut(), QUIETEST)
     }
 }
 

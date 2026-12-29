@@ -25,6 +25,7 @@ use tonemill_nodes::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode
 
 use crate::measure::tick;
 use crate::rig::{NODE, Rig, Way};
+use crate::struck::level_at;
 use crate::support::{bin, db, number, rate, spectrum};
 
 const RATES: [u32; 4] = [44_100, 48_000, 96_000, 192_000];
@@ -359,6 +360,58 @@ fn driven_voices_are_clean() {
     }
 }
 
+/// All that is heard of a driven voice is as strong at every rate of the session, up to its highest
+/// harmonics.
+#[test]
+fn a_driven_voice_is_the_same_at_every_rate() {
+    let cases: [(&str, &Shaped<f64>); 4] = [
+        ("a saw", &|rig| rig),
+        ("a narrow pulse", &|rig| {
+            rig.with(synth::WAVE.at(0), Waveform::Pulse)
+                .with(synth::WIDTH.at(0), Ratio(0.2))
+        }),
+        ("a ring", &|rig| {
+            rig.with(synth::WAVE.at(1), Waveform::Saw)
+                .with(synth::RING_LEVEL, Decibels(0.0))
+        }),
+        ("a filter", &|rig| {
+            rig.with(synth::FILTER, Filtering::Low)
+                .with(synth::CUTOFF, Hertz(8_000.0))
+                .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0))
+                .with(synth::RESONANCE, Ratio(0.8))
+        }),
+    ];
+    for (what, shaped) in cases {
+        for hertz in [220.0, 1_000.0, 5_000.0] {
+            let levels = |hz: u32| {
+                let rig = shaped(plain(hz).with(synth::DRIVE, Decibels(24.0)));
+                let rig = rig.play([(0, start(1, semitones(hertz), 1.0))]);
+                // As long at every rate.
+                let samples = usize::try_from(hz).expect("a small number") / 2;
+                let sound = listen(&rig, 2 * samples).swap_remove(0);
+                let harmonics = (1_u32..).map(|which| f64::from(which) * hertz);
+                let heard = harmonics.take_while(|hertz| *hertz < 18_000.0);
+                heard
+                    .map(|hertz| level_at(&sound[samples..], hz, hertz))
+                    .collect::<Vec<_>>()
+            };
+            let expected = levels(192_000);
+            let loudest = expected.iter().copied().fold(f64::NEG_INFINITY, math::max);
+            for hz in [44_100, 48_000, 96_000] {
+                for (place, (level, expected)) in levels(hz).iter().zip(&expected).enumerate() {
+                    if *expected > loudest - 60.0 {
+                        assert!(
+                            (level - expected).abs() < 0.1,
+                            "{what} of {hertz} at {hz} Hz, harmonic {}: {level}, {expected}",
+                            place + 1
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// More drive changes the sound and not how loud it is, and the way there has no gap.
 #[test]
 fn drive_keeps_the_level() {
@@ -524,8 +577,9 @@ fn giving_way_does_not_click() {
 #[test]
 fn another_rate_does_not_click() {
     let hz = 48_000;
-    let switch = |key: Key<Ratio>, drive: f64, depth: f64| {
-        let rig = plain(hz)
+    let switch = |rig: Rig<f64>, drive: f64, depth: f64| {
+        let key = synth::INPUT_MODULATION;
+        let rig = rig
             .with(synth::WAVE, Waveform::Sine)
             .play([(0, start(1, 45.0, 1.0))]);
         let input = [vec![0.0; 72_000]];
@@ -533,9 +587,11 @@ fn another_rate_does_not_click() {
             // Not where the sine is at 0.
             if step == 403 || step == 607 {
                 let is_on = if step == 403 { 1.0 } else { 0.0 };
-                control
-                    .send_value(NODE, synth::DRIVE, time, Decibels(drive * is_on))
-                    .expect("room");
+                if drive > 0.0 {
+                    control
+                        .send_value(NODE, synth::DRIVE, time, Decibels(drive * is_on))
+                        .expect("room");
+                }
                 control
                     .send_value(NODE, key, time, Ratio(depth * is_on))
                     .expect("room");
@@ -544,10 +600,41 @@ fn another_rate_does_not_click() {
         tick(&sound.sound[0], hz, 24_000)
     };
     for (what, tick) in [
-        ("drive", switch(synth::INPUT_MODULATION, 0.1, 0.0)),
-        ("modulation", switch(synth::INPUT_MODULATION, 0.0, 0.1)),
+        ("drive", switch(plain(hz), 0.1, 0.0)),
+        ("modulation", switch(plain(hz), 0.0, 0.1)),
+        (
+            "modulation under drive",
+            switch(plain(hz).with(synth::DRIVE, Decibels(0.1)), 0.0, 0.1),
+        ),
     ] {
         assert!(tick < -70.0, "{what}: {tick}");
+    }
+}
+
+/// A driven voice that was the same on both sides goes on from there on each of them when its noise
+/// gets a width, and nothing ticks. The noise is too soft to be heard, and the voice computes both sides
+/// for it.
+#[test]
+fn a_driven_voice_opens_without_a_click() {
+    let hz = 48_000;
+    let input = [vec![0.0; 48_000]];
+    let rig = plain(hz)
+        .with(synth::WAVE, Waveform::Sine)
+        .with(synth::DRIVE, Decibels(12.0))
+        .with(synth::NOISE_LEVEL, Decibels(-140.0))
+        .play([(0, start(1, 45.0, 1.0))]);
+    let heard = rig.run_with(&[&input], |step, time, control| {
+        if step == 403 {
+            control
+                .send_value(NODE, synth::NOISE_WIDTH, time, Ratio(1.0))
+                .expect("room");
+        }
+    });
+    let sound = heard.sound;
+    assert!(sound[0] != sound[1], "it is still the same on both sides");
+    for side in &sound {
+        let tick = tick(side, hz, 6_000);
+        assert!(tick < -90.0, "{tick}");
     }
 }
 

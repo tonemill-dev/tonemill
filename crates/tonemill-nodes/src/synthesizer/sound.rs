@@ -17,7 +17,7 @@ use crate::common::line;
 use crate::tools::{
     Bending, Envelope, Factor, Lowerer, Memory, Noise, NoiseColour, Phase, PhaseResponse, QUIETEST,
     Raiser, SoftSaturation, TableChoice, TableLine, Tail, VoiceBand, VoiceFilter, VoiceFilterPart,
-    VoiceResponse, VoiceResponseLine, number, settle, whole,
+    VoiceRaiser, VoiceRaiserPast, VoiceResponse, VoiceResponseLine, number, settle, whole,
 };
 
 /// As many channels of voices are computed side by side.
@@ -26,7 +26,7 @@ const LANES: usize = 4;
 const NOISE: usize = 2;
 /// Beyond this frequency in hertz, nothing that a curve or a ring hears is of use, and its false
 /// tones would be heard.
-const TABLES_END: f64 = 43_500.0;
+pub(super) const TABLES_END: f64 = 43_500.0;
 /// How far tones go beyond the highest frequency that a swing reaches, until they are gone: so many
 /// times its own frequency, if it goes one turn far. It grows with the cube root of the turns.
 const SIDEBANDS: f64 = 4.0;
@@ -41,6 +41,8 @@ pub(super) struct Sound<S> {
     filters: [VoiceFilter; 2],
     /// None if the voice has no filter, or before its first way.
     response: Option<Response>,
+    /// What has led up to the rate of the curve, if that is higher than the one of the filters.
+    raisers: Option<[VoiceRaiserPast; 2]>,
     saturations: [SoftSaturation<S>; 2],
     /// What is constant in the sound of each side.
     offsets: [S; 2],
@@ -229,6 +231,7 @@ impl<S: Sample> Sound<S> {
             phases,
             filters: [VoiceFilter::default(); 2],
             response: None,
+            raisers: None,
             saturations: [SoftSaturation::default(); 2],
             offsets: [S::ZERO; 2],
             slow: [S::ZERO; 2],
@@ -282,7 +285,12 @@ impl<S: Sample> Sound<S> {
         let filters = left.is_close_to(right, CLOSE);
         let [left, right] = &self.saturations;
         let [one, other] = self.offsets.map(Into::into);
-        filters && left.is_close_to(right, CLOSE) && (one - other).abs() <= CLOSE
+        filters
+            && left.is_close_to(right, CLOSE)
+            && (one - other).abs() <= CLOSE
+            && self
+                .raisers
+                .is_none_or(|[left, right]| left.is_close_to(&right, CLOSE))
     }
 
     /// Holds the filter where it stands before a sample of the control step.
@@ -331,6 +339,7 @@ impl<S: Sample> Sound<S> {
     pub(super) fn moved(&self) -> Self {
         Self {
             response: None,
+            raisers: None,
             ..*self
         }
     }
@@ -338,6 +347,9 @@ impl<S: Sample> Sound<S> {
     /// Ends a control step.
     pub(super) fn end_step(&mut self) {
         self.filters.end_step();
+        if let Some(raisers) = &mut self.raisers {
+            raisers.end_step();
+        }
         self.saturations.end_step();
         settle(&mut self.offsets, QUIETEST);
         settle(&mut self.slow, QUIETEST);
@@ -378,7 +390,7 @@ impl<S: Sample> Sound<S> {
     }
 }
 
-/// The rates of a stage.
+/// A rate at which a stage computes, and a control step at that rate.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Rates {
     pub(super) factor: Factor,
@@ -412,8 +424,10 @@ pub(super) enum Need {
     /// Tones up to far above those of the waves, by modulation at audio rate, a ring, or a width that
     /// moves fast.
     Modulated,
-    /// Drive, with or without the others.
+    /// Drive, also behind a ring and a width that moves fast.
     Driven,
+    /// Drive behind frequency modulation, whose tones go on up to any height.
+    DrivenSwing,
 }
 
 /// What is told to all voices of a stage for a stretch.
@@ -469,10 +483,14 @@ impl<S: Sample> Scratch<S> {
     }
 }
 
-/// Everything that computes voices at one rate, and brings their sum down to that of the session.
+/// Everything that computes voices at a rate, and brings their sum down to that of the session.
 #[derive(Debug)]
 pub(super) struct Stage<S> {
     pub(super) rates: Rates,
+    /// Those of the curve and of all behind it. They are higher only for [`Need::Driven`].
+    curve: Rates,
+    /// Leads each voice up to them.
+    voice_raiser: Option<VoiceRaiser>,
     need: Need,
     /// What is constant in a voice is followed by the mean of so many samples, and how far each time.
     offset_samples: usize,
@@ -495,9 +513,10 @@ pub(super) struct Stage<S> {
 }
 
 impl<S: Sample> Stage<S> {
+    /// The oscillators and all up to the curve compute at the first ones of these rates.
     pub(super) fn new(
         need: Need,
-        rates: Rates,
+        [rates, curve]: [Rates; 2],
         fidelity: Fidelity,
         rate: SampleRate,
         step: ControlStep,
@@ -508,13 +527,16 @@ impl<S: Sample> Stage<S> {
         /// fold back into the mean, and be heard.
         const MEANS: usize = 8;
 
-        let sound = || vec![S::ZERO; rates.step.samples()].into_boxed_slice();
-        let offset_samples = (rates.factor.get() / MEANS).max(1);
-        let seconds = number(offset_samples) / f64::from(rates.rate.hz());
+        let sound = |rates: Rates| vec![S::ZERO; rates.step.samples()].into_boxed_slice();
+        let offset_samples = (curve.factor.get() / MEANS).max(1);
+        let seconds = number(offset_samples) / f64::from(curve.rate.hz());
+        let doublings = (curve.factor.get() / rates.factor.get()).trailing_zeros();
         let choice = TableChoice::new(rates.factor, rate, step);
-        let lowerer = || Lowerer::new(rates.factor, fidelity, PhaseResponse::Minimum);
+        let lowerer = || Lowerer::new(curve.factor, fidelity, PhaseResponse::Minimum);
         Self {
             rates,
+            curve,
+            voice_raiser: VoiceRaiser::new(doublings as usize),
             need,
             offset_samples,
             offset_follows: S::from_f64(1.0 - math::exp(-TAU * LOWEST * seconds)),
@@ -522,13 +544,24 @@ impl<S: Sample> Stage<S> {
             further: choice.end() / math::min(TABLES_END, choice.end()),
             end: choice.end() / f64::from(rates.rate.hz()),
             raiser: Raiser::new(rates.factor, fidelity, PhaseResponse::Minimum),
-            input: sound(),
+            input: sound(rates),
             has_input: false,
-            mix: [sound(), sound()],
-            tails: [Tail::new(rates.rate), Tail::new(rates.rate)],
+            mix: [sound(curve), sound(curve)],
+            tails: [Tail::new(curve.rate), Tail::new(curve.rate)],
             lowerers: [lowerer(), lowerer()],
             is_silent: true,
         }
+    }
+
+    /// The highest factor at which it computes.
+    pub(super) const fn factor(&self) -> usize {
+        self.curve.factor.get()
+    }
+
+    /// Whether sound may swing the frequency of voices here. It makes tones up to any height, for which
+    /// there is no room below another rate.
+    pub(super) const fn can_swing(&self) -> bool {
+        self.voice_raiser.is_none()
     }
 
     /// Computes a control step from here on, or a part of one, of so many samples of the session.
@@ -537,6 +570,7 @@ impl<S: Sample> Stage<S> {
         if rates.step != self.rates.step {
             self.rates = rates;
             self.choices = self.choices.map(|choice| choice.during(rates.step));
+            self.curve = self.curve.during(step);
         }
     }
 
@@ -557,7 +591,7 @@ impl<S: Sample> Stage<S> {
     pub(super) fn end_stretch(&mut self, output: [&mut [S]; 2]) {
         let sides = self.mix.iter_mut().zip(&mut self.tails);
         for (((mix, tail), lowerer), output) in sides.zip(&mut self.lowerers).zip(output) {
-            let mix = &mut mix[..output.len() * self.rates.factor.get()];
+            let mix = &mut mix[..output.len() * self.curve.factor.get()];
             tail.add_to(mix);
             lowerer.process(mix, output);
         }
@@ -576,7 +610,7 @@ impl<S: Sample> Stage<S> {
         while !sound.envelope.is_over() {
             self.clear(task.samples.len());
             self.add(std::iter::once((motion, &mut *sound)), task, scratch);
-            let samples = task.samples.len() * self.rates.factor.get();
+            let samples = task.samples.len() * self.curve.factor.get();
             for (mix, tail) in self.mix.iter().zip(&mut self.tails) {
                 tail.add(later, &mix[..samples]);
             }
@@ -602,7 +636,7 @@ type Batch<'v, S> = [Option<(&'v Motion, &'v mut Sound<S>, Range<usize>)>; LANES
 impl<S: Sample> Stage<S> {
     fn clear(&mut self, samples: usize) {
         for mix in &mut self.mix {
-            mix[..samples * self.rates.factor.get()].fill(S::ZERO);
+            mix[..samples * self.curve.factor.get()].fill(S::ZERO);
         }
     }
 
@@ -853,7 +887,7 @@ impl<S: Sample> Stage<S> {
             is_mixed.then(|| motion.lines(task.shared, |aim| shares(which, motion, task, aim)));
         // What swings another one needs no more either, and with more it would swing it so fast that
         // there are tones up to any height.
-        let is_ended = self.need == Need::Driven
+        let is_ended = self.need >= Need::Driven
             || moments
                 .iter()
                 .any(|moment| moment.common.ring != 0.0 || (which == 1 && moment.is_swung()));
@@ -1058,7 +1092,8 @@ impl<S: Sample> Stage<S> {
         batch.fill_with(|| None);
     }
 
-    /// Drives the sound of some voices, gives it the level of the notes and adds it to the mix.
+    /// Leads the sound of some voices up to the rate of the curve, drives it if they are driven, gives
+    /// it the level of the notes and adds it to the mix.
     fn add_to_mix(
         &mut self,
         batch: &mut Batch<'_, S>,
@@ -1067,7 +1102,7 @@ impl<S: Sample> Stage<S> {
     ) {
         let shared = task.shared;
         let frames = task.samples.len();
-        let factor = self.rates.factor.get();
+        let factor = self.curve.factor.get();
         let samples = frames * factor;
         let first = task.samples.start * factor;
 
@@ -1075,7 +1110,7 @@ impl<S: Sample> Stage<S> {
             .moments
             .each_ref()
             .map(|moment| Shape::new(moment.common.drive));
-        let way = |of: fn(&Shape) -> f64| line(shapes.each_ref().map(of), self.rates.step);
+        let way = |of: fn(&Shape) -> f64| line(shapes.each_ref().map(of), self.curve.step);
         let bending = Bending {
             drive: way(|shape| shape.drive),
             level: way(|shape| shape.level),
@@ -1085,7 +1120,16 @@ impl<S: Sample> Stage<S> {
         let share = S::from_f64(1.0 / number(factor));
         for (motion, sound, own) in batch.iter_mut().flatten() {
             let lanes = &mut scratch.lanes[own.clone()];
-            if self.need == Need::Driven {
+            if let Some(raiser) = &self.voice_raiser {
+                let pasts = sound.raisers.get_or_insert_default();
+                for (lane, past) in lanes.iter_mut().zip(&mut *pasts) {
+                    raiser.process(past, &mut lane[..samples]);
+                }
+                if own.len() == 1 {
+                    pasts[1] = pasts[0];
+                }
+            }
+            if self.need >= Need::Driven {
                 for (lane, saturation) in lanes.iter_mut().zip(&mut sound.saturations) {
                     saturation.bend(&mut lane[..samples], bending, first);
                 }

@@ -11,7 +11,7 @@ use tonemill_core::unit::QuarterNotes;
 use tonemill_core::{ControlStep, NoteEvent, Sample, SampleRate, math};
 
 use super::moment::{Begins, Moment, Numbers, Places};
-use super::sound::{self, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
+use super::sound::{self, Need, NoiseChances, Rates, Scratch, Sound, Stage, TABLES_END, Task};
 use super::unison::UNISON;
 use super::voice::{Chosen, Motion, Shared};
 use super::waves::{Harmonics, OwnWaves, Waves};
@@ -101,7 +101,7 @@ impl Step {
 
 /// A stage for each [`Need`].
 #[derive(Debug)]
-struct Stages<S>([Stage<S>; 3]);
+struct Stages<S>([Stage<S>; 4]);
 
 impl<S> std::ops::Index<Need> for Stages<S> {
     type Output = Stage<S>;
@@ -144,15 +144,23 @@ fn stages<S: Sample>(session: &Session) -> Option<Stages<S>> {
     let (rate, step, profile) = (session.rate(), session.step(), session.profile());
     let most = profile.oversampling();
     // From 88.2 kHz up, half of it leads as far.
-    let most_driven = if rate.hz() < 88_200 { 32 } else { 16 };
-    let stage = |need, factor: u32| {
-        let rates = Rates::new(Factor::at_most(factor), rate, step)?;
+    let driven = most.min(if rate.hz() < 88_200 { 32 } else { 16 });
+    // The tables end so early that nothing reaches a quarter of this rate, also behind a ring. So what
+    // raises it further needs no steep filters, which would shift the highest harmonics.
+    let has_room = |factor: &u32| f64::from(rate.hz()) * f64::from(*factor) >= 8.0 * TABLES_END;
+    let to_curve = [driven / 4, driven / 2].into_iter().find(has_room);
+    let to_curve = to_curve.unwrap_or(driven);
+    let stage = |need, factors: [u32; 2]| {
+        let rates = |factor| Rates::new(Factor::at_most(factor), rate, step);
+        let rates = [rates(factors[0])?, rates(factors[1])?];
         Some(Stage::new(need, rates, profile.fidelity(), rate, step))
     };
+    let modulated = (most / 4).min(8);
     Some(Stages([
-        stage(Need::Plain, 2)?,
-        stage(Need::Modulated, (most / 4).min(8))?,
-        stage(Need::Driven, most.min(most_driven))?,
+        stage(Need::Plain, [2, 2])?,
+        stage(Need::Modulated, [modulated, modulated])?,
+        stage(Need::Driven, [to_curve, driven])?,
+        stage(Need::DrivenSwing, [driven, driven])?,
     ]))
 }
 
@@ -176,7 +184,7 @@ impl<S: Sample> Running<S> {
         let voices = Voices::new(voices, rate, step);
         let too_long = || NodeError::Other("the control step is too long".into());
         let stages = stages(session).ok_or_else(too_long)?;
-        let raised = stages.0.iter().map(|stage| stage.rates.factor.get()).max();
+        let raised = stages.0.iter().map(Stage::factor).max();
         let raised = raised.unwrap_or(1) * step.samples();
         let sound = || vec![S::ZERO; step.samples()].into_boxed_slice();
         let slots = voices.places();
@@ -440,12 +448,16 @@ impl<S: Sample> Ensemble<S> {
                     && motion.width_per_second(wave, shared) > WIDTH * motion.ends[1].hertz[which]
             })
         };
+        let swings =
+            is_used(|moment| moment.common.by_input) || shared.moments.iter().any(Moment::is_swung);
         let wanted = if is_used(|moment| moment.common.drive) {
-            Need::Driven
-        } else if is_used(|moment| {
-            let common = &moment.common;
-            common.ring + common.by_input
-        }) || shared.moments.iter().any(Moment::is_swung)
+            if swings && !self.stages[Need::Driven].can_swing() {
+                Need::DrivenSwing
+            } else {
+                Need::Driven
+            }
+        } else if swings
+            || is_used(|moment| moment.common.ring)
             || motions.any(|motion| is_fast(motion, 0) || is_fast(motion, 1))
         {
             Need::Modulated
@@ -455,12 +467,10 @@ impl<S: Sample> Ensemble<S> {
 
         let seconds = number(shared.step.samples()) / f64::from(shared.rate.hz());
         let is_idle = voices.sounding().next().is_none() && self.stages[self.now.stage].is_silent;
-        self.calm = if wanted < self.now.stage {
-            self.calm + 1
-        } else {
-            0
-        };
-        let waits = wanted < self.now.stage && number(self.calm) * seconds < CALM;
+        let is_enough =
+            wanted < self.now.stage && (!swings || self.stages[self.now.stage].can_swing());
+        self.calm = if is_enough { self.calm + 1 } else { 0 };
+        let waits = is_enough && number(self.calm) * seconds < CALM;
         if wanted == self.now.stage || (waits && !is_idle) {
             return;
         }
