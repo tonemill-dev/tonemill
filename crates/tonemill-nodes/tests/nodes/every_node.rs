@@ -73,6 +73,11 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
         ("reverb", |session, layout| {
             Rig::in_session::<Reverb>(session, layout).with(reverb::DECAY, Seconds(0.2))
         }),
+        ("reverb of 64 lines", |session, layout| {
+            Rig::in_session::<Reverb>(session, layout)
+                .set(reverb::ECHO_LINES, reverb::EchoLines::SixtyFour)
+                .with(reverb::DECAY, Seconds(0.2))
+        }),
         // With only the original, as long as nothing moves the mix.
         ("delay", |session, layout| {
             Rig::in_session::<Delay>(session, small(layout))
@@ -172,7 +177,10 @@ pub(crate) fn sessions() -> [(Session, Layout); 4] {
 /// are longer than a tenth of a second.
 fn enough(name: &str, steps: usize) -> usize {
     match name {
-        "reverb" | "delay in time with the music" | "delay while the tempo moves" => 16 * steps,
+        "reverb"
+        | "reverb of 64 lines"
+        | "delay in time with the music"
+        | "delay while the tempo moves" => 16 * steps,
         _ => steps,
     }
 }
@@ -323,7 +331,11 @@ fn nothing_rests_before_all_is_forgotten() {
     for (name, make) in nodes::<f64>().into_iter().chain([tilted]) {
         // Sounds that are too quiet to be reduced, and loud ones, before a pause of so many steps.
         // A level is gone after about a second, and a room later.
-        let longest = if name == "reverb" { 4_000 } else { 1_800 };
+        let longest = if name.starts_with("reverb") {
+            4_000
+        } else {
+            1_800
+        };
         for (level, pause) in [(0.02, 9), (0.02, 90), (1.0, 40), (1.0, 300), (1.0, longest)] {
             let rig = |way| slowly(name, make(session.clone(), Layout::mono())).way(way);
             let step = rig(Way::Whole).step();
@@ -443,7 +455,7 @@ fn jumps_of_parameters_leave_no_step() {
 /// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
 /// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 25] = [
+const DIGESTS: [&str; 26] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: E251508D6DE726D4",
@@ -459,6 +471,7 @@ const DIGESTS: [&str; 25] = [
     "limiter: 6062F08E214550C2",
     "compressor of peaks: E964071230723B54",
     "reverb: 393E929DC4075B45",
+    "reverb of 64 lines: 3DC40322785A576D",
     "delay: A016BAC566B50AD7",
     "delay in time with the music: C53296966FF87F3A",
     "delay while the tempo moves: 66972BA7A78BDB03",
@@ -556,7 +569,7 @@ fn every_node_works_at_8_khz() {
         let session = Session::new(rate).with_profile(profile);
         for (name, make) in nodes::<f32>() {
             let mut rig = make(session.clone(), Layout::stereo());
-            if name == "reverb" {
+            if name.starts_with("reverb") {
                 rig = rig.with(reverb::MIX, Ratio(0.0));
             }
             let latency = rig.latency();
