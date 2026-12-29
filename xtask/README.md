@@ -1,0 +1,16 @@
+# Commands for this repository
+
+`cargo xtask check` runs all checks of a pull request, several side by side, and says at the end which failed. What is not committed is checked too. With names after it, it runs only these parts. A wrong name shows them all.
+
+| File | What it holds |
+|---|---|
+| `src/parts.rs` | The list of all checks. It is the only one: CI runs them by their names, and a test fails when it leaves one out |
+| `src/run.rs` | Running them. When there are several, their output goes into the folder `check` where Cargo builds, usually `target` |
+| `src/names.rs` | The part `instructions`: whether READMEs, `AGENTS.md`, skills and agents name only what exists |
+| `src/lists.rs` | The parts `forbidden` and `examples` |
+
+What needs care here:
+
+- A check that is added needs an entry in `PARTS` and a step in `.github/workflows/ci.yml`.
+- Everything depends on the standard library alone, so that each job of CI builds it within moments.
+- The part `instructions` looks at paths in backticks, links, skills, names of crates, tests and examples after `cargo`, and scripts after `npm run`. A path counts as found when it is there from any folder on, so `src/lib.rs` always is. Whether a sentence is true, nothing checks. Each fact therefore belongs in one place, to which the others point.

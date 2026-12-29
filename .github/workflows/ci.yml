@@ -31,25 +31,14 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      # Clippy reads one file for each crate. A link would be a plain text file on some systems.
-      - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
-      - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-reports/clippy.toml
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Without the presets, which an application can leave out.
-      - run: cargo clippy -p tonemill-nodes --all-targets --no-default-features --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: cargo doc --workspace --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
-      - run: cargo build --workspace --locked --target wasm32-unknown-unknown
-      # An example uses what applications use.
-      - run: "! grep --line-number 'tonemill[-_]' examples/*/Cargo.toml"
-      # Packs the crates and builds them from what was packed, as a user of crates.io would. Examples
-      # and the crate for the reports are not published. `tonemill` asks `tonemill-nodes` for a feature,
-      # and Cargo looks for that crate on crates.io, as it is marked as not to be published. Once it is
-      # there with its features, `tonemill` can be packed here as well.
-      - run: cargo package --workspace --exclude piece --exclude preset-browser --exclude tonemill --exclude tonemill-reports --locked
+      # What each part does is in `xtask/src/parts.rs`.
+      - run: cargo xtask check format
+      - run: cargo xtask check forbidden examples instructions
+      - run: cargo xtask check lints
+      - run: cargo xtask check tests
+      - run: cargo xtask check docs
+      - run: cargo xtask check wasm-build
+      - run: cargo xtask check package
 
   wasm:
     name: Tests in WASM
@@ -66,8 +55,7 @@ jobs:
       - uses: taiki-e/install-action@v2.91.10
         with:
           tool: wasmtime
-      # The reports take long. The job for their pages runs their program in WASM.
-      - run: cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
+      - run: cargo xtask check wasm-tests
 
   arm:
     name: Tests on ARM
@@ -77,7 +65,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - run: cargo xtask check tests
 
   reports:
     name: Reports
@@ -96,8 +84,8 @@ jobs:
           cache-dependency-path: |
             docs/reports/package-lock.json
             examples/preset-browser/package-lock.json
-      - run: npm --prefix docs/reports run build
-      - run: npm --prefix examples/preset-browser run build
+      - run: cargo xtask check reports
+      - run: cargo xtask check preset-browser
 
   # The one check that a pull request needs. It always runs, because a check that is skipped counts
   # as passed.

@@ -13,3 +13,5 @@
 | 9 | Instructions for agents are in `AGENTS.md` and `.agents/skills`, and what belongs to Claude Code only points there | owner | Agents of every kind read the same text, and there is no second copy to fall behind |
 | 10 | Each rule in `AGENTS.md` names what enforces it, or says that only care does | owner | Whoever works here knows where nothing will warn them |
 | 11 | Whoever changes an expected value of a test gives a reason, which the reviewer `tests` judges. No check asks for it | owner | A check would accept any text as a reason |
+| 12 | The list of checks is in `xtask`, and CI runs its parts by name, each as a step of its own | design | Two lists would drift apart. Building `xtask` takes moments, as it has no dependencies |
+| 13 | Designs are left out where names are checked | design | They name what is still to be built |

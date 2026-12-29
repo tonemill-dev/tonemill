@@ -52,7 +52,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 | `.github/workflows/weekly.yml` | Checks that take long |
 | `.github/workflows/pages.yml` | Builds the reports and the preset browser and publishes them with GitHub Pages, when they or the engine change on `main`, or by hand |
 | `.github/workflows/release.yml`, `release-plz.toml` | Releases |
-| `xtask` | What CI runs, as one command on a computer: `cargo xtask check`; speed against the last release: `cargo xtask speed`; and which reason stops a release: `cargo xtask may-release` |
+| `xtask` | What CI runs, as one command on a computer: `cargo xtask check`, whose parts CI calls by name; speed against the last release: `cargo xtask speed`; and which reason stops a release: `cargo xtask may-release` |
 | `CONTRIBUTING.md`, `SECURITY.md` | How to contribute, and how to report a weakness |
 
 ## Boundaries and contracts
@@ -104,7 +104,7 @@ They run on Sonnet. An agent moves to Opus when Sonnet misses planted faults tha
 
 ### Checks of a pull request
 
-Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; and whether a change breaks users although its title does not say so.
+Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; whether READMEs, `AGENTS.md` and skills name only files, commands and skills that exist; and whether a change breaks users although its title does not say so.
 
 **Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there?
 
@@ -174,7 +174,7 @@ Smaller choices: [decisions file](01-practices.decisions.md).
 | `math.rs` | Error against exact values; the digest is the same on all platforms | 100% |
 | `log.rs` | Every record is written with its level; lost ones are counted | 95% |
 | `tonemill-conformance` | Each check catches the node that breaks it, and passes a correct node that looks suspicious | 90% |
-| `xtask` | What stops a release, and what does not | 90% |
+| `xtask` | What stops a release, and what does not; names in texts that exist, and names that do not; CI runs every part | 90% |
 
 **Integration tests**
 

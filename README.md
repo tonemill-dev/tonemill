@@ -18,14 +18,10 @@ It is at a very early stage. So far it plays graphs of nodes for audio, control 
 With [Rust](https://rustup.rs) installed:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-cargo build --workspace --locked --target wasm32-unknown-unknown
 ```
 
-CI runs the same. The last command needs `rustup target add wasm32-unknown-unknown`.
+`cargo xtask check` runs all checks of a pull request. [AGENTS.md](AGENTS.md) says what it needs, and what else holds here.
 
 Every change reaches `main` through a pull request, whose title starts with `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:` or `ci:`.
 
