@@ -47,7 +47,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 | `.claude/agents-trial/` | Planted faults, and the script that tries reviewers on them |
 | `.github/workflows/ci.yml` | Checks of each pull request |
 | `.github/workflows/weekly.yml` | Checks that take long |
-| `.github/workflows/pages.yml` | Builds the reports and publishes them with GitHub Pages, when they or the engine change on `main`, or by hand |
+| `.github/workflows/pages.yml` | Builds the reports and the preset browser and publishes them with GitHub Pages, when they or the engine change on `main`, or by hand |
 | `.github/workflows/release.yml`, `release-plz.toml` | Releases |
 | `xtask` | What CI runs, as one command on a computer: `cargo xtask check`; speed against the last release: `cargo xtask speed`; and which reason stops a release: `cargo xtask may-release` |
 | `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md` | What holds for the whole repository |

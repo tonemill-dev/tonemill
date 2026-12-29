@@ -31,6 +31,8 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **The page** has a button to play and stop, a position that can be clicked, the level of each strip with mute and solo, and the piece as it goes by. Three things show what a graph can do during playback: exchange the reverb, add a strip with another instrument, and play notes with the keys of the computer. Below is what the core reports: speed, latency and conditions.
 
+**The preset browser** is a page of its own beside the piece, to try the instruments one at a time. A melody runs while a listener goes through the presets, changes every setting, and sees the waveform. It takes presets and settings from what the engine says about its nodes, so they appear there by themselves. A sound can be passed on as a text, from which a developer can write a preset.
+
 **The command line** plays the piece through the speakers or bounces it. With an option it lists node types and their parameters, and prints the graph.
 
 **In the browser** both sides run on one thread. Compiled Rust can share memory between threads there only with an unfinished part of the compiler. So the core runs in a worker, computes ahead and passes sound to the audio thread of the browser. That hides slow moments, also in a hidden tab, and delays what a hand does by the time computed ahead.
@@ -44,6 +46,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 | `examples/piece` | The music, the graph, and sending both to a core. A library without a device, used by the other two |
 | `examples/browser` | The page, its worker, and passing sound to the browser |
 | `examples/command-line` | Playing live on two threads, bouncing, listing node types |
+| `examples/preset-browser` | The page for the instruments, with its engine, its melodies and the text form of a sound. It needs none of the others |
 
 None of them is published on crates.io. They depend on `tonemill` like any other application: CI fails if they use one of the other crates by name.
 
@@ -54,6 +57,8 @@ None of them is published on crates.io. They depend on `tonemill` like any other
 **Jumping.** On the page a click on a position withdraws what still waits, ends the notes that sound, and sends a jump of the transport, the values that hold there, and the piece from there on. The graph stays as the listener left it, and tails ring out. A note that began before the position stays silent.
 
 **Ahead.** The page computes 100 ms ahead. In a hidden tab it computes further ahead, because browsers slow such tabs down. What is computed is always played, so every action is heard after the time computed ahead.
+
+**What is published.** The preset browser is on GitHub Pages, in the folder `preset-browser` beside the reports, and each links to the other. It has its style and its controls from them. The page loads nothing from other servers and sends nothing. What somebody pastes into it or opens by a link comes from strangers: it is checked by the engine, bounded in its size, and shown as text only.
 
 **Errors.** What the core refuses is shown as text, with the reason. Losing the audio device stops playback, and the button starts it again.
 
@@ -109,6 +114,6 @@ Sound output is replaced by a sink that takes sound at the pace of a device and 
 ## Out of scope
 
 - Editing the piece in the page.
-- Publishing the page. It is built from the repository.
+- Publishing the page of the piece. It is built from the repository.
 - MIDI keyboards.
 - Phones: the page may work there, and nobody tests it.

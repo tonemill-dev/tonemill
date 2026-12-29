@@ -13,6 +13,8 @@ npm --prefix examples/preset-browser run preview
 
 The built page is in `dist`, for any web server and any folder on it. It does not work when opened as a file, and browsers play its sound only from `localhost` or over HTTPS. `npm --prefix examples/preset-browser run dev` shows changes to the page at once.
 
+On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page beside the reports when it or the engine changes.
+
 ## What is where
 
 | File | What it holds |
