@@ -70,6 +70,8 @@ const KEPT: f64 = 0.25;
 const PIVOT: f64 = 800.0;
 /// Below this, in hertz, what a bias adds is taken away.
 const LOWEST: f64 = 5.0;
+/// Samples that are heard again in one go after a rest, at most.
+const PART: usize = 32;
 
 /// How loud sound is bent.
 ///
@@ -320,8 +322,11 @@ impl<S: Sample> MakeNode<S> for Saturation {
                 Tilt::new(start.place(TILT_BEFORE)?, session, count),
                 Tilt::new(start.place(TILT_AFTER)?, session, count),
             ],
+            memory: channel.oversampler.memory(),
             channels: vec![channel; count].into(),
             is_silent: true,
+            unchanged: 0,
+            is_passing: false,
             factor: factor.get(),
             shape: Latest::new((Decibels(0.0), Plain(0.0), Curve::Soft, false), Shape::new),
             begun: Begun {
@@ -415,6 +420,12 @@ struct Running<S> {
     tilts: [Tilt; 2],
     channels: Box<[Channel<S>]>,
     is_silent: bool,
+    /// The samples of whole control steps since the sound was last changed, and how many of them the
+    /// filters remember.
+    unchanged: usize,
+    memory: usize,
+    /// Whether the sound only passes, delayed, as nothing changes it.
+    is_passing: bool,
     factor: usize,
     shape: Latest<(Decibels, Plain, Curve, bool), Shape>,
     begun: Begun<S>,
@@ -481,14 +492,82 @@ impl<S: Sample> Running<S> {
     }
 }
 
+impl<S: Sample> Running<S> {
+    /// Decides whether this step only delays the sound, as the curve changes nothing. `curve` is the
+    /// one that there was until now.
+    ///
+    /// A mix of 0 is no reason to rest: the filters are full of bent sound then, which is heard when
+    /// the mix rises.
+    fn rest_or_go_on(&mut self, curve: Curve) {
+        let share = self.begun.share;
+        let is_straight = [share.start(), share.end()] == [S::ZERO; 2];
+        // What is left of a bias takes longer than the filters to go.
+        let has_constant = self.channels.iter().any(Channel::has_constant);
+        if has_constant || !is_straight {
+            if self.is_passing {
+                self.catch_up(curve);
+            }
+            self.is_passing = false;
+            self.unchanged = 0;
+        } else if self.unchanged < self.memory {
+            self.unchanged += self.came.len();
+        } else if !self.is_passing {
+            self.is_passing = true;
+            for channel in &mut self.channels {
+                channel.oversampler.forget();
+                channel.latest = [S::ZERO; 2];
+                channel.bent.iter_mut().for_each(Bender::reset);
+            }
+        }
+    }
+
+    /// Brings all that has rested to where it would be if it had gone on, with the values that the
+    /// parameters had until now.
+    fn catch_up(&mut self, curve: Curve) {
+        let begun = self.begun;
+        self.begun = begun.before();
+        self.resting[0] = self.begun.settled(curve, [S::ZERO; 2]);
+        let samples = self.came.len().min(PART);
+        self.prepare(0, samples * self.factor);
+        let shared = Shared {
+            begun: &self.begun,
+            first: 0,
+            factor: self.factor,
+            follow: self.follow,
+            biases: &self.biases,
+            straight: &self.straight,
+            shares: &self.shares,
+        };
+        for channel in &mut self.channels {
+            channel.bent[0] = self.resting[0];
+            channel.catch_up(samples, &shared, &mut self.replaced, &mut self.other);
+        }
+        self.begun = begun;
+    }
+}
+
 impl<S: Sample> Begun<S> {
+    /// All values as they were until now.
+    fn before(&self) -> Self {
+        let still = |line: Line<S>| Line::new(line.start(), line.start(), self.step);
+        Self {
+            step: self.step,
+            drive: still(self.drive),
+            bias: still(self.bias),
+            level: still(self.level),
+            share: still(self.share),
+            is_changing: false,
+            has_bias: self.bias.start() != S::ZERO,
+        }
+    }
+
     /// A bender that has heard these samples last, at the values that the parameters had until now.
     fn settled(&self, curve: Curve, latest: [S; 2]) -> Bender<S> {
-        let still = |line: Line<S>| Line::new(line.start(), line.start(), self.step);
+        let before = self.before();
         let mut bender = Bender::new(curve);
         let bias = self.bias.start() / self.drive.start();
         let mut sound = latest.map(|sample| sample + bias);
-        bender.change(&mut sound, still(self.drive), still(self.level), 0);
+        bender.change(&mut sound, before.drive, before.level, 0);
         bender
     }
 }
@@ -537,6 +616,9 @@ impl<S: Sample> Node<S> for Running<S> {
                 channel.bent[0] = self.resting[0];
             }
         }
+        self.rest_or_go_on(curve.before);
+
+        let begun = &self.begun;
         if begun.is_changing {
             self.resting = [begun.settled(curve.now, [S::ZERO; 2]), self.resting[0]];
             for channel in &mut self.channels {
@@ -552,7 +634,9 @@ impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let (first, frames) = (stretch.offset(), stretch.frames());
         let raised = frames * self.factor;
-        self.prepare(first * self.factor, raised);
+        if !self.is_passing {
+            self.prepare(first * self.factor, raised);
+        }
 
         let mix = stretch.parameter(self.mix);
         let is_mixed = !mix.is_still() || mix.now != Ratio(1.0);
@@ -577,7 +661,11 @@ impl<S: Sample> Node<S> for Running<S> {
             shares: &self.shares,
         };
         for (sound, channel) in output.channels_mut().zip(&mut self.channels) {
-            channel.process(sound, &shared, &mut self.replaced, &mut self.other);
+            if self.is_passing {
+                channel.oversampler.pass(sound);
+            } else {
+                channel.process(sound, &shared, &mut self.replaced, &mut self.other);
+            }
         }
         after.process(&mut output, first, gains);
 
@@ -618,6 +706,31 @@ struct Shared<'a, S> {
 }
 
 impl<S: Sample> Channel<S> {
+    fn has_constant(&self) -> bool {
+        self.constant.iter().any(|part| *part != 0.0)
+    }
+
+    /// Hears again what has only passed during a rest, up to so many samples in one go, and at most
+    /// [`PART`]. The values of the parameters stand still. The memory is as for
+    /// [`process`](Self::process).
+    fn catch_up(
+        &mut self,
+        samples: usize,
+        shared: &Shared<'_, S>,
+        replaced: &mut [S],
+        other: &mut [S],
+    ) {
+        let mut left = self.oversampler.memory();
+        self.oversampler.rewind();
+        let mut sound = [S::ZERO; PART];
+        while left > 0 {
+            let sound = &mut sound[..left.min(samples)];
+            self.oversampler.replay(sound);
+            self.process(sound, shared, replaced, other);
+            left -= sound.len();
+        }
+    }
+
     /// `replaced` and `other` are memory for it.
     fn process(
         &mut self,

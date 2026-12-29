@@ -3,7 +3,7 @@
 use tonemill_core::node::Session;
 use tonemill_core::profile::{Fidelity, Profile};
 use tonemill_core::unit::{Decibels, Plain, Ratio};
-use tonemill_core::{Layout, Sample, SampleRate, math};
+use tonemill_core::{ControlStep, Layout, Sample, SampleRate, math};
 use tonemill_nodes::saturation::{self, Curve, Saturation};
 use tonemill_nodes::tools::{ChangeOversampler, Factor};
 
@@ -45,6 +45,16 @@ fn quick_in(layout: Layout) -> Rig<f64> {
         Session::new(rate).with_profile(profile.expect("a factor that can be")),
         layout,
     )
+}
+
+/// In mono, with control steps of so many samples.
+fn quick_in_steps(step: usize) -> Rig<f64> {
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let profile = Profile::render().with_oversampling(8);
+    let session = Session::new(rate)
+        .with_profile(profile.expect("a factor that can be"))
+        .with_step(ControlStep::new(step).expect("a power of two"));
+    Rig::in_session::<Saturation>(session, Layout::mono())
 }
 
 /// The end of what comes out, after `wait` samples.
@@ -361,4 +371,46 @@ fn a_bias_that_goes_leaves_no_step() {
     let steps = heard.sound[0].windows(2).map(|two| (two[1] - two[0]).abs());
     let step = steps.fold(0.0, math::max);
     assert!(step < 0.01, "{step}");
+}
+
+/// Without a drive the filters rest. A drive that is a trace above 0 keeps them awake, and otherwise
+/// makes no difference. It goes up and down again, so that rests begin and end, also where one control
+/// step is longer than what the filters remember.
+#[test]
+fn what_has_rested_wakes_as_if_it_had_gone_on() {
+    const TRACE: f64 = 1e-9;
+    let sound = [noise::<f64>(4 * SAMPLES)];
+    // The hard curve cuts off what is loud at any drive, so it never rests.
+    for curve in CURVES.into_iter().filter(|curve| *curve != Curve::Hard) {
+        // What a bias leaves behind takes longer to go than a rest here, so one time there is none.
+        for (step, bias) in [(32, 0.0), (32, 0.5), (512, 0.0), (512, 0.5)] {
+            let run = |low, high| {
+                let rig = quick_in_steps(step)
+                    .with(saturation::CURVE, curve)
+                    .with(saturation::BIAS, Plain(bias))
+                    .with(saturation::TILT_AFTER, Decibels(6.0))
+                    .with(saturation::DRIVE, Decibels(low));
+                let heard = rig.run_with(&[&sound], |index, time, control| {
+                    let drive = match index * step % SAMPLES {
+                        0 => low,
+                        place if place == SAMPLES / 2 => high,
+                        _ => return,
+                    };
+                    let sent = control.send_value(NODE, saturation::DRIVE, time, Decibels(drive));
+                    sent.expect("it fits");
+                });
+                heard.sound[0].clone()
+            };
+            let (rested, awake, straight) = (run(0.0, 18.0), run(TRACE, 18.0), run(0.0, 0.0));
+            for (place, (one, other)) in rested.iter().zip(&awake).enumerate() {
+                assert!(
+                    (one - other).abs() < 1e-8,
+                    "{one} and {other} at {place}, with steps of {step}"
+                );
+            }
+            let both = rested.iter().zip(&straight);
+            let bent = both.filter(|(one, other)| (**one - **other).abs() > 1e-3);
+            assert!(bent.count() > SAMPLES, "a drive bends the sound");
+        }
+    }
 }
