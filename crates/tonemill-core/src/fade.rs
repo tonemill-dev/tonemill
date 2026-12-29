@@ -34,6 +34,7 @@ pub(crate) struct Fades<S> {
     coming: VecDeque<Box<Transition<S>>>,
     /// The edits that have applied and whose fades are not over, in their order.
     edits: VecDeque<Box<Transition<S>>>,
+    last: Option<Joined>,
     /// The share at each sample of a fade, between a control step of zeros and one of ones. So the
     /// shares of a step in which a fade begins or ends lie in one piece as well.
     shares: Vec<S>,
@@ -43,6 +44,15 @@ pub(crate) struct Fades<S> {
     step: u64,
     /// What is not above this counts as silence where something begins to be heard.
     pub(crate) inaudible: S,
+}
+
+/// What the next edit has to know of the last one, also when its fades are over.
+#[derive(Debug, Clone, Copy)]
+struct Joined {
+    /// The sample at which it was to apply, and the one at which it does.
+    sample: u64,
+    moment: u64,
+    is_behind: bool,
 }
 
 /// What new nodes need to run before their edit applies.
@@ -164,6 +174,7 @@ impl<S: Sample> Fades<S> {
         Self {
             coming: VecDeque::with_capacity(edits),
             edits: VecDeque::with_capacity(edits),
+            last: None,
             shares: shares.chain(repeat_n(S::ONE, step)).collect(),
             length,
             step: step as u64,
@@ -172,7 +183,16 @@ impl<S: Sample> Fades<S> {
     }
 
     /// Lets an edit wait whose nodes are there, until it applies in the next control step.
-    pub(crate) fn wait(&mut self, edit: Box<Transition<S>>) {
+    pub(crate) fn wait(&mut self, mut edit: Box<Transition<S>>) {
+        let (sample, moment) = (edit.sample, edit.moment);
+        let last = self.last.filter(|last| last.sample == sample);
+        let is_behind = last.is_some_and(|last| last.is_behind || last.moment != moment);
+        edit.is_behind = is_behind;
+        self.last = Some(Joined {
+            sample,
+            moment,
+            is_behind,
+        });
         self.coming.push_back(edit);
     }
 
@@ -280,11 +300,15 @@ impl<S: Sample> Fades<S> {
 
     /// The first sample of an edit. `None` if its fades are over.
     pub(crate) fn moment(&self, edit: EditNumber) -> Option<u64> {
-        let find = |edits: &VecDeque<Box<Transition<S>>>| {
+        Some(self.find(edit)?.moment)
+    }
+
+    fn find(&self, edit: EditNumber) -> Option<&Transition<S>> {
+        let mut parts = [&self.edits, &self.coming].into_iter();
+        parts.find_map(|edits| {
             let place = edits.binary_search_by_key(&edit, |edit| edit.number);
-            Some(edits[place.ok()?].moment)
-        };
-        find(&self.edits).or_else(|| find(&self.coming))
+            Some(&*edits[place.ok()?])
+        })
     }
 
     pub(crate) fn is_over(&self, edit: EditNumber) -> bool {
@@ -326,11 +350,18 @@ impl<S: Sample> Fades<S> {
             let begin = self.first(edge.coming);
             (edge, begin)
         });
-        for (edge, span) in spans(edges) {
+        let is_behind = |coming: Coming| Some(self.find(coming.fade.edit)?.is_behind);
+        let mut edges = spans(edges).peekable();
+        while let Some((edge, span)) = edges.next() {
             edge.stage = Stage::of(&span, &step, self.length);
-            let was_there = edge
-                .enters()
-                .is_none_or(|enters| enters == Entrance::WasThere);
+            // What comes to a new node with another edit at the same time has always been there as well.
+            // If that edit has applied earlier, the node has heard something else before.
+            let is_first = edges.peek().is_none() || edge.coming.and_then(is_behind) != Some(true);
+            let was_there = match edge.enters() {
+                None => true,
+                Some(Entrance::WasThere) => is_first,
+                Some(_) => false,
+            };
             if edge.stage != Stage::Gone && was_there {
                 edge.stage = Stage::Whole;
             }

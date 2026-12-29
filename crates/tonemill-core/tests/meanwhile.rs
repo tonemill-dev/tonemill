@@ -5,12 +5,12 @@ mod simple;
 
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use simple::{BY, By, IN, LAYOUT, LEVEL, OUT, registry};
+use simple::{BY, By, IN, LAYOUT, LEVEL, OUT, PLAIN_CV_OUT, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
 use tonemill_core::edit::{Change, Edit};
-use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
+use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::Session;
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::Choice as _;
@@ -366,5 +366,35 @@ fn a_value_waits_for_a_node_that_comes_later_than_planned() {
     for _ in 0..200 {
         audio.compute(32, &mut device);
     }
+    assert_eq!(device.heard.last(), Some(&0.5));
+}
+
+#[test]
+fn cv_fades_if_the_second_of_two_edits_for_one_moment_comes_late() {
+    // A follower gives the sum of a whole control step.
+    let cv = |amount: f64| {
+        let to = Target::parameter(NodeId::new(5), LEVEL, CvAction::Moves);
+        let edge = Edge::new((NodeId::new(6), PLAIN_CV_OUT), to);
+        edge.with_gain(Ratio(amount))
+    };
+    let before = vec![(3, None)];
+    let after = vec![(3, None), (5, None)];
+    let mut first = changes(&before, &after);
+    first.extend([
+        add(6, NodeSpec::new("follower")),
+        connect(into(6), way(SOURCE, 6)),
+        connect(7, cv(0.0)),
+    ]);
+    let (mut device, mut audio) = Device::start(&graph(&before));
+    device.waiting = vec![
+        (0, edit(3000, first)),
+        (2944, edit(3000, vec![lead(7, cv(-0.5 / 32.0))])),
+    ];
+    device.send_due();
+    audio.compute(2900, &mut device);
+    audio.compute(2000, &mut device);
+    audio.compute(2000, &mut device);
+    let (size, sample) = device.largest_step(1000);
+    assert!(size < STEEPEST, "{size} at {sample}");
     assert_eq!(device.heard.last(), Some(&0.5));
 }

@@ -448,6 +448,8 @@ pub(crate) struct Transition<S> {
     /// Whether its plans leave out what other edits have brought and should be gone by then. So that
     /// this is so, it applies later by at least as much as they do.
     pub(crate) relies: bool,
+    /// Whether another edit was to apply at the same sample and has done so before this one.
+    pub(crate) is_behind: bool,
     /// How many samples later its fades are over.
     pub(crate) length: u64,
     pub(crate) growth: Growth<S>,
@@ -535,6 +537,7 @@ impl<S: Sample> Transition<S> {
             sample: fade.sample,
             moment: 0,
             relies,
+            is_behind: false,
             length: edited.fades.end,
             growth: Growth::new(rooms, ingredients.hands, session, ingredients.transport),
             first,
