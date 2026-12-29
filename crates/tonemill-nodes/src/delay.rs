@@ -31,8 +31,8 @@ use tonemill_core::{
 };
 
 use crate::common::{
-    Cut, Gliding, NO_HIGH_CUT, NO_LOW_CUT, activity, count, fade, fade_all, hold, is, line, mix,
-    samples, steps_per_second,
+    Cut, Gliding, NO_HIGH_CUT, NO_LOW_CUT, activity, count, fade, fade_all, hold, is, is_zero,
+    line, mix, samples, steps_per_second,
 };
 pub use crate::common::{IN, OUT};
 use crate::tools::{
@@ -499,6 +499,7 @@ impl<S: Sample> MakeNode<S> for Delay {
                 interpolator: Interpolator::new(),
             },
             is_silent: true,
+            is_input_zero: true,
             fed: buffer.clone(),
             memory: Scratch {
                 sound: buffer.clone(),
@@ -530,7 +531,10 @@ struct Running<S> {
     /// The share of the echoes.
     wet: Gliding,
     past: Past<S>,
+    /// Whether nothing of any sound is left, neither in the lines nor of one that passes them by.
     is_silent: bool,
+    /// Whether only zeros came in so far in this control step.
+    is_input_zero: bool,
     /// For a piece of a stretch: what goes into the lines.
     fed: AudioBuffer<S>,
     memory: Scratch<S>,
@@ -627,6 +631,7 @@ impl<S: Sample> Node<S> for Running<S> {
         let input = stretch.input(self.input);
         let mut output = stretch.output(self.output);
         output.silence();
+        self.is_input_zero &= is_zero(input);
 
         // What the loop reads has to be written before.
         let taps = self.taps.iter().filter(|tap| !tap.loudness.stands_at(0.0));
@@ -704,7 +709,9 @@ impl<S: Sample> Node<S> for Running<S> {
     fn end_step(&mut self) -> Activity {
         // Whatever the loop still holds soon comes into the lines, or is never heard.
         self.repeats.end_step();
-        self.is_silent = self.past.lines.end_step();
+        // Opposite sides can cancel on their way into the lines, but the mix lets them pass.
+        let is_input_zero = std::mem::replace(&mut self.is_input_zero, true);
+        self.is_silent = self.past.lines.end_step() && is_input_zero;
         activity(self.is_silent)
     }
 }
