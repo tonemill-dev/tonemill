@@ -464,7 +464,8 @@ impl Edited {
         let gone = before.nodes.iter();
         let gone = gone.filter(|(id, slot)| self.parts.nodes.get(id) != Some(slot));
         let gone: Vec<_> = gone.map(|(_, slot)| *slot).collect();
-        let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh);
+        let passes_on = passes_on(checked, &edges_to, is_fresh);
+        let enters = |edge: &CheckedEdge| enters(edge, checked, is_fresh, &passes_on);
         let mut rewired = self.changes(before, &gone, checked, &edges_to, enters);
         if self.fade.edit == EditNumber::FIRST {
             self.start_softly(&mut rewired);
@@ -621,8 +622,35 @@ struct Rewired {
     delay: u64,
 }
 
+/// Which of the new nodes hear sound that was there before them, also through others. What an input
+/// [only listens](NodeDescription::only_listens) to does not count.
+fn passes_on(checked: &Checked, edges_to: &[Vec<&CheckedEdge>], is_fresh: &[bool]) -> Vec<bool> {
+    let mut passes_on = vec![false; checked.nodes.len()];
+    for &place in checked.order.iter().filter(|place| is_fresh[**place]) {
+        passes_on[place] = edges_to[place].iter().any(|edge| {
+            let was_there =
+                !is_fresh[edge.from] || checked.nodes[edge.from].kind == PartKind::Source;
+            is_heard(edge, checked) && (was_there || passes_on[edge.from])
+        });
+    }
+    passes_on
+}
+
+/// Whether an edge brings sound that its reader does not only listen to.
+fn is_heard(edge: &CheckedEdge, checked: &Checked) -> bool {
+    match edge.place {
+        LinkPlace::Audio { input, .. } => !checked.nodes[edge.to].description.only_listens(input),
+        _ => false,
+    }
+}
+
 /// How an edge of a graph begins to be heard, whose nodes are partly new.
-fn enters(edge: &CheckedEdge, checked: &Checked, is_fresh: &[bool]) -> Entrance {
+fn enters(
+    edge: &CheckedEdge,
+    checked: &Checked,
+    is_fresh: &[bool],
+    passes_on: &[bool],
+) -> Entrance {
     let (from, to) = (&checked.nodes[edge.from], &checked.nodes[edge.to]);
     let is_for_new = is_fresh[edge.to] && to.kind == PartKind::Node;
     if edge.signal != Signal::Audio {
@@ -632,14 +660,14 @@ fn enters(edge: &CheckedEdge, checked: &Checked, is_fresh: &[bool]) -> Entrance 
             Entrance::Fades
         };
     }
-    let only_listens = match edge.place {
-        LinkPlace::Audio { input, .. } => to.description.only_listens(input),
-        _ => false,
-    };
     // What a source brings was there before the source.
     if is_fresh[edge.from] && from.kind == PartKind::Node {
-        Entrance::Begins
-    } else if is_for_new && only_listens {
+        if passes_on[edge.from] {
+            Entrance::PassesOn
+        } else {
+            Entrance::Begins
+        }
+    } else if is_for_new && !is_heard(edge, checked) {
         // Nobody hears it there.
         Entrance::AtOnce
     } else {

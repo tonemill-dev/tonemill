@@ -819,9 +819,10 @@ impl<S: Sample> ControlSide<S> {
     ///
     /// Everything else goes on while others still fade, and until that is over the audio side also
     /// computes all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41
-    /// times. Their fades also multiply: two effects one behind the other that come within a few
-    /// milliseconds, each with an edit of its own, let the sound dip by up to 2.5 dB, and five by up to
-    /// 14 dB. So changes that belong together go into one edit, which does not dip.
+    /// times. Their fades also multiply: two effects that come within a few milliseconds, each with an
+    /// edit of its own and behind the one before it, let the sound dip, the more the more of them there
+    /// are. If each comes in front of the one before it, the level stays. So changes that belong
+    /// together go into one edit, which does not dip.
     ///
     /// If an edit comes late, only those later ones move with it that rely on something being silent by
     /// then. That is so if effects have changed places shortly before.

@@ -15,7 +15,7 @@ use tonemill_core::node::Session;
 use tonemill_core::nodes::{sink, source};
 use tonemill_core::parameter::Choice as _;
 use tonemill_core::unit::Ratio;
-use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate};
+use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate, math};
 
 const SOURCE: u64 = 1;
 const SINK: u64 = 2;
@@ -318,6 +318,8 @@ proptest! {
             let mut device = play(&steps, is_during);
             let (size, sample) = device.largest_step(4000);
             prop_assert!(size < STEEPEST, "{size} at {sample}, sent during a call: {is_during}");
+            let loudest = device.heard.iter().copied().fold(0.0, math::max);
+            prop_assert!(loudest < 1.0 + 1e-5, "{loudest}, sent during a call: {is_during}");
             prop_assert_eq!(device.heard.last(), Some(&1.0));
             prop_assert_eq!(device.applied().len(), steps.len());
         }
@@ -436,4 +438,104 @@ fn cv_fades_if_all_but_the_first_of_three_edits_for_one_moment_come_late() {
     let (size, sample) = device.largest_step(1000);
     assert!(size < STEEPEST, "{size} at {sample}");
     assert_eq!(device.heard.last(), Some(&0.5));
+}
+
+#[test]
+fn the_level_stays_whatever_comes_in_front_of_new_effects_or_takes_the_place_of_what_they_hear() {
+    let histories: [&[&[u64]]; 6] = [
+        // In front of each other, and gone again.
+        &[&[], &[3], &[4, 3], &[5, 4, 3]],
+        &[&[], &[3], &[4, 3], &[3]],
+        &[&[], &[4, 3], &[3]],
+        &[&[], &[5, 4, 3], &[4, 3], &[3]],
+        // Effects change places.
+        &[&[3, 4], &[4, 3], &[5, 4, 3], &[4, 3]],
+        &[&[], &[4, 3], &[3, 4], &[4, 3]],
+    ];
+    for history in histories {
+        let chain = |ids: &&[u64]| -> Chain { ids.iter().map(|id| (*id, None)).collect() };
+        let chains: Vec<_> = history.iter().map(chain).collect();
+        let edits = chains.windows(2);
+        let edits: Vec<_> = edits.map(|pair| changes(&pair[0], &pair[1])).collect();
+        keeps_the_level(&graph(&chains[0]), &edits, &format!("{history:?}"));
+    }
+    // Another source, as loud, takes the place of what a new effect hears, also through one more.
+    let other = NodeSpec::new(source::NAME).with_setting(LAYOUT, Layout::mono());
+    let mut first = changes(&vec![], &vec![(3, None)]);
+    first.push(add(7, other.clone()));
+    let edits = [first, vec![lead(into(3), way(7, 3))]];
+    keeps_the_level(&graph(&vec![]), &edits, "another source");
+    let first = changes(&vec![], &vec![(3, None)]);
+    let next = vec![
+        add(7, other),
+        add(4, spec(None)),
+        connect(into(4), way(7, 4)),
+        lead(into(3), way(4, 3)),
+    ];
+    keeps_the_level(&graph(&vec![]), &[first, next], "through one more");
+}
+
+/// Whether the level stays with these edits after each other, however close they are.
+fn keeps_the_level(graph: &Graph, edits: &[Vec<Change>], name: &str) {
+    for apart in [1, 32, 100, 200, 300] {
+        // In time, and so late that two or all arrive with the same call.
+        for late in [None, Some(0), Some(150)] {
+            let (mut device, mut audio) = Device::start(graph);
+            let all = edits.iter().zip(0..).map(|(changes, number)| {
+                let time = 3000 + number * apart;
+                let sent = late.map_or(0, |late| time + late);
+                (sent, edit(time, changes.clone()))
+            });
+            device.waiting = all.collect();
+            device.send_due();
+            for _ in 0..50 {
+                device.play(&mut audio, 100);
+            }
+            assert_eq!(device.applied().len(), edits.len());
+            let steady = |sample: &f32| (sample - 1.0).abs() < 1e-6;
+            let mut heard = device.heard[1000..].iter();
+            let differs = heard.position(|sample| !steady(sample));
+            assert_eq!(differs, None, "{name}: {apart} apart, {late:?} late");
+        }
+    }
+}
+
+#[test]
+fn a_place_that_nothing_leads_to_any_more_is_like_one_that_nothing_ever_led_to() {
+    let away = Change::RemoveEdge {
+        id: EdgeId::new(into(SINK)),
+    };
+    let node = |id| {
+        let source = NodeSpec::new(source::NAME).with_setting(LAYOUT, Layout::mono());
+        vec![add(id, source), add(id + 1, NodeSpec::new("level"))]
+    };
+    // The first effect fades in, and the second one takes its place meanwhile.
+    let first = [
+        node(10),
+        vec![connect(into(11), way(10, 11)), connect(100, way(11, SINK))],
+    ];
+    let second = [
+        node(20),
+        vec![connect(into(21), way(20, 21)), lead(100, way(21, SINK))],
+    ];
+    let play = |time: usize, heard_before: usize| {
+        let (mut device, mut audio) = Device::start(&graph(&vec![]));
+        edit(time, vec![away.clone()])(&mut device.control);
+        device.play(&mut audio, heard_before);
+        edit(3000, first.concat())(&mut device.control);
+        edit(3100, second.concat())(&mut device.control);
+        device.play(&mut audio, 5000 - heard_before);
+        assert_eq!(device.heard.last(), Some(&1.0));
+        device
+    };
+    let (ahead, late) = (play(500, 100), play(500, 2900));
+    assert!(
+        ahead.heard == late.heard,
+        "it depends on when they are sent"
+    );
+    // Also if it becomes one while the others fade in.
+    for time in [2600, 2700, 2900] {
+        let (size, sample) = play(time, 100).largest_step(1000);
+        assert!(size < STEEPEST, "{size} at {sample}");
+    }
 }

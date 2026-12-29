@@ -1238,6 +1238,9 @@ impl<S: Sample> Memory<S> {
             .iter()
             .any(|edge| matches!(edge.arrival.stage, Stage::Fades(_)));
         let mut heard: Option<usize> = None;
+        // How the first of all rises, where nothing was before it or what was there goes. A new effect
+        // that passes it on gives it like that already.
+        let (mut is_first, mut rising) = (true, None);
         for (edge, own) in edges.iter_mut().zip(buffers) {
             edge.heard = None;
             if !edge.arrival.is_heard() {
@@ -1245,7 +1248,9 @@ impl<S: Sample> Memory<S> {
             }
             let stage = edge.arrival.stage;
             let at_once = match (edge.arrival.coming, &edge.way) {
-                (Some(coming), Some(way)) if coming.entrance == Entrance::Begins => {
+                (Some(coming), Some(way))
+                    if matches!(coming.entrance, Entrance::Begins | Entrance::PassesOn) =>
+                {
                     let begin = self.fades.first(Some(coming));
                     self.begins(&way.lead, &mut edge.onset, begin, step)
                 }
@@ -1256,9 +1261,18 @@ impl<S: Sample> Memory<S> {
                 self.hear(way, own, way.may_share && !is_fading, step, gains, is_right)
             });
             let Some(share) = self.fades.share(stage, step.samples()) else {
-                heard = next;
+                (heard, is_first) = (next, edge.way.is_none());
                 continue;
             };
+            let is_attack = at_once && edge.arrival.enters() != Some(Entrance::PassesOn);
+            let rise = rising.and_then(|stage| self.fades.share(stage, step.samples()));
+            if edge.way.is_none() {
+                (is_first, rising) = (true, None);
+            } else if std::mem::take(&mut is_first) {
+                rising = (!is_attack).then_some(stage);
+            } else if let (Some(next), Some(rise), false) = (next, rise, is_attack) {
+                fade_in(&mut self.buffers[next], rise, false);
+            }
             heard = match (heard, next) {
                 (Some(before), next) => {
                     let mut sound =

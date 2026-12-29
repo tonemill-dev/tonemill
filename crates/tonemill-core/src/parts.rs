@@ -355,6 +355,9 @@ pub(crate) enum Entrance {
     /// It is whole from its first sample on if its output was [silent](crate::schedule::AudioOut)
     /// before, as at the attack of an instrument. Otherwise it fades in.
     Begins,
+    /// The same for a new effect that passes on what was there before it. If its reader has only just
+    /// begun to hear that, it hears no more of it through the effect than without.
+    PassesOn,
     /// It is whole from its first sample on, while what was there fades out.
     AtOnce,
     /// It has always been there for its reader, which is new as well.

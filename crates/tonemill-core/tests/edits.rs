@@ -4091,3 +4091,43 @@ fn an_edit_that_comes_too_late_applies_also_after_one_with_a_later_time() {
     let applied = |told: &Condition| matches!(told, Condition::EditApplied { edit, .. } if *edit == sent.number);
     assert!(conditions.iter().any(applied), "{conditions:?}");
 }
+
+#[test]
+fn an_instrument_keeps_its_attack_if_an_effect_has_just_come_behind_it() {
+    let before = graph([
+        add(2, mono(sink::NAME)),
+        add(4, mono("tone")),
+        edge(10, way(4, 2)),
+    ]);
+    // What is heard of the first note of an instrument that replaces another, which sounds.
+    let note = |has_effect: bool| -> Vec<f32> {
+        let [with, without] = [true, false].map(|has_note| {
+            let (mut control, mut audio) = core().start(&before).expect("a right graph");
+            let send_note = |control: &mut ControlSide<f32>, id, time, note| {
+                let sent = control.send_note(NodeId::new(id), at(time), start(note, 60.0));
+                sent.expect("room");
+            };
+            send_note(&mut control, 4, 100, 1);
+            let into = if has_effect { 11 } else { 10 };
+            if has_effect {
+                let effect = [node(6, "level"), edge(11, way(4, 6)), lead(10, way(6, 2))];
+                send(&mut control, at(704), effect);
+            }
+            let to = if has_effect { 6 } else { 2 };
+            let other = [add(7, mono("tone")), lead(into, way(7, to)), remove(4)];
+            send(&mut control, at(720), other);
+            if has_note {
+                send_note(&mut control, 7, 720, 2);
+            }
+            let mut device = Device::new(1000.0);
+            device.play(&mut audio, 1600);
+            device.of(SINK).to_vec()
+        });
+        with.iter().zip(&without).map(|(a, b)| a - b).collect()
+    };
+    let (through_effect, alone) = (note(true), note(false));
+    let largest = *alone.iter().max_by(|a, b| a.total_cmp(b)).expect("sound");
+    assert!(largest > 100.0);
+    let mut both = through_effect.iter().zip(&alone);
+    assert!(both.all(|(a, b)| (a - b).abs() < 1e-3 * largest));
+}

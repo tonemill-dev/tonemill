@@ -317,6 +317,9 @@ enum Entrance {
     Fades,
     /// Whole if it was silent before, and otherwise it fades in.
     Begins,
+    /// The same from an effect that is as new as this. What it has from others counts only as far as
+    /// their sound has come to the reader without it.
+    PassesOn,
     /// Whole, from its first sample on.
     AtOnce,
     /// Its reader is as new, and has always heard it.
@@ -1221,6 +1224,9 @@ impl<S: Sample> Reference<'_, S> {
     ) -> Sound<S> {
         let to = layout_at(&world.players[player], input);
         let mut sum = vec![vec![S::ZERO; self.step()]; to.channels().len()];
+        let mut is_first = true;
+        // The first sample of what rises where nothing was before.
+        let mut rising = None;
         for (layer, begin) in self.heard(world, player, input, number, step) {
             let mut sound = AudioBuffer::<S>::new(to.channels().len(), self.step());
             let all = 0..self.step();
@@ -1243,14 +1249,23 @@ impl<S: Sample> Reference<'_, S> {
                 let conversion = Conversion::new(layout_at(from, output), to).expect("it fits");
                 conversion.apply(before.read(all.clone()), &mut sound.write(all.clone()));
                 gain = Some(self.gain(world, *own, *lag, 0, step));
-                if let (Entrance::Begins, Some(begin)) = (layer.entrance, begin) {
+                let may_begin = matches!(layer.entrance, Entrance::Begins | Entrance::PassesOn);
+                if let Some(begin) = begin.filter(|_| may_begin) {
                     is_whole = self.was_silent(from, output, *delay, begin, step);
                 }
+            }
+            let is_attack = is_whole && layer.entrance != Entrance::PassesOn;
+            let rise = rising.filter(|_| !is_attack);
+            if matches!(layer.way, Way::Nothing) {
+                (is_first, rising) = (true, None);
+            } else if std::mem::take(&mut is_first) && !is_attack {
+                rising = begin;
             }
             for (sum, sound) in sum.iter_mut().zip(sound.read(all).channels()) {
                 for (at, (sum, sound)) in sum.iter_mut().zip(sound).enumerate() {
                     let sound = gain.map_or(S::ZERO, |gain| *sound * self.on_line(gain, at));
                     let sample = step * self.step() + at;
+                    let sound = rise.map_or(sound, |begin| sound * self.share(begin, sample + 1));
                     let share = begin.map_or(S::ONE, |begin| self.share(begin, sample + 1));
                     let own = match begin {
                         Some(begin) if is_whole => {
@@ -2228,6 +2243,26 @@ fn layout_at<'a, S>(player: &'a Player<S>, name: &str) -> &'a Layout {
     layout_of(end.expect("it carries sound"), &player.layouts)
 }
 
+/// Whether a new node hears sound that was there before, also through other new nodes.
+fn passes_on<S: Sample>(world: &World<S>, id: NodeId, fresh: &BTreeSet<NodeId>) -> bool {
+    let own = &world.players[world.latest.nodes[&id]];
+    let mut edges = world.graph.edges.values();
+    edges.any(|edge| {
+        let Target::Input { end, .. } = &edge.to else {
+            return false;
+        };
+        let mut inputs = own.description.inputs();
+        let hears = end.of == Owner::Node(id)
+            && inputs.any(|input| {
+                input.name == end.name && input.signal == Signal::Audio && !input.listens
+            });
+        let from = node_of(edge.from.of);
+        let was_there =
+            !fresh.contains(&from) || world.graph.nodes[&from].type_name == source::NAME;
+        hears && (was_there || passes_on(world, from, fresh))
+    })
+}
+
 /// What leads elsewhere at a node, compared with the edges of the graph.
 fn changes_at<S: Sample>(
     world: &World<S>,
@@ -2289,7 +2324,9 @@ fn changes_at<S: Sample>(
             fresh.contains(&from) && world.graph.nodes[&from].type_name != source::NAME
         });
         let entrance = if is_audio {
-            if is_from_new_node {
+            if is_from_new_node && from.is_some_and(|from| passes_on(world, from, fresh)) {
+                Entrance::PassesOn
+            } else if is_from_new_node {
                 Entrance::Begins
             } else if is_fresh && !is_sink && only_listens && from.is_some() {
                 Entrance::AtOnce
