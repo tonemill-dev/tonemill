@@ -611,7 +611,7 @@ impl<S: Sample> ChangeOversampler<S> {
     pub fn new(factor: Factor, fidelity: Fidelity, late: usize) -> Self {
         let oversampler = Oversampler::with_late(late, factor, fidelity, PhaseResponse::Linear);
         Self {
-            original: DelayLine::new(oversampler.latency(), LONGEST),
+            original: DelayLine::new(Self::memory_with(oversampler.latency()), LONGEST),
             oversampler,
         }
     }
@@ -627,6 +627,46 @@ impl<S: Sample> ChangeOversampler<S> {
     pub fn latency_with(factor: Factor, fidelity: Fidelity, late: usize) -> usize {
         let both_ways = 2 * delay(factor, fidelity, PhaseResponse::Linear);
         whole(late + both_ways, factor)
+    }
+
+    /// The samples after which nothing that was heard before them is left in the filters, for this
+    /// latency. Each filter is symmetric, so it remembers twice as many as it delays by. Two more are
+    /// for the parts of a sample at both ends.
+    const fn memory_with(latency: usize) -> usize {
+        2 * latency + 2
+    }
+
+    /// After so many samples without a change, [`pass`](Self::pass) gives the same as
+    /// [`process`](Self::process).
+    pub(crate) const fn memory(&self) -> usize {
+        Self::memory_with(self.latency())
+    }
+
+    /// Lets the filters forget all that they have heard, but not the sound that is still to come out.
+    pub(crate) fn forget(&mut self) {
+        self.oversampler.reset();
+    }
+
+    /// Only delays the sound. The filters do not hear it, so it has to be
+    /// [heard again](Self::rewind) before there is a change.
+    pub(crate) fn pass(&mut self, sound: &mut [S]) {
+        for sound in sound.chunks_mut(LONGEST) {
+            self.original.write(sound);
+            self.original.read(self.latency(), sound);
+            self.original.advance(sound.len());
+        }
+    }
+
+    /// Goes back by as many samples as the filters remember. When all that [`replay`](Self::replay)
+    /// gives until then has gone through [`process`](Self::process), the filters are as if they had
+    /// heard all the sound that has only passed.
+    pub(crate) fn rewind(&mut self) {
+        self.original.rewind(self.memory());
+    }
+
+    /// The next stretch after [`rewind`](Self::rewind), as it came in.
+    pub(crate) fn replay(&self, sound: &mut [S]) {
+        self.original.replay(sound);
     }
 
     /// Raises the sound, lets `change` replace it by what is to be added to the sound as it came in,
@@ -665,5 +705,46 @@ impl<S: Sample> Memory for ChangeOversampler<S> {
 
     fn end_step(&mut self) -> bool {
         self.oversampler.end_step() & self.original.end_step()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After a rest the filters are as they would be if they had heard all of the sound.
+    #[test]
+    fn a_rest_leaves_no_trace() {
+        let square = |_: usize, raised: &mut [f64]| {
+            for sample in raised {
+                *sample *= *sample;
+            }
+        };
+        let sound: Vec<f64> = (0..2_000_u32)
+            .map(|place| f64::from(place * place % 1_009) / 1_009.0 - 0.5)
+            .collect();
+        for factor in [Factor::X2, Factor::X4, Factor::X8, Factor::X16, Factor::X32] {
+            for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+                let mut awake = ChangeOversampler::new(factor, fidelity, 1);
+                let mut rested = awake.clone();
+                awake.process(&mut sound.clone(), square);
+
+                rested.pass(&mut sound.clone());
+                rested.rewind();
+                let mut left = rested.memory();
+                while left > 0 {
+                    let mut again = [0.0; LONGEST];
+                    let again = &mut again[..left.min(LONGEST)];
+                    rested.replay(again);
+                    rested.process(again, square);
+                    left -= again.len();
+                }
+                assert_eq!(awake.oversampler, rested.oversampler, "{factor:?}");
+                let [mut one, mut other] = [[0.25; LONGEST]; 2];
+                awake.process(&mut one, square);
+                rested.process(&mut other, square);
+                assert_eq!(one, other, "{factor:?}");
+            }
+        }
     }
 }

@@ -82,6 +82,19 @@ impl<S: Sample> DelayLine<S> {
         self.unsettled += samples;
     }
 
+    /// Goes back by so many samples, at most the longest delay, so that they can be read with
+    /// [`replay`](Self::replay) and written once more.
+    pub(crate) fn rewind(&mut self, samples: usize) {
+        self.now = self.index(0_usize.wrapping_sub(samples));
+        // They count again when they are written.
+        self.silent = self.silent.saturating_sub(samples);
+    }
+
+    /// Reads what was written for this stretch before [`rewind`](Self::rewind).
+    pub(crate) fn replay(&self, sound: &mut [S]) {
+        self.copy(0, 0, sound);
+    }
+
     /// Reads what was written `delay` samples before each sample of the stretch, bit for bit. A
     /// delay above the longest one is held there.
     pub fn read(&self, delay: usize, sound: &mut [S]) {
