@@ -276,8 +276,10 @@ struct Post<'s> {
     waiting: Vec<(usize, &'s Sent)>,
     /// The samples until which messages wait for an edit.
     held: BTreeMap<usize, usize>,
-    /// The sample of the last edit, before which no other one applies.
-    last_edit: usize,
+    /// The sample for which the last edit was sent, and the one at which it applies unless it is late.
+    last_edit: (usize, usize),
+    /// The sample until which the next edit waits for the fades of others.
+    until: usize,
 }
 
 /// The messages of one control step, by the samples at which they apply and for which they were
@@ -293,7 +295,8 @@ impl<'s> Post<'s> {
             edits: edits.into(),
             waiting,
             held: BTreeMap::new(),
-            last_edit: 0,
+            last_edit: (0, 0),
+            until: 0,
         }
     }
 }
@@ -534,7 +537,12 @@ impl<S: Sample> Reference<'_, S> {
                 panic!("only edits are among them");
             };
             let asked = self.asked(sent);
-            let sample = asked.max(post.last_edit).max(end);
+            let (last_asked, last) = post.last_edit;
+            // One for a later time comes at least a control step after one that has waited.
+            let has_waited = last > last_asked && asked > last_asked;
+            let apart = if has_waited { self.step() } else { 0 };
+            let planned = asked.max(last + apart).max(post.until);
+            let sample = planned.max(end);
             if sent.arrives > step || sample >= end + self.step() {
                 break;
             }
@@ -542,11 +550,11 @@ impl<S: Sample> Reference<'_, S> {
             let moment = Moment { born: step, sample };
             if let Some(until) = self.edit(&mut edited, edit, moment) {
                 // Those after one that has to wait do so as well.
-                post.last_edit = until;
+                post.until = until;
                 break;
             }
             *world = edited;
-            post.last_edit = sample;
+            post.last_edit = (asked, planned);
             world.edits.push(Entered {
                 order: *order,
                 asked,

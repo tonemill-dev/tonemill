@@ -1051,7 +1051,14 @@ impl<S: Sample> ControlSide<S> {
             let last = Flicks::from_sample(last.moment.asked, session.rate());
             return Err(EditErrorReason::BeforeLastEdit(last));
         }
-        let sample = asked.max(last.moment.sample);
+        // What is sent for a time between the two still finds the nodes of the first one.
+        let has_waited = last.moment.sample > last.moment.asked;
+        let apart = if has_waited && asked > last.moment.asked {
+            session.step().samples() as u64
+        } else {
+            0
+        };
+        let sample = asked.max(last.moment.sample + apart);
         if !Arc::ptr_eq(&edit.base, &last.graph) {
             debug!("another edit was sent since this one was prepared");
             let fitted = self.workshop.fit(&edit.edit, &last.graph, &mut edit.made);

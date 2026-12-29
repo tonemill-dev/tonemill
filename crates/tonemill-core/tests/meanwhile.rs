@@ -370,6 +370,33 @@ fn a_value_waits_for_a_node_that_comes_later_than_planned() {
 }
 
 #[test]
+fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
+    let chain = |ids: &[u64]| -> Chain { ids.iter().map(|id| (*id, None)).collect() };
+    let [first, turned, more] = [&[3, 4, 6][..], &[4, 3, 6], &[3, 4, 6, 5]].map(chain);
+    let (mut device, mut audio) = Device::start(&graph(&first));
+    let again = Change::ReplaceNode {
+        id: NodeId::new(5),
+        node: spec(None),
+    };
+    let quieter: Sending = Box::new(|control| {
+        let sent = control.send_value(NodeId::new(5), LEVEL, at(3300), Ratio(0.5));
+        sent.expect("it is there");
+    });
+    device.waiting = vec![
+        (0, edit(3000, changes(&first, &turned))),
+        // It waits for the first one until after the time of the third.
+        (0, edit(3200, changes(&turned, &more))),
+        (0, quieter),
+        (0, edit(3400, vec![again])),
+    ];
+    device.send_due();
+    audio.compute(8000, &mut device);
+    let applied = device.applied();
+    assert!(applied[1] > 3400, "{applied:?}");
+    assert_eq!(device.heard.last(), Some(&1.0), "{applied:?}");
+}
+
+#[test]
 fn cv_fades_if_the_second_of_two_edits_for_one_moment_comes_late() {
     // A follower gives the sum of a whole control step.
     let cv = |amount: f64| {

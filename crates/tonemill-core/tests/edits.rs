@@ -3344,10 +3344,10 @@ fn nodes_for_notes_that_change_places_do_so_at_the_next_control_step() {
         let applied = applied.filter(|(what, ..)| *what != "over");
         applied.map(|(what, _, at)| (what, at)).collect::<Vec<_>>()
     };
-    // It is not late, and one that is sent for a time after it comes after it.
+    // It is not late, and one that is sent for a later time comes a control step after it.
     assert_eq!(
         applied(vec![(970, quieter()), (980, swap()), (985, quieter())]),
-        [("applied", 970), ("applied", 992), ("applied", 992)]
+        [("applied", 970), ("applied", 992), ("applied", 1024)]
     );
     // At the beginning of a step nothing has to wait, and neither if something else changes there.
     assert_eq!(applied(vec![(992, swap())]), [("applied", 992)]);
