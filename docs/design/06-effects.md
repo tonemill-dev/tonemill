@@ -33,7 +33,7 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 | Render | 32 | 89 | About three times that in *draft* | -104 dB at worst, driven 16 times |
 | Draft | 4 | 69 | About that of a compressor | -93 dB at worst, driven once |
 
-The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines up to 20 kHz. Uses that need less take a lower factor.
+The false tones are measured at 48 kHz, and the worst case at 44.1 kHz, with sines up to 20 kHz. Uses that need less take a lower factor.
 
 **Only the change is oversampled.** A saturation sends the difference between what comes out of the curve and what came in through the filters, and adds it to the original, which is only delayed. So what is not changed passes untouched. Above the range of the filters, from 0.907 of Nyquist, sound passes more and more as it came, whatever the drive.
 
@@ -42,7 +42,7 @@ The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines u
 | Effect | What it does | Method | Latency |
 |---|---|---|---|
 | Delay | Echoes: taps with their own time, level and place, feedback through filters, in seconds or in time with the music | One line with taps | None |
-| Reverb | Rooms and halls | A network of 32 lines that turn slowly into each other | None |
+| Reverb | Rooms and halls | A network of 32 lines that turn slowly into each other, or 16 in *draft* | None |
 | Equalizer | Bells, shelves and cuts, each of which can also react to level | One filter with two states for each band | None |
 | Compressor | Evens out levels, makes room for another sound, holds a mix together | Mean level, or peaks | None, or its look ahead; with peaks also the delay of finding them |
 | Saturation | Warmth and distortion | A choice of curves in the oversampler | That of the oversampler |
@@ -144,6 +144,9 @@ Parameters: size, the decay time, how much longer or shorter lows and highs deca
 - A new size or pre-delay arrives within 0.4 seconds, without a slide in pitch.
 - Below a size of 0.3, decays of more than about 1.5 seconds have a colour of their own.
 - A room is equally loud at every decay time.
+- *Draft* has half as many lines, which are longer on average. Everything else is the same, so it costs little more than half as much. What people set by ear in it holds in *render*: a room is as loud, decays in the same times, and its echoes are nearly as dense from the start. It rings a little more unevenly, most of all in small rooms with long decays, and answers up to a tenth later. The two are not the same sound sample for sample. The setting *echo lines* follows the quality unless somebody fixes the number at 16, 32 or 64.
+
+The reverb and the saturation are the most expensive of the effects. The cost of the reverb follows the number of lines, and hardly depends on the values of its parameters. While its size or its decay moves, it costs more.
 
 ### Equalizer
 
@@ -192,6 +195,7 @@ Parameters: decay, release, how much of the octaves and of the fifth rings along
 | A mean level by default in the compressor | Peaks | Closer to how loud something seems, and without latency |
 | Equalizer curves fitted to the analog ones | Known formulas | For bells near 20 kHz at 44.1 kHz the usual one misses by up to 12 dB, the best one found by 1.9 dB, the fit by 0.3 dB. The fit takes 0.6 µs, which a moving band can afford at every step |
 | A network of lines for the reverb | Convolution with recorded rooms | Its parameters can move, and it needs no files. A convolution can be added |
+| 32 lines in *render* and 16 in *draft*, both with a stage in front that spreads each echo | 16 lines for both; fewer lines without that stage; the network at half the rate | With the stage, the beginning is nearly as even with 16 lines as with 32. But they ring at fewer pitches, and so less evenly, which *render* does not accept. Without it, echoes take many times as long to get dense. Half the rate saves less and loses the highs |
 | One delay for echoes, long and short | Several, by length | The memory follows from the longest time |
 | Seven effects | More from the start | Chorus, flanger, phaser, gate and de-esser can largely be built from these with CV, and prove nothing more about the core |
 

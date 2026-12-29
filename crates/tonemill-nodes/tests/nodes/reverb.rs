@@ -5,9 +5,10 @@ use std::fmt::Debug;
 
 use tonemill_core::node::Session;
 use tonemill_core::parameter::{Key, ParameterType};
+use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Hertz, QuarterNotes, Ratio, Seconds, Time};
 use tonemill_core::{Channel, ControlStep, Direction, Layout, Sample, math};
-use tonemill_nodes::reverb::{self, Reverb};
+use tonemill_nodes::reverb::{self, EchoLines, Reverb};
 use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
 
 use crate::measure::{far_tones, pad, tick};
@@ -18,6 +19,19 @@ use crate::support::{bin, db, noise, number, rate, sine, spectrum};
 fn room(hz: u32, layout: Layout, size: f64, decay: f64) -> Rig<f64> {
     plain(Rig::new::<Reverb>(hz, layout), size, decay)
 }
+
+/// The same with another number of lines.
+fn room_of(lines: EchoLines, hz: u32, layout: Layout, size: f64, decay: f64) -> Rig<f64> {
+    room(hz, layout, size, decay).set(reverb::ECHO_LINES, lines)
+}
+
+/// What a render has, and all others. Fewer lines leave more to chance, so tests allow 16 a little
+/// more.
+const LINES: [EchoLines; 3] = [
+    EchoLines::ThirtyTwo,
+    EchoLines::Sixteen,
+    EchoLines::SixtyFour,
+];
 
 fn plain(rig: Rig<f64>, size: f64, decay: f64) -> Rig<f64> {
     rig.with(reverb::SIZE, Ratio(size))
@@ -167,17 +181,21 @@ fn a_mix_goes_evenly_to_another_one() {
 
 /// The mids fall in the time that is asked for, and lows and highs in their parts of it.
 fn check_decay(rig: Rig<f64>, hz: u32, time: f64, low: f64, high: f64) {
+    check_decay_within(0.06, rig, hz, time, low, high);
+}
+
+fn check_decay_within(tolerance: f64, rig: Rig<f64>, hz: u32, time: f64, low: f64, high: f64) {
     let what = format!("{hz} Hz, {time} s, {low}, {high}");
     let rig = rig
         .with(reverb::LOW_DECAY_RATIO, Ratio(low))
         .with(reverb::HIGH_DECAY_RATIO, Ratio(high));
     let heard = click(&rig, samples(hz, 0.7 * time * math::max(low, 1.0) + 0.3));
     // Very short highs still reach a little into this band.
-    let of_mids = if high < 0.2 { 0.1 } else { 0.06 };
+    let of_mids = if high < 0.2 { 0.1 } else { tolerance };
     let bands = [
         (50.0, 100.0, time * low, 0.15),
         (800.0, 1_600.0, time, of_mids),
-        (13_000.0, 18_000.0, time * high, 0.06),
+        (13_000.0, 18_000.0, time * high, tolerance),
     ];
     for (from, to, wanted, tolerance) in bands {
         if to < 0.5 * f64::from(hz) {
@@ -200,8 +218,10 @@ fn each_band_falls_in_its_time_at_every_size_and_rate() {
             (48_000, 20.0, 0.25, 0.1),
             (192_000, 1.0, 1.5, 0.4),
         ] {
-            let rig = room(hz, Layout::stereo(), size, time);
-            check_decay(rig, hz, time, low, high);
+            for (lines, tolerance) in LINES.into_iter().zip([0.06, 0.07, 0.06]) {
+                let rig = room_of(lines, hz, Layout::stereo(), size, time);
+                check_decay_within(tolerance, rig, hz, time, low, high);
+            }
         }
     }
 }
@@ -310,20 +330,30 @@ fn density(sound: &[f64]) -> f64 {
 }
 
 /// From soon after the click on, it is noise: no single echoes, no gaps and no swelling.
+fn check_echoes(lines: EchoLines, hz: u32, size: f64, start: f64) {
+    let rig = room_of(lines, hz, Layout::stereo(), size, 1.0);
+    for channel in &click(&rig, samples(hz, 0.6)) {
+        let mut channel = flat(channel, hz, 1.0);
+        if hz > 48_000 {
+            // Nobody hears whether echoes leave gaps that are shorter than a cycle of 20 kHz.
+            channel = band(&channel, hz, 20.0, 20_000.0);
+        }
+        let sound = &channel[samples(hz, start)..];
+        for part in sound.chunks_exact(samples(hz, 0.05)) {
+            let (density, level) = (density(part), level(part) - level(sound));
+            let what = format!("{lines:?}, {size} at {hz} Hz: {density}, {level} dB");
+            assert!((0.8..1.2).contains(&density), "{what}");
+            assert!(level.abs() < 2.0, "{what}");
+        }
+    }
+}
+
 #[test]
 fn echoes_soon_are_as_dense_and_even_as_noise() {
-    for hz in [8_000, 48_000, 192_000] {
-        for (size, start) in [(0.0, 0.01), (0.5, 0.02), (1.0, 0.05)] {
-            let heard = click(&room(hz, Layout::stereo(), size, 1.0), samples(hz, 0.6));
-            for channel in &heard {
-                let channel = flat(channel, hz, 1.0);
-                let all = level(&channel[samples(hz, start)..]);
-                for part in channel[samples(hz, start)..].chunks_exact(samples(hz, 0.05)) {
-                    let (density, level) = (density(part), level(part) - all);
-                    let what = format!("{size} at {hz} Hz: {density}, {level} dB");
-                    assert!((0.8..1.2).contains(&density), "{what}");
-                    assert!(level.abs() < 2.0, "{what}");
-                }
+    for lines in LINES {
+        for hz in [8_000, 48_000, 192_000] {
+            for (size, start) in [(0.0, 0.01), (0.5, 0.02), (1.0, 0.05)] {
+                check_echoes(lines, hz, size, start);
             }
         }
     }
@@ -355,15 +385,22 @@ fn unevenness(sound: &[f64], hz: u32) -> (f64, f64) {
 
 #[test]
 fn no_pitch_rings_on_above_the_others() {
-    for (size, highest, spread) in [(0.0, 24.0, 1.7), (0.5, 24.0, 1.4), (1.0, 16.0, 1.3)] {
-        for movement in [0.0, 0.35, 1.0] {
-            let rig = room(48_000, Layout::stereo(), size, 3.0);
-            let heard = click(&rig.with(reverb::MOVEMENT, Ratio(movement)), 96_000);
-            for channel in &heard {
-                let tail = &flat(channel, 48_000, 3.0)[96_000 - 32_768..];
-                let found = unevenness(tail, 48_000);
-                let what = format!("size {size}, movement {movement}: {found:?}");
-                assert!(found.0 < highest && found.1 < spread, "{what}");
+    let bounds = [
+        [(0.0, 24.0, 1.7), (0.5, 24.0, 1.4), (1.0, 16.0, 1.3)],
+        [(0.0, 36.0, 1.9), (0.5, 24.0, 1.6), (1.0, 18.0, 1.4)],
+        [(0.0, 18.0, 1.35), (0.5, 16.0, 1.3), (1.0, 16.0, 1.3)],
+    ];
+    for (lines, bounds) in LINES.into_iter().zip(bounds) {
+        for (size, highest, spread) in bounds {
+            for movement in [0.0, 0.35, 1.0] {
+                let rig = room_of(lines, 48_000, Layout::stereo(), size, 3.0);
+                let heard = click(&rig.with(reverb::MOVEMENT, Ratio(movement)), 96_000);
+                for channel in &heard {
+                    let tail = &flat(channel, 48_000, 3.0)[96_000 - 32_768..];
+                    let found = unevenness(tail, 48_000);
+                    let what = format!("{lines:?}, size {size}, movement {movement}: {found:?}");
+                    assert!(found.0 < highest && found.1 < spread, "{what}");
+                }
             }
         }
     }
@@ -372,14 +409,77 @@ fn no_pitch_rings_on_above_the_others() {
 /// Without this, a click is followed by a pitch: that of a line which hears itself.
 #[test]
 fn no_echo_comes_back_as_a_pitch() {
-    let rig = room(48_000, Layout::stereo(), 0.0, 1.0).with(reverb::MOVEMENT, Ratio(0.0));
-    let tail = flat(&click(&rig, 48_000)[0], 48_000, 1.0);
-    let highest = (100..3_600).map(|lag| {
-        let part = 40_000;
-        likeness(&tail[4_800..part], &tail[4_800 + lag..part + lag]).abs()
-    });
-    let highest = highest.fold(0.0, math::max);
-    assert!(highest < 0.1, "{highest}");
+    for (lines, most) in LINES.into_iter().zip([0.1, 0.12, 0.05]) {
+        let rig = room_of(lines, 48_000, Layout::stereo(), 0.0, 1.0);
+        let heard = click(&rig.with(reverb::MOVEMENT, Ratio(0.0)), 48_000);
+        let tail = flat(&heard[0], 48_000, 1.0);
+        let highest = (100..3_600).map(|lag| {
+            let part = 40_000;
+            likeness(&tail[4_800..part], &tail[4_800 + lag..part + lag]).abs()
+        });
+        let highest = highest.fold(0.0, math::max);
+        assert!(highest < most, "{lines:?}: {highest}");
+    }
+}
+
+/// What is set by ear in a draft has to hold in the render: how loud the room is, and how long lows,
+/// mids and highs last in it.
+#[test]
+fn a_room_is_as_loud_and_as_long_with_any_number_of_lines() {
+    let hz = 48_000;
+    for (size, time, low, high) in [
+        (0.15, 0.6, 0.8, 0.6),
+        (0.4, 1.5, 1.0, 0.5),
+        (0.8, 3.2, 1.3, 0.4),
+    ] {
+        let [render, others @ ..] = LINES.map(|lines| {
+            let rig = room_of(lines, hz, Layout::stereo(), size, time)
+                .with(reverb::LOW_DECAY_RATIO, Ratio(low))
+                .with(reverb::HIGH_DECAY_RATIO, Ratio(high));
+            // It has the same power everywhere, so what follows it tells how loud all sounds are.
+            click(&rig, samples(hz, time * math::max(low, 1.0) + 0.3))
+        });
+        for (other, lines) in others.iter().zip(&LINES[1..]) {
+            let levels = [&render, other].map(|heard| level(&heard.concat()));
+            let what = format!("{lines:?}, size {size}: {levels:?} dB");
+            assert!((levels[0] - levels[1]).abs() < 0.5, "{what}");
+            for (from, to) in [(50.0, 200.0), (500.0, 2_000.0), (6_000.0, 16_000.0)] {
+                let of = |heard: &[Vec<f64>]| {
+                    let bands = heard.iter().map(|sound| band(sound, hz, from, to));
+                    let bands: Vec<_> = bands.collect();
+                    let times = bands.iter().map(|sound| decay(sound, hz));
+                    (level(&bands.concat()), times.sum::<f64>() / 2.0)
+                };
+                let [(wanted, long), (found, time)] = [of(&render), of(other)];
+                let what =
+                    format!("{what}, {from} Hz: {found}, not {wanted} dB; {time}, not {long} s");
+                // A small room rings at few pitches in the lows, and each has a level of its own.
+                assert!((found - wanted).abs() < 2.0, "{what}");
+                assert!((time / long - 1.0).abs() < 0.1, "{what}");
+            }
+        }
+    }
+}
+
+/// A draft can have the room of the render, and a render that of the draft.
+#[test]
+fn the_quality_decides_how_many_lines_there_are_unless_the_setting_does() {
+    let heard = |profile: Profile, lines: EchoLines| {
+        let session = Session::new(rate(48_000)).with_profile(profile);
+        let rig = Rig::<f64>::in_session::<Reverb>(session, Layout::stereo());
+        let sound = [noise(4_800), noise(4_800)];
+        rig.set(reverb::ECHO_LINES, lines).run(&[&sound]).sound
+    };
+    let render = |lines| heard(Profile::render(), lines);
+    let draft = |lines| heard(Profile::draft(), lines);
+    let of_render = render(EchoLines::ByQuality);
+    let of_draft = draft(EchoLines::ByQuality);
+    assert_eq!(of_render, render(EchoLines::ThirtyTwo));
+    assert_eq!(of_draft, draft(EchoLines::Sixteen));
+    assert_ne!(of_render, of_draft);
+    for lines in LINES {
+        assert_eq!(render(lines), draft(lines), "{lines:?}");
+    }
 }
 
 /// A room that stands still answers a second click as the first one. With movement, the pitches that
@@ -507,20 +607,18 @@ fn every_room_is_equally_loud() {
         (0.0, 10.0, 0.2),
         (1.0, 10.0, 0.2),
     ] {
-        for layout in [Layout::mono(), Layout::stereo(), Layout::surround_5_1()] {
-            let heard = click(
-                &room(48_000, layout, size, time),
-                samples(48_000, time + 0.3),
-            );
-            // One for low effects has no part in it.
-            let heard: Vec<_> = heard.into_iter().filter(|one| energy(one) > 0.0).collect();
-            for channel in &heard {
-                let level = db((energy(channel) * number(heard.len())).sqrt());
-                assert!(
-                    level.abs() < most,
-                    "{size}, {time} s, {}: {level} dB",
-                    heard.len()
-                );
+        for (lines, more) in LINES.into_iter().zip([1.0, 1.5, 1.0]) {
+            for layout in [Layout::mono(), Layout::stereo(), Layout::surround_5_1()] {
+                let rig = room_of(lines, 48_000, layout, size, time);
+                let heard = click(&rig, samples(48_000, time + 0.3));
+                // One for low effects has no part in it.
+                let heard: Vec<_> = heard.into_iter().filter(|one| energy(one) > 0.0).collect();
+                let count = heard.len();
+                for channel in &heard {
+                    let level = db((energy(channel) * number(count)).sqrt());
+                    let what = format!("{lines:?}, {size}, {time} s, {count}: {level} dB");
+                    assert!(level.abs() < more * most, "{what}");
+                }
             }
         }
     }
@@ -537,20 +635,21 @@ fn around(count: usize) -> Layout {
 /// No channel is louder than others, and none is like another, however many there are.
 #[test]
 fn every_channel_gets_a_mixture_of_its_own() {
-    for count in [2, 6, 7, 8, 12, 24, 64] {
-        let layout = around(count);
-        let heard = click(&room(48_000, layout, 0.5, 1.0), 48_000);
-        // Beyond 31 channels, two of them can have a half in common.
-        let most = if count > 31 { 0.8 } else { 0.25 };
-        for (index, channel) in heard.iter().enumerate() {
-            let level = db((energy(channel) * number(count)).sqrt());
-            assert!(level.abs() < 1.0, "{index} of {count}: {level} dB");
-            for (other, sound) in heard[..index].iter().enumerate() {
-                let likeness = likeness(channel, sound);
-                assert!(
-                    likeness.abs() < most,
-                    "{index}, {other} of {count}: {likeness}"
-                );
+    let bounds = [(31, 0.25, 1.0), (15, 0.4, 2.0), (63, 0.25, 1.0)];
+    for (lines, (mixtures, alike, loud)) in LINES.into_iter().zip(bounds) {
+        for count in [2, 6, 7, 8, 12, 15, 16, 24, 64] {
+            let rig = room_of(lines, 48_000, around(count), 0.5, 1.0);
+            let heard = click(&rig, 48_000);
+            // With more channels than mixtures, two of them can have a half in common.
+            let most = if count > mixtures { 0.8 } else { alike };
+            for (index, channel) in heard.iter().enumerate() {
+                let what = format!("{lines:?}, {index} of {count}");
+                let level = db((energy(channel) * number(count)).sqrt());
+                assert!(level.abs() < loud, "{what}: {level} dB");
+                for (other, sound) in heard[..index].iter().enumerate() {
+                    let likeness = likeness(channel, sound);
+                    assert!(likeness.abs() < most, "{what}, {other}: {likeness}");
+                }
             }
         }
     }
@@ -559,13 +658,16 @@ fn every_channel_gets_a_mixture_of_its_own() {
 /// Wherever a sound comes from, the room gives back all of its power.
 #[test]
 fn every_channel_goes_into_the_room() {
-    for count in [5, 64] {
-        let rig = room(48_000, around(count), 0.5, 1.0);
-        for channel in [0, 1, 2, 3, 4, 31, 32, 40, 63] {
-            if channel < count {
-                let heard = click_in(&rig, channel, 48_000);
-                let level = db(heard.iter().map(|one| energy(one)).sum::<f64>().sqrt());
-                assert!(level.abs() < 0.5, "{channel} of {count}: {level} dB");
+    for lines in LINES {
+        for count in [5, 64] {
+            let rig = room_of(lines, 48_000, around(count), 0.5, 1.0);
+            for channel in [0, 1, 2, 3, 4, 15, 16, 31, 32, 40, 63] {
+                if channel < count {
+                    let heard = click_in(&rig, channel, 48_000);
+                    let level = db(heard.iter().map(|one| energy(one)).sum::<f64>().sqrt());
+                    let what = format!("{lines:?}, {channel} of {count}: {level} dB");
+                    assert!(level.abs() < 0.5, "{what}");
+                }
             }
         }
     }
@@ -695,21 +797,17 @@ fn a_pre_delay_makes_the_room_answer_later() {
 /// A bigger room takes longer for each echo, and so for the first ones.
 #[test]
 fn a_bigger_room_answers_later() {
-    let first = |size: f64| {
-        let heard = click(&room(48_000, Layout::stereo(), size, 1.0), 4_800);
-        let highest = heard[0].iter().map(|one| one.abs()).fold(0.0, math::max);
-        heard[0]
-            .iter()
-            .position(|one| one.abs() > 0.05 * highest)
-            .expect("an echo")
-    };
-    let [small, middle, large] = [0.0, 0.5, 1.0].map(first);
-    for (found, milliseconds) in [(small, 5.5), (middle, 9.0), (large, 14.0)] {
-        let found = number(found) / 48.0;
-        assert!(
-            (found - milliseconds).abs() < 0.7,
-            "{found}, not {milliseconds} ms"
-        );
+    // 16 lines answer a tenth later, and 64 a fifth sooner.
+    for (lines, later) in LINES.into_iter().zip([1.0, 1.1, 0.82]) {
+        for (size, milliseconds) in [(0.0, 5.5), (0.5, 9.0), (1.0, 14.0)] {
+            let milliseconds = later * milliseconds;
+            let heard = click(&room_of(lines, 48_000, Layout::stereo(), size, 1.0), 4_800);
+            let highest = heard[0].iter().map(|one| one.abs()).fold(0.0, math::max);
+            let first = heard[0].iter().position(|one| one.abs() > 0.05 * highest);
+            let found = number(first.expect("an echo")) / 48.0;
+            let what = format!("{lines:?}, {size}: {found}, not {milliseconds} ms");
+            assert!((found - milliseconds).abs() < 0.7, "{what}");
+        }
     }
 }
 

@@ -211,6 +211,10 @@ fn cases() -> Result<Vec<Case>, CurveError> {
     cases.extend([
         Case::new("reverb", reverb()),
         Case::new("reverb in draft", reverb()).in_draft(),
+        Case::new(
+            "reverb of 64 lines",
+            reverb().with_setting(reverb::ECHO_LINES, reverb::EchoLines::SixtyFour),
+        ),
         Case::new("reverb in 5.1", reverb()).in_layout(Layout::surround_5_1()),
         Case::new("reverb, all moves", reverb())
             .moving(reverb::SIZE, 0, [Ratio(0.2), Ratio(0.9)])?

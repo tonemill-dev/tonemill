@@ -28,6 +28,10 @@ A signal that steers a parameter, with a unit, one value for every control step 
 ## Data
 Something large that nodes only read, such as a recorded sound, handed over once and named by its id.
 
+## Echo line
+One of the delays in a reverb that feed each other, so that their echoes make up a room.
+**Not:** a single echo, of which each line makes very many.
+
 ## Edge
 The way from an output of one node to an input of another, with a gain.
 
