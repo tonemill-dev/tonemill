@@ -29,6 +29,7 @@ mod tail;
 mod voice_filter;
 mod voices;
 
+pub(crate) use allpass::{VoiceRaiser, VoiceRaiserPast};
 pub use burst::{Blow, Burst, Reblow, Strokes};
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
 pub(crate) use envelope::{FALL, RISE};
