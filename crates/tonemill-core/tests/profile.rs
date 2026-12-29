@@ -1,7 +1,7 @@
 //! Quality profiles, and the session that has one.
 
 use tonemill_core::node::Session;
-use tonemill_core::profile::{Fidelity, Profile, ProfileError};
+use tonemill_core::profile::{Fidelity, Profile, ProfileError, ShortestLoopDelay};
 use tonemill_core::unit::Decibels;
 use tonemill_core::{ControlStep, SampleRate};
 
@@ -11,7 +11,9 @@ fn render_makes_no_compromise() {
     assert_eq!(render, Profile::render());
     assert_eq!(render.fidelity(), Fidelity::Full);
     assert_eq!(render.rest_level(), Decibels(f64::NEG_INFINITY));
+    assert_eq!(render.shortest_loop_delay(), ShortestLoopDelay::Sample);
     let draft = Profile::draft();
+    assert_eq!(draft.shortest_loop_delay(), ShortestLoopDelay::ControlStep);
     assert_eq!(draft.fidelity(), Fidelity::Reduced);
     assert!(draft.oversampling() < render.oversampling());
     // Below what anybody hears, but above nothing at all.
@@ -22,10 +24,12 @@ fn render_makes_no_compromise() {
 fn an_application_changes_single_values() {
     let own = Profile::render()
         .with_fidelity(Fidelity::Reduced)
+        .with_shortest_loop_delay(ShortestLoopDelay::ControlStep)
         .with_oversampling(1)
         .and_then(|own| own.with_rest_level(Decibels(0.0)))
         .expect("possible values");
     assert_eq!(own.fidelity(), Fidelity::Reduced);
+    assert_eq!(own.shortest_loop_delay(), ShortestLoopDelay::ControlStep);
     assert_eq!(own.oversampling(), 1);
     assert_eq!(own.rest_level(), Decibels(0.0));
 

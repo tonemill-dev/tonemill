@@ -5,14 +5,16 @@ mod simple;
 
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use simple::{BY, By, IN, LAYOUT, LEVEL, OUT, PLAIN_CV_OUT, registry};
+use simple::{
+    BY, By, CV_OUT, DEPTH, HEIGHT, IN, LAYOUT, LEVEL, OUT, PLAIN_CV, PLAIN_CV_OUT, registry,
+};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core, When};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::Session;
-use tonemill_core::nodes::{sink, source};
+use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::Choice as _;
 use tonemill_core::unit::Ratio;
 use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate, math};
@@ -50,7 +52,10 @@ fn edit(time: usize, changes: Vec<Change>) -> Sending {
 /// Every source gives 1. So wherever the sound comes through one way, 1 is heard.
 struct Device {
     control: ControlSide<f32>,
+    /// What all sinks give together.
     heard: Vec<f32>,
+    /// How much of it there was before the present call.
+    before: usize,
     /// These are sent when so many samples have been heard, also in the middle of a call.
     waiting: Vec<(usize, Sending)>,
 }
@@ -63,10 +68,16 @@ impl AudioIo<f32> for Device {
         sound.frames()
     }
 
-    fn write(&mut self, _: NodeId, _: usize, sound: Audio<'_, f32>) {
+    fn write(&mut self, _: NodeId, first: usize, sound: Audio<'_, f32>) {
         // The control side allocates, on a thread of its own.
         allocation_counter::opt_out(|| {
-            self.heard.extend(sound.channels().flatten());
+            let channel = sound.channel(0).expect("a sink has sound");
+            let first = self.before + first;
+            let frames = self.heard.len().max(first + channel.len());
+            self.heard.resize(frames, 0.0);
+            for (sum, sample) in self.heard[first..].iter_mut().zip(channel) {
+                *sum += sample;
+            }
             self.send_due();
         });
     }
@@ -79,6 +90,7 @@ impl Device {
         let device = Self {
             control,
             heard: Vec::new(),
+            before: 0,
             waiting: Vec::new(),
         };
         (device, audio)
@@ -86,6 +98,7 @@ impl Device {
 
     /// Computes so many samples in one call, which must not allocate or free anything.
     fn play(&mut self, audio: &mut AudioSide<f32>, frames: usize) {
+        self.before = self.heard.len();
         let used = allocation_counter::measure(|| audio.compute(frames, self));
         assert_eq!((used.count_total, used.count_current), (0, 0), "{used:?}");
     }
@@ -326,6 +339,65 @@ proptest! {
     }
 }
 
+/// Both are sent during one call for the control step after the next one, so they apply later than planned
+/// and closer to each other. What the first one has taken away still leads to the same place.
+#[test]
+fn a_sound_keeps_its_level_if_two_edits_for_one_node_come_late() {
+    type Exchange<'a> = &'a dyn Fn(u32) -> Change;
+    const CALL: usize = 1024;
+    let lasting = |length| {
+        let delay = NodeSpec::new(loop_delay::NAME);
+        delay.with_setting(loop_delay::LENGTH, length)
+    };
+    let delay = NodeId::new(10);
+    let mut behind = graph(&vec![(10, None)]);
+    behind.nodes.insert(delay, lasting(100));
+    // The first channel gets the same in both layouts.
+    let end = |name, wide: bool| {
+        let layout = if wide {
+            Layout::surround_5_1()
+        } else {
+            Layout::stereo()
+        };
+        NodeSpec::new(name).with_setting(LAYOUT, layout)
+    };
+    let mut wide = graph(&vec![]);
+    for (id, name) in [(SOURCE, source::NAME), (SINK, sink::NAME)] {
+        wide.nodes.insert(NodeId::new(id), end(name, false));
+    }
+    let exchanges: [(&str, Graph, Exchange<'_>); 2] = [
+        ("a loop delay", behind, &|number| Change::ChangeSettings {
+            id: delay,
+            settings: lasting(101 + number).settings,
+        }),
+        ("a sink", wide, &|number| Change::ChangeSettings {
+            id: NodeId::new(SINK),
+            settings: end(sink::NAME, number == 0).settings,
+        }),
+    ];
+    for (name, graph, exchange) in exchanges {
+        for first in (0..CALL).step_by(64) {
+            for second in (first + 64..CALL + 512).step_by(64) {
+                let (mut device, mut audio) = Device::start(&graph);
+                device.play(&mut audio, 4 * CALL);
+                for (number, sent) in (0..).zip([first, second]) {
+                    let sent = 4 * CALL + sent;
+                    let change = vec![exchange(number)];
+                    device.waiting.push((sent, edit(sent + 64, change)));
+                }
+                for _ in 0..4 {
+                    device.play(&mut audio, CALL);
+                }
+                let name = format!("{name}, sent after {first} and {second} samples");
+                let loudest = device.heard.iter().copied().fold(0.0, math::max);
+                assert!(loudest < 1.0 + 1e-5, "{name}: {loudest}");
+                assert_eq!(device.heard.last(), Some(&1.0), "{name}");
+                assert_eq!(device.applied().len(), 2, "{name}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_value_waits_for_a_node_that_comes_later_than_planned() {
     let chain = vec![(3, None), (4, None), (5, None)];
@@ -538,4 +610,35 @@ fn a_place_that_nothing_leads_to_any_more_is_like_one_that_nothing_ever_led_to()
         let (size, sample) = play(time, 100).largest_step(1000);
         assert!(size < STEEPEST, "{size} at {sample}");
     }
+}
+
+/// What sounds at its moment fades in. If it is silent for a while before that is over, its next sound
+/// counts as an attack, but what has come after it goes on rising.
+#[test]
+fn a_new_sound_that_stops_meanwhile_lets_the_next_one_rise_on() {
+    let mut before = graph(&vec![]);
+    before.edges.clear();
+    // Each lets a new node sound, by its CV.
+    let wave = NodeSpec::new("wave").with_value(DEPTH, Ratio(0.0));
+    for id in [30, 40] {
+        before.nodes.insert(NodeId::new(id), wave.clone());
+    }
+    let sounds = |id: u64, wave: u64| {
+        let cv = Edge::new((NodeId::new(wave), CV_OUT), (NodeId::new(id), PLAIN_CV));
+        [add(id, NodeSpec::new("to audio")), connect(into(id), cv)]
+    };
+    let (mut device, mut audio) = Device::start(&before);
+    let [mut first, mut second] = [sounds(10, 30), sounds(20, 40)].map(Vec::from);
+    first.push(connect(100, way(10, SINK)));
+    second.push(lead(100, way(20, SINK)));
+    edit(1000, first)(&mut device.control);
+    let control = &mut device.control;
+    let sent = control.send_value(NodeId::new(30), HEIGHT, at(1200), Ratio(0.0));
+    sent.expect("there is room");
+    edit(1020, second)(&mut device.control);
+    device.play(&mut audio, 3000);
+    assert_eq!(device.heard.last(), Some(&1.0));
+    // From here on the first one is silent.
+    let (size, sample) = device.largest_step(1215);
+    assert!(size < STEEPEST, "{size} at {sample}");
 }

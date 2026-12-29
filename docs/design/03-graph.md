@@ -114,7 +114,11 @@ An edit has one moment, to the sample.
 - A loop needs a loop delay, for audio or for CV. Its length is a setting: from one sample for audio, from one control step for CV.
 - The quality profile can demand a longer one. Then the loop is lengthened, and a condition says so.
 - Notes cannot loop. A node that gave two notes for each would never stop. A node that repeats notes does it inside.
-- Latency in a loop is not compensated and makes the loop longer. A condition says by how much, so that the application can shorten the loop delay. For everything outside, the longest way forward through the loop counts like any other latency, without the time of the loop delays.
+- A loop lasts as long as its loop delays say, in every profile and whatever nodes are in it. For that the core takes the latency in a loop off its loop delays: each gives what it holds earlier by as much as the sound took from the loop delay before it. One that is too short for that leaves the rest to the next one in its loop.
+- Only where all loop delays of a loop together are too short for its latency does the loop get longer. A condition says by how much, which node in the loop has the most latency, and how long the loop has to last at least. So an application can name the effect and offer the shortest time.
+- What comes out of a loop delay is lined up with the latest sound that enters the loop. So latency before a loop does not change it. For everything outside, the longest way forward through the loop counts like any other latency, without the time of the loop delays. If those that hear a loop delay wait longer than that, it waits with them. So the length of one that is longer than all latency in the graph can change without moving anything that it holds.
+- What is in a loop delay comes out at its time, whatever an edit changes. The new length and the new latency count for what goes in from the moment of the edit on. So no repeat is lost, and none comes twice: if a loop delay gets shorter, the last repeats from before and the first ones from after the edit sound together, and if it gets longer, there is a pause between them. For CV, which has one value at a time, the later value counts.
+- When effects in a loop change places, what the loop delay holds goes on through them. Only if a loop delay shorter than a control step would come together with a node that needs whole ones, because old edges are still there, is it exchanged as well, with everything on that loop. What it holds is then lost.
 - A loop rests as a whole, when all its nodes are silent and the loop delay holds silence.
 
 ### Latency
@@ -129,7 +133,7 @@ Notes reach a node in the order of their times, each exactly once, also when an 
 
 What has to wait is kept once, at the output that gave it, and each reader looks back as far as it needs. An edit that changes a delay brings other memory, which goes in front of what is there, and moves nothing. So the work for it in one control step does not grow with the latency. Many such edits within the time of one latency cost more than the same edits further apart: all of them are on their way together, and a reader can have to look back through the memory of each.
 
-Before the control side accepts an edit, it counts the memory that the graph needs for its delays. It refuses the edit if that is more than the session allows, which is 256 MiB unless the application chooses another number. The memory of the graph before the edit stays for as long as somebody can look back to it, and is not counted. That holds for each edit that is still on its way, so many of them together can take several times what the session allows. A prepared edit says which latency the core has with it, before it is sent.
+Before the control side accepts an edit, it counts the memory that the graph needs for its delays. It refuses the edit if that is more than the session allows, which is 256 MiB unless the application chooses another number. The memory of the graph before the edit stays for as long as somebody can look back to it, and is not counted there. That holds for each edit that is still on its way. So once these have brought more than four times what the session allows, sending refuses the next edit, and the application sends it again when some of that has come back. A prepared edit says which latency the core has with it, before it is sent.
 
 ### What a node does
 
@@ -159,7 +163,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 - A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does in a method of its own, before the first stretch or after the last one. The first sees parameters, CV and the transport, but no sound. The second says whether the node rests.
 - The core says whether a node stands still: no parameter, no CV and no change of the transport has moved it since the last control step that it computed. Then it can keep what it worked out from them, such as the numbers of a filter, but not what follows from the time, such as the position. A node that never asks works them out again and gets the same.
 - For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. It gives one piece after the other, each with the events at its beginning, and a piece is itself a stretch. So the author writes one loop for sound without changes, and pays nothing for it.
-- A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
+- A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused. That one holds everything for a control step, and all others can hold less.
 - Nodes are `Send`, and are never used by two threads at once. Node types and shared data are `Send` and `Sync`. Each side of the core can be moved to a thread.
 - A duty of nodes that comes in a later version has a default.
 - A node never sees ids of others, and cannot find out what it is connected to.
@@ -203,7 +207,7 @@ The application collects them from the control side. Each names what it concerns
 |---|---|
 | A loop runs in stretches shorter than a control step | A note, value or curve found no node |
 | A profile lengthened a loop | Something came too late, and by how much |
-| Latency lengthens a loop | Notes were dropped |
+| Latency lengthens a loop whose loop delays are too short for it: which node has the most, and the shortest time | Notes were dropped |
 | Latency is above a limit that the application chose | A node started again from silence |
 | The tempo brings a time or a rate beyond its range | Changes of the transport were skipped behind latency |
 | An output gave a value that is not a number | A node gave notes outside the time that it was asked for |
@@ -229,7 +233,7 @@ A source that an edit adds fades in from the moment of the edit on. When the cor
 **Order with loops** (protects one result, and speed).
 
 1. Each loop delay is taken as two parts that belong together. Nodes that lead into each other then form a cluster.
-2. In each cluster, only the longest loop delays are cut in two: one part gives what was stored, the other stores. The cluster runs in stretches of that length.
+2. In each cluster, only the longest loop delays are cut in two: one part gives what was stored, the other stores. The cluster runs in stretches of that length, without the latency that is taken off it.
 3. What still forms a loop inside is a smaller cluster with shorter delays, and is treated in the same way.
 4. The rest has no loops and is sorted.
 
@@ -275,6 +279,7 @@ So a node runs in stretches only as short as the loops that it is part of.
 | All sinks are lined up | A latency for each sink | Two devices, or a mix and its parts, stay together |
 | What waits for a later reader stays where it is when an edit changes a delay | Moving it into the memory that the edit brings | For a second on 100 paths, moving took longer than a control step lasts |
 | Latency is fixed for a node | Latency that moves with a parameter | Every change would be an edit of the whole graph |
+| The core takes the latency in a loop off its loop delays | The loop gets longer, and the application shortens the loop delay | An echo keeps its time in every profile, and with any effect in its loop. Only the core knows all latencies when an edit changes one |
 | Loop delays for audio and CV only | Also for notes | Notes could multiply without end |
 
 Smaller choices: [decisions file](03-graph.decisions.md).
@@ -302,7 +307,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 |---|---|
 | Random layouts on random graphs, looked at in any order; a graph after edits against the same one loaded | Finding the layouts |
 | Random graphs, edits, notes, loops and layouts, among them nodes that go on from the level of others, at several block sizes, with and without skipping silent nodes, every call checked for allocations | One result, loops, rest, real time |
-| Six pairs of loops, nested and overlapping, against a program that computes sample by sample | Order with loops |
+| Loops, nested and overlapping, with effects in them and with edits of their lengths, against a program that computes sample by sample | Order with loops |
 | A sound cancels its copy on paths of audio, notes and CV with different latency, while an edit makes one longer or shorter. CV in a straight line cancels at every latency, CV with corners at whole steps | Latency, notes given once and in order |
 | Random edits change the latency under a loop of the transport, and what the core says is heard is compared with the sound | Time of what is heard |
 | An effect behind 100 ms of latency is exchanged on a beat, and a second one 20 ms later | Edits move with the sound, and neither waits |

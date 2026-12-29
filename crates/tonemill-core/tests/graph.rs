@@ -943,7 +943,7 @@ fn mistakes_of_a_type_are_refused() {
     assert_eq!(again, Err(RegistryError::Name("wrong")));
     assert_eq!(
         types.names().collect::<Vec<_>>(),
-        ["sink", "source", "wrong"]
+        ["cv loop delay", "loop delay", "sink", "source", "wrong"]
     );
     // A program can show what a type does before it has a node of it.
     assert_eq!(types.text("wrong"), Some("Does what a test needs."));

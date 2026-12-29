@@ -88,6 +88,17 @@ pub(crate) struct Share<'a, S> {
     first: usize,
 }
 
+impl<S> Share<'_, S> {
+    /// That of a part of the control step. The ends stay those of the step.
+    pub(crate) fn during(self, frames: &Range<usize>) -> Self {
+        Self {
+            samples: &self.samples[frames.clone()],
+            first: self.first.saturating_sub(frames.start).min(frames.len()),
+            ..self
+        }
+    }
+}
+
 /// What there is to hear of a layer in one control step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Stage {
@@ -344,6 +355,27 @@ impl<S: Sample> Fades<S> {
         coming.and_then(begin).unwrap_or(0)
     }
 
+    /// The share at a sample of something that comes. 0 before that begins.
+    pub(crate) fn share_at(&self, coming: Option<Coming>, sample: u64) -> S {
+        let done = (sample + 1)
+            .saturating_sub(self.first(coming))
+            .min(self.length);
+        // Before those of a fade lies a control step of zeros.
+        let place = usize::try_from(done + self.step)
+            .unwrap_or(0)
+            .checked_sub(1);
+        place
+            .and_then(|place| self.shares.get(place))
+            .copied()
+            .unwrap_or(S::ONE)
+    }
+
+    /// The first sample at which something that has gone with an edit has made way for others. `None` if
+    /// its fades are over.
+    pub(crate) fn faded(&self, leaves: (EditNumber, u64)) -> Option<u64> {
+        Some(self.gone(leaves)? + self.length)
+    }
+
     /// Finds out what there is to hear in a control step of edges that take the place of each other,
     /// from the last one to the first.
     pub(crate) fn arrive<'a>(&self, edges: impl Iterator<Item = &'a mut Arrival>, start: u64) {
@@ -386,28 +418,32 @@ impl<S: Sample> Fades<S> {
     }
 }
 
-/// Lets the sound in a buffer begin from silence, softly or at once.
-pub(crate) fn fade_in<S: Sample>(buffer: &mut AudioBuffer<S>, share: Share<'_, S>, at_once: bool) {
-    for channel in buffer.write(0..share.samples.len()).channels_mut() {
+/// Lets the sound in these samples of a buffer begin from silence. The share is that of the same samples. From
+/// `whole_from` on, counted among them, all of it is heard.
+pub(crate) fn fade_in<S: Sample>(
+    buffer: &mut AudioBuffer<S>,
+    frames: &Range<usize>,
+    share: Share<'_, S>,
+    whole_from: usize,
+) {
+    for channel in buffer.write(frames.clone()).channels_mut() {
         channel[..share.first].fill(S::ZERO);
-        if !at_once {
-            let samples = channel.iter_mut().zip(share.samples);
-            for (sample, share) in samples.skip(share.first) {
-                *sample *= *share;
-            }
+        let samples = channel.iter_mut().zip(share.samples);
+        for (sample, share) in samples.take(whole_from).skip(share.first) {
+            *sample *= *share;
         }
     }
 }
 
-/// Lets something else, or silence, take the place of the sound in a buffer. What was there fades
-/// out in any case, and what comes can be whole at once.
+/// Lets something else, or silence, take the place of the sound there. What was there fades out in any
+/// case.
 pub(crate) fn fade_into<S: Sample>(
     buffer: &mut AudioBuffer<S>,
     next: Option<&AudioBuffer<S>>,
+    frames: &Range<usize>,
     share: Share<'_, S>,
-    at_once: bool,
+    whole_from: usize,
 ) {
-    let frames = 0..share.samples.len();
     let mut buffer = buffer.write(frames.clone());
     for channel in buffer.channels_mut() {
         for (sample, share) in channel.iter_mut().zip(share.samples) {
@@ -417,10 +453,17 @@ pub(crate) fn fade_into<S: Sample>(
     let Some(next) = next else {
         return;
     };
-    for (channel, next) in buffer.channels_mut().zip(next.read(frames).channels()) {
+    let whole_from = whole_from.clamp(share.first, frames.len());
+    for (channel, next) in buffer
+        .channels_mut()
+        .zip(next.read(frames.clone()).channels())
+    {
         let samples = channel.iter_mut().zip(next).zip(share.samples);
-        for ((sample, next), share) in samples.skip(share.first) {
-            *sample += if at_once { *next } else { *next * *share };
+        for ((sample, next), share) in samples.take(whole_from).skip(share.first) {
+            *sample += *next * *share;
+        }
+        for (sample, next) in channel.iter_mut().zip(next).skip(whole_from) {
+            *sample += *next;
         }
     }
 }

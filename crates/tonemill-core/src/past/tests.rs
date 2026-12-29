@@ -307,23 +307,41 @@ fn a_full_memory_has_room_again_once_nobody_looks_back() {
 }
 
 #[test]
-fn a_sound_begins_after_a_step_of_silence() {
+fn a_sound_is_heard_at_once_after_a_step_of_silence() {
+    // Of nothing, nothing is cut off.
     let mut onset = Onset::default();
-    assert_eq!(onset.first, u64::MAX);
+    assert_eq!(onset.silent_from(7, 32, STEP), Some(7));
     onset.go_on(Some([10, 31]), STEP);
-    assert_eq!(onset.first, 10);
+    assert_eq!(onset.silent_from(7, 32, STEP), Some(7));
+    assert_eq!(onset.silent_from(10, 32, STEP), Some(10));
+    assert_eq!(onset.silent_from(11, 32, STEP), None);
     // A gap that is shorter than a step is none.
     onset.go_on(Some([63, 63]), STEP);
-    assert_eq!(onset.first, 10);
-    onset.go_on(Some([96, 100]), STEP);
-    assert_eq!(onset.first, 96);
+    assert_eq!(onset.silent_from(40, 64, STEP), None);
+    // While it lasts, nobody knows how long it is going to be.
     onset.go_on(None, STEP);
-    assert_eq!(onset.first, u64::MAX);
+    assert_eq!(onset.silent_from(40, 96, STEP), None);
+    assert_eq!(onset.silent_from(40, 97, STEP), Some(96));
+    onset.go_on(Some([99, 100]), STEP);
+    assert_eq!(onset.silent_from(40, 128, STEP), Some(96));
+    assert_eq!(onset.silent_from(98, 128, STEP), Some(98));
 
     let mut onset = Onset::sounding_until(99);
     onset.go_on(Some([131, 140]), STEP);
-    assert_eq!(onset.first, 0);
+    assert_eq!(onset.silent_from(110, 160, STEP), None);
     let mut onset = Onset::sounding_until(99);
     onset.go_on(Some([132, 140]), STEP);
-    assert_eq!(onset.first, 132);
+    assert_eq!(onset.silent_from(110, 160, STEP), Some(132));
+}
+
+#[test]
+fn what_may_still_sound_before_a_beginning_is_not_silent_until_then() {
+    let mut onset = Onset::default();
+    onset.go_on(None, 64);
+    assert_eq!(onset.silent_from(740, 704, 64), None);
+    // The samples before it are all known.
+    assert_eq!(onset.silent_from(704, 704, 64), Some(704));
+    onset.go_on(Some([705, 705]), 64);
+    assert_eq!(onset.silent_from(740, 706, 64), None);
+    assert_eq!(onset.silent_from(740, 768, 64), None);
 }

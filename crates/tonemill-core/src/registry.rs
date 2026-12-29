@@ -10,13 +10,14 @@ use crate::Sample;
 use crate::node::{
     AnyNode, EndLayouts, MakeNode, NodeDescription, NodeError, NodeType, Session, Start,
 };
-use crate::nodes::{Sink, Source};
+use crate::nodes::{CvLoopDelay, LoopDelay, Sink, Source};
 use crate::parameter::{Descriptions, Values, ValuesError, is_blank};
 use crate::preset::Preset;
 
 /// The node types that a graph may name, for one sample type.
 ///
-/// [`Source`] and [`Sink`] are always among them. A copy shares the types.
+/// [`Source`], [`Sink`], [`LoopDelay`] and [`CvLoopDelay`] are always among them. A copy shares the
+/// types.
 #[derive(Clone)]
 pub struct Registry<S>(BTreeMap<&'static str, Registered<S>>);
 
@@ -29,20 +30,30 @@ struct Registered<S> {
 impl<S: Sample> Registry<S> {
     /// A registry with the types that only the core can offer.
     #[must_use]
-    #[expect(clippy::missing_panics_doc, reason = "the names of both types differ")]
+    #[expect(clippy::missing_panics_doc, reason = "the names of these types differ")]
     pub fn new() -> Self {
         let mut types = Self(BTreeMap::new());
         let source = Own {
             node_type: Source,
-            make: || Make::Source,
+            make: |_| Make::Source,
         };
         let sink = Own {
             node_type: Sink,
-            make: || Make::Sink,
+            make: |_| Make::Sink,
+        };
+        let loop_delay = Own {
+            node_type: LoopDelay,
+            make: |length| Make::LoopDelay { length: *length },
+        };
+        let cv_loop_delay = Own {
+            node_type: CvLoopDelay,
+            make: |(length, _)| Make::LoopDelay { length: *length },
         };
         types
             .insert_any(Source.name(), Arc::new(source))
             .and_then(|()| types.insert_any(Sink.name(), Arc::new(sink)))
+            .and_then(|()| types.insert_any(LoopDelay.name(), Arc::new(loop_delay)))
+            .and_then(|()| types.insert_any(CvLoopDelay.name(), Arc::new(cv_loop_delay)))
             .expect("the core describes its own types, and each has a name of its own");
         types
     }
@@ -158,6 +169,11 @@ pub(crate) enum Make<S> {
     Source,
     /// The core gives its input to the application.
     Sink,
+    /// The core stores what reaches it, and gives that later.
+    LoopDelay {
+        /// By how many samples.
+        length: u32,
+    },
     /// By its author.
     Node(Box<dyn Author<S>>),
 }
@@ -219,9 +235,9 @@ impl<S: Sample, T: MakeNode<S>> AnyType<S> for T {
 }
 
 /// A type whose nodes the audio side runs itself.
-struct Own<T, S> {
+struct Own<T: NodeType, S> {
     node_type: T,
-    make: fn() -> Make<S>,
+    make: fn(&T::Settings) -> Make<S>,
 }
 
 impl<S: Sample, T: NodeType> AnyType<S> for Own<T, S> {
@@ -241,7 +257,7 @@ impl<S: Sample, T: NodeType> AnyType<S> for Own<T, S> {
         let settings = self.node_type.read(settings)?;
         Ok(Ready {
             description: self.node_type.describe(&settings, session)?,
-            make: (self.make)(),
+            make: (self.make)(&settings),
         })
     }
 }

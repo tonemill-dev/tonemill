@@ -15,7 +15,7 @@ use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, CvInput, CvOutput, MakeNode, Node,
     NodeDescription, NodeError, NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::nodes::{sink, source};
+use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::{Description, Descriptions, Key, Reading, Values};
 use tonemill_core::unit::{Plain, QuarterNotes, Ratio, Seconds, Time};
 use tonemill_core::{
@@ -63,6 +63,8 @@ struct Seen {
 
 /// Notes what it is told in each control step, and gives CV that does not move.
 struct Ear {
+    /// Without, it can be on a loop that is shorter than a control step.
+    gives_cv: bool,
     /// Whether it has a parameter that follows the tempo, which moves with each change of it.
     is_timed: bool,
     seen: Sender<Seen>,
@@ -75,7 +77,7 @@ impl NodeType for Ear {
     type Settings = ();
 
     fn name(&self) -> &'static str {
-        "ear"
+        if self.gives_cv { "ear" } else { "short ear" }
     }
 
     fn text(&self) -> &'static str {
@@ -97,12 +99,15 @@ impl NodeType for Ear {
             Time::QuarterNotes(1.0),
         )?;
         let parameters = [level].into_iter().chain(self.is_timed.then_some(time));
-        Ok(NodeDescription::new()
+        let mut description = NodeDescription::new()
             .with_audio_input(IN, "The sound that it hears.", Channels::OfNode)
             .with_cv_input(CV, "The value that it hears.")
             .with_audio_output(OUT, "The sound that it gives.", Channels::OfNode)
-            .with_cv_output(CV_OUT, "The value that it gives.")
-            .with_parameters(Descriptions::parameters(parameters)?))
+            .with_parameters(Descriptions::parameters(parameters)?);
+        if self.gives_cv {
+            description = description.with_cv_output(CV_OUT, "The value that it gives.");
+        }
+        Ok(description)
     }
 }
 
@@ -110,7 +115,7 @@ impl<S: Sample> MakeNode<S> for Ear {
     fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         Ok(EarNode {
             cv: start.place(CV)?,
-            cv_out: start.place(CV_OUT)?,
+            cv_out: self.gives_cv.then(|| start.place(CV_OUT)).transpose()?,
             level: start.place(LEVEL)?,
             time: self.is_timed.then(|| start.place(TIME)).transpose()?,
             node: self.made.fetch_add(1, Ordering::Relaxed),
@@ -118,13 +123,14 @@ impl<S: Sample> MakeNode<S> for Ear {
             activity: self.activity,
             origin: None,
             goes_on_from: None,
+            is_still: false,
         })
     }
 }
 
 struct EarNode {
     cv: Place<CvInput<Plain>>,
-    cv_out: Place<CvOutput<Plain>>,
+    cv_out: Option<Place<CvOutput<Plain>>>,
     level: Place<Ratio>,
     time: Option<Place<Time>>,
     node: usize,
@@ -133,6 +139,7 @@ struct EarNode {
     /// The first one of those that it has gone on from at any time.
     origin: Option<usize>,
     goes_on_from: Option<usize>,
+    is_still: bool,
 }
 
 impl<S: Sample> Node<S> for EarNode {
@@ -149,11 +156,16 @@ impl<S: Sample> Node<S> for EarNode {
                 transport: *controls.transports().at_end(),
             },
         };
+        self.is_still = seen.is_still;
         self.seen.send(seen).expect("the test waits for it");
     }
 
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        stretch.set_cv(self.cv_out, Plain(0.25));
+        // In a short loop a step has several stretches, and it is told the same in all of them.
+        assert_eq!(stretch.controls().are_still(), self.is_still);
+        if let Some(cv) = self.cv_out {
+            stretch.set_cv(cv, Plain(0.25));
+        }
     }
 
     fn end_step(&mut self) -> Activity {
@@ -251,13 +263,16 @@ fn told_in(
     happens: impl FnOnce(&mut ControlSide<f32>),
 ) -> Vec<Seen> {
     let ((sender, seen), mut types) = (channel(), simple::registry());
-    let ear = Ear {
-        is_timed,
-        seen: sender,
-        made: AtomicUsize::new(0),
-        activity,
-    };
-    types.insert(ear).expect("a new name");
+    for gives_cv in [true, false] {
+        let ear = Ear {
+            gives_cv,
+            is_timed,
+            seen: sender.clone(),
+            made: AtomicUsize::new(0),
+            activity,
+        };
+        types.insert(ear).expect("a new name");
+    }
     let core = Core::new(Session::new(rate()), types);
     let (mut control, mut audio) = core.start(graph).expect("a right graph");
     control.send_transport(music()).expect("room");
@@ -449,6 +464,34 @@ fn a_value_arrives_while_the_latency_of_its_node_changes() {
         check(&format!("a value at {first}"), &seen);
         let last = seen.last().map(|seen| seen.stand.level.now);
         assert_eq!(last, Some(Ratio(0.5)));
+    }
+}
+
+/// It is told at the beginning of the control step, although it computes that in several stretches and the
+/// change comes in one of the last.
+#[test]
+fn a_change_of_the_transport_moves_a_node_in_a_short_loop() {
+    let mut graph = Graph::default();
+    let delay = NodeSpec::new(loop_delay::NAME).with_setting(loop_delay::LENGTH, 5);
+    let sink = in_mono(NodeSpec::new(sink::NAME));
+    let ear = NodeSpec::new("short ear");
+    let nodes = [(EAR, ear), (GIVER, delay), (SINK, sink)];
+    graph.nodes.extend(nodes);
+    let ways = [
+        (TO_EAR, (GIVER, loop_delay::OUT), (EAR, IN)),
+        (EdgeId::new(12), (EAR, OUT), (GIVER, loop_delay::IN)),
+        (FROM_EAR, (EAR, OUT), (SINK, sink::IN)),
+    ];
+    let edges = ways.map(|(id, from, to)| (id, Edge::new(from, to)));
+    graph.edges.extend(edges);
+    for sample in [0, 1, 20, 31] {
+        let seen = told_in(&graph, Activity::Sounding, false, |control| {
+            let time = Flicks::from_sample((THEN * STEP + sample) as u64, rate());
+            let tempo = Tempo::from_bpm(90).expect("not 0");
+            let faster = music().with_tempo(time, tempo);
+            control.send_transport(faster).expect("room");
+        });
+        assert_eq!(check("a short loop", &seen).first(), Some(&THEN));
     }
 }
 

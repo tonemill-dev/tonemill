@@ -1,6 +1,8 @@
 //! What the audio side works on: every node in its place, the order in which they run, and the memory
 //! that they share.
 
+pub(crate) mod loops;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
@@ -13,13 +15,15 @@ use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::{LiveValue, Stand};
 use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::{self, Description, Descriptions};
-use crate::parts::{Coming, EdgeKey, Layer, LinkPlace, Name, Part, PartKind, Parts, Way};
+use crate::parts::{Coming, EdgeKey, Layer, LinkPlace, Name, Part, PartKind, Parts, Storing, Way};
+use crate::past::held::{Held, StoredValues};
 use crate::past::{NotePast, Onset, Past, Taken};
 use crate::unit::Unit;
 use crate::{
     AudioBuffer, Conversion, Flicks, Layout, Line, NoteAction, NoteBuffer, NoteEvent, NoteOrigin,
     Sample, Transport, TransportBuffer,
 };
+use loops::Arranged;
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
 /// of the node that is heard and the one that hears it.
@@ -427,7 +431,7 @@ pub(crate) struct Schedule<S> {
 /// left out.
 #[derive(Debug, Default)]
 pub(crate) struct Plan {
-    pub(crate) turns: Vec<Turn>,
+    pub(crate) turns: Vec<Planned>,
     /// For each node a buffer for each edge that brings it sound, and then one for each of its
     /// outputs for audio.
     pub(crate) buffers: Vec<usize>,
@@ -435,6 +439,17 @@ pub(crate) struct Plan {
     pub(crate) sinks: Vec<Slot>,
     /// By how many samples the last of the nodes hears the music later.
     pub(crate) lag: u64,
+}
+
+/// What comes next in a plan.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Planned {
+    Turn(Turn),
+    /// So many of the following take turns in stretches of so many samples.
+    Loop {
+        count: usize,
+        stretch: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -456,7 +471,8 @@ pub(crate) struct Book {
 
 impl Book {
     pub(crate) fn new(parts: &Parts) -> Self {
-        let nodes = parts.nodes.iter().map(|(&id, &slot)| (id, slot));
+        let nodes = parts.nodes.iter().filter(|(key, _)| !key.stores);
+        let nodes = nodes.map(|(key, &slot)| (key.id, slot));
         let gains = parts.edges.iter();
         Self {
             nodes: nodes.collect(),
@@ -628,6 +644,10 @@ pub(crate) struct Fault {
 pub(crate) enum Role<S> {
     Source(Gathered<S>),
     Sink,
+    /// The half of a loop delay that gives what was stored.
+    Giver,
+    /// The half of a loop delay that stores.
+    Storer(Storer),
     Node(Box<dyn AnyNode<S>>),
     /// There is no node.
     Vacant,
@@ -648,6 +668,16 @@ impl<S: Sample> Places<Running<S>> {
         // It can have worked something out from what it had before.
         new.stirred = number;
     }
+}
+
+/// What the half of a loop delay does that stores.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Storer {
+    pub(crate) storing: Storing,
+    /// From when on what it stores counts. `None` if it always has.
+    pub(crate) coming: Option<Coming>,
+    /// Those that take the place of others have higher numbers.
+    pub(crate) number: u64,
 }
 
 /// What the application has brought for the next control step of a source.
@@ -743,6 +773,8 @@ pub(crate) struct AudioEdge {
     pub(crate) arrival: Arrival,
     /// Since when it sounds. This is found only while it fades in and comes later than it is given.
     pub(crate) onset: Option<Onset>,
+    /// The first sample from which on all of it is heard before its fade is over, once that is known.
+    pub(crate) whole_from: Option<u64>,
     /// The buffer that the reader hears in this control step. `None` if it is silent.
     pub(crate) heard: Option<usize>,
 }
@@ -914,6 +946,9 @@ pub(crate) struct NodePast<S> {
     pub(crate) cv: Vec<Past<S>>,
     /// For each output for notes, or for none.
     pub(crate) notes: Vec<NotePast>,
+    /// What the half of a loop delay still has to give.
+    pub(crate) held_sound: Held<Taken<S>>,
+    pub(crate) held_cv: Held<StoredValues<S>>,
 }
 
 impl<S> Default for NodePast<S> {
@@ -922,13 +957,17 @@ impl<S> Default for NodePast<S> {
             audio: Vec::new(),
             cv: Vec::new(),
             notes: Vec::new(),
+            held_sound: Held::default(),
+            held_cv: Held::default(),
         }
     }
 }
 
-impl<S> NodePast<S> {
+impl<S: Sample> NodePast<S> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.audio.iter().all(Past::is_empty)
+        self.held_sound.is_empty()
+            && self.held_cv.is_empty()
+            && self.audio.iter().all(Past::is_empty)
             && self.cv.iter().all(Past::is_empty)
             && self.notes.iter().all(NotePast::is_empty)
     }
@@ -1219,6 +1258,8 @@ pub(crate) struct Pool<'a, S> {
     free: BTreeMap<usize, Vec<usize>>,
     /// For inputs that hear nothing, by their number of channels.
     silence: BTreeMap<usize, Arc<AudioBuffer<S>>>,
+    /// What the nodes of a loop use, until all of them have done the whole control step.
+    in_loop: Option<Vec<usize>>,
 }
 
 impl<'a, S: Sample> Pool<'a, S> {
@@ -1229,6 +1270,7 @@ impl<'a, S: Sample> Pool<'a, S> {
             channels: Vec::new(),
             free: BTreeMap::new(),
             silence: BTreeMap::new(),
+            in_loop: None,
         }
     }
 
@@ -1249,6 +1291,10 @@ impl<'a, S: Sample> Pool<'a, S> {
     }
 
     fn release(&mut self, buffer: usize) {
+        if let Some(in_loop) = &mut self.in_loop {
+            in_loop.push(buffer);
+            return;
+        }
         let count = self.channels[buffer];
         self.free.entry(count).or_default().push(buffer);
     }
@@ -1262,87 +1308,141 @@ impl<'a, S: Sample> Pool<'a, S> {
     }
 }
 
+/// The sound of an output, for as long as somebody still reads it.
+struct Sound {
+    buffer: usize,
+    /// How many edges have still to read it.
+    readers: usize,
+}
+
 impl Plan {
     /// Finds buffers for nodes that run in this order.
     pub(crate) fn new<S: Sample>(
         parts: &BySlot<Arc<Part>>,
-        order: &[Slot],
+        order: &[Arranged<Slot>],
         pool: &mut Pool<'_, S>,
     ) -> Self {
-        struct Sound {
-            buffer: usize,
-            /// How many edges have still to read it.
-            readers: usize,
-        }
-
         pool.release_all();
-        let outputs = |&slot: &Slot| {
-            let sounds = parts[slot].audio_outputs().map(|_| Sound {
-                buffer: 0,
-                readers: 0,
+        let mut outputs = BySlot::<Vec<Sound>>::default();
+        for own in order {
+            own.each(&mut |&slot| {
+                let sounds = parts[slot].audio_outputs().map(|_| Sound {
+                    buffer: 0,
+                    readers: 0,
+                });
+                outputs.insert(slot, sounds.collect());
             });
-            (slot, sounds.collect::<Vec<_>>())
-        };
-        let mut outputs: BySlot<_> = order.iter().map(outputs).collect();
-        for part in order.iter().map(|&slot| &parts[slot]) {
-            for Output { node, place } in part.sound().map(|way| way.from) {
-                if let Some(outputs) = outputs.get_mut(node) {
-                    outputs[place].readers += 1;
+        }
+        for own in order {
+            own.each(&mut |&slot| {
+                for Output { node, place } in parts[slot].sound().map(|way| way.from) {
+                    if let Some(outputs) = outputs.get_mut(node) {
+                        outputs[place].readers += 1;
+                    }
                 }
-            }
+            });
         }
         let mut plan = Self::default();
-        for &slot in order {
-            let part = &*parts[slot];
-            let lags = part.lags.iter().map(|lag| lag.samples);
-            plan.lag = lags.fold(plan.lag, u64::max);
-            plan.turns.push(Turn {
-                node: slot,
-                buffers: plan.buffers.len(),
-            });
-            match part.kind {
-                PartKind::Source => plan.sources.push(slot),
-                PartKind::Sink => plan.sinks.push(slot),
-                PartKind::Node => {}
-            }
-            let own = plan.buffers.len();
-            plan.buffers
-                .extend(part.sound_layers().map(|layout| pool.take(layout)));
-            let mut over = own..plan.buffers.len();
-            if part.kind == PartKind::Sink {
-                // The application takes its sound after the whole step.
-                over = 0..0;
-            }
-            let mut unread = Vec::new();
-            for (layout, place) in part.audio_outputs().zip(0..) {
-                let buffer = pool.take(layout);
-                plan.buffers.push(buffer);
-                let output = &mut outputs.get_mut(slot).expect("it was added")[place];
-                output.buffer = buffer;
-                if output.readers == 0 {
-                    unread.push(buffer);
-                }
-            }
-            for own in over {
-                pool.release(plan.buffers[own]);
-            }
-            for buffer in unread {
-                pool.release(buffer);
-            }
-            for way in part.sound() {
-                let Some(outputs) = outputs.get_mut(way.from.node) else {
-                    continue;
-                };
-                let output = &mut outputs[way.from.place];
-                output.readers -= 1;
-                if output.readers == 0 {
-                    pool.release(output.buffer);
-                }
-            }
+        for own in order {
+            plan.add(own, parts, &mut outputs, pool);
         }
         // What replaces a sink is written after it, whatever places they are in.
         plan.sinks.sort_by_key(|slot| parts[*slot].serial);
         plan
+    }
+
+    /// All nodes, each before those that hear it.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &Turn> {
+        self.turns.iter().filter_map(|planned| match planned {
+            Planned::Turn(turn) => Some(turn),
+            Planned::Loop { .. } => None,
+        })
+    }
+
+    fn add<S: Sample>(
+        &mut self,
+        next: &Arranged<Slot>,
+        parts: &BySlot<Arc<Part>>,
+        outputs: &mut BySlot<Vec<Sound>>,
+        pool: &mut Pool<'_, S>,
+    ) {
+        let (stretch, turns) = match next {
+            Arranged::Node(slot) => return self.add_node(*slot, &parts[*slot], outputs, pool),
+            Arranged::Loop { stretch, turns } => (*stretch, turns),
+        };
+        // What one of them has written in a stretch is still there when another one has its next turn.
+        let is_outermost = pool.in_loop.is_none();
+        pool.in_loop.get_or_insert_default();
+        let place = self.turns.len();
+        let planned = |count| Planned::Loop {
+            count,
+            stretch: usize::try_from(stretch).unwrap_or(usize::MAX),
+        };
+        self.turns.push(planned(0));
+        for own in turns {
+            self.add(own, parts, outputs, pool);
+        }
+        self.turns[place] = planned(self.turns.len() - place - 1);
+        if is_outermost {
+            let used = pool.in_loop.take();
+            used.into_iter()
+                .flatten()
+                .for_each(|buffer| pool.release(buffer));
+        }
+    }
+
+    fn add_node<S: Sample>(
+        &mut self,
+        slot: Slot,
+        part: &Part,
+        outputs: &mut BySlot<Vec<Sound>>,
+        pool: &mut Pool<'_, S>,
+    ) {
+        let lags = part.lags.iter().map(|lag| lag.samples);
+        self.lag = lags.fold(self.lag, u64::max);
+        self.turns.push(Planned::Turn(Turn {
+            node: slot,
+            buffers: self.buffers.len(),
+        }));
+        match part.kind {
+            PartKind::Source => self.sources.push(slot),
+            PartKind::Sink => self.sinks.push(slot),
+            PartKind::Giver | PartKind::Storer | PartKind::Node => {}
+        }
+        let own = self.buffers.len();
+        self.buffers
+            .extend(part.sound_layers().map(|layout| pool.take(layout)));
+        let mut over = own..self.buffers.len();
+        if part.kind == PartKind::Sink {
+            // The application takes its sound after the whole step.
+            over = 0..0;
+        }
+        let mut unread = Vec::new();
+        for (layout, place) in part.audio_outputs().zip(0..) {
+            let buffer = pool.take(layout);
+            self.buffers.push(buffer);
+            let output = &mut outputs.get_mut(slot).expect("it was added")[place];
+            output.buffer = buffer;
+            if output.readers == 0 {
+                unread.push(buffer);
+            }
+        }
+        for own in over {
+            pool.release(self.buffers[own]);
+        }
+        for buffer in unread {
+            pool.release(buffer);
+        }
+        for way in part.sound() {
+            let Some(outputs) = outputs.get_mut(way.from.node) else {
+                continue;
+            };
+            let output = &mut outputs[way.from.place];
+            output.readers -= 1;
+            if output.readers == 0 {
+                pool.release(output.buffer);
+            }
+        }
     }
 }
 
@@ -1419,11 +1519,9 @@ impl<S: Sample> Wiring<S> {
                 let is_same = |before: &&AudioEdge| {
                     before.number == edge.number && before.arrival.coming == edge.arrival.coming
                 };
-                edge.onset = before
-                    .edges
-                    .iter()
-                    .find(is_same)
-                    .and_then(|same| same.onset);
+                if let Some(same) = before.edges.iter().find(is_same) {
+                    (edge.onset, edge.whole_from) = (same.onset, same.whole_from);
+                }
             }
         }
     }
@@ -1451,6 +1549,7 @@ impl<S: Sample> Wiring<S> {
                     way,
                     arrival,
                     onset: None,
+                    whole_from: None,
                     heard: None,
                 });
             }
