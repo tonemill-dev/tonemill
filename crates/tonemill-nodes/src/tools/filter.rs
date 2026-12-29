@@ -467,24 +467,6 @@ impl Response {
     fn is_neutral(&self) -> bool {
         self.above == self.below
     }
-
-    /// Works out what a filter does at these shares of the way to another response.
-    fn go_toward(&self, other: &Self, shares: &[f64; AT_ONCE], result: &mut [Next; AT_ONCE]) {
-        // One kind of number after the other, so that the compiler computes several places at once.
-        let mut rows = [[0.0; AT_ONCE]; 6];
-        for (place, share) in shares.iter().enumerate() {
-            let numbers = Next::numbers(
-                self.above.toward(other.above, *share),
-                self.below.toward(other.below, *share),
-            );
-            for (row, number) in rows.iter_mut().zip(numbers) {
-                row[place] = number;
-            }
-        }
-        for (place, next) in result.iter_mut().enumerate() {
-            *next = Next(rows.each_ref().map(|row| row[place]));
-        }
-    }
 }
 
 /// The way of a [`Response`] through one control step. As with a [`Line`](tonemill_core::Line),
@@ -679,8 +661,11 @@ pub(crate) fn process_all<'a, S: Sample, const FILTERS: usize>(
     channels.end();
 }
 
-/// For so many samples at a time, the numbers of a filter that moves are worked out.
-const AT_ONCE: usize = 8;
+/// Frames that go through one filter before the next one gets them. While the processor waits for a
+/// result of the first filter, it has the frames of the others at hand, unless they lie too far away.
+/// The compiler unrolls a loop over 8 or fewer completely, and then computes one channel after the
+/// other.
+const AT_ONCE: usize = 12;
 
 /// Lets some channels, side by side, go through filters. Each of these has its states for them.
 fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
@@ -688,39 +673,31 @@ fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
     first: usize,
     mut sound: [&mut [S]; LANES],
 ) {
-    let samples = sound.first().map_or(0, |sound| sound.len());
-    let ways = filters
-        .each_ref()
-        .map(|(_, line)| Way::new(line, first, samples));
-    let are_neutral = ways.each_ref().map(|way| way.is_neutral);
+    let ways = filters.each_ref().map(|(_, line)| Way::new(line, first));
     let mut states = filters.each_ref().map(|(states, _)| Lanes::<LANES> {
         first: std::array::from_fn(|lane| states[lane][0]),
         second: std::array::from_fn(|lane| states[lane][1]),
     });
 
-    let still = ways.each_ref().map(|way| &way.line.to.next);
-    let moving = ways.iter().fold(0, |most, way| most.max(way.before_end));
-    if moving > 0 {
-        let mut numbers = [[Next([0.0; 6]); AT_ONCE]; FILTERS];
-        for start in (0..moving).step_by(AT_ONCE) {
-            for (way, numbers) in ways.iter().zip(&mut numbers) {
-                way.go_on(start, numbers);
+    let samples = sound.first().map_or(0, |sound| sound.len());
+    for start in (0..samples).step_by(AT_ONCE) {
+        let count = AT_ONCE.min(samples - start);
+        let mut sound = sound.each_mut().map(|sound| &mut sound[start..][..count]);
+        // Side by side in memory, both channels fit into one vector.
+        let mut frames = [[0.0; LANES]; AT_ONCE];
+        let frames = &mut frames[..count];
+        for (place, frame) in frames.iter_mut().enumerate() {
+            *frame = sound.each_ref().map(|sound| sound[place].into());
+        }
+        for (states, way) in states.iter_mut().zip(&ways) {
+            way.follow(states, start, frames);
+        }
+        for (place, frame) in frames.iter().enumerate() {
+            for (sound, sample) in sound.iter_mut().zip(frame) {
+                sound[place] = S::from_f64(*sample);
             }
-            let places = (start..moving).zip(0..AT_ONCE).map(|(place, index)| {
-                let numbers = std::array::from_fn(|filter| {
-                    if ways[filter].before_end == 0 {
-                        still[filter]
-                    } else {
-                        &numbers[filter][index]
-                    }
-                });
-                (place, numbers)
-            });
-            states = follow(states, are_neutral, &mut sound, places);
         }
     }
-    let places = (moving..samples).map(|place| (place, still));
-    states = follow(states, are_neutral, &mut sound, places);
 
     for ((all, _), lanes) in filters.into_iter().zip(states) {
         for (state, values) in all
@@ -736,17 +713,17 @@ fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
 struct Way<'l> {
     line: &'l ResponseLine,
     first: usize,
-    /// How many samples of the stretch come before its end.
+    /// How many samples come before its end.
     before_end: usize,
     is_neutral: bool,
 }
 
 impl<'l> Way<'l> {
-    fn new(line: &'l ResponseLine, first: usize, samples: usize) -> Self {
+    fn new(line: &'l ResponseLine, first: usize) -> Self {
         let before_end = if line.from == line.to {
             0
         } else {
-            samples.min((line.step.samples() - 1).saturating_sub(first))
+            (line.step.samples() - 1).saturating_sub(first)
         };
         Self {
             line,
@@ -756,16 +733,51 @@ impl<'l> Way<'l> {
         }
     }
 
-    /// If it moves, works out what it does at some places of the stretch, beginning with this one.
-    fn go_on(&self, start: usize, numbers: &mut [Next; AT_ONCE]) {
-        if self.before_end > 0 {
-            let ResponseLine { from, to, step } = self.line;
-            let place = |index: usize| number(self.first + start + index + 1);
-            let shares = std::array::from_fn(|index| place(index) / number(step.samples()));
-            from.go_toward(to, &shares, numbers);
+    /// Lets at most `AT_ONCE` frames go through the filter, beginning with the one at this place of
+    /// the stretch.
+    #[inline]
+    fn follow<const LANES: usize>(
+        &self,
+        states: &mut Lanes<LANES>,
+        start: usize,
+        frames: &mut [[f64; LANES]],
+    ) {
+        if start < self.before_end {
+            let mut rows = [[0.0; AT_ONCE]; 6];
+            self.numbers(start, &mut rows);
+            states.go_on(frames, &rows, self.is_neutral);
+        } else {
+            states.stay(frames, &self.line.to.next, self.is_neutral);
+        }
+    }
+
+    /// What the filter does at some places of the stretch, beginning with this one.
+    #[inline(never)]
+    fn numbers(&self, start: usize, rows: &mut Rows) {
+        let ResponseLine { from, to, step } = self.line;
+        // Exact, as a control step has a power of two of samples.
+        let sample = 1.0 / number(step.samples());
+        for index in 0..AT_ONCE {
+            let share = number(self.first + start + index + 1) * sample;
+            let numbers = Next::numbers(
+                from.above.toward(to.above, share),
+                from.below.toward(to.below, share),
+            );
+            for (row, number) in rows.iter_mut().zip(numbers) {
+                row[index] = number;
+            }
+        }
+        for (row, last) in rows.iter_mut().zip(to.next.0) {
+            for number in row.iter_mut().skip(self.before_end - start) {
+                *number = last;
+            }
         }
     }
 }
+
+/// The [`Next`] numbers of some places, one kind after the other. So the compiler can work out
+/// several places at once.
+type Rows = [[f64; AT_ONCE]; 6];
 
 /// What a [`Response`] is made of: its poles, and how much of each part of the sound it passes.
 #[derive(Debug, Clone, Copy)]
@@ -860,12 +872,53 @@ impl Next {
 }
 
 /// The states of a filter for one or two channels.
+#[derive(Clone, Copy)]
 struct Lanes<const LANES: usize> {
     first: [f64; LANES],
     second: [f64; LANES],
 }
 
 impl<const LANES: usize> Lanes<LANES> {
+    // The compiler computes both channels at once only if these two are functions of their own, with
+    // references to all that they read and write, and if their loop has at least one frame.
+
+    /// Lets frames go through a filter that stands still.
+    #[inline(never)]
+    fn stay(&mut self, frames: &mut [[f64; LANES]], next: &Next, is_neutral: bool) {
+        self.follow(frames, std::iter::repeat(*next), is_neutral);
+    }
+
+    /// Lets frames go through a filter that moves, each with its numbers.
+    #[inline(never)]
+    fn go_on(&mut self, frames: &mut [[f64; LANES]], rows: &Rows, is_neutral: bool) {
+        let numbers = (0..AT_ONCE).map(|place| Next(rows.each_ref().map(|row| row[place])));
+        self.follow(frames, numbers, is_neutral);
+    }
+
+    #[inline]
+    fn follow(
+        &mut self,
+        frames: &mut [[f64; LANES]],
+        numbers: impl Iterator<Item = Next>,
+        is_neutral: bool,
+    ) {
+        if frames.is_empty() {
+            return;
+        }
+        let mut states = *self;
+        if is_neutral {
+            // The states go on listening, so that nothing clicks once the band changes something.
+            for (frame, next) in frames.iter().zip(numbers) {
+                states.next(&next, *frame);
+            }
+        } else {
+            for (frame, next) in frames.iter_mut().zip(numbers) {
+                *frame = states.next(&next, *frame);
+            }
+        }
+        *self = states;
+    }
+
     #[inline]
     fn next(&mut self, numbers: &Next, input: [f64; LANES]) -> [f64; LANES] {
         let Next([own, cross, through, direct, from_first, from_second]) = numbers;
