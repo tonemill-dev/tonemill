@@ -127,6 +127,8 @@ When the envelope or a knob moves the depth of modulation during a note, each ch
 
 **Breath** is one noise that multiplies the slope of a voice, behind the filter and before the drive. So every harmonic has noise close around it, which follows pitch, level and colour, also in a tone that only the filter makes. The noise reaches half the pitch to each side, at most 100 Hz, and falls twice as fast beyond the pitch. It is bent so that it never exceeds the slope, or the edges of a saw would leap far above the note. Its level is the one on a sine, and waves with strong high harmonics get more. A note begins with more of it, most of which is gone after 0.1 seconds.
 
+A note sounds the same wherever in a control step it begins. The level follows its envelope at each sample. What the filter envelope moves goes in lines from one end of the control step to the other, and where a fast attack, decay or release bends too much for that, the voices with such an envelope go through the step in shorter parts. The other voices do not notice. So the sound of an envelope does not depend on the length of the control step either.
+
 A slow oscillator that follows the tempo returns to the bars within about two cycles after its rate has changed or the music has jumped, and never runs backwards. One that starts again with each note does not follow the bars.
 
 A slow oscillator can take some seconds to its full depth in each note, as vibrato does when somebody plays. All that it moves grows together. The time is fixed when a note starts, and a legato note goes on with the movement of the one before.

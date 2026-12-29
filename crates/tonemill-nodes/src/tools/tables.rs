@@ -550,6 +550,12 @@ impl TableChoice {
         }
     }
 
+    /// The same for a part of the control step, which has so many raised samples. It is only for
+    /// tables that [follow](Self::follow) the pitch.
+    pub(crate) fn during(self, step: ControlStep) -> Self {
+        Self { step, ..self }
+    }
+
     /// The highest frequency in hertz that a harmonic may have.
     pub(crate) fn end(&self) -> f64 {
         self.highest * self.hertz

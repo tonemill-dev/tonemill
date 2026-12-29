@@ -57,6 +57,16 @@ impl SlowPhase {
         self.alone = self.ends;
     }
 
+    /// The same through a part of the control step, from one share of it to another.
+    pub(super) fn part(&self, [from, to]: [f64; 2]) -> Self {
+        Self {
+            ends: [self.at(from), self.at(to)],
+            alone: [self.alone_at(from), self.alone_at(to)],
+            way: self.way * (to - from),
+            hertz: self.hertz,
+        }
+    }
+
     /// The phase after a share of the control step.
     pub(super) fn at(&self, share: f64) -> f64 {
         self.ends[0] + (self.ends[1] - self.ends[0]) * share

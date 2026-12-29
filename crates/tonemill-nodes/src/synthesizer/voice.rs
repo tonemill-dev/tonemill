@@ -1,6 +1,8 @@
 //! What moves a voice: its note, its envelope, the slow oscillators and the parameters, from one
 //! control step to the next.
 
+use std::ops::Range;
+
 use tonemill_core::chance::Chance;
 use tonemill_core::{ControlStep, Line, SampleRate, math};
 
@@ -16,7 +18,7 @@ use crate::tools::{Envelope, EnvelopeRates, Memory, Pass, Slope, Voice, VoiceBan
 /// at full velocity can pass it by up to 5 dB.
 const VOICE_LEVEL: f64 = 0.177;
 
-/// What holds for all voices in a control step.
+/// What holds for all voices in a control step, or in a [part](Self::part) of one.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Shared {
     pub(super) rate: SampleRate,
@@ -36,7 +38,7 @@ pub(super) struct Shared {
 
 impl Shared {
     /// The share of the control step that has passed before one of its samples.
-    fn share(&self, sample: usize) -> f64 {
+    pub(super) fn share(&self, sample: usize) -> f64 {
         number(sample) / number(self.step.samples())
     }
 
@@ -47,6 +49,22 @@ impl Shared {
             *end
         } else {
             start.between(end, self.share(sample))
+        }
+    }
+
+    /// The part of the control step that begins before a sample, as a shorter control step.
+    pub(super) fn part(&self, first: usize, step: ControlStep) -> Self {
+        if step == self.step {
+            return *self;
+        }
+        let ends = [first, first + step.samples()];
+        let shares = ends.map(|sample| self.share(sample));
+        Self {
+            step,
+            time: self.time + first as u64,
+            moments: ends.map(|sample| self.moment(sample)),
+            slow: self.slow.each_ref().map(|slow| slow.part(shares)),
+            ..*self
         }
     }
 
@@ -137,6 +155,10 @@ pub(super) struct Motion {
     since: usize,
     /// The same at the end of the control step, if nothing happens until then.
     later: Envelope,
+    /// For how many samples from `since` on lines would do, if not until then.
+    bends_after: Option<usize>,
+    /// Whether it goes through this control step in parts. Each is to it a control step of its own.
+    pub(super) is_in_parts: bool,
     /// Lines through these reach each sample from `since` on.
     pub(super) ends: [Aim; 2],
     pub(super) unison: [[Unison; 2]; 2],
@@ -176,6 +198,8 @@ impl Motion {
             envelope,
             since: sample,
             later: envelope,
+            bends_after: None,
+            is_in_parts: false,
             ends: [nowhere; 2],
             unison,
         };
@@ -215,17 +239,36 @@ impl Motion {
             }
         }
         self.later.end_step();
+        self.arrive();
+        self.is_in_parts = false;
+    }
+
+    /// Stands at the end of a control step or of a part of one, where the next one begins.
+    pub(super) fn arrive(&mut self) {
         self.envelope = self.later;
         self.since = 0;
         self.ends[0] = self.ends[1];
         self.unison[0] = self.unison[1];
-        for (which, unison) in self.unison[1].iter_mut().enumerate() {
-            unison.follow(
-                self.chosen.counts[which],
-                &shared.moments[1].oscillators[which],
-            );
-        }
+    }
+
+    /// Stands before a sample, where another part begins.
+    pub(super) fn cut(&mut self, shared: &Shared, sample: usize) {
+        self.run_to(shared, sample);
+        self.since = 0;
+        self.ends[0] = self.ends[0].on_way(&self.ends[1], shared.share(sample));
+        let moment = shared.moment(sample);
+        follow(&mut self.unison[0], &self.chosen, &moment);
+    }
+
+    /// Leads from where it stands to the end of a control step or of a part of one.
+    pub(super) fn lead(&mut self, shared: &Shared) {
+        follow(&mut self.unison[1], &self.chosen, &shared.moments[1]);
         self.go(shared, 0);
+    }
+
+    /// After how many samples lines no longer do, if that is before the end.
+    pub(super) const fn bends_after(&self) -> Option<usize> {
+        self.bends_after
     }
 
     /// Hears that the note has changed before a sample.
@@ -354,11 +397,82 @@ impl Motion {
         self.since = sample;
     }
 
-    /// Finds out where the envelope is at the end of the control step.
+    /// Whether a line may stand for the way of the envelope through so many samples. It has gone so
+    /// far in them, and its slope has changed by so much in all.
+    fn is_straight(&self, shared: &Shared, samples: usize, way: f64, bend: f64) -> bool {
+        /// How far the filter may be from where the envelope would have it, in octaves.
+        const CUTOFF: f64 = 0.05;
+        /// The same for the pitch.
+        const PITCH: f64 = 0.01;
+        /// The same for the level of an oscillator and for the depth of modulation, as a share.
+        const DEPTH: f64 = 0.02;
+
+        // There is nothing shorter than a sample.
+        if samples <= 1 {
+            return true;
+        }
+        // No way is further from its line than this.
+        let away = 0.25 * number(samples) * bend;
+        let moment = &shared.moments[1];
+        let common = &moment.common;
+        let cutoff = match self.chosen.filter {
+            Filtering::Off => 0.0,
+            _ => common.envelope_to_cutoff,
+        };
+        let pitch = common.envelope_to_pitch / 12.0;
+        // The frequency goes in a line, and not the pitch.
+        let curve = 0.087 * (pitch * way) * (pitch * way);
+        let [first, second] = moment.oscillators.each_ref();
+        let depths = [
+            common.envelope_to_other,
+            first.envelope_to_level,
+            second.envelope_to_level,
+        ];
+        away * cutoff.abs() <= CUTOFF
+            && away * pitch.abs() + curve <= PITCH
+            && depths.iter().all(|depth| away * depth.abs() <= DEPTH)
+    }
+
+    /// Finds out where the envelope is at the end of the control step, and how far lines would do.
     fn run_later(&mut self, shared: &Shared, sample: usize) -> f64 {
+        let samples = sample..shared.step.samples();
         self.later = self.envelope;
-        run(&mut self.later, shared, sample..shared.step.samples());
+        let slopes = run(&mut self.later, shared, samples.clone());
+        let way = self.later.level() - self.envelope.level();
+        // Within one part of the envelope, the slope changes in one direction only.
+        let is_straight = self.later.is_in_part_of(&self.envelope)
+            && self.is_straight(shared, samples.len(), way, (slopes[1] - slopes[0]).abs());
+        self.bends_after = if is_straight {
+            None
+        } else {
+            self.straight_for(shared, samples)
+        };
         self.later.level()
+    }
+
+    /// How many samples lines would do for: a power of two, or none if they do for all.
+    #[cold]
+    fn straight_for(&self, shared: &Shared, samples: Range<usize>) -> Option<usize> {
+        let mut envelope = self.envelope;
+        let start = envelope.level();
+        let (mut slope, mut bend, mut longest) = (None, 0.0, 1);
+        for (sample, passed) in samples.clone().zip(1_usize..) {
+            let before = envelope.level();
+            run(&mut envelope, shared, sample..sample + 1);
+            let goes = envelope.level() - before;
+            bend += (goes - slope.unwrap_or(goes)).abs();
+            slope = Some(goes);
+            let is_last = passed == samples.len();
+            if (is_last || passed.is_power_of_two())
+                && self.is_straight(shared, passed, envelope.level() - start, bend)
+            {
+                if is_last {
+                    return None;
+                }
+                longest = passed;
+            }
+        }
+        Some(longest)
     }
 
     /// The share of its depth that a slow oscillator has reached at a time.
@@ -447,14 +561,34 @@ impl Motion {
     }
 }
 
-/// Lets the envelope for all but the level go through some samples of a control step.
-fn run(envelope: &mut Envelope, shared: &Shared, samples: std::ops::Range<usize>) {
+/// Lets the copies in unison lie as they do at a moment.
+fn follow(unison: &mut [Unison; 2], chosen: &Chosen, moment: &Moment) {
+    let oscillators = moment.oscillators.iter().zip(chosen.counts);
+    for (unison, (oscillator, count)) in unison.iter_mut().zip(oscillators) {
+        unison.follow(count, oscillator);
+    }
+}
+
+/// Lets the envelope for all but the level go through some samples of a control step, and tells how
+/// far it goes in the first one and in the last one.
+fn run(envelope: &mut Envelope, shared: &Shared, samples: Range<usize>) -> [f64; 2] {
     let sustain = shared.line(|moment| moment.common.filter_sustain);
     let mut levels = [0.0; 32];
+    let mut slopes = None;
     let mut first = samples.start;
     while first < samples.end {
         let count = levels.len().min(samples.end - first);
-        envelope.process(&shared.filter_rates, sustain, first, &mut levels[..count]);
+        let before = envelope.level();
+        let levels = &mut levels[..count];
+        envelope.process(&shared.filter_rates, sustain, first, levels);
+        let goes = levels[0] - before;
+        let last = if count > 1 {
+            levels[count - 1] - levels[count - 2]
+        } else {
+            goes
+        };
+        slopes = Some([slopes.map_or(goes, |[first, _]: [f64; 2]| first), last]);
         first += count;
     }
+    slopes.unwrap_or_default()
 }

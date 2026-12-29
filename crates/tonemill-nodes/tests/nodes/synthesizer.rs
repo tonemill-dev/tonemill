@@ -15,8 +15,8 @@ use tonemill_core::unit::{
     Decibels, Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Semitones,
 };
 use tonemill_core::{
-    Amount, Flicks, Layout, Meter, NoteAction, NoteChange, NoteId, Pitch, Position, Sample, Tempo,
-    Transport, math,
+    Amount, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange, NoteId, Pitch, Position,
+    Sample, Tempo, Transport, math,
 };
 use tonemill_nodes::synthesizer::{
     self as synth, Filtering, SlowWave, StartPhase, Synthesizer, Waveform,
@@ -37,6 +37,9 @@ const WAVES: [Waveform; 4] = [
 const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
 /// The samples of a spectrum.
 const SAMPLES: usize = 1 << 15;
+
+/// Gives a synthesizer some values of its own.
+type Shaped<S> = dyn Fn(Rig<S>) -> Rig<S>;
 
 fn synthesizer<S: Sample>(hz: u32) -> Rig<S> {
     Rig::new::<Synthesizer>(hz, Layout::mono())
@@ -476,17 +479,28 @@ fn the_same_notes_sound_the_same_in_all_blocks() {
         [(at, start(note, pitch, 0.7)), (at + 900, end(note))]
     });
     let melody: Vec<_> = melody.collect();
-    let run = |block| {
-        let rig = synthesizer::<f32>(48_000)
-            .set(synth::VOICES, 3)
-            .with(synth::DRIVE, Decibels(3.0))
-            .play(melody.clone());
-        listen(&rig.block(block), 9_600)
+    let slow = |rig: Rig<f32>| rig;
+    // So fast that control steps are cut.
+    let fast = |rig: Rig<f32>| {
+        rig.with(synth::FILTER_ATTACK, Seconds(0.0001))
+            .with(synth::FILTER_DECAY, Seconds(0.005))
+            .with(synth::FILTER_RELEASE, Seconds(0.005))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(7.0))
     };
-    let whole = run(64);
-    assert!(whole[0].iter().any(|one| one.abs() > 0.05));
-    for block in [1, 7, 31, 48] {
-        assert!(run(block) == whole, "blocks of {block}");
+    let envelopes: [(&str, &Shaped<f32>); 2] = [("slow", &slow), ("fast", &fast)];
+    for (what, shaped) in envelopes {
+        let run = |block| {
+            let rig = synthesizer(48_000)
+                .set(synth::VOICES, 3)
+                .with(synth::DRIVE, Decibels(3.0))
+                .play(melody.clone());
+            listen(&shaped(rig).block(block), 9_600)
+        };
+        let whole = run(64);
+        assert!(whole[0].iter().any(|one| one.abs() > 0.05));
+        for block in [1, 7, 31, 48] {
+            assert!(run(block) == whole, "{what}, blocks of {block}");
+        }
     }
 }
 
@@ -947,6 +961,97 @@ fn the_filter_envelope_moves_modulation_and_oscillators() {
         let [is, should] =
             [faded, whole].map(|rig| harmonic(&settled(rig, 0.25), 440.0 + second, hz));
         assert!((is - should).abs() < 0.05, "{what}: {is} dB, not {should}");
+    }
+}
+
+/// A fast envelope is as strong and as bright wherever in a control step the note begins, and with
+/// control steps of any length.
+#[test]
+fn a_fast_filter_envelope_does_not_depend_on_the_control_step() {
+    let hz = 48_000;
+    let sound = |shaped: &Shaped<f64>, step: usize, place: usize| {
+        let step = ControlStep::new(step).expect("a step");
+        let session = Session::new(rate(hz)).with_step(step);
+        let rig = bare(Rig::in_session::<Synthesizer>(session, Layout::mono()))
+            .with(synth::ATTACK, Seconds(0.0001))
+            .with(synth::FILTER_ATTACK, Seconds(0.0001))
+            .with(synth::FILTER_DECAY, Seconds(0.005))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+            .play([(place, start(1, 45.0, 1.0))]);
+        let mut sound = listen(&shaped(rig), place + 2_400).swap_remove(0);
+        sound.drain(..place);
+        sound.truncate(2_400);
+        sound
+    };
+    let peak = |sound: &[f64]| db(sound.iter().fold(0.0, |peak, x| math::max(x.abs(), peak)));
+    let highs = |sound: &[f64]| {
+        let steps: Vec<_> = sound.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        level(&steps)
+    };
+    let filtered = |rig: Rig<f64>| {
+        rig.with(synth::FILTER, Filtering::Low)
+            .with(synth::CUTOFF, Hertz(100.0))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(7.0))
+    };
+    let bent = |rig: Rig<f64>| rig.with(synth::ENVELOPE_TO_PITCH, Semitones(36.0));
+    let modulated = |rig: Rig<f64>| {
+        rig.with(synth::WAVE.at(0), Waveform::Sine)
+            .with(synth::WAVE.at(1), Waveform::Sine)
+            .with(synth::ENVELOPE_TO_FREQUENCY_MODULATION, Ratio(2.0))
+    };
+    let faded = |rig: Rig<f64>| rig.with(synth::ENVELOPE_TO_OSCILLATOR_LEVEL.at(0), Ratio(1.0));
+    let ways: [(&str, &Shaped<f64>); 4] = [
+        ("cutoff", &filtered),
+        ("pitch", &bent),
+        ("modulation", &modulated),
+        ("level", &faded),
+    ];
+    for (what, shaped) in ways {
+        let expected = sound(shaped, 1, 0);
+        for step in [32, 256] {
+            for place in [0, 1, step / 3, step / 2, step - 1] {
+                let sound = sound(shaped, step, place);
+                let stronger = peak(&sound) - peak(&expected);
+                let brighter = highs(&sound) - highs(&expected);
+                assert!(
+                    stronger.abs() < 0.5 && brighter.abs() < 0.5,
+                    "{what}, from {place} of {step}: {stronger} dB in the peak, {brighter} dB in the highs"
+                );
+            }
+        }
+    }
+}
+
+/// A held note is the same beside others whose envelope goes fast, as only those go through the control
+/// step in parts.
+#[test]
+fn a_fast_envelope_leaves_the_other_voices_alone() {
+    let hz = 48_000;
+    let held = (0, start(1, 45.0, 1.0));
+    let others = [(9_605, start(2, 52.0, 1.0)), (9_632, start(3, 59.0, 0.7))];
+    let play = |melody: &[(usize, NoteAction)]| {
+        let rig = plain(hz)
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::CUTOFF, Hertz(300.0))
+            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(6.0))
+            .with(synth::FILTER_ATTACK, Seconds(0.0001))
+            .with(synth::FILTER_DECAY, Seconds(0.005))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.3))
+            // It moves in curves, so the parts in which it is computed make a difference.
+            .with(synth::SLOW_RESTART.at(0), true)
+            .with(synth::SLOW_RATE.at(0), Rate::Hertz(8.0))
+            .with(synth::SLOW_TO_PITCH.at(0), Semitones(2.0))
+            .play(melody.iter().copied());
+        listen(&rig, 12_000).swap_remove(0)
+    };
+    let alone = [play(&[held]), play(&others)];
+    let together = play(&[held, others[0], others[1]]);
+    for (place, sample) in together.iter().enumerate() {
+        let sum = alone[0][place] + alone[1][place];
+        assert!(
+            (sample - sum).abs() < 1e-9,
+            "sample {place}: {sample}, {sum}"
+        );
     }
 }
 
