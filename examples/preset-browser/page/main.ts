@@ -4,6 +4,7 @@ import { button, element, slider } from "../../../docs/reports/page/controls.ts"
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
 import { Changes } from "./changes.ts";
 import type { Catalog, Reach, State } from "./messages.ts";
+import { Indicators } from "./moves.ts";
 import { capital, part } from "./parts.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
@@ -124,6 +125,7 @@ async function begin() {
   });
 
   const drawing = new Drawing(part("picture"), part("full"), part("span"));
+  const indicators = new Indicators(part("moves"));
   const settings = new Settings(part("groups"), part("none"), notes, (key, value) =>
     change(`value ${key}`, value === undefined ? `reset ${key}` : `set ${key} = ${value}`));
   const share = new Share({
@@ -184,7 +186,9 @@ async function begin() {
     part("reach").textContent = instrument?.isKit
       ? "Each key is another drum, so there is nothing to transpose."
       : reached(state.reach);
-    say("usual", instrument?.melodies.find(({ name }) => name === state.melody)?.text ?? "");
+    const played = instrument?.melodies.find(({ name }) => name === state.melody);
+    say("usual", played?.text ?? "");
+    indicators.use(played?.uses ?? []);
     void share.show();
   };
 
@@ -256,7 +260,11 @@ async function begin() {
 
   function frame(time: number) {
     const isKit = now()?.isKit ?? false;
-    drawing.draw(time, (count) => player.picture(isKit, count));
+    drawing.draw(time, (count) => {
+      const picture = player.picture(isKit, count);
+      indicators.draw(picture?.moves ?? { held: [], pedal: 0 });
+      return picture;
+    });
     say("loud", player.isHeldDown() ? "This is very loud, so it is held down." : "");
     if (messages.missing !== "" && time - missingAt > SHORTLY) say("missing", "");
     requestAnimationFrame(frame);

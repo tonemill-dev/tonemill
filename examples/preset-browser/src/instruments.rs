@@ -6,8 +6,10 @@ use tonemill::nodes::piano::Piano;
 use tonemill::nodes::struck::Struck;
 use tonemill::nodes::synthesizer::Synthesizer;
 use tonemill::nodes::{drums, piano, struck, synthesizer};
+use tonemill::parameter::Key;
 use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
+use tonemill::unit::Ratio;
 
 use crate::melodies::{BEATS, Melody, TUNES};
 
@@ -22,6 +24,9 @@ pub(crate) struct Instrument {
     pub(crate) melodies: &'static [Melody],
     /// Whether each strike has a sound of its own, which has no pitch that a picture could follow.
     pub(crate) is_kit: bool,
+    /// Its own sustain pedal. For any other instrument, the page holds the notes until the pedal of the
+    /// melody goes up.
+    pub(crate) pedal: Option<Key<Ratio>>,
     /// The melody that suits a preset best, by its name or its category. The first that fits counts,
     /// and a preset does without if there is none. The defaults are a preset without a name.
     pub(crate) suggestions: &'static [(&'static str, &'static str)],
@@ -41,12 +46,16 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         add: |types| types.insert(Synthesizer::default()),
         melodies: TUNES,
         is_kit: false,
+        pedal: None,
         suggestions: &[
             ("", "Slow line"),
             ("Blown bottle", "Low line"),
             ("Chord stab", "Short chords"),
             ("Crisp pluck", "Fast notes"),
+            ("Slow pluck", "Low note and chords"),
             ("Metal chime", "Call and answer"),
+            ("Struck glass", "High bells"),
+            ("Tremolo keys", "Broken chords"),
             ("Random steps", "Long note"),
             ("Deep kick", "Rising strength"),
             ("Falling zap", "Call and answer"),
@@ -85,7 +94,8 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         add: |types| types.insert(Piano::default()),
         melodies: TUNES,
         is_kit: false,
-        suggestions: &[("", "Two hands")],
+        pedal: Some(piano::SUSTAIN_PEDAL),
+        suggestions: &[("", "Broken chords")],
         headings: &[
             ("voices", "Notes and level"),
             ("sustain pedal", "Ringing"),
@@ -103,6 +113,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         add: |types| types.insert(Struck),
         melodies: TUNES,
         is_kit: false,
+        pedal: None,
         suggestions: &[
             ("", "Call and answer"),
             ("Soft mallets", "Slow chords"),
@@ -110,13 +121,13 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("Deep wood", "Bass line"),
             ("Dry wood", "Fast notes"),
             ("Steel bars", "Slow line"),
-            ("Music box", "Rising arpeggio"),
+            ("Music box", "High bells"),
             ("Tower bell", "Low line"),
             ("Handbell", "Slow line"),
             ("Wine glasses", "Call and answer"),
             ("Steel string", "Fast notes"),
             ("Long wire", "Long note"),
-            ("Glass dust", "Slow chords"),
+            ("Glass dust", "Long wash"),
             ("bars", "Two hands"),
             ("bells", "Call and answer"),
             ("glass and metal", "Long note"),
@@ -138,6 +149,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         add: |types| types.insert(Drums),
         melodies: BEATS,
         is_kit: true,
+        pedal: None,
         suggestions: &[
             ("", "Plain beat"),
             ("High and tight", "Busy beat"),

@@ -80,6 +80,66 @@ h1 {
   right: 0.25rem;
 }
 
+.moved {
+  margin: 0.5rem 0 0.2rem;
+  color: var(--quiet-ink);
+  font: 0.68rem var(--label);
+}
+
+.moves {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem 0.8rem;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  font: 0.72rem var(--label);
+  list-style: none;
+}
+
+.moves li {
+  display: grid;
+  grid-template-columns: 4rem 1fr;
+  align-items: center;
+  margin: 0;
+}
+
+/* Dimmed, and in its place, as the next melody may need it. */
+.moves .idle {
+  color: var(--quiet-ink);
+}
+
+.idle .track {
+  opacity: 0.45;
+}
+
+.track {
+  position: relative;
+  height: 0.9rem;
+  background: linear-gradient(var(--zero), var(--zero)) center / 100% 1px no-repeat;
+}
+
+.track.middle::before {
+  position: absolute;
+  inset: 0 auto 0 50%;
+  border-left: 1px solid var(--zero);
+  content: "";
+}
+
+/* Drawn as borders, which stay visible where somebody has set their own colors. */
+.track i {
+  position: absolute;
+  inset: 0.15rem auto 0.15rem calc(100% * var(--at) - 1.5px);
+  border-left: 3px solid var(--ink);
+}
+
+.track.filled i {
+  inset: 0.2rem auto auto 0;
+  width: calc(100% * var(--at));
+  border-top: 0.5rem solid var(--ink);
+  border-left: 0;
+}
+
 .transport {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -454,7 +514,7 @@ footer {
 
 /* What does not fit into a low window can be scrolled there. The room at the side is for the frames
    around what has the focus. */
-@media (width >= 62rem) and (height < 47rem) {
+@media (width >= 62rem) and (height < 51rem) {
   .desk {
     max-height: calc(100vh - 3.2rem);
     margin: -0.3rem;
@@ -486,7 +546,7 @@ footer {
 }
 
 /* In a lower window, little would be left beside it. */
-@media (width < 62rem) and (height >= 30rem) {
+@media (width < 62rem) and (height >= 34rem) {
   .strip {
     position: sticky;
     z-index: 1;
@@ -494,7 +554,7 @@ footer {
   }
 
   html {
-    scroll-padding-top: 13rem;
+    scroll-padding-top: 16.5rem;
   }
 }
 
