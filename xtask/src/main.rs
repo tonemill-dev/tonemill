@@ -6,6 +6,7 @@ mod lists;
 mod names;
 mod parts;
 mod run;
+mod sizes;
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};

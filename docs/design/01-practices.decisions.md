@@ -16,3 +16,4 @@
 | 12 | The list of checks is in `xtask`, and CI runs its parts by name, each as a step of its own | design | Two lists would drift apart. Building `xtask` takes moments, as it has no dependencies |
 | 13 | Designs are left out where names are checked | design | They name what is still to be built |
 | 14 | A release needs a weekly run that succeeded and is at most ten days old. Everything else opens an issue | owner | A run that was cancelled or never began has not failed, and would let every release pass unnoticed. Ten days leave room for one late run. The cost: when GitHub fails on that day, somebody has to start the run again |
+| 15 | The WASM programs of the pages have a limit in bytes, about a fifth above their size, which fails the pull request | owner | Growth is cheap to stop while it is small. A limit that only reports is ignored |

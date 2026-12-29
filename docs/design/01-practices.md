@@ -104,7 +104,7 @@ They run on Sonnet. An agent moves to Opus when Sonnet misses planted faults tha
 
 ### Checks of a pull request
 
-Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; whether READMEs, `AGENTS.md` and skills name only files, commands and skills that exist; and whether a change breaks users although its title does not say so.
+Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; whether READMEs, `AGENTS.md` and skills name only files, commands and skills that exist; the size of the WASM programs of the pages; and whether a change breaks users although its title does not say so.
 
 **Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there?
 
