@@ -360,27 +360,28 @@ fn echo() -> NodeSpec {
         .with_value(delay::FEEDBACK_HIGH_CUT, Hertz(4_000.0))
 }
 
-/// Takes the bass down by a few decibels while the kick sounds.
+/// Makes a little room for the kick in the bass. The threshold is high enough that only the stroke
+/// moves it, not all that rings after it: a held note would be heard to dip.
 fn ducker() -> NodeSpec {
     NodeSpec::new(compressor::NAME)
         .with_value(compressor::EXTERNAL, true)
-        .with_value(compressor::THRESHOLD, Decibels(-36.0))
-        .with_value(compressor::RATIO, Plain(4.0))
+        .with_value(compressor::THRESHOLD, Decibels(-26.0))
+        .with_value(compressor::RATIO, Plain(1.3))
         .with_value(compressor::ATTACK, Seconds(0.004))
-        .with_value(compressor::RELEASE, Seconds(0.12))
-        .with_value(compressor::MIX, Ratio(0.55))
+        .with_value(compressor::RELEASE, Seconds(0.06))
 }
 
-/// Follows the whole mix slowly, and takes little.
+/// Holds loud and soft passages a little closer together. It is slower than the beat, or the drums
+/// would move the pad and the organ up and down with them.
 fn glue() -> NodeSpec {
     NodeSpec::new(compressor::NAME)
-        .with_value(compressor::THRESHOLD, Decibels(-20.0))
-        .with_value(compressor::RATIO, Plain(1.8))
+        .with_value(compressor::THRESHOLD, Decibels(-16.0))
+        .with_value(compressor::RATIO, Plain(1.5))
         .with_value(compressor::KNEE, Decibels(12.0))
-        .with_value(compressor::ATTACK, Seconds(0.03))
-        .with_value(compressor::RELEASE, Seconds(0.25))
+        .with_value(compressor::ATTACK, Seconds(0.2))
+        .with_value(compressor::RELEASE, Seconds(3.0))
         .with_value(compressor::SIDECHAIN_LOW_CUT, Hertz(90.0))
-        .with_value(compressor::MAKE_UP, Decibels(3.0))
+        .with_value(compressor::MAKE_UP, Decibels(1.5))
 }
 
 /// Holds the few highest peaks 1 dB below full scale, and leaves all else alone.

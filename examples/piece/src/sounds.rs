@@ -35,7 +35,8 @@ pub fn bass() -> NodeSpec {
         .with_value(synthesizer::VELOCITY_TO_LEVEL, Decibels(12.0))
 }
 
-/// Many saws behind a dark filter.
+/// Many saws behind a dark filter. At a change of chords the tones that end fade about as slowly as the
+/// others come, or the pad would dip there.
 #[must_use]
 pub fn pad() -> NodeSpec {
     NodeSpec::new(synthesizer::NAME)
@@ -58,9 +59,9 @@ pub fn pad() -> NodeSpec {
         .with_value(synthesizer::FILTER_DECAY, Seconds(4.0))
         .with_value(synthesizer::FILTER_SUSTAIN, Ratio(0.5))
         .with_value(synthesizer::FILTER_RELEASE, Seconds(2.5))
-        .with_value(synthesizer::ATTACK, Seconds(1.0))
+        .with_value(synthesizer::ATTACK, Seconds(0.4))
         .with_value(synthesizer::SUSTAIN, Ratio(1.0))
-        .with_value(synthesizer::RELEASE, Seconds(2.2))
+        .with_value(synthesizer::RELEASE, Seconds(3.0))
         .with_value(synthesizer::SLOW_RATE.at(0), Hertz(0.31).into())
         .with_value(synthesizer::SLOW_TO_PITCH.at(0), Semitones(0.03))
         .with_value(synthesizer::SLOW_RATE.at(1), Hertz(0.11).into())
@@ -123,7 +124,8 @@ pub fn piano() -> NodeSpec {
 /// The list of harmonics that the organ plays.
 const DRAWBARS: DataId = DataId::new(0x2f7c_51d8_09ab_e643);
 
-/// Eight pipes for each key, and a speaker that turns slowly.
+/// Eight pipes for each key, and a speaker that turns slowly. One hears that in the pitch: a level that
+/// goes up and down at about the pace of the kick sounds like a compressor.
 #[must_use]
 pub fn organ() -> NodeSpec {
     NodeSpec::new(synthesizer::NAME)
@@ -134,7 +136,7 @@ pub fn organ() -> NodeSpec {
         .with_value(synthesizer::TUNING.at(0), Semitones(-12.0))
         .with_value(synthesizer::TUNING.at(1), Semitones(-12.0))
         .with_value(synthesizer::FINE_TUNING.at(1), Semitones(0.04))
-        .with_value(synthesizer::OSCILLATOR_LEVEL.at(1), Decibels(-12.0))
+        .with_value(synthesizer::OSCILLATOR_LEVEL.at(1), Decibels(-18.0))
         .with_value(synthesizer::CUTOFF, Hertz(5_000.0))
         .with_value(synthesizer::SLOPE, Slope::Db12)
         .with_value(synthesizer::RESONANCE, Ratio(0.0))
@@ -144,7 +146,7 @@ pub fn organ() -> NodeSpec {
         .with_value(synthesizer::RELEASE, Seconds(0.09))
         .with_value(synthesizer::SLOW_RATE.at(0), Hertz(0.85).into())
         .with_value(synthesizer::SLOW_TO_PITCH.at(0), Semitones(0.05))
-        .with_value(synthesizer::SLOW_TO_LEVEL.at(0), Decibels(1.5))
+        .with_value(synthesizer::SLOW_TO_LEVEL.at(0), Decibels(0.5))
         .with_value(synthesizer::VELOCITY_TO_LEVEL, Decibels(10.0))
 }
 
@@ -179,9 +181,10 @@ pub(crate) mod key {
 const PLACES: u32 = 9;
 
 /// Each drum with its key, its level, its place between left and right, and how long it rings beside
-/// what is usual for it. The cymbals are short.
+/// what is usual for it. The cymbals are short. So is the kick: a long tail covers the bass, which then
+/// seems to come back after each stroke.
 const KIT: [(u8, Sound, f64, f64, f64); PLACES as usize] = [
-    (key::KICK, Sound::AcousticBassDrum, 0.0, 0.0, 1.0),
+    (key::KICK, Sound::AcousticBassDrum, 2.5, 0.0, 0.5),
     (key::STICK, Sound::SideStick, -3.0, 0.1, 1.0),
     (key::SNARE, Sound::AcousticSnare, -4.0, 0.0, 1.0),
     (key::HAT, Sound::ClosedHiHat, -4.0, 0.3, 1.0),

@@ -188,12 +188,23 @@ fn the_whole_piece_plays_without_a_condition() {
     for (number, edge) in (1..).zip(edges) {
         listen(&mut graph, number, edge);
     }
-    let into_limiter = |edge: &&Edge| edge.to.end().of == Owner::Node(graph::LIMITER);
-    let edge = graph.edges.values().find(into_limiter).cloned();
-    listen(&mut graph, BEFORE_LIMITER, edge.expect("the mix"));
-    let mut whole = Whole::default();
+    for (sink, node) in [(BEFORE_GLUE, graph::GLUE), (BEFORE_LIMITER, graph::LIMITER)] {
+        let into_node = |edge: &&Edge| edge.to.end().of == Owner::Node(node);
+        let edge = graph.edges.values().find(into_node).cloned();
+        listen(&mut graph, sink, edge.expect("the mix"));
+    }
+    let [before_glue, before_limiter] = [BEFORE_GLUE, BEFORE_LIMITER].map(NodeId::new);
+    let mut whole = Whole {
+        peaks: Peaks::default(),
+        glued: Change::new(before_glue, before_limiter),
+        limited: Change::new(before_limiter, graph::SPEAKERS),
+    };
     play(&graph, &HOW, &mut whole);
-    let Whole { peaks, limited } = whole;
+    let Whole {
+        peaks,
+        glued,
+        limited,
+    } = whole;
 
     let loudest = |blocks: &[f32]| blocks.iter().copied().fold(0.0, larger);
     let mix = &peaks.0[&graph::SPEAKERS];
@@ -201,7 +212,7 @@ fn the_whole_piece_plays_without_a_condition() {
     assert!((-1.1..-0.95).contains(&peak), "peak {peak} dB");
     let tail = loudest(&mix[mix.len() - USUAL as usize / HOW.frames..]);
     assert!(tail < 0.001, "it still sounds: {tail}");
-    assert_eq!(peaks.0.len(), 12);
+    assert_eq!(peaks.0.len(), 13);
     for (sink, blocks) in &peaks.0 {
         let peak = loudest(blocks);
         assert!(peak > 0.02, "what sink {sink} hears of the mix: {peak}");
@@ -213,6 +224,10 @@ fn the_whole_piece_plays_without_a_condition() {
     assert!((-3.0..-1.0).contains(&deepest), "{deepest} dB");
     let [same, all] = [limited.same, limited.all].map(f64::from);
     assert!(same > 0.9 * all, "{same} samples of {all} pass as they are");
+
+    // Beside the gain that it has where the mix is soft. With more, one hears it at work.
+    let taken = decibels(glued.least / glued.most);
+    assert!((-2.0..-0.5).contains(&taken), "the glue takes {taken} dB");
 }
 
 #[test]
@@ -268,7 +283,10 @@ fn the_kick_moves_the_bass_down() {
         10.0 * (level(&with) / level(&without)).log10()
     };
     let during = change(kick + Flicks::new(20 * MILLISECOND));
-    assert!((-8.0..-2.0).contains(&during), "{during} dB");
+    assert!((-3.0..-1.0).contains(&during), "{during} dB");
+    // It is back while the note is still held, or the bass would be heard to pump.
+    let after = change(kick + Flicks::new(250 * MILLISECOND));
+    assert!(after > -0.5, "{after} dB");
     let before = change(Flicks::new(kick.get() - 1_500 * MILLISECOND));
     assert!(before.abs() < 0.1, "{before} dB");
 }
@@ -395,50 +413,58 @@ impl AudioIo<f32> for Peaks {
 }
 
 /// What the test of the whole piece looks at.
-#[derive(Default)]
 struct Whole {
     peaks: Peaks,
-    limited: Limited,
+    glued: Change,
+    limited: Change,
 }
 
 impl AudioIo<f32> for Whole {
     fn write(&mut self, sink: NodeId, first: usize, sound: Audio<'_, f32>) {
         self.peaks.write(sink, first, sound);
+        self.glued.write(sink, first, sound);
         self.limited.write(sink, first, sound);
     }
 }
 
-/// The number of the sink that hears what the limiter does.
+/// The numbers of the sinks that hear the mix on its way.
 const BEFORE_LIMITER: u64 = 11;
+const BEFORE_GLUE: u64 = 12;
 
-/// What the limiter does to the samples that it hears.
-struct Limited {
+/// What happens to the samples between two sinks.
+struct Change {
+    before: NodeId,
+    after: NodeId,
     heard: Vec<f32>,
     given: Vec<f32>,
     all: u32,
-    /// How many it leaves as they are.
+    /// How many stay as they are.
     same: u32,
-    /// The least that is left of a loud sample, as a gain.
+    /// The lowest and the highest gain of a loud sample.
     least: f32,
+    most: f32,
 }
 
-impl Default for Limited {
-    fn default() -> Self {
+impl Change {
+    fn new(before: NodeId, after: NodeId) -> Self {
         Self {
+            before,
+            after,
             heard: Vec::new(),
             given: Vec::new(),
             all: 0,
             same: 0,
-            least: 1.0,
+            least: f32::INFINITY,
+            most: 0.0,
         }
     }
 }
 
-impl AudioIo<f32> for Limited {
+impl AudioIo<f32> for Change {
     fn write(&mut self, sink: NodeId, _: usize, sound: Audio<'_, f32>) {
-        let own = if sink == graph::SPEAKERS {
+        let own = if sink == self.after {
             &mut self.given
-        } else if sink == NodeId::new(BEFORE_LIMITER) {
+        } else if sink == self.before {
             &mut self.heard
         } else {
             return;
@@ -451,8 +477,10 @@ impl AudioIo<f32> for Limited {
         for (heard, given) in self.heard.drain(..).zip(self.given.drain(..)) {
             self.all += 1;
             self.same += u32::from(heard.to_bits() == given.to_bits());
-            if heard.abs() > 0.5 {
-                self.least = -larger(-self.least, -given / heard);
+            if heard.abs() > 0.1 {
+                let gain = given / heard;
+                self.least = -larger(-self.least, -gain);
+                self.most = larger(self.most, gain);
             }
         }
     }
