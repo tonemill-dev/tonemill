@@ -13,7 +13,7 @@ use tonemill_core::{AudioBuffer, Sample, math};
 
 use crate::common::{Delayed, Steering, activity, count, samples};
 pub use crate::common::{IN, OUT};
-use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
+use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, gain, kept};
 pub use crate::tools::Detector;
 use crate::tools::{Band, Filter, FilterKind, MeanLevel, Memory, MovingBand, PeakLevel};
 
@@ -327,6 +327,11 @@ impl<S: Sample> MakeNode<S> for Compressor {
 /// 5 ms later.
 const LOWEST_TONE: f64 = 30.0;
 
+/// Samples of which the reductions are found in one go. Longer stretches are cut.
+const LONGEST: usize = 32;
+/// The most levels that an [`Ear`] finds for each sample.
+const MOST_LEVELS: usize = 2;
+
 /// What finds the level.
 #[derive(Debug)]
 enum Ear<S> {
@@ -351,7 +356,7 @@ impl<S: Sample> Ear<S> {
     const fn levels(&self) -> usize {
         match self {
             Self::Mean(_) => 1,
-            Self::Peaks(_) => 2,
+            Self::Peaks(_) => MOST_LEVELS,
         }
     }
 
@@ -450,26 +455,48 @@ impl<S: Sample> Running<S> {
             quiet,
         } = self.begun;
         let count = self.ear.levels();
-        let levels = self.levels.chunks_exact(count);
-        for (index, (gain, levels)) in self.gains[..frames].iter_mut().zip(levels).enumerate() {
-            let share = (first + index + 1) as f64 / step as f64;
-            let slope = slope_before + (slope - slope_before) * share;
-            let mut sum = 0.0;
-            for level in levels {
-                let power = self.ear.power(*level);
-                let excess = if power <= quiet {
-                    0.0
-                } else {
-                    threshold_before.toward(threshold, share).excess(power)
-                };
-                let excess = self.follower.follow(excess, &pace);
-                sum += if excess == 0.0 {
-                    1.0
-                } else {
-                    math::db_to_gain(-slope * excess)
-                };
+        let levels = self.levels.chunks(count * LONGEST);
+        for (part, (gains, levels)) in self.gains[..frames]
+            .chunks_mut(LONGEST)
+            .zip(levels)
+            .enumerate()
+        {
+            let shares: [f64; LONGEST] = std::array::from_fn(|index| {
+                (first + part * LONGEST + index + 1) as f64 / step as f64
+            });
+            // One loop after the other, as the compiler can compute several places of the first and
+            // the last one side by side. The values are powers first, then by how many decibels each
+            // is too loud, and then what the follower makes of that.
+            let mut values = [0.0; MOST_LEVELS * LONGEST];
+            let values = &mut values[..count * gains.len()];
+            for (value, level) in values.iter_mut().zip(levels) {
+                *value = self.ear.power(*level);
             }
-            *gain = S::from_f64(sum / count as f64);
+            // What is no number is not quiet.
+            if values.iter().all(|power| *power <= quiet) {
+                values.fill(0.0);
+            } else {
+                for (values, share) in values.chunks_exact_mut(count).zip(shares) {
+                    let threshold = threshold_before.toward(threshold, share);
+                    for value in values {
+                        let excess = threshold.excess(*value);
+                        *value = if *value <= quiet { 0.0 } else { excess };
+                    }
+                }
+            }
+            for value in &mut *values {
+                *value = self.follower.follow(*value, &pace);
+            }
+            for ((wanted, values), share) in
+                gains.iter_mut().zip(values.chunks_exact(count)).zip(shares)
+            {
+                let slope = slope_before + (slope - slope_before) * share;
+                let sum: f64 = values
+                    .iter()
+                    .map(|excess| gain(Decibels(-slope * excess)))
+                    .sum();
+                *wanted = S::from_f64(sum / count as f64);
+            }
         }
     }
 }
