@@ -148,12 +148,13 @@ impl<S> World<S> {
             What::Transport(_) | What::Edit(_) | What::Stop(_) => None,
         };
         let before = |edit: &&Entered| edit.order < order && edit.asked <= sample;
-        let meant = self.edits.iter().rposition(|edit| before(&edit))?;
-        let to = place(&self.edits[meant].book);
-        if self.edits[meant].has_applied || to == place(&self.present) {
+        let edits: Vec<_> = self.edits.iter().chain(&self.queued).collect();
+        let meant = *edits.iter().rfind(|edit| before(edit))?;
+        let to = place(&meant.book);
+        if meant.has_applied || to == place(&self.present) {
             return None;
         }
-        let mut edits = self.edits.iter().filter(|edit| !edit.has_applied);
+        let mut edits = edits.into_iter().filter(|edit| !edit.has_applied);
         let first = edits.find(|edit| place(&edit.book) == to);
         first.map(|edit| edit.sample)
     }
@@ -275,8 +276,10 @@ struct Post<'s> {
     waiting: Vec<(usize, &'s Sent)>,
     /// The samples until which messages wait for an edit.
     held: BTreeMap<usize, usize>,
-    /// The sample of the last edit, before which no other one applies.
-    last_edit: usize,
+    /// The sample for which the last edit was sent, and the one at which it applies unless it is late.
+    last_edit: (usize, usize),
+    /// The sample until which the next edit waits for the fades of others.
+    until: usize,
 }
 
 /// The messages of one control step, by the samples at which they apply and for which they were
@@ -292,7 +295,8 @@ impl<'s> Post<'s> {
             edits: edits.into(),
             waiting,
             held: BTreeMap::new(),
-            last_edit: 0,
+            last_edit: (0, 0),
+            until: 0,
         }
     }
 }
@@ -428,6 +432,9 @@ struct World<S> {
     /// What messages reach at present.
     present: Book,
     edits: Vec<Entered>,
+    /// Those that have to wait longer before their nodes are there. They apply in the next control
+    /// step at the earliest.
+    queued: Vec<Entered>,
     /// Players that go on from others, with the sample at which they do so.
     together: Vec<(usize, usize, usize)>,
     players: Vec<Player<S>>,
@@ -452,6 +459,7 @@ impl<S: Sample> Reference<'_, S> {
             latest: Book::default(),
             present: Book::default(),
             edits: Vec::new(),
+            queued: Vec::new(),
             together: Vec::new(),
             players: Vec::new(),
             gains: Vec::new(),
@@ -462,8 +470,7 @@ impl<S: Sample> Reference<'_, S> {
             lost: 0,
         };
         let start = Moment { born: 0, sample: 0 };
-        let has_begun = self.enter(&mut world, graph.clone(), &Edit::default(), start);
-        assert!(has_begun, "nothing is there before the first graph");
+        self.enter(&mut world, graph.clone(), &Edit::default(), start);
         world.present = world.latest.clone();
         let mut sounds = Sounds::new();
         let mut post = Post::new(sent);
@@ -530,16 +537,24 @@ impl<S: Sample> Reference<'_, S> {
                 panic!("only edits are among them");
             };
             let asked = self.asked(sent);
-            let sample = asked.max(post.last_edit).max(end);
+            let (last_asked, last) = post.last_edit;
+            // One for a later time comes at least a control step after one that has waited.
+            let has_waited = last > last_asked && asked > last_asked;
+            let apart = if has_waited { self.step() } else { 0 };
+            let planned = asked.max(last + apart).max(post.until);
+            let sample = planned.max(end);
             if sent.arrives > step || sample >= end + self.step() {
                 break;
             }
-            if !self.edit(world, edit, Moment { born: step, sample }) {
+            let mut edited = world.clone();
+            let moment = Moment { born: step, sample };
+            if let Some(until) = self.edit(&mut edited, edit, moment) {
                 // Those after one that has to wait do so as well.
-                post.last_edit = end + self.step();
+                post.until = until;
                 break;
             }
-            post.last_edit = sample;
+            *world = edited;
+            post.last_edit = (asked, planned);
             world.edits.push(Entered {
                 order: *order,
                 asked,
@@ -549,6 +564,35 @@ impl<S: Sample> Reference<'_, S> {
             });
             post.edits.pop_front();
         }
+        world.queued = self.queued(world, post, step);
+    }
+
+    /// The edits that messages of this control step can be meant for although they have to wait.
+    fn queued(&self, world: &World<S>, post: &Post<'_>, step: usize) -> Vec<Entered> {
+        let end = (step + 1) * self.step();
+        let mut world = world.clone();
+        let edits = post.edits.iter().filter_map(|(order, sent)| {
+            let What::Edit(edit) = &sent.what else {
+                panic!("only edits are among them");
+            };
+            let asked = self.asked(sent);
+            (sent.arrives <= step && asked < end).then(|| {
+                // Only who is there afterwards counts, and that is the same whenever it applies.
+                let moment = Moment {
+                    born: step,
+                    sample: end,
+                };
+                self.edit(&mut world, edit, moment);
+                Entered {
+                    order: *order,
+                    asked,
+                    sample: end,
+                    book: world.latest.clone(),
+                    has_applied: false,
+                }
+            })
+        });
+        edits.collect()
     }
 
     /// Lets everything apply in the order of its samples, the edits of this control step among it.
@@ -725,22 +769,23 @@ impl<S: Sample> Reference<'_, S> {
         world.lost += u64::from(!is_there);
     }
 
-    /// Changes the graph. `false` if that has to wait for the next control step, and then nothing
-    /// has changed.
-    fn edit(&self, world: &mut World<S>, edit: &Edit, moment: Moment) -> bool {
+    /// Changes the graph. If that has to wait, this says until which sample, and what is there is of no
+    /// use but for who would be there.
+    fn edit(&self, world: &mut World<S>, edit: &Edit, moment: Moment) -> Option<usize> {
         let mut graph = world.graph.clone();
         let applied = edit.apply(&mut graph, self.types, self.session);
         applied.expect("it was accepted");
-        let mut edited = world.clone();
-        let has_applied = self.enter(&mut edited, graph, edit, moment);
-        if has_applied {
-            *world = edited;
-        }
-        has_applied
+        self.enter(world, graph, edit, moment)
     }
 
-    /// Goes on with another graph. `false` if there is no order in which that is possible.
-    fn enter(&self, world: &mut World<S>, mut graph: Graph, edit: &Edit, moment: Moment) -> bool {
+    /// Goes on with another graph, or says until which sample that has to wait.
+    fn enter(
+        &self,
+        world: &mut World<S>,
+        mut graph: Graph,
+        edit: &Edit,
+        moment: Moment,
+    ) -> Option<usize> {
         let step = moment.born;
         let (mut replaced, mut renewed) = (BTreeSet::new(), BTreeSet::new());
         let mut edges = BTreeSet::new();
@@ -870,15 +915,15 @@ impl<S: Sample> Reference<'_, S> {
         }
     }
 
-    /// Leads the edges of the graph to its nodes, of which some are fresh, and lets others go.
-    /// `false` if old edges for notes would have to go around with the new ones in this control step.
+    /// Leads the edges of the graph to its nodes, of which some are fresh, and lets others go. Or says
+    /// [until](Self::waits_until) which sample that has to wait.
     fn connect(
         &self,
         world: &mut World<S>,
         fresh: &BTreeSet<NodeId>,
         gone: &[usize],
         before: &Before,
-    ) -> bool {
+    ) -> Option<usize> {
         let moment = before.moment;
         let mut changes = Vec::new();
         for &player in gone {
@@ -909,8 +954,9 @@ impl<S: Sample> Reference<'_, S> {
                 }
             }
         }
-        if self.old_notes_go_around(world, &changes, before) {
-            return false;
+        let until = self.waits_until(world, &changes, before);
+        if until.is_some() {
+            return until;
         }
         self.wait_for_loops(world, &mut changes, before);
         let last = changes
@@ -927,7 +973,7 @@ impl<S: Sample> Reference<'_, S> {
         for changed in changes {
             change(world, changed, before);
         }
-        true
+        None
     }
 
     /// Lets the nodes hear the music later by as much as they have to from now on. That begins when the
@@ -985,110 +1031,106 @@ impl<S: Sample> Reference<'_, S> {
         signal_at(own, &place.0) == Some(Signal::Notes) && own.lag == 0 && before.lags[player] == 0
     }
 
-    /// The players that lead to a place, now or later, when these changes apply.
-    fn sources_of(
-        &self,
-        world: &World<S>,
-        changes: &[Changed],
-        (player, place): (usize, &(String, u32)),
-        before: &Before,
-    ) -> Vec<usize> {
-        let moment = before.moment;
-        let is_changed = is_changed(changes, player, place);
-        let own = &world.players[player];
-        let is_note = signal_at(own, &place.0) == Some(Signal::Notes);
-        let ends_at_once = Self::ends_at_once(world, player, place, before);
-        let layers = own.links.get(place);
-        let layers = layers.map_or(&[][..], |layers| layers);
-        // Old edges for notes are asked about on their own, up to the end of the control step.
-        let start = moment.sample - moment.sample % self.step();
-        let now = if ends_at_once {
-            start + self.step()
-        } else {
-            start
-        };
-        let fade = if is_note { 0 } else { self.fade() };
-        let next = moment.sample + own.lag.max(before.lags[player]);
-        let layers = layers.iter().enumerate().filter(|(at, layer)| {
-            let ends = |later: &Layer| later.begin <= layer.begin || later.begin + fade <= now;
-            let is_gone = layers[at + 1..].iter().any(ends);
-            let is_twin = layer.edit.0 == moment.sample && layer.begin >= next;
-            !is_gone && !(is_changed && (ends_at_once || is_twin))
-        });
-        let ways = layers.filter_map(|(_, layer)| layer.way.player());
-        ways.collect()
-    }
-
-    /// Whether an old edge for notes that ends in this control step would be on a loop with all others.
-    /// There, no node could be the first.
-    fn old_notes_go_around(&self, world: &World<S>, changes: &[Changed], before: &Before) -> bool {
-        let moment = before.moment;
-        let start = moment.sample - moment.sample % self.step();
-        let mut leads: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        let mut old = Vec::new();
-        for (player, own) in world.players.iter().enumerate() {
-            if own.is_over(start) {
-                continue;
-            }
-            for (place, layers) in &own.links {
-                for from in self.sources_of(world, changes, (player, place), before) {
-                    leads.entry(from).or_default().insert(player);
-                }
-                if !Self::ends_at_once(world, player, place, before) {
-                    continue;
-                }
-                for (at, layer) in layers.iter().enumerate() {
-                    let later = layers[at + 1..].iter().map(|later| later.begin);
-                    let end = later.min().unwrap_or(usize::MAX);
-                    let has_given = layer.begin < moment.sample && start < moment.sample;
-                    let is_taken_away = is_changed(changes, player, place) && has_given;
-                    let is_there = layer.begin < end && start < end;
-                    if is_there && (is_taken_away || end <= start + self.step()) {
-                        old.extend(layer.way.player().map(|from| (from, player)));
-                    }
-                }
-            }
-        }
-        for changed in changes {
-            if let Some(from) = changed.way.player() {
-                leads.entry(from).or_default().insert(changed.player);
-            }
-        }
-        for (from, to) in &old {
-            leads.entry(*from).or_default().insert(*to);
-        }
-        let goes_around = |(from, to): &(usize, usize)| reached(&leads, *to).contains(from);
-        old.iter().any(goes_around)
-    }
-
-    /// Where old and new edges form loops, the new ones wait. So does all that changes there and
-    /// right behind. If a node on a loop hears the music less late than before, they wait longer by
-    /// that.
-    fn wait_for_loops(&self, world: &World<S>, changes: &mut Vec<Changed>, before: &Before) {
-        let moment = before.moment;
-        let start = moment.sample - moment.sample % self.step();
-        let heard = |player: usize, place: &(String, u32)| {
-            let from = self.sources_of(world, changes, (player, place), before);
-            let from = from.into_iter().map(|from| world.players[from].id);
-            from.collect::<Vec<_>>()
-        };
-        let mut leads: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
+    /// Everything that leads from one player to another, now or later, when these changes apply, but
+    /// for the edges for notes that end at the sample of the edit. Those come second.
+    fn leads(&self, world: &World<S>, changes: &[Changed], before: &Before) -> [Vec<Pair>; 2] {
+        let start = before.moment.sample - before.moment.sample % self.step();
+        let (mut all, mut old_notes) = (Vec::new(), Vec::new());
         for (player, own) in world.players.iter().enumerate() {
             if own.is_over(start) {
                 continue;
             }
             for place in own.links.keys() {
-                for from in heard(player, place) {
-                    leads.entry(from).or_default().insert(own.id);
+                let from = self.sources_of(own, place, start).into_iter();
+                let pairs = from.map(|from| (from, player));
+                let is_changed = is_changed(changes, player, place);
+                if is_changed && Self::ends_at_once(world, player, place, before) {
+                    old_notes.extend(pairs);
+                } else {
+                    all.extend(pairs);
                 }
             }
         }
-        for changed in &*changes {
-            if let Some(from) = changed.way.player() {
-                let to = world.players[changed.player].id;
-                leads.entry(world.players[from].id).or_default().insert(to);
+        for changed in changes {
+            all.extend(changed.way.player().map(|from| (from, changed.player)));
+        }
+        [all, old_notes]
+    }
+
+    /// The players that lead to a place, from this sample on or later.
+    fn sources_of(&self, own: &Player<S>, place: &(String, u32), start: usize) -> Vec<usize> {
+        let fade = self.fade_at(own, place);
+        let mut sources = Vec::new();
+        for layer in own.links.get(place).into_iter().flatten() {
+            if layer.begin + fade <= start {
+                // Nothing is left of those before it.
+                sources.clear();
+            }
+            sources.extend(layer.way.player());
+        }
+        sources
+    }
+
+    /// How long what comes to a place takes to be whole.
+    fn fade_at(&self, own: &Player<S>, place: &(String, u32)) -> usize {
+        // Notes do not fade.
+        let is_note = signal_at(own, &place.0) == Some(Signal::Notes);
+        if is_note { 0 } else { self.fade() }
+    }
+
+    /// The sample until which an edit has to wait. `None` if it can apply.
+    ///
+    /// If it changes something on a loop, or right before or behind one, all that is there has to be
+    /// whole. An old edge for notes that ends within this control step must not be on a loop with all
+    /// others: there, no node could be the first.
+    fn waits_until(&self, world: &World<S>, changes: &[Changed], before: &Before) -> Option<usize> {
+        let sample = before.moment.sample;
+        let start = sample - sample % self.step();
+        let [mut all, old_notes] = self.leads(world, changes, before);
+        let ids = all
+            .iter()
+            .map(|(from, to)| (world.players[*from].id, world.players[*to].id));
+        let ids = tree(ids);
+        let is_on_loop = |player: &usize| {
+            let id = world.players[*player].id;
+            reached(&ids, id).contains(&id)
+        };
+        let touches = |player: usize, place: &(String, u32)| {
+            let sources = self.sources_of(&world.players[player], place, start);
+            is_on_loop(&player) || sources.iter().any(is_on_loop)
+        };
+        let is_new_there = |changed: &Changed| {
+            touches(changed.player, &changed.place)
+                || changed.way.player().as_ref().is_some_and(is_on_loop)
+        };
+        if changes.iter().any(is_new_there) {
+            let there = world.players.iter().enumerate();
+            let there = there.filter(|(_, own)| !own.is_over(start));
+            let places =
+                there.flat_map(|(player, own)| own.links.iter().map(move |link| (player, link)));
+            let places = places.filter(|(player, (place, _))| touches(*player, place));
+            let whole = places.filter_map(|(player, (place, layers))| {
+                Some(layers.last()?.begin + self.fade_at(&world.players[player], place))
+            });
+            if let Some(whole) = whole.max().filter(|whole| *whole > start) {
+                return Some(whole.next_multiple_of(self.step()));
             }
         }
+        all.extend(&old_notes);
+        let all = tree(all.into_iter());
+        let goes_around = |(from, to): &Pair| reached(&all, *to).contains(from);
+        (start < sample && old_notes.iter().any(goes_around)).then(|| start + self.step())
+    }
+
+    /// Where old and new edges form loops, the new ones wait. So does all that changes there and
+    /// right behind. If a node on a loop hears the music less late than before, they wait longer by
+    /// that.
+    fn wait_for_loops(&self, world: &World<S>, changes: &mut [Changed], before: &Before) {
+        let moment = before.moment;
+        let start = moment.sample - moment.sample % self.step();
+        let [all, _] = self.leads(world, changes, before);
+        let id = |player: usize| world.players[player].id;
+        let leads = tree(all.into_iter().map(|(from, to)| (id(from), id(to))));
         let players = world.players.iter();
         let reached: BTreeMap<_, _> = players
             .map(|own| (own.id, reached(&leads, own.id)))
@@ -1105,68 +1147,18 @@ impl<S: Sample> Reference<'_, S> {
             both.max().unwrap_or(0) + self.late()
         };
 
-        let ends = |player: usize, place: &(String, u32), way: &Way| {
-            let mut ends = heard(player, place);
-            ends.extend(way.player().map(|from| world.players[from].id));
-            ends.push(world.players[player].id);
+        for changed in changes {
+            let own = &world.players[changed.player];
+            let mut ends = Vec::new();
+            if !Self::ends_at_once(world, changed.player, &changed.place, before) {
+                ends = self.sources_of(own, &changed.place, start);
+            }
+            ends.extend(changed.way.player());
+            ends.push(changed.player);
+            let mut ends: Vec<_> = ends.into_iter().map(id).collect();
             ends.retain(is_on_loop);
-            ends
-        };
-        let mut touched = BTreeSet::new();
-        let mut waiting = Vec::new();
-        for (at, changed) in changes.iter().enumerate() {
-            let ends = ends(changed.player, &changed.place, &changed.way);
-            if !ends.is_empty() {
-                waiting.push((at, gap(&ends)));
-                touched.extend(ends);
-            }
+            changed.waits = (!ends.is_empty()).then(|| gap(&ends));
         }
-        let mut others = Vec::new();
-        for (player, own) in world.players.iter().enumerate() {
-            if own.leaves.is_some() {
-                continue;
-            }
-            for (place, layers) in &own.links {
-                let last = layers.last().expect("there is always one");
-                // Notes do not fade.
-                let is_note = signal_at(own, &place.0) == Some(Signal::Notes);
-                let fade = if is_note { 0 } else { self.fade() };
-                let ends_at_once = Self::ends_at_once(world, player, place, before);
-                let now = if ends_at_once {
-                    start + self.step()
-                } else {
-                    start
-                };
-                let is_done = last.begin + fade <= now;
-                if is_done || is_changed(changes, player, place) {
-                    continue;
-                }
-                let ends = ends(player, place, &Way::Nothing);
-                let change = Changed {
-                    player,
-                    place: place.clone(),
-                    way: last.way.clone(),
-                    after: own.lag,
-                    entrance: Entrance::Fades,
-                    waits: Some(gap(&ends)),
-                };
-                others.push((ends, change));
-            }
-        }
-        // What waits there can belong to another loop as well, on which all has to wait then.
-        let mut more = Vec::new();
-        while let Some(next) = others.iter().position(|(ends, _)| {
-            let is_touched = |end| touched.iter().any(|other| is_same(end, other));
-            ends.iter().any(is_touched)
-        }) {
-            let (ends, change) = others.swap_remove(next);
-            touched.extend(ends);
-            more.push(change);
-        }
-        for (at, gap) in waiting {
-            changes[at].waits = Some(gap);
-        }
-        changes.extend(more);
     }
 
     // Fades.
@@ -2218,6 +2210,18 @@ fn new_player<S: Sample>(
         description,
         layouts,
     }
+}
+
+/// From one player to another.
+type Pair = (usize, usize);
+
+/// To which others each one leads.
+fn tree<T: Ord>(pairs: impl Iterator<Item = (T, T)>) -> BTreeMap<T, BTreeSet<T>> {
+    let mut leads: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for (from, to) in pairs {
+        leads.entry(from).or_default().insert(to);
+    }
+    leads
 }
 
 /// The nodes to which others lead from one node, by whatever way.

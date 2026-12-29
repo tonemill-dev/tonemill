@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::condition::{Condition, ParameterNumber, Phase};
 use crate::crossing::{Edited, step_of};
 use crate::edit::{Checked, EditNumber};
-use crate::fade::{Stage, length};
+use crate::fade::length;
 use crate::graph::NodeId;
 use crate::live::{LiveValue, Stand};
 use crate::node::{Node, Session, Signal};
@@ -20,54 +20,66 @@ use crate::parts::{Coming, Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms}
 use crate::past::{NotePast, Past, Taken, events_for, steps_for};
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, LiveValues, NodePast, Output, Outputs,
-    Plan, Playing, Pool, Role, Running, Schedule, Slot, Timed, Turn, Wiring, clusters,
-    describe_gain, order,
+    Plan, Playing, Pool, Role, Running, Schedule, Slot, Timed, Turn, Wiring, describe_gain,
+    on_loops, order,
 };
 use crate::{AudioBuffer, Flicks, Sample, Transport};
 
+/// In which order everything is computed from an edit on.
+#[derive(Debug, Default)]
+struct Plans {
+    first: Plan,
+    /// Those that take the place of the first one, each with what begins in its first control step.
+    next: Vec<(Coming, Plan)>,
+    /// The order in which the nodes run in the last one.
+    order: Vec<Slot>,
+    /// Whether they [rely](Transition::relies) on what other edits have brought being gone.
+    relies: bool,
+}
+
 impl Parts {
-    /// The plans of an edit that begins in this control step: the first one, and those that follow
-    /// it, each with what begins in its first step. Also the order in which the nodes run in the last
-    /// one.
-    fn plans<S: Sample>(
-        &mut self,
-        step: Range<u64>,
-        length: u64,
-        pool: &mut Pool<'_, S>,
-    ) -> (Plan, Vec<(Coming, Plan)>, Vec<Slot>) {
-        if let Ok(order) = self.all.order() {
-            return (Plan::new(&self.all, &order, pool), Vec::new(), order);
+    /// The plans of an edit that begins in this control step.
+    fn plans<S: Sample>(&mut self, step: Range<u64>, length: u64, pool: &mut Pool<'_, S>) -> Plans {
+        let mut plans = Plans::default();
+        let order = self.all.order().or_else(|_| {
+            // Edges form loops, but not at the same time.
+            plans.relies = true;
+            self.cut_silent(step.start, length);
+            self.all.order()
+        });
+        if let Ok(order) = order {
+            plans.first = Plan::new(&self.all, &order, pool);
+            plans.order = order;
+            return plans;
         }
-        // Old and new edges form loops, but not at the same time.
-        self.cut_silent(&step, length);
+        // All that begins and ends on these loops does so with one edit.
         let samples = step.end - step.start;
-        let boundaries = self.all.boundaries(&step);
+        let edges: Vec<_> = self.all.edges().collect();
+        let loops = on_loops(&self.all.numbers(), &edges);
+        let boundaries = self.all.boundaries(&step, &loops);
         let starts = boundaries.iter().map(|coming| coming.begin());
         let starts = starts.map(|begin| begin - begin % samples);
         let starts: Vec<_> = [step.start].into_iter().chain(starts).collect();
         let ends = starts[1..].iter().copied().chain([u64::MAX]);
-        let mut order = Vec::new();
-        let plans = starts.iter().zip(ends).map(|(&start, end)| {
-            let all = self.all.during(&(start..end), length);
-            order = all.order().expect("new edges wait for old ones on a loop");
-            Plan::new(&all, &order, pool)
+        let mut all = starts.iter().zip(ends).map(|(&start, end)| {
+            let all = self.all.during(&(start..end), length, &loops);
+            plans.order = all.order().expect("new edges wait for old ones on a loop");
+            Plan::new(&all, &plans.order, pool)
         });
-        let mut plans = plans.collect::<Vec<_>>().into_iter();
-        let first = plans.next().expect("there is one more than boundaries");
-        (first, boundaries.into_iter().zip(plans).collect(), order)
+        plans.first = all.next().expect("there is one more than boundaries");
+        plans.next = boundaries.into_iter().zip(all).collect();
+        plans
     }
 
-    /// Takes away edges that should be silent by a control step. The audio side can still hear them
-    /// if an edit came to it late.
-    fn cut_silent(&mut self, step: &Range<u64>, length: u64) {
+    /// Takes away the edges of which nothing is left to hear by this sample.
+    fn cut_silent(&mut self, sample: u64, length: u64) {
         for (slot, part) in self.all.clone().iter() {
             for (at, link) in part.links.iter().enumerate() {
-                let stages = link.stages(step.clone(), length).map(|(_, stage)| stage);
-                for (layer, stage) in (0..link.layers.len()).rev().zip(stages) {
-                    if stage == Stage::Gone {
-                        let part = self.all.get_mut(slot).expect("it is the same");
-                        Arc::make_mut(part).links[at].layers[layer].way = None;
-                    }
+                let gone = link.layers.len() - link.remaining(sample, length).len();
+                if gone > 0 {
+                    let part = self.all.get_mut(slot).expect("it is the same");
+                    let layers = &mut Arc::make_mut(part).links[at].layers;
+                    layers[..gone].iter_mut().for_each(|layer| layer.way = None);
                 }
             }
         }
@@ -99,17 +111,12 @@ impl BySlot<Arc<Part>> {
 
     /// What begins on loops after this control step, in the order of time. Of several in one control
     /// step, only one is there.
-    fn boundaries(&self, step: &Range<u64>) -> Vec<Coming> {
-        let places = self.iter().map(|(slot, _)| slot).zip(0..);
-        let places: BySlot<usize> = places.collect();
-        let edges = self.edges().map(|(from, to)| (places[from], places[to]));
-        let clusters = clusters(self.iter().count(), &edges.collect::<Vec<_>>());
+    fn boundaries(&self, step: &Range<u64>, loops: &BySlot<usize>) -> Vec<Coming> {
         let mut comings = BTreeMap::new();
         for (reader, part) in self.iter() {
-            let own = clusters[places[reader]];
-            if own.is_none() {
+            let Some(own) = loops.get(reader) else {
                 continue;
-            }
+            };
             let layers = part.links.iter().flat_map(|link| {
                 let layers = link.layers.iter();
                 layers.map(|layer| (layer, link.needs_from(layer)))
@@ -118,7 +125,7 @@ impl BySlot<Arc<Part>> {
                 let (Some(way), Some(coming)) = (&layer.way, layer.coming) else {
                     continue;
                 };
-                if begin >= step.end && clusters[places[way.from.node]] == own {
+                if begin >= step.end && loops.get(way.from.node) == Some(own) {
                     comings.insert(begin / (step.end - step.start), coming);
                 }
             }
@@ -126,14 +133,19 @@ impl BySlot<Arc<Part>> {
         comings.into_values().collect()
     }
 
-    /// The parts with the edges that can be heard in some of these samples.
-    fn during(&self, samples: &Range<u64>, length: u64) -> Self {
+    /// The parts without the edges on loops that cannot be heard in any of these samples. How far
+    /// others are by then is not known.
+    fn during(&self, samples: &Range<u64>, length: u64, loops: &BySlot<usize>) -> Self {
         let mut parts = self.clone();
         for (slot, part) in self.iter().filter(|(_, part)| part.is_fading()) {
             let mut view = Part::clone(part);
             for (link, own) in part.links.iter().zip(&mut view.links) {
                 let length = if link.is_for_notes() { 0 } else { length };
                 for ((layer, span), own) in link.spans().zip(own.layers.iter_mut().rev()) {
+                    let from = own.way.as_ref().and_then(|way| loops.get(way.from.node));
+                    if from.is_none() || from != loops.get(slot) {
+                        continue;
+                    }
                     // In the control step in which another one takes its place both are needed.
                     let is_over = span.end.saturating_add(length) <= samples.start;
                     if span.is_empty() || is_over || link.needs_from(layer) >= samples.end {
@@ -429,10 +441,15 @@ pub(crate) struct Growth<S> {
 /// Everything that an edit brings to the audio side. It comes back with what was there before.
 pub(crate) struct Transition<S> {
     pub(crate) number: EditNumber,
-    /// The sample from which on it is to apply.
+    /// The sample at which it is to apply, as the control side has planned.
     pub(crate) sample: u64,
     /// The sample at which it does. If it came too late, that is a later one.
     pub(crate) moment: u64,
+    /// Whether its plans leave out what other edits have brought and should be gone by then. So that
+    /// this is so, it applies later by at least as much as they do.
+    pub(crate) relies: bool,
+    /// Whether another edit was to apply at the same sample and has done so before this one.
+    pub(crate) is_behind: bool,
     /// How many samples later its fades are over.
     pub(crate) length: u64,
     pub(crate) growth: Growth<S>,
@@ -458,8 +475,6 @@ pub(crate) struct Transition<S> {
 pub(crate) struct Ingredients<'a, S> {
     pub(crate) session: &'a Session,
     pub(crate) checked: &'a Checked,
-    /// The sample from which on the edit is to apply.
-    pub(crate) sample: u64,
     /// Any one, as the audio side knows which.
     pub(crate) transport: Transport,
     /// The nodes that were made for this edit.
@@ -480,8 +495,13 @@ impl<S: Sample> Transition<S> {
         let mut pool = Pool::new(session);
         let (fade, step) = (edited.fade, step_of(session));
         let start = fade.sample - fade.sample % step;
-        let (plan, plans, mut order) = to.plans(start..start + step, length(session), &mut pool);
-        let mut first = Exchange::between(from, &to, plan, &mut pool);
+        let Plans {
+            first,
+            next: plans,
+            mut order,
+            relies,
+        } = to.plans(start..start + step, length(session), &mut pool);
+        let mut first = Exchange::between(from, &to, first, &mut pool);
         // The audio side can have finished these fades by then, which the plan does not know.
         for (slot, part) in to.all.iter() {
             let before = from.all.get(slot);
@@ -514,8 +534,10 @@ impl<S: Sample> Transition<S> {
         let rest = Memories::between(before, (&settled, &to.rest), session);
         let transition = Self {
             number: fade.edit,
-            sample: ingredients.sample,
+            sample: fade.sample,
             moment: 0,
+            relies,
+            is_behind: false,
             length: edited.fades.end,
             growth: Growth::new(rooms, ingredients.hands, session, ingredients.transport),
             first,

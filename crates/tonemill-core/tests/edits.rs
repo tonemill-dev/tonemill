@@ -3344,10 +3344,10 @@ fn nodes_for_notes_that_change_places_do_so_at_the_next_control_step() {
         let applied = applied.filter(|(what, ..)| *what != "over");
         applied.map(|(what, _, at)| (what, at)).collect::<Vec<_>>()
     };
-    // It is not late, and one that is sent for a time after it comes after it.
+    // It is not late, and one that is sent for a later time comes a control step after it.
     assert_eq!(
         applied(vec![(970, quieter()), (980, swap()), (985, quieter())]),
-        [("applied", 970), ("applied", 992), ("applied", 992)]
+        [("applied", 970), ("applied", 992), ("applied", 1024)]
     );
     // At the beginning of a step nothing has to wait, and neither if something else changes there.
     assert_eq!(applied(vec![(992, swap())]), [("applied", 992)]);
@@ -3399,7 +3399,7 @@ fn an_edit_waits_only_for_old_notes_that_would_go_around() {
     assert_eq!(applied(&[cut(970), (980, back(5, 3))]), [970, 992]);
     assert_eq!(applied(&[cut(960), (980, back(5, 3))]), [960, 980]);
     assert_eq!(applied(&[cut(900), (980, back(5, 3))]), [900, 980]);
-    // An edge that is taken away before it has given anything is on no loop.
+    // An edge that is taken away before it has given anything makes no difference to that.
     let mut turned = vec![gone(23), gone(20)];
     turned.extend(back(5, 3));
     let twice = [
@@ -3407,12 +3407,13 @@ fn an_edit_waits_only_for_old_notes_that_would_go_around() {
         (980, turned),
     ];
     assert_eq!(applied(&twice), [980, 992]);
+    // But it counts itself, as the edit that takes it away can come late.
     let come_and_go = [
         cut(900),
         (980, vec![edge(23, between(3, 5))]),
         (980, vec![gone(23), edge(22, between(5, 3))]),
     ];
-    assert_eq!(applied(&come_and_go), [900, 980, 980]);
+    assert_eq!(applied(&come_and_go), [900, 980, 992]);
 }
 
 #[test]
@@ -3806,7 +3807,8 @@ fn a_sink_in_another_layout_gives_its_sound_beside_the_old_one_while_they_fade()
 
 #[test]
 fn as_many_edits_as_there_is_room_for_can_apply_before_the_application_asks() {
-    const MOST: u64 = 64;
+    // They leave a quarter of the room to messages.
+    const MOST: u64 = 48;
     let core = core().with_queue_size(64);
     let (mut control, mut audio) = core.start(&studio()).expect("a right graph");
     for _ in 0..MOST {
@@ -3817,6 +3819,10 @@ fn as_many_edits_as_there_is_room_for_can_apply_before_the_application_asks() {
         refused(&mut control, more, When::Now).1,
         EditErrorReason::Full
     );
+    for _ in 0..16 {
+        let sent = control.send_value(NodeId::new(4), LEVEL, When::Now, Ratio(1.0));
+        sent.expect("room");
+    }
     // What it withdraws has room beside them.
     for _ in 0..8 {
         control
@@ -3825,7 +3831,7 @@ fn as_many_edits_as_there_is_room_for_can_apply_before_the_application_asks() {
     }
     Device::new(1000.0).play(&mut audio, 1000);
     let told = of_edits(control.take_conditions());
-    assert_eq!(told.len(), 2 * 64);
+    assert_eq!(told.len(), 2 * 48);
 }
 
 #[test]

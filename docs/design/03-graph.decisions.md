@@ -2,7 +2,7 @@
 
 | # | Decision | By | Why |
 |---|----------|----|-----|
-| 1 | Edits move with the latency, time decides which graph a message reaches, a replacement begins with its own values and a changed setting keeps them, what ends notes, no edit waits for another, how CV is read between control steps, the latency of a loop counts outside it, edges go with a removed node, sinks that start and stop by edits, inputs that a node only listens to, types that ask for whole control steps, transport changes come with their sample, all sinks are lined up, notes cannot loop, clearing is an edit, 64 note events for each output and step | design | They came out of the prototype |
+| 1 | Edits move with the latency, time decides which graph a message reaches, a replacement begins with its own values and a changed setting keeps them, what ends notes, an edit waits for others only on a loop, how CV is read between control steps, the latency of a loop counts outside it, edges go with a removed node, sinks that start and stop by edits, inputs that a node only listens to, types that ask for whole control steps, transport changes come with their sample, all sinks are lined up, notes cannot loop, clearing is an edit, 64 note events for each output and step | design | They came out of the prototype |
 | 2 | Fades last 10 ms and follow an S whose gains add up to one | owner | Old and new are mostly the same sound, which then keeps its level. A tone that is switched off within 5 ms leaves -91 dB above 6 kHz, with a straight line -62. For a bass that is removed alone, 10 ms are softer. Curves and values that are sent are not edits and keep their times |
 | 3 | The audio side keeps nodes in fixed places, and an edit names the places that change | design | Handing over all of 3,066 nodes took 367 µs, naming what changes 4 µs |
 | 4 | An edge with gain 1 between equal layouts is read without copying | design | Most edges are like that |
@@ -21,3 +21,4 @@
 | 17 | Events of 16 full control steps, and 256 changes of the transport, can wait behind latency | latency | Room for every step to be full would take far more, and hardly any music needs it |
 | 18 | An event outside the time that a node was asked for goes to the nearest sample, and is reported | latency | No end of a note is lost, and the author learns of it |
 | 19 | Effects that change places leave one gap for each loop, not for each edit | latency | Exchanges that have nothing to do with the loop stay without a gap |
+| 20 | At most 32 edits wait for the fades of others, and edits take three quarters of the queue at most | edits | What each carries of those before it makes work and memory grow with the square of their number. Notes and values always find some room |

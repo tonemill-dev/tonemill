@@ -210,6 +210,7 @@ pub(crate) fn queue<S>(size: usize) -> (ControlEnd<S>, AudioEnd<S>) {
         reported,
         shared: Arc::clone(&shared),
         size,
+        edits: 0,
     };
     let audio = AudioEnd {
         sent,
@@ -231,13 +232,20 @@ pub(crate) struct ControlEnd<S> {
     reported: Consumer<Condition>,
     shared: Arc<Shared>,
     size: usize,
+    /// How many of those that are counted are edits.
+    edits: usize,
 }
 
 impl<S> ControlEnd<S> {
-    /// Whether there is room for another message or edit.
-    pub(crate) fn has_room(&self) -> bool {
+    /// Whether there is room for another message.
+    fn has_room(&self) -> bool {
         // `Acquire` shows the room that the audio side has made in the ring as well.
         self.shared.used.load(Memory::Acquire) < self.size
+    }
+
+    /// Whether there is room for another edit. They leave a quarter of all room to messages.
+    pub(crate) fn has_room_for_edit(&self) -> bool {
+        self.has_room() && self.edits < self.size - self.size / 4
     }
 
     /// Sends a message, unless there is no room.
@@ -247,7 +255,9 @@ impl<S> ControlEnd<S> {
 
     /// Sends an edit, unless there is no room.
     pub(crate) fn send_edit(&mut self, edit: Box<Transition<S>>) -> Result<(), Full> {
-        self.push(Sent::Edit(edit))
+        self.push(Sent::Edit(edit))?;
+        self.edits += 1;
+        Ok(())
     }
 
     /// Takes back messages from a time on, which is that of this sample.
@@ -296,6 +306,12 @@ impl<S> ControlEnd<S> {
     /// Makes room for so many others.
     pub(crate) fn free(&self, count: usize) {
         self.shared.used.fetch_sub(count, Memory::Relaxed);
+    }
+
+    /// The same for an edit.
+    pub(crate) fn free_edit(&mut self) {
+        self.edits -= 1;
+        self.free(1);
     }
 
     /// The first sample that is not computed yet.
@@ -413,12 +429,22 @@ impl<S: Sample> AudioEnd<S> {
         self.send_back(Back::Withdrawn(applied));
     }
 
-    /// The next edit that applies before a sample. From here on it cannot be withdrawn.
-    pub(crate) fn next_edit(&mut self, before: u64) -> Option<Box<Transition<S>>> {
-        self.edits.front().filter(|edit| edit.sample < before)?;
+    /// The edits that wait, in their order.
+    pub(crate) fn edits(&self) -> impl Iterator<Item = &Transition<S>> + Clone {
+        self.edits.iter().map(|edit| &**edit)
+    }
+
+    /// The next edit if it applies before a sample, and the sample at which it does. From here on it
+    /// cannot be withdrawn.
+    pub(crate) fn next_edit(
+        &mut self,
+        before: u64,
+        moment: impl Fn(&Transition<S>) -> u64,
+    ) -> Option<(Box<Transition<S>>, u64)> {
+        let moment = Some(moment(self.edits.front()?)).filter(|moment| *moment < before)?;
         let edit = self.edits.pop_front()?;
         self.applied = Some(edit.number);
-        Some(edit)
+        Some((edit, moment))
     }
 
     /// The next message that applies before a sample. Of several at the same sample, that is the one
