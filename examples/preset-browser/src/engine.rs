@@ -522,8 +522,8 @@ impl Engine {
     /// Sends everything of the melody before a time that the core does not have yet.
     fn play_until(&mut self, end: Flicks) -> Result<(), String> {
         // Each key of a kit is a drum, and not a pitch.
-        let is_struck = self.sound.instrument.is_struck;
-        let transposition = if is_struck { 0 } else { self.transposition };
+        let is_kit = self.sound.instrument.is_kit;
+        let transposition = if is_kit { 0 } else { self.transposition };
         let now = self.now();
         // The eye follows a bend from piece to piece, and a little longer, to where it ends.
         let held = self.playing.iter().flat_map(|playing| &playing.held);

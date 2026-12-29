@@ -26,7 +26,7 @@ export class Drawing {
   readonly #full: HTMLElement;
   readonly #span: HTMLElement;
   readonly #isCalm = matchMedia("(prefers-reduced-motion: reduce)");
-  #isStruck: boolean | undefined;
+  #isKit: boolean | undefined;
   #last = 0;
 
   constructor(svg: SVGSVGElement, full: HTMLElement, span: HTMLElement) {
@@ -37,11 +37,11 @@ export class Drawing {
   }
 
   /// Rules the paper: a strong line for each cycle, or for each 10 ms of a stroke.
-  rule(isStruck: boolean) {
-    if (isStruck === this.#isStruck) return;
-    this.#isStruck = isStruck;
-    const parts = isStruck ? 5 : CYCLES;
-    const faint = isStruck ? 2 : 4;
+  rule(isKit: boolean) {
+    if (isKit === this.#isKit) return;
+    this.#isKit = isKit;
+    const parts = isKit ? 5 : CYCLES;
+    const faint = isKit ? 2 : 4;
     const lines = Array.from({ length: parts * faint + 1 }, (_, index) => {
       const x = (WIDTH * index) / (parts * faint);
       return line(index % faint === 0 ? "strong" : "faint", x, 0, x, HEIGHT);
@@ -49,7 +49,7 @@ export class Drawing {
     for (const share of [0.25, 0.75]) lines.push(line("faint", 0, HEIGHT * share, WIDTH, HEIGHT * share));
     lines.push(line("zero", 0, MIDDLE, WIDTH, MIDDLE));
     this.#svg.replaceChildren(...lines, this.#trace);
-    this.#span.textContent = isStruck ? "The first 50 ms of each stroke" : `${CYCLES} cycles of the lowest note`;
+    this.#span.textContent = isKit ? "The first 50 ms of each stroke" : `${CYCLES} cycles of the lowest note`;
     this.#trace.setAttribute("points", `0,${MIDDLE} ${WIDTH},${MIDDLE}`);
   }
 

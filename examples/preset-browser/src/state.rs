@@ -41,7 +41,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
                 "text",
                 Json::text(types.text(instrument.name).unwrap_or_default()),
             ),
-            ("isStruck", Json::Bool(instrument.is_struck)),
+            ("isKit", Json::Bool(instrument.is_kit)),
             ("presets", Json::list(presets)),
             ("melodies", Json::list(melodies)),
         ])

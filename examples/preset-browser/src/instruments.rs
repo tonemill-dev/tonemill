@@ -19,7 +19,7 @@ pub(crate) struct Instrument {
     /// What it can play. The first one is chosen at the beginning.
     pub(crate) melodies: &'static [Melody],
     /// Whether each strike has a sound of its own, which has no pitch that a picture could follow.
-    pub(crate) is_struck: bool,
+    pub(crate) is_kit: bool,
     /// The melody that suits a preset best, by its name or its category. The first that fits counts,
     /// and a preset does without if there is none.
     pub(crate) suggestions: &'static [(&'static str, &'static str)],
@@ -38,7 +38,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         name: synthesizer::NAME,
         add: |types| types.insert(Synthesizer::default()),
         melodies: TUNES,
-        is_struck: false,
+        is_kit: false,
         suggestions: &[
             ("Blown bottle", "Low line"),
             ("Chord stab", "Short chords"),
@@ -81,7 +81,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         name: struck::NAME,
         add: |types| types.insert(Struck),
         melodies: TUNES,
-        is_struck: false,
+        is_kit: false,
         suggestions: &[],
         headings: &[
             ("voices", "Notes and level"),
@@ -97,7 +97,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         name: drums::NAME,
         add: |types| types.insert(Drums),
         melodies: BEATS,
-        is_struck: true,
+        is_kit: true,
         suggestions: &[],
         headings: &[
             ("voices", "The whole kit"),

@@ -11,7 +11,7 @@ npm --prefix examples/preset-browser run build
 npm --prefix examples/preset-browser run preview
 ```
 
-The built page is in `dist`, for any web server and any folder on it. It does not work when opened as a file. `npm --prefix examples/preset-browser run dev` shows changes to the page at once.
+The built page is in `dist`, for any web server and any folder on it. It does not work when opened as a file, and browsers play its sound only from `localhost` or over HTTPS. `npm --prefix examples/preset-browser run dev` shows changes to the page at once.
 
 ## What is where
 
@@ -25,6 +25,7 @@ The built page is in `dist`, for any web server and any folder on it. It does no
 | `src/state.rs`, `src/json.rs` | What the page is told |
 | `page/worker.ts`, `page/speaker.ts`, `page/player.ts` | The way of the sound: computed ahead in a worker, taken on the thread of the device, controlled by the page |
 | `page/scope.ts` | Which part of the sound the picture shows, so that a steady note stands still |
+| `page/changes.ts` | The order in which changes happen |
 | `page/settings.ts` | The panel, built from what the engine says about its parameters |
 
 Fonts, colors, sliders and the few system calls for the program are those of the [reports](../../docs/reports).

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { start } from "../../../docs/reports/page/wasi.ts";
 import { Changes } from "./changes.ts";
-import { Queue } from "./queue.ts";
+import { Queue, bounded } from "./queue.ts";
 import { Height, Memory, Scope, drawn } from "./scope.ts";
 import { linkTo, textOf } from "./share.ts";
 
@@ -143,6 +143,11 @@ test("the height does not jump about", () => {
   assert.equal(height.fit(0.05, 11.1), 1);
   assert.equal(height.fit(0.05, 14), 1 / 16);
   assert.equal(height.fit(0, 18), 1 / 16);
+});
+
+test("whatever the engine computes stays within full scale", () => {
+  const { NaN: none, POSITIVE_INFINITY: most, NEGATIVE_INFINITY: least } = Number;
+  assert.deepEqual([...bounded(Float32Array.of(0.5, -0.25, 4.8, -3, none, most, least))], [0.5, -0.25, 1, -1, 0, 1, -1]);
 });
 
 test("sound that is late counts as missing, and comes when it is there", () => {

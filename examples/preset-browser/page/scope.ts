@@ -115,11 +115,11 @@ export class Scope {
   }
 
   /// The view when everything before a frame has been heard. `undefined` before the first note.
-  view(heard: number, isStruck: boolean): View | undefined {
+  view(heard: number, isKit: boolean): View | undefined {
     // After hours in a hidden tab there are very many, and to take them away one by one would be slow.
     const next = this.#events.findIndex(({ frame }) => frame > heard);
     for (const event of this.#events.splice(0, next < 0 ? this.#events.length : next)) this.#take(event);
-    if (isStruck) {
+    if (isKit) {
       const start = this.#strike;
       return Number.isFinite(start) ? { start, length: STRIKE * this.#rate, cycles: 0 } : undefined;
     }

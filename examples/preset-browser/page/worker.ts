@@ -3,6 +3,7 @@
 import address from "../program/bin/preset-browser.wasm?url";
 import { type Started, start } from "../../../docs/reports/page/wasi.ts";
 import type { FromWorker, Heading, Sound, Taken, ToWorker } from "./messages.ts";
+import { bounded } from "./queue.ts";
 
 /// How many frames are computed at once. A command waits for no more than these.
 const FRAMES = 512;
@@ -38,8 +39,7 @@ function compute() {
   const heading: Heading & { error?: string } = JSON.parse(new TextDecoder().decode(printed.subarray(0, end)));
   if (heading.error !== undefined) throw new Error(heading.error);
   for (const text of heading.reports) say({ kind: "report", text });
-  // Whatever happens in an instrument, the output gets numbers within full scale.
-  const sound = new Float32Array(printed.slice(end + 1).buffer).map((sample) => Math.max(-1, Math.min(1, sample)) || 0);
+  const sound = bounded(new Float32Array(printed.slice(end + 1).buffer));
   return { heading, left: sound.slice(0, FRAMES), right: sound.slice(FRAMES) };
 }
 

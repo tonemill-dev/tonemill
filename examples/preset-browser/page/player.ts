@@ -1,7 +1,6 @@
 /// Brings the sound of the engine to the loudspeaker, and tells the page what is heard.
 
 import type { FromWorker, Taken, ToWorker } from "./messages.ts";
-import { Queue } from "./queue.ts";
 import { Height, Memory, Scope, type View, drawn } from "./scope.ts";
 import speakerAddress from "./speaker.ts?worker&url";
 
@@ -72,27 +71,12 @@ export class Player {
     const { port1: forWorker, port2: forSpeaker } = new MessageChannel();
     const rate = this.#context.sampleRate;
     this.#say({ kind: "start", rate, speaker: forWorker }, [forWorker]);
-    // Browsers have worklets only for pages with a safe address. Everywhere else, as on a local
-    // network, the old way does it, on the thread of the page.
-    if (this.#context.audioWorklet) {
-      await this.#context.audioWorklet.addModule(speakerAddress);
-      const options = { numberOfInputs: 0, outputChannelCount: [2] };
-      const speaker = new AudioWorkletNode(this.#context, "speaker", options);
-      speaker.port.onmessage = ({ data }: MessageEvent<Taken>) => this.#take(data);
-      speaker.port.postMessage(forSpeaker, [forSpeaker]);
-      speaker.connect(this.#volume);
-    } else {
-      const queue = new Queue();
-      forSpeaker.onmessage = ({ data }) => queue.push(...data);
-      const speaker = this.#context.createScriptProcessor(1024, 0, 2);
-      speaker.onaudioprocess = ({ outputBuffer, playbackTime }) => {
-        const missing = queue.take(outputBuffer.getChannelData(0), outputBuffer.getChannelData(1));
-        const taken = { frames: queue.taken, time: playbackTime + outputBuffer.duration, missing };
-        forSpeaker.postMessage(taken);
-        this.#take(taken);
-      };
-      speaker.connect(this.#volume);
-    }
+    await this.#context.audioWorklet.addModule(speakerAddress);
+    const options = { numberOfInputs: 0, outputChannelCount: [2] };
+    const speaker = new AudioWorkletNode(this.#context, "speaker", options);
+    speaker.port.onmessage = ({ data }: MessageEvent<Taken>) => this.#take(data);
+    speaker.port.postMessage(forSpeaker, [forSpeaker]);
+    speaker.connect(this.#volume);
   }
 
   /// Sends a command to the engine. The answer is JSON.
@@ -143,13 +127,13 @@ export class Player {
   }
 
   /// What is heard at this moment, or nothing while the output is off.
-  picture(isStruck: boolean, count: number): Picture | undefined {
+  picture(isKit: boolean, count: number): Picture | undefined {
     if (!this.#isOn) return undefined;
     const heard = this.#heard();
-    const view = this.#scope.view(heard, isStruck);
+    const view = this.#scope.view(heard, isKit);
     if (!view) return undefined;
     const points = drawn(this.#memory, view, count);
-    if (isStruck) {
+    if (isKit) {
       // The rest of the stroke is still to come.
       const seen = Math.max(0, Math.ceil(((heard - view.start) / view.length) * (count - 1)));
       points.fill(0, seen);

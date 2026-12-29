@@ -4,6 +4,7 @@
 /// page shows all of that as text only.
 
 import { element } from "../../../docs/reports/page/controls.ts";
+import { part } from "./parts.ts";
 
 /// The longest text that is read, in characters. The engine has the same bound in bytes.
 const LONGEST = 64 * 1024;
@@ -21,10 +22,6 @@ export function linkTo(text: string, page: string): string | undefined {
 /// The text in the address of the page, if there is one.
 export function textOf(hash: string): string | undefined {
   return new URLSearchParams(hash.replace(/^#/, "")).get(NAME) ?? undefined;
-}
-
-function part<T extends HTMLElement>(id: string): T {
-  return document.getElementById(id) as T;
 }
 
 interface Sound {
@@ -112,16 +109,7 @@ export class Share {
       await navigator.clipboard.writeText(text);
       this.#say(done);
     } catch {
-      // Browsers have a clipboard only for pages with a safe address. The old way works everywhere.
-      const area = element("textarea", { class: "unseen", readonly: true });
-      area.value = text;
-      document.body.append(area);
-      const before = document.activeElement as HTMLElement | null;
-      area.select();
-      const isDone = document.execCommand("copy");
-      area.remove();
-      before?.focus();
-      this.#say(isDone ? done : "The browser did not allow to copy. Select the text above and copy it yourself.");
+      this.#say("The browser did not allow to copy. Select the text above and copy it yourself.");
     }
   }
 

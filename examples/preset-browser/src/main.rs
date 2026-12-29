@@ -13,7 +13,7 @@
 //! | `set <name> = <value>`, as in a text | The state |
 //! | `reset <name>` | The state |
 //! | `text` | The sound as a text |
-//! | `play`, `stop`, `melody <name>`, `tempo <number>` | The state |
+//! | `play`, `stop`, `melody <name>`, `tempo <number>`, `transpose <number>` | The state |
 //! | `compute <samples>` | A line of JSON, and the sound: 32-bit floats, first left and then right |
 //!
 //! All answers are JSON. That to a command which fails has a field `error`.

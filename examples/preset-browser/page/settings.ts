@@ -1,9 +1,9 @@
 /// The panel with everything that can be changed. It is built from what the engine says about its
 /// settings and parameters, and knows none of them by name.
 
-import { button, element } from "../../../docs/reports/page/controls.ts";
-import { share, valueAt } from "../../../docs/reports/page/scale.ts";
+import { button, element, track } from "../../../docs/reports/page/controls.ts";
 import type { Amount, Control, Numbers, State, Value } from "./messages.ts";
+import { capital } from "./parts.ts";
 
 /// Short forms of the units of the engine. All others are written as they are.
 const UNITS: Record<string, string> = {
@@ -35,7 +35,6 @@ interface Group {
 }
 
 const isSame = (one: Value, other: Value) => JSON.stringify(one) === JSON.stringify(other);
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /// A number with as many digits as a person reads.
 const digits = (value: number) => String(Number(value.toPrecision(5)));
@@ -279,34 +278,28 @@ function numberEditor(id: string, numbers: Numbers, change: (value: string) => v
   const low = numbers.low ?? high - DEPTH;
   const range: [number, number] = [low, high];
   const say = (value: string) => change(`${value} ${value === SILENCE ? "" : unit}`.trim());
-  const rounded = (value: number) => {
+  const near = (value: number) => {
     if (step !== null && step > 0) return Number((Math.round(value / step) * step).toPrecision(6));
     if (isLogarithmic) return Number(value.toPrecision(3));
     return Number(value.toFixed(Math.max(0, Math.round(-Math.log10((high - low) / STEPS)))));
   };
+  const rounded = (value: number) => Math.max(low, Math.min(high, near(value)));
   const input = element("input", { id, type: "text", inputmode: "decimal", autocomplete: "off" });
   const steps = step === null ? STEPS : Math.min(STEPS, Math.round((high - low) / step));
-  const slide = element("input", { type: "range", min: 0, max: steps, step: 1, "aria-labelledby": `${id}-name` });
-  let shown: number | null = null;
-  // The slider stays where it was put. At the place of the rounded value, it would never leave it in
-  // the small steps of the arrow keys.
-  let slid: number | null | undefined;
-  const show = ([value]: Amount) => {
-    shown = value;
-    if (document.activeElement !== input || !input.dataset.typing) input.value = value === null ? SILENCE : digits(value);
-    if (value !== slid) {
-      slid = undefined;
-      slide.value = String(value === null ? 0 : Math.round(steps * share(value, range, isLogarithmic)));
-    }
-    slide.setAttribute("aria-valuetext", value === null ? SILENCE : `${digits(value)} ${UNITS[unit] ?? unit}`.trim());
-  };
-  slide.addEventListener("input", () => {
-    const at = Number(slide.value);
-    slid = goesToSilence && at === 0 ? null
-      : Math.max(low, Math.min(high, rounded(valueAt(at / steps, range, isLogarithmic))));
+  const slide = track({ range, isLogarithmic, steps, rounded }, (value) => {
+    // Where there is silence, it is at the lower end.
+    const slid = goesToSilence && value <= low ? null : value;
     show([slid, unit]);
     say(slid === null ? SILENCE : String(slid));
   });
+  slide.part.setAttribute("aria-labelledby", `${id}-name`);
+  let shown: number | null = null;
+  const show = ([value]: Amount) => {
+    shown = value;
+    if (document.activeElement !== input || !input.dataset.typing) input.value = value === null ? SILENCE : digits(value);
+    slide.set(value ?? low);
+    slide.part.setAttribute("aria-valuetext", value === null ? SILENCE : `${digits(value)} ${UNITS[unit] ?? unit}`.trim());
+  };
   input.addEventListener("input", () => { input.dataset.typing = "yes"; });
   const finish = () => {
     if (!input.dataset.typing) return;
@@ -319,5 +312,5 @@ function numberEditor(id: string, numbers: Numbers, change: (value: string) => v
   input.addEventListener("change", finish);
   input.addEventListener("blur", finish);
   const field = element("span", { class: "number" }, input, element("span", { class: "unit" }, UNITS[unit] ?? unit));
-  return { parts: [field, slide], show };
+  return { parts: [field, slide.part], show };
 }

@@ -2,6 +2,11 @@
 
 import type { Sound } from "./messages.ts";
 
+/// Whatever happens in an instrument, the output gets numbers within full scale.
+export function bounded(sound: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
+  return sound.map((sample) => Math.max(-1, Math.min(1, sample)) || 0);
+}
+
 export class Queue {
   #pieces: Sound[] = [];
   /// How much of the first piece is gone.

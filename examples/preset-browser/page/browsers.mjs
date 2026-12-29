@@ -59,16 +59,13 @@ function moved(one, other) {
   return Math.abs(best);
 }
 
-/// A name for this computer that browsers do not trust as they do `localhost`. Pages from other
-/// computers on a local network have no safe address either.
-const UNSAFE = "page.test";
 const port = Number(process.env.PORT ?? 8150);
-const server = await preview({ preview: { host: "127.0.0.1", port, allowedHosts: [UNSAFE] } });
+const server = await preview({ preview: { host: "127.0.0.1", port } });
 const address = server.resolvedUrls.local[0];
 let failed = 0;
 
 for (const name of names) {
-  const options = { chromium: { args: ["--mute-audio", `--host-resolver-rules=MAP ${UNSAFE} 127.0.0.1`] }, firefox: { firefoxUserPrefs: { "media.volume_scale": "0.0" } } };
+  const options = { chromium: { args: ["--mute-audio"] }, firefox: { firefoxUserPrefs: { "media.volume_scale": "0.0" } } };
   const browser = await playwright[name].launch(options[name]);
   try {
     await test(browser, name);
@@ -282,27 +279,8 @@ async function test(browser, name) {
   assert.equal(await page.locator("#play").textContent(), "Stop");
   assert(await peak(page) > 0.001, "it does not start while it goes to rest");
   assert.deepEqual(missing(), []);
-  if (name === "chromium") await testUnsafe(browser);
   if (process.env.PICTURES) await take(browser, name);
   console.log(`${name}: passed`);
-}
-
-/// Without a safe address there is no worklet and no clipboard, and the page does without them.
-async function testUnsafe(browser) {
-  const page = await browser.newPage();
-  const told = [];
-  page.on("console", (message) => told.push(message.text()));
-  await page.addInitScript(silence);
-  await page.goto(address.replace(/\/\/[^:/]+/, `//${UNSAFE}`));
-  assert.equal(await page.evaluate(() => isSecureContext), false);
-  await page.getByRole("button", { name: "Play" }).click();
-  await page.waitForTimeout(3000);
-  assert(await peak(page) > 0.001, "silence without a safe address");
-  assert.deepEqual(told.filter((text) => text.includes("missing")), []);
-  await page.locator("#share > summary").click();
-  await page.getByRole("button", { name: "Copy the text" }).click();
-  await page.locator("#shared").filter({ hasText: "copied" }).waitFor();
-  await page.close();
 }
 
 async function take(browser, name) {

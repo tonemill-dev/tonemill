@@ -82,6 +82,30 @@ function choice(id: string, control: ChoiceControl, change: (control: Control, v
   };
 }
 
+/// A slider between two values, with so many steps on its way.
+export function track(
+  { range, isLogarithmic, steps, rounded }:
+    { range: [number, number]; isLogarithmic: boolean; steps: number; rounded: (value: number) => number },
+  change: (value: number) => void,
+): Part<number> {
+  const input = element("input", { type: "range", min: 0, max: steps, step: 1 });
+  // It stays where it was put. At the place of the rounded value, it would never leave it in the small
+  // steps of the arrow keys.
+  let put: number | undefined;
+  input.addEventListener("input", () => {
+    put = rounded(valueAt(Number(input.value) / steps, range, isLogarithmic));
+    change(put);
+  });
+  return {
+    part: input,
+    set: (value) => {
+      if (value === put) return;
+      put = undefined;
+      input.value = String(Math.round(steps * share(value, range, isLogarithmic)));
+    },
+  };
+}
+
 export function slider(id: string, control: NumberControl, change: (control: Control, value: number) => void): Part<number> {
   const STEPS = control.step ? (control.high - control.low) / control.step : 400;
   const name = `${id}-${control.name}`;
@@ -96,16 +120,9 @@ export function slider(id: string, control: NumberControl, change: (control: Con
   const input = element("input", {
     id: name, type: "number", step: control.step ?? "any", min: control.low, max: control.high, inputmode: "decimal",
   });
-  const slide = element("input", {
-    type: "range", min: 0, max: STEPS, step: 1, "aria-label": `${control.label}, slider`,
-  });
-  // The slider stays where it was put. At the place of the rounded value, it would never leave it
-  // in the small steps of the arrow keys.
-  let slidTo: number | undefined;
-  slide.addEventListener("input", () => {
-    slidTo = rounded(valueAt(Number(slide.value) / STEPS, range, control.isLogarithmic));
-    change(control, slidTo);
-  });
+  const slide = track({ range, isLogarithmic: control.isLogarithmic, steps: STEPS, rounded }, (value) =>
+    change(control, value));
+  slide.part.setAttribute("aria-label", `${control.label}, slider`);
   input.addEventListener("change", () => {
     const value = input.valueAsNumber;
     // What is no number goes back to what it was.
@@ -114,12 +131,12 @@ export function slider(id: string, control: NumberControl, change: (control: Con
   return {
     part: element("div", { class: "control" },
       element("label", { for: name }, control.label),
-      element("span", { class: "number" }, input, element("span", { class: "unit" }, control.unit)), slide),
+      element("span", { class: "number" }, input, element("span", { class: "unit" }, control.unit)), slide.part),
     set: (value) => {
       last = value;
       input.value = String(value);
-      if (value !== slidTo) slide.value = String(Math.round(STEPS * share(value, range, control.isLogarithmic)));
-      slide.setAttribute("aria-valuetext", `${value} ${control.unit}`.trim());
+      slide.set(value);
+      slide.part.setAttribute("aria-valuetext", `${value} ${control.unit}`.trim());
     },
   };
 }

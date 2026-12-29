@@ -4,6 +4,7 @@ import { button, element, slider } from "../../../docs/reports/page/controls.ts"
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
 import { Changes } from "./changes.ts";
 import type { Catalog, Reach, State } from "./messages.ts";
+import { capital, part } from "./parts.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
 import { Settings } from "./settings.ts";
@@ -17,13 +18,6 @@ const VOLUME: NumberControl = {
 const BASIC = "Basic sound";
 /// How long a message about the sound stays, in milliseconds.
 const SHORTLY = 4000;
-
-function part<T extends Element = HTMLElement>(id: string): T {
-  const found = document.getElementById(id);
-  if (!found) throw new Error(`The page has no ${id}`);
-  return found as unknown as T;
-}
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /// The name of a key, where C4 is in the middle of a piano.
 function named(key: number): string {
@@ -165,7 +159,7 @@ async function begin() {
     melody.replaceChildren(...groups.map((group) => element("optgroup", { label: group },
       ...instrument.melodies.filter((one) => one.group === group)
         .map(({ name }) => element("option", { value: name }, name)))));
-    drawing.rule(instrument.isStruck);
+    drawing.rule(instrument.isKit);
     const chosen = melodies.get(instrument.name);
     if (chosen && chosen !== state.melody) change("melody", `melody ${chosen}`);
   }
@@ -181,12 +175,12 @@ async function begin() {
     part("changes").textContent = changes > 0 ? `${changes} changed` : "";
     part<HTMLButtonElement>("back").disabled = changes === 0;
     part("chosen").textContent = (preset?.name ?? BASIC) + (changes > 0 ? ", changed" : "");
-    part("about").textContent = preset?.text ?? "Every setting at its default.";
+    part("about").textContent = preset?.text ?? "The instrument as it is without a preset.";
     part("suits").textContent = preset?.melody ? `Suits this preset: ${preset.melody}` : "";
-    for (const input of transposition.part.querySelectorAll("input")) input.disabled = instrument?.isStruck ?? false;
-    unmoved.disabled = semitones === 0 || (instrument?.isStruck ?? false);
-    transposition.part.classList.toggle("idle", instrument?.isStruck ?? false);
-    part("reach").textContent = instrument?.isStruck
+    for (const input of transposition.part.querySelectorAll("input")) input.disabled = instrument?.isKit ?? false;
+    unmoved.disabled = semitones === 0 || (instrument?.isKit ?? false);
+    transposition.part.classList.toggle("idle", instrument?.isKit ?? false);
+    part("reach").textContent = instrument?.isKit
       ? "Each key is another drum, so there is nothing to transpose."
       : reached(state.reach);
     say("usual", instrument?.melodies.find(({ name }) => name === state.melody)?.text ?? "");
@@ -257,8 +251,8 @@ async function begin() {
   playing.disabled = messages.failure !== "";
 
   function frame(time: number) {
-    const isStruck = now()?.isStruck ?? false;
-    drawing.draw(time, (count) => player.picture(isStruck, count));
+    const isKit = now()?.isKit ?? false;
+    drawing.draw(time, (count) => player.picture(isKit, count));
     say("loud", player.isHeldDown() ? "This is very loud, so it is held down." : "");
     if (messages.missing !== "" && time - missingAt > SHORTLY) say("missing", "");
     requestAnimationFrame(frame);
