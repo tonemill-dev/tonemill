@@ -40,8 +40,9 @@ cargo test --workspace --locked
 cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo build --workspace --locked --target wasm32-unknown-unknown
-cargo package --workspace --exclude piece --exclude tonemill --exclude tonemill-reports --locked
+cargo package --workspace --exclude piece --exclude preset-browser --exclude tonemill --exclude tonemill-reports --locked
 npm --prefix docs/reports run build
+npm --prefix examples/preset-browser run build
 actionlint
 ```
 

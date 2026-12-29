@@ -1,0 +1,205 @@
+//! What the page is told about the instruments, and about the one that plays.
+
+use tonemill::data::Content;
+use tonemill::parameter::{Description, Kind, Number, Scale, Value};
+use tonemill::preset::Preset;
+use tonemill::registry::Registry;
+use tonemill::unit::NoteValue;
+
+use crate::engine::{Computed, Engine, Reach, TEMPOS, TRANSPOSITIONS};
+use crate::instruments::{INSTRUMENTS, Instrument};
+use crate::json::Json;
+use crate::text::{At, Sound};
+
+/// All instruments with their presets and melodies, and the lengths of notes that have a name.
+pub(crate) fn catalog(types: &Registry<f32>) -> Json {
+    let instruments = INSTRUMENTS.iter().map(|instrument| {
+        let suggestion = |preset: &Preset| {
+            let melody = instrument.suggestion(preset);
+            ("melody", melody.map_or(Json::Null, Json::text))
+        };
+        let presets = types.presets(instrument.name).unwrap_or_default();
+        let presets = presets.iter().map(|preset| {
+            Json::Object(vec![
+                ("name", Json::text(&*preset.name)),
+                ("category", Json::text(&*preset.category)),
+                ("text", Json::text(&*preset.text)),
+                suggestion(preset),
+            ])
+        });
+        let melodies = instrument.melodies.iter().map(|melody| {
+            Json::Object(vec![
+                ("name", Json::text(melody.name)),
+                ("group", Json::text(melody.group)),
+                ("text", Json::text(melody.text)),
+            ])
+        });
+        Json::Object(vec![
+            ("name", Json::text(instrument.name)),
+            (
+                "text",
+                Json::text(types.text(instrument.name).unwrap_or_default()),
+            ),
+            ("isKit", Json::Bool(instrument.is_kit)),
+            suggestion(&Preset::new("")),
+            ("presets", Json::list(presets)),
+            ("melodies", Json::list(melodies)),
+        ])
+    });
+    let notes = NoteValue::ALL.iter().map(|value| {
+        Json::list([
+            Json::text(value.to_string()),
+            Json::Number(value.length().0),
+        ])
+    });
+    Json::Object(vec![
+        ("instruments", Json::list(instruments)),
+        ("notes", Json::list(notes)),
+        ("tempos", Json::list(TEMPOS.map(Json::from))),
+        (
+            "transpositions",
+            Json::list(TRANSPOSITIONS.map(|end| Json::Number(end.into()))),
+        ),
+    ])
+}
+
+/// The sound with its controls and their values, and what the last command could not do.
+pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, String> {
+    let described = engine.described()?;
+    let (sound, instrument) = (engine.sound(), engine.sound().instrument);
+    let origin = Sound {
+        instrument,
+        values: engine.origin().clone(),
+    };
+    let mut heading = "";
+    let (mut controls, mut values) = (Vec::new(), Vec::new());
+    for (descriptions, is_setting) in [(&described.settings, true), (&described.parameters, false)]
+    {
+        for one in descriptions {
+            heading = heading_at(instrument, one.name()).unwrap_or(heading);
+            controls.push(control(one, heading));
+            let places = (0..one.count().unwrap_or(1)).map(|place| {
+                let at = At {
+                    name: one.name().to_owned(),
+                    place,
+                    is_setting,
+                };
+                let of = |sound: &Sound| {
+                    let value = sound.value(&at).or_else(|| one.default_value(place));
+                    value.map_or(Json::Null, |value| plain(value, sound))
+                };
+                Json::list([of(sound), of(&origin)])
+            });
+            values.push(Json::list(places));
+        }
+    }
+    Ok(Json::Object(vec![
+        ("instrument", Json::text(instrument.name)),
+        ("preset", Json::text(&*engine.sound().values.name)),
+        ("melody", Json::text(engine.melody().name)),
+        ("reach", reach(engine.reach())),
+        ("controls", Json::List(controls)),
+        ("values", Json::List(values)),
+        ("problems", Json::list(problems.into_iter().map(Json::Text))),
+    ]))
+}
+
+fn reach(reach: Reach) -> Json {
+    let count = |notes: usize| u32::try_from(notes).map_or(Json::Null, Json::from);
+    let keys = |keys: [i32; 2]| Json::list(keys.map(|key| Json::Number(key.into())));
+    Json::Object(vec![
+        ("keys", reach.keys.map_or(Json::Null, keys)),
+        ("leftOut", count(reach.left_out)),
+        ("all", count(reach.all)),
+    ])
+}
+
+fn heading_at(instrument: &Instrument, name: &str) -> Option<&'static str> {
+    let mut headings = instrument.headings.iter();
+    Some(headings.find(|(first, _)| *first == name)?.1)
+}
+
+/// A control as the engine describes it.
+fn control(one: &Description, heading: &str) -> Json {
+    let mut control = vec![
+        ("name", Json::text(one.name())),
+        ("text", Json::text(one.text())),
+        ("heading", Json::text(heading)),
+        ("count", one.count().map_or(Json::Null, Json::from)),
+    ];
+    match one.kind() {
+        #[expect(clippy::cast_precision_loss, reason = "their ranges are short")]
+        Kind::Whole { low, high, .. } => {
+            let ends = [low, high].map(|end| Json::Number(*end as f64));
+            control.push(("whole", Json::list(ends)));
+        }
+        Kind::Choice { names, .. } => {
+            control.push(("choices", Json::list(names.iter().map(Json::text))));
+        }
+        Kind::Switch => control.push(("isSwitch", Json::Bool(true))),
+        Kind::Data(Content::Numbers { meaning }) => control.push(("list", Json::text(meaning))),
+        // A kind that the page does not know has no units either, and is shown without a control.
+        kind => control.push(("units", Json::list(kind.numbers().map(number)))),
+    }
+    Json::Object(control)
+}
+
+fn number(number: &Number) -> Json {
+    let step = number.step.filter(|step| step.unit == number.unit);
+    Json::Object(vec![
+        ("unit", Json::text(number.unit.to_string())),
+        ("low", Json::Number(number.low)),
+        ("high", Json::Number(number.high)),
+        (
+            "isLogarithmic",
+            Json::Bool(number.scale == Scale::Logarithmic),
+        ),
+        (
+            "step",
+            step.map_or(Json::Null, |step| Json::Number(step.size)),
+        ),
+    ])
+}
+
+/// A value for the page. A number comes with its unit, and silence is one without a number.
+fn plain(value: &Value, sound: &Sound) -> Json {
+    match value {
+        Value::Number { number, unit } => {
+            Json::list([Json::Number(*number), Json::text(unit.to_string())])
+        }
+        #[expect(clippy::cast_precision_loss, reason = "their ranges are short")]
+        Value::Whole(number) => Json::Number(*number as f64),
+        Value::Choice(name) => Json::text(name),
+        Value::Switch(on) => Json::Bool(*on),
+        Value::Data(id) => {
+            let numbers = sound.numbers(*id).iter().map(f64::to_string);
+            Json::Text(numbers.collect::<Vec<_>>().join(", "))
+        }
+        _ => Json::Null,
+    }
+}
+
+/// What belongs to some sound.
+pub(crate) fn computed(computed: &Computed) -> Json {
+    let events = computed.events.iter().map(|event| {
+        #[expect(clippy::cast_precision_loss, reason = "exact for thousands of years")]
+        let sample = Json::Number(event.sample as f64);
+        Json::Object(vec![
+            ("sample", sample),
+            (
+                "held",
+                Json::list(event.held.iter().copied().map(Json::Number)),
+            ),
+            ("isStrike", Json::Bool(event.is_strike)),
+        ])
+    });
+    Json::Object(vec![
+        ("events", Json::list(events)),
+        ("isHeldDown", Json::Bool(computed.is_held_down)),
+        ("isSilent", Json::Bool(computed.is_silent)),
+        (
+            "reports",
+            Json::list(computed.reports.iter().map(Json::text)),
+        ),
+    ])
+}

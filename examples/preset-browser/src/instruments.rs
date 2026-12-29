@@ -1,0 +1,247 @@
+//! The instruments of the page. To add one, add it to the list: everything else, such as its presets
+//! and its controls, comes from what the engine says about it.
+
+use tonemill::nodes::drums::Drums;
+use tonemill::nodes::piano::Piano;
+use tonemill::nodes::struck::Struck;
+use tonemill::nodes::synthesizer::Synthesizer;
+use tonemill::nodes::{drums, piano, struck, synthesizer};
+use tonemill::preset::Preset;
+use tonemill::registry::{Registry, RegistryError};
+
+use crate::melodies::{BEATS, Melody, TUNES};
+
+/// An instrument, and what the page needs to know beside what the engine says.
+#[derive(Debug)]
+pub(crate) struct Instrument {
+    /// The permanent name of its type.
+    pub(crate) name: &'static str,
+    /// Makes the type known to the core.
+    pub(crate) add: fn(&mut Registry<f32>) -> Result<(), RegistryError>,
+    /// What it can play. The first one is chosen at the beginning.
+    pub(crate) melodies: &'static [Melody],
+    /// Whether each strike has a sound of its own, which has no pitch that a picture could follow.
+    pub(crate) is_kit: bool,
+    /// The melody that suits a preset best, by its name or its category. The first that fits counts,
+    /// and a preset does without if there is none. The defaults are a preset without a name.
+    pub(crate) suggestions: &'static [(&'static str, &'static str)],
+    /// Headings for its controls: each begins with the setting or the parameter of this name, in the
+    /// order of the engine. What is added there later falls under the heading before it.
+    pub(crate) headings: &'static [(&'static str, &'static str)],
+}
+
+/// For what only a keyboard with pressure can play, and the melodies that do.
+const PRESSED_KEYS: &str = "Pressure and timbre, for “Bends and pressure”";
+const PRESSED_DRUMS: &str = "Pressure and timbre, for “Rolls and cymbals”";
+
+/// All of them, in the order of the page.
+pub(crate) const INSTRUMENTS: &[Instrument] = &[
+    Instrument {
+        name: synthesizer::NAME,
+        add: |types| types.insert(Synthesizer::default()),
+        melodies: TUNES,
+        is_kit: false,
+        suggestions: &[
+            ("", "Slow line"),
+            ("Blown bottle", "Low line"),
+            ("Chord stab", "Short chords"),
+            ("Crisp pluck", "Fast notes"),
+            ("Metal chime", "Call and answer"),
+            ("Random steps", "Long note"),
+            ("Deep kick", "Rising strength"),
+            ("Falling zap", "Call and answer"),
+            ("bass", "Bass line"),
+            ("lead", "Bends and pressure"),
+            ("pad", "Slow chords"),
+            ("strings and brass", "Chords"),
+            ("winds", "Slow line"),
+            ("keys", "Two hands"),
+            ("plucks and bells", "Rising arpeggio"),
+            ("rhythm", "Slow chords"),
+            ("effect", "Long note"),
+        ],
+        headings: &[
+            ("voices", "Notes and level"),
+            ("own wave", "Oscillators"),
+            ("mode", "Notes and level"),
+            ("wave", "Oscillators"),
+            ("ring level", "Ring, modulation and noise"),
+            ("filter", "Filter"),
+            ("envelope to pitch", "Oscillators"),
+            (
+                "envelope to frequency modulation",
+                "Ring, modulation and noise",
+            ),
+            ("envelope to oscillator level", "Oscillators"),
+            ("attack", "Envelopes"),
+            ("slow rate", "Slow movement"),
+            ("velocity to level", "Velocity"),
+            ("pressure to level", PRESSED_KEYS),
+            ("level", "Notes and level"),
+        ],
+    },
+    Instrument {
+        name: piano::NAME,
+        add: |types| types.insert(Piano::default()),
+        melodies: TUNES,
+        is_kit: false,
+        suggestions: &[("", "Two hands")],
+        headings: &[
+            ("voices", "Notes and level"),
+            ("sustain pedal", "Ringing"),
+            ("hardness", "Hammers"),
+            ("decay", "Ringing"),
+            ("tuning", "Tuning"),
+            ("velocity", "Notes and level"),
+            ("pressure", PRESSED_KEYS),
+            ("seat", "Where one listens"),
+            ("level", "Notes and level"),
+        ],
+    },
+    Instrument {
+        name: struck::NAME,
+        add: |types| types.insert(Struck),
+        melodies: TUNES,
+        is_kit: false,
+        suggestions: &[
+            ("", "Call and answer"),
+            ("Soft mallets", "Slow chords"),
+            ("Muted bar", "Short chords"),
+            ("Deep wood", "Bass line"),
+            ("Dry wood", "Fast notes"),
+            ("Steel bars", "Slow line"),
+            ("Music box", "Rising arpeggio"),
+            ("Tower bell", "Low line"),
+            ("Handbell", "Slow line"),
+            ("Wine glasses", "Call and answer"),
+            ("Steel string", "Fast notes"),
+            ("Long wire", "Long note"),
+            ("Glass dust", "Slow chords"),
+            ("bars", "Two hands"),
+            ("bells", "Call and answer"),
+            ("glass and metal", "Long note"),
+            ("strings", "Rising arpeggio"),
+            ("texture", "Slow line"),
+        ],
+        headings: &[
+            ("voices", "Notes and level"),
+            ("partials", "What is struck, and how"),
+            ("decay", "Ringing"),
+            ("tuning", "Tuning"),
+            ("velocity", "Notes and level"),
+            ("pressure", PRESSED_KEYS),
+            ("width", "Notes and level"),
+        ],
+    },
+    Instrument {
+        name: drums::NAME,
+        add: |types| types.insert(Drums),
+        melodies: BEATS,
+        is_kit: true,
+        suggestions: &[
+            ("", "Plain beat"),
+            ("High and tight", "Busy beat"),
+            ("Deep and heavy", "Sparse beat"),
+            ("Clicks and hiss", "Sparse beat"),
+            ("Bare metal", "Sparse beat"),
+            ("Only cymbals", "Rolls and cymbals"),
+            ("acoustic", "Plain beat"),
+            ("quiet", "Beat in six"),
+            ("electronic", "Plain beat"),
+            ("percussion", "Busy beat"),
+        ],
+        headings: &[
+            ("voices", "The whole kit"),
+            ("pitch", "Each drum"),
+            ("variation", "The whole kit"),
+            ("pressure", PRESSED_DRUMS),
+            ("kit level", "The whole kit"),
+        ],
+    },
+];
+
+/// The one with this name.
+pub(crate) fn find(name: &str) -> Option<&'static Instrument> {
+    INSTRUMENTS
+        .iter()
+        .find(|instrument| instrument.name == name)
+}
+
+impl Instrument {
+    /// The name of the melody that suits a preset best.
+    pub(crate) fn suggestion(&self, preset: &Preset) -> Option<&'static str> {
+        let mut suggestions = self.suggestions.iter();
+        let fits = |about: &str| about == preset.name || about == preset.category;
+        Some(suggestions.find(|(about, _)| fits(about))?.1)
+    }
+
+    /// The melody with this name.
+    pub(crate) fn melody(&self, name: &str) -> Option<&'static Melody> {
+        self.melodies.iter().find(|melody| melody.name == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tonemill::SampleRate;
+    use tonemill::node::{Session, Signal};
+    use tonemill::parameter::Values;
+
+    use super::*;
+
+    /// Presets and parameters appear on the page by themselves, but an instrument has to be named here.
+    #[test]
+    fn no_instrument_is_forgotten() {
+        let types = tonemill::nodes::registry::<f32>();
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        for name in types.names() {
+            let node = types.describe(name, &Values::new(), &session);
+            let node = node.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let takes = |signal| node.inputs().any(|input| input.signal == signal);
+            if takes(Signal::Notes) && !takes(Signal::Audio) {
+                assert!(find(name).is_some(), "{name}");
+            }
+        }
+    }
+
+    /// A heading that names nothing would leave its controls under another one, and nobody would see
+    /// why.
+    #[test]
+    fn headings_and_suggestions_name_what_is_there() {
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        for instrument in INSTRUMENTS {
+            let mut types = Registry::<f32>::new();
+            (instrument.add)(&mut types).expect("a type of its own");
+            let settings = types.settings(instrument.name).expect("the type itself");
+            let node = types.describe(instrument.name, &Values::new(), &session);
+            let node = node.expect("defaults that fit");
+            let all: Vec<_> = settings.iter().chain(node.parameters().iter()).collect();
+            let places: Vec<_> = instrument
+                .headings
+                .iter()
+                .map(|(name, _)| all.iter().position(|one| one.name() == *name))
+                .collect();
+            assert_eq!(places[0], Some(0), "{}", instrument.name);
+            assert!(
+                places.is_sorted() && places.iter().all(Option::is_some),
+                "{places:?}"
+            );
+
+            for (_, heading) in instrument.headings {
+                let melody = heading.split(['“', '”']).nth(1);
+                assert!(melody.is_none_or(|name| instrument.melody(name).is_some()));
+            }
+
+            let mut presets = types.presets(instrument.name).expect("the type itself");
+            presets.push(Preset::new(""));
+            for (about, melody) in instrument.suggestions {
+                let mut presets = presets.iter();
+                assert!(
+                    presets.any(|one| one.name == *about || one.category == *about),
+                    "{about}"
+                );
+                assert!(instrument.melody(melody).is_some(), "{melody}");
+            }
+        }
+    }
+}

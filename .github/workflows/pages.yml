@@ -1,6 +1,6 @@
 name: Pages
 
-# Publishes the reports. A dependency that merges by itself starts no workflow on main, so its update
+# Publishes the reports, and the preset browser in a folder beside them. A dependency that merges by itself starts no workflow on main, so its update
 # appears with the next change, or when somebody starts this by hand.
 on:
   push:
@@ -9,10 +9,12 @@ on:
       - .github/workflows/pages.yml
       - Cargo.lock
       - Cargo.toml
+      - crates/tonemill/**
       - crates/tonemill-core/**
       - crates/tonemill-nodes/**
       - crates/tonemill-reports/**
       - docs/reports/**
+      - examples/preset-browser/**
   workflow_dispatch:
 
 # One at a time. A deployment that has begun is finished, and of those that wait only the last one runs.
@@ -46,9 +48,14 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: docs/reports/package-lock.json
+          cache-dependency-path: |
+            docs/reports/package-lock.json
+            examples/preset-browser/package-lock.json
       # This also tests the pages, so nothing is published that fails.
       - run: npm --prefix docs/reports run build
+      - run: npm --prefix examples/preset-browser run build
+      # The pages link to each other by this name.
+      - run: cp -R examples/preset-browser/dist docs/reports/dist/preset-browser
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs/reports/dist

@@ -1,0 +1,534 @@
+/* The same paper, ink and type as the reports. The strip of paper with the waveform stays in sight,
+   and everything else is a list of keys below or beside it. */
+
+@import "../../../docs/reports/page/style.css";
+
+body {
+  grid-template-columns: minmax(0, 74rem);
+  row-gap: 1.2rem;
+  padding-top: 1.6rem;
+}
+
+header p,
+footer p {
+  margin: 0;
+}
+
+h1 {
+  margin: 0 0 0.3rem;
+  font-size: clamp(1.3rem, 1.1rem + 1vw, 1.7rem);
+}
+
+[hidden],
+.absent {
+  display: none !important;
+}
+
+.note {
+  margin: 0;
+}
+
+/* The strip */
+
+.picture {
+  position: relative;
+  background: var(--paper);
+  border: 1px solid var(--strong-ruling);
+}
+
+.picture svg {
+  display: block;
+  width: 100%;
+  height: 13rem;
+}
+
+.picture line {
+  stroke: var(--faint-ruling);
+  vector-effect: non-scaling-stroke;
+}
+
+.picture .strong {
+  stroke: var(--strong-ruling);
+}
+
+.picture .zero {
+  stroke: var(--zero);
+}
+
+.trace {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.picture span {
+  position: absolute;
+  bottom: 0.2rem;
+  padding: 0 0.25rem;
+  background: var(--paper);
+  color: var(--quiet-ink);
+  font: 0.68rem var(--label);
+}
+
+#span {
+  left: 0.25rem;
+}
+
+#full {
+  right: 0.25rem;
+}
+
+.transport {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 0.8rem;
+}
+
+/* Room for the longest message, so that none moves what is below. */
+#message {
+  display: -webkit-box;
+  height: 3.9em;
+  margin: 0;
+  overflow: hidden;
+  align-content: center;
+  color: var(--quiet-ink);
+  font: 0.75rem/1.3 var(--label);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+#message.wrong {
+  color: var(--above-2);
+}
+
+/* What is chosen */
+
+.strip,
+.chosen {
+  padding-top: 0;
+}
+
+.chosen h2 {
+  overflow: hidden;
+  margin: 0 0 0.2rem;
+  font-size: 1.15rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#about {
+  height: 4.6em;
+  margin: 0 0 0.6rem;
+  overflow: auto;
+  line-height: 1.45;
+}
+
+.chosen .control {
+  width: 100%;
+}
+
+#suits {
+  height: 1.6em;
+  margin: 0.3rem 0 0.7rem;
+}
+
+.chosen .controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0;
+}
+
+/* The way back stands between the name and the number. */
+.chosen .wide {
+  grid-column: 1 / -1;
+  grid-template-columns: 1fr auto auto;
+  column-gap: 0.9rem;
+}
+
+.wide button {
+  padding: 0.12rem 0.6rem;
+  white-space: nowrap;
+}
+
+/* Room for the longest of these texts, so that none moves what is below. */
+#reach {
+  height: 3em;
+}
+
+/* Keys: radio buttons that look like what they do */
+
+.sides {
+  flex-wrap: wrap;
+}
+
+legend {
+  padding: 0;
+  color: var(--quiet-ink);
+  font: 0.78rem var(--label);
+}
+
+.sides legend {
+  margin-bottom: 0.4rem;
+}
+
+.sides label,
+.keys-of label {
+  position: relative;
+  font: 0.8rem var(--label);
+}
+
+#instrument {
+  max-width: var(--line);
+  height: 3.2em;
+  margin: 0.5rem 0 1rem;
+  overflow: auto;
+}
+
+#presets {
+  min-height: 24rem;
+  padding: 0;
+}
+
+.keys-of {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 0.35rem;
+  min-width: 0;
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.keys-of legend {
+  margin-bottom: 0.35rem;
+}
+
+.keys-of input {
+  position: absolute;
+  opacity: 0;
+}
+
+.keys-of span {
+  display: block;
+  padding: 0.5rem 0.6rem;
+  overflow: hidden;
+  background: var(--page);
+  border: 1px solid var(--strong-ruling);
+  border-radius: 3px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.keys-of span:hover {
+  background: var(--paper);
+  border-color: var(--zero);
+}
+
+.keys-of :checked + span {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--page);
+}
+
+.keys-of :focus-visible + span {
+  outline: 2px solid var(--kind-0);
+  outline-offset: 2px;
+}
+
+/* Panels */
+
+summary {
+  padding: 0.6rem 0;
+  font: 0.85rem var(--label);
+  cursor: pointer;
+}
+
+main > details {
+  border-top: 1px solid var(--strong-ruling);
+}
+
+main > details > summary {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.count {
+  margin-left: 0.6rem;
+  color: var(--quiet-ink);
+  font-weight: 400;
+  font-size: 0.78rem;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.2rem;
+  margin: 0.4rem 0 0.8rem;
+  font: 0.78rem var(--label);
+}
+
+input[type="search"],
+input[type="text"],
+textarea {
+  font: 0.78rem var(--label);
+  color: var(--ink);
+  background: var(--page);
+  border: 1px solid var(--zero);
+  border-radius: 3px;
+}
+
+input[type="search"] {
+  width: 11rem;
+  margin-left: 0.4rem;
+  padding: 0.35rem 0.4rem;
+}
+
+input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0 0.2rem 0 0;
+  vertical-align: -0.15rem;
+  accent-color: var(--kind-0);
+}
+
+.group {
+  padding-left: 1rem;
+  border-top: 1px solid var(--faint-ruling);
+}
+
+/* The count has a place of its own, so that it never makes a heading longer by a line. */
+.group > summary {
+  position: relative;
+  padding-right: 6.5rem;
+}
+
+.group .count {
+  position: absolute;
+  top: 0.75rem;
+  right: 0;
+}
+
+.which {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.2rem 0 1rem;
+  font: 0.78rem var(--label);
+}
+
+.which select {
+  width: 14rem;
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
+  gap: 1.3rem 2rem;
+  margin: 0.2rem 0 1.4rem;
+}
+
+/* A label with the way back beside it, what changes the value, and what it means. */
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-content: start;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  font: 0.8rem var(--label);
+}
+
+.row > * {
+  grid-column: 1 / -1;
+}
+
+.row > label:first-child {
+  grid-column: 1;
+}
+
+.row > .back {
+  grid-column: 2;
+  min-height: 0;
+  padding: 0.1rem 0.5rem;
+  visibility: hidden;
+}
+
+.row.differs > .back {
+  visibility: visible;
+}
+
+.row.differs > label:first-child {
+  font-weight: 700;
+}
+
+.row select,
+.row .list {
+  width: 100%;
+}
+
+.row .list {
+  padding: 0.32rem 0.4rem;
+}
+
+.row .number {
+  gap: 0.4rem;
+}
+
+.row .number input {
+  width: 5.5rem;
+  padding: 0.25rem 0.4rem;
+}
+
+.row input[type="range"] {
+  width: 100%;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--kind-0);
+}
+
+.row .unit {
+  color: var(--quiet-ink);
+}
+
+.row .idle {
+  visibility: hidden;
+}
+
+.row .note {
+  line-height: 1.4;
+}
+
+#share p:not(.note) {
+  margin-bottom: 0.7rem;
+}
+
+#share textarea {
+  display: block;
+  width: 100%;
+  padding: 0.7rem 0.8rem;
+  background: var(--paper);
+  font: 0.8rem/1.5 ui-monospace, "SF Mono", Consolas, monospace;
+}
+
+#shared {
+  min-height: 1.6em;
+}
+
+#problems {
+  font: 0.75rem/1.5 var(--label);
+  overflow-wrap: anywhere;
+}
+
+footer {
+  margin-top: 0;
+}
+
+@media (width >= 62rem) {
+  body {
+    grid-template-columns: 26rem minmax(0, 48rem);
+    column-gap: 3rem;
+  }
+
+  header,
+  footer {
+    grid-column: 1 / -1;
+  }
+
+  main {
+    grid-column: 2;
+  }
+
+  .desk {
+    position: sticky;
+    top: 1.6rem;
+    display: grid;
+    gap: 1rem;
+    align-self: start;
+  }
+}
+
+/* What does not fit into a low window can be scrolled there. The room at the side is for the frames
+   around what has the focus. */
+@media (width >= 62rem) and (height < 47rem) {
+  .desk {
+    max-height: calc(100vh - 3.2rem);
+    margin: -0.3rem;
+    padding: 0.3rem;
+    overflow-y: auto;
+  }
+}
+
+@media (width < 62rem) {
+  .desk {
+    display: contents;
+  }
+
+  /* As wide as the page, so that nothing shows beside it. */
+  .strip {
+    margin: 0 -1.15rem;
+    padding: 0.6rem 1.15rem 0.5rem;
+    background: var(--page);
+    border-bottom: 1px solid var(--strong-ruling);
+  }
+
+  .picture svg {
+    height: 7rem;
+  }
+
+  .transport {
+    margin-top: 0.5rem;
+  }
+}
+
+/* In a lower window, little would be left beside it. */
+@media (width < 62rem) and (height >= 30rem) {
+  .strip {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+  }
+
+  html {
+    scroll-padding-top: 13rem;
+  }
+}
+
+@media (width < 48rem) {
+  .keys-of {
+    grid-template-columns: repeat(auto-fill, minmax(8.6rem, 1fr));
+  }
+
+  .keys-of span,
+  .sides span {
+    padding-block: 0.65rem;
+  }
+
+  .chosen .wide {
+    column-gap: 0.4rem;
+  }
+
+  /* All instruments in one row on the smallest phone too. */
+  .sides span {
+    padding-inline: clamp(0.5rem, 3vw, 0.9rem);
+  }
+
+  /* Smaller letters make a phone zoom in when one writes. */
+  .row .number input,
+  .row .list,
+  input[type="search"],
+  #share textarea {
+    font-size: 16px;
+  }
+}
+
+/* Here the longest sentences about a preset take four lines. */
+@media (width < 24rem) {
+  #about {
+    height: 5.9em;
+  }
+}

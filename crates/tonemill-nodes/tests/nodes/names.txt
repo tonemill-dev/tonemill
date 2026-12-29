@@ -539,7 +539,7 @@ synthesizer, late by 0
   parameter "drive": 0 to 24 decibels, by 0.1 decibels; 0
     More makes each note warmer at first and then distorted, and quiet or dark sound louder, for about ten times as much computing.
   parameter "key to cutoff": 0 to 1 ratio, by 0.01 ratio; 0.4
-    How much the filter opens for higher notes, where 1 keeps the same colour on all keys.
+    How far the filter follows the keys, often called key tracking or key follow: 0 is off, and 1 is full, so that all keys have the same colour.
   parameter "envelope to cutoff": -8 to 8 octaves, by 0.1 octaves; 2
     How far the filter envelope opens the filter at the start of a note, or closes it below 0.
   parameter "envelope to pitch": -48 to 48 semitones, by 1 semitones; 0

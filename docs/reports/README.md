@@ -13,7 +13,7 @@ npm --prefix docs/reports run preview
 
 The built pages are in `dist`, for any web server and any folder on it. They do not work when opened as files, because browsers do not let such pages start a worker. `npm --prefix docs/reports run dev` shows changes to the pages at once.
 
-On `main`, [a workflow](../../.github/workflows/pages.yml) publishes them with GitHub Pages when they or the engine change. It can also be started by hand.
+On `main`, [a workflow](../../.github/workflows/pages.yml) publishes them with GitHub Pages when they or the engine change. It can also be started by hand. It puts the [preset browser](../../examples/preset-browser) into the folder `preset-browser` beside them, to which the first page links. In a build on your computer that link leads nowhere.
 
 ## What every report has
 

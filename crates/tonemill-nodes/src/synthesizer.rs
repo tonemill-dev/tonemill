@@ -166,7 +166,8 @@ pub const RESONANCE: Key<Ratio> = Key::new("resonance");
 ///
 /// A driven voice takes about ten times as long to compute.
 pub const DRIVE: Key<Decibels> = Key::new("drive");
-/// The parameter for how much the filter follows the pitch, around C4. It begins at 0.4.
+/// The parameter for how much the filter follows the pitch, around C4, often called key tracking or
+/// key follow. 0 is off, and 1 is full. It begins at 0.4.
 pub const KEY_TO_CUTOFF: Key<Ratio> = Key::new("key to cutoff");
 /// The parameter for how far the filter envelope moves the filter, from -8 to 8 octaves. It begins at
 /// 2.
@@ -696,8 +697,8 @@ fn filter() -> Described {
         )?,
         ratio(
             KEY_TO_CUTOFF,
-            "How much the filter opens for higher notes, where 1 keeps the same colour on all \
-             keys.",
+            "How far the filter follows the keys, often called key tracking or key follow: 0 is \
+             off, and 1 is full, so that all keys have the same colour.",
             [0.0, 1.0],
             0.4,
         )?,

@@ -9,7 +9,7 @@
     "check": "tsc && node --test page/page.test.mjs",
     "dev": "npm ci && npm run program && vite",
     "preview": "vite preview",
-    "program": "node program.mjs"
+    "program": "node program.mjs crates/tonemill-reports"
   },
   "devDependencies": {
     "typescript": "7.1.2",
