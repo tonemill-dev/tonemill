@@ -398,6 +398,13 @@ impl Memory for Cut {
 /// A tool forgets them with the end of the control step.
 pub(crate) fn hold<S: Sample>(sound: &mut AudioMut<'_, S>) {
     for channel in sound.channels_mut() {
+        // Without an early end, the compiler checks several at once.
+        if channel
+            .iter()
+            .fold(true, |is, sample| is & (sample.abs() <= S::MAX))
+        {
+            continue;
+        }
         for sample in channel {
             *sample = if sample.abs() <= S::MAX {
                 *sample

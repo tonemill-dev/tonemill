@@ -661,10 +661,9 @@ pub(crate) fn process_all<'a, S: Sample, const FILTERS: usize>(
     channels.end();
 }
 
-/// Frames that go through one filter before the next one gets them. While the processor waits for a
-/// result of the first filter, it has the frames of the others at hand, unless they lie too far away.
-/// The compiler unrolls a loop over 8 or fewer completely, and then computes one channel after the
-/// other.
+/// Frames that go through one filter before the next one gets them, while one of them moves. So the
+/// numbers of several places can be worked out at once. The compiler unrolls a loop over 8 or fewer
+/// completely, and then computes one channel after the other.
 const AT_ONCE: usize = 12;
 
 /// Lets some channels, side by side, go through filters. Each of these has its states for them.
@@ -679,22 +678,26 @@ fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
         second: std::array::from_fn(|lane| states[lane][1]),
     });
 
-    let samples = sound.first().map_or(0, |sound| sound.len());
-    for start in (0..samples).step_by(AT_ONCE) {
-        let count = AT_ONCE.min(samples - start);
-        let mut sound = sound.each_mut().map(|sound| &mut sound[start..][..count]);
-        // Side by side in memory, both channels fit into one vector.
-        let mut frames = [[0.0; LANES]; AT_ONCE];
-        let frames = &mut frames[..count];
-        for (place, frame) in frames.iter_mut().enumerate() {
-            *frame = sound.each_ref().map(|sound| sound[place].into());
-        }
-        for (states, way) in states.iter_mut().zip(&ways) {
-            way.follow(states, start, frames);
-        }
-        for (place, frame) in frames.iter().enumerate() {
-            for (sound, sample) in sound.iter_mut().zip(frame) {
-                sound[place] = S::from_f64(*sample);
+    if ways.iter().all(|way| way.before_end == 0) {
+        stay_together(&mut states, &ways.each_ref().map(Still::new), sound);
+    } else {
+        let samples = sound.first().map_or(0, |sound| sound.len());
+        for start in (0..samples).step_by(AT_ONCE) {
+            let count = AT_ONCE.min(samples - start);
+            let mut sound = sound.each_mut().map(|sound| &mut sound[start..][..count]);
+            // Side by side in memory, both channels fit into one vector.
+            let mut frames = [[0.0; LANES]; AT_ONCE];
+            let frames = &mut frames[..count];
+            for (place, frame) in frames.iter_mut().enumerate() {
+                *frame = sound.each_ref().map(|sound| sound[place].into());
+            }
+            for (states, way) in states.iter_mut().zip(&ways) {
+                way.follow(states, start, frames);
+            }
+            for (place, frame) in frames.iter().enumerate() {
+                for (sound, sample) in sound.iter_mut().zip(frame) {
+                    sound[place] = S::from_f64(*sample);
+                }
             }
         }
     }
@@ -705,6 +708,50 @@ fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
             .zip(lanes.first.into_iter().zip(lanes.second))
         {
             *state = values.into();
+        }
+    }
+}
+
+/// Lets sound go through filters that all stand still, one frame through all of them after the other.
+// The compiler computes both channels at once only if this is a function of its own, with references
+// to numbers that are there for each channel.
+#[inline(never)]
+fn stay_together<S: Sample, const FILTERS: usize, const LANES: usize>(
+    states: &mut [Lanes<LANES>; FILTERS],
+    filters: &[Still<LANES>; FILTERS],
+    sound: [&mut [S]; LANES],
+) {
+    let samples = sound.first().map_or(0, |sound| sound.len());
+    let sound = sound.map(|sound| &mut sound[..samples]);
+    let mut now = *states;
+    for place in 0..samples {
+        let mut frame: [f64; LANES] = std::array::from_fn(|lane| sound[lane][place].into());
+        for (states, filter) in now.iter_mut().zip(filters) {
+            let result = states.next(|lane| filter.numbers.map(|number| number[lane]), frame);
+            // The states of a neutral one go on listening, so that nothing clicks once the band
+            // changes something.
+            if !filter.is_neutral {
+                frame = result;
+            }
+        }
+        for lane in 0..LANES {
+            sound[lane][place] = S::from_f64(frame[lane]);
+        }
+    }
+    *states = now;
+}
+
+/// A filter that stands still, with its [`Next`] numbers for each channel.
+struct Still<const LANES: usize> {
+    numbers: [[f64; LANES]; 6],
+    is_neutral: bool,
+}
+
+impl<const LANES: usize> Still<LANES> {
+    fn new(way: &Way<'_>) -> Self {
+        Self {
+            numbers: way.line.to.next.0.map(|number| [number; LANES]),
+            is_neutral: way.is_neutral,
         }
     }
 }
@@ -882,7 +929,7 @@ impl<const LANES: usize> Lanes<LANES> {
     // The compiler computes both channels at once only if these two are functions of their own, with
     // references to all that they read and write, and if their loop has at least one frame.
 
-    /// Lets frames go through a filter that stands still.
+    /// Lets frames go through a filter that stands still, or has arrived, where one of a group moves.
     #[inline(never)]
     fn stay(&mut self, frames: &mut [[f64; LANES]], next: &Next, is_neutral: bool) {
         self.follow(frames, std::iter::repeat(*next), is_neutral);
@@ -907,22 +954,22 @@ impl<const LANES: usize> Lanes<LANES> {
         }
         let mut states = *self;
         if is_neutral {
-            // The states go on listening, so that nothing clicks once the band changes something.
+            // As in `stay_together`.
             for (frame, next) in frames.iter().zip(numbers) {
-                states.next(&next, *frame);
+                states.next(|_| next.0, *frame);
             }
         } else {
             for (frame, next) in frames.iter_mut().zip(numbers) {
-                *frame = states.next(&next, *frame);
+                *frame = states.next(|_| next.0, *frame);
             }
         }
         *self = states;
     }
 
     #[inline]
-    fn next(&mut self, numbers: &Next, input: [f64; LANES]) -> [f64; LANES] {
-        let Next([own, cross, through, direct, from_first, from_second]) = numbers;
+    fn next(&mut self, numbers: impl Fn(usize) -> [f64; 6], input: [f64; LANES]) -> [f64; LANES] {
         std::array::from_fn(|lane| {
+            let [own, cross, through, direct, from_first, from_second] = numbers(lane);
             let (input, first, second) = (input[lane], self.first[lane], self.second[lane]);
             let distance = input - second;
             self.first[lane] = own * first + cross * distance;
