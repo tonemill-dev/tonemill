@@ -3,7 +3,7 @@
 use tonemill_core::chance::Chance;
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
-use super::filter::{Band, Filter, FilterKind, MovingBand, process_both};
+use super::filter::{Band, Filter, FilterKind, MovingBand, process_all};
 use super::memory::Memory;
 use super::noise::{Noise, NoiseColour};
 use super::{TIMES, number, whole};
@@ -299,11 +299,12 @@ impl Burst {
             let mut noise = [S::ZERO; 32];
             let noise = &mut noise[..sound.len()];
             self.noise.process(noise);
-            process_both(
-                self.filters.each_mut(),
-                self.cuts.each_ref().map(MovingBand::line),
+            let [low, high] = self.filters.each_mut();
+            let [low_cut, high_cut] = self.cuts.each_ref().map(MovingBand::line);
+            process_all(
+                [(low, low_cut), (high, high_cut)],
                 self.passed,
-                noise,
+                [&mut *noise],
             );
             for (sample, noise) in sound.iter_mut().zip(noise) {
                 self.passed += 1;

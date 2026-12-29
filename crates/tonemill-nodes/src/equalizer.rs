@@ -27,7 +27,9 @@ use crate::common::{
     Steering, activity, count, hold, is_zero, samples, steps_per_second, toward_hertz,
 };
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
-use crate::tools::{self, Filter, FilterKind, MeanLevel, Memory, MovingBand};
+use crate::tools::{
+    self, Filter, FilterKind, MeanLevel, Memory, MovingBand, ResponseLine, process_in_turn,
+};
 
 /// The name of the type.
 pub const NAME: &str = "equalizer";
@@ -409,9 +411,18 @@ impl<S: Sample> Node<S> for Running<S> {
             for (output, input) in output.channels_mut().zip(input.channels()) {
                 output.copy_from_slice(input);
             }
-            for band in &mut self.bands {
-                let old = self.old.write(0..frames);
-                band.process(&mut output, first, step, old, &mut self.levels[..frames]);
+            // Those that do not fade go through the sound together.
+            for bands in self.bands.split_inclusive_mut(Band::is_fading) {
+                let steady = bands.iter().take_while(|band| !band.is_fading()).count();
+                let (steady, fading) = bands.split_at_mut(steady);
+                let stages = steady
+                    .iter_mut()
+                    .flat_map(|band| &mut band.stages[band.fade.to]);
+                process_in_turn(stages.filter_map(Stage::used), first, &mut output);
+                for band in fading {
+                    let old = self.old.write(0..frames);
+                    band.fade_over(&mut output, first, step, old, &mut self.levels[..frames]);
+                }
             }
             hold(&mut output);
         }
@@ -652,9 +663,14 @@ impl Band {
         self.ear.begin([before, self.shape]);
     }
 
-    /// Changes the sound of a stretch, which begins at sample `first` of a control step of `step`
-    /// samples. The rest is memory for it.
-    fn process<S: Sample>(
+    /// Whether it still fades from one kind to another in this control step.
+    fn is_fading(&self) -> bool {
+        self.shares[0] < 1.0
+    }
+
+    /// Changes the sound of a stretch while it fades. The stretch begins at sample `first` of a
+    /// control step of `step` samples. The rest is memory for it.
+    fn fade_over<S: Sample>(
         &mut self,
         output: &mut AudioMut<'_, S>,
         first: usize,
@@ -662,29 +678,19 @@ impl Band {
         mut old: AudioMut<'_, S>,
         shares: &mut [S],
     ) {
-        if !self.stages.as_flattened().iter().any(|stage| stage.is_used) {
-            return;
+        for (old, output) in old.channels_mut().zip(output.channels_mut()) {
+            old.copy_from_slice(output);
         }
-        let [before, now] = self.shares;
-        let is_fading = before < 1.0;
         let to = self.fade.to;
-        if is_fading {
-            for (old, output) in old.channels_mut().zip(output.channels_mut()) {
-                old.copy_from_slice(output);
-            }
-            for stage in &mut self.stages[1 - to] {
-                stage.process(first, old.channels_mut());
-            }
-        }
-        for stage in &mut self.stages[to] {
-            stage.process(first, output.channels_mut());
-        }
-        if is_fading {
-            Line::new(S::from_f64(before), S::from_f64(now), step).write(first, shares);
-            for (old, output) in old.channels_mut().zip(output.channels_mut()) {
-                for ((sample, old), share) in output.iter_mut().zip(old).zip(&*shares) {
-                    *sample = *old + (*sample - *old) * *share;
-                }
+        let from = self.stages[1 - to].iter_mut();
+        process_in_turn(from.filter_map(Stage::used), first, &mut old);
+        let to = self.stages[to].iter_mut();
+        process_in_turn(to.filter_map(Stage::used), first, output);
+        let [before, now] = self.shares.map(S::from_f64);
+        Line::new(before, now, step).write(first, shares);
+        for (old, output) in old.channels_mut().zip(output.channels_mut()) {
+            for ((sample, old), share) in output.iter_mut().zip(old).zip(&*shares) {
+                *sample = *old + (*sample - *old) * *share;
             }
         }
     }
@@ -717,15 +723,9 @@ impl Stage {
         [Self::new(session, channels), Self::new(session, channels)]
     }
 
-    /// Filters a stretch that begins at sample `first`, if there is anything to do.
-    fn process<'a, S: Sample>(
-        &mut self,
-        first: usize,
-        sound: impl IntoIterator<Item = &'a mut [S]>,
-    ) {
-        if self.is_used {
-            self.filter.process(self.band.line(), first, sound);
-        }
+    /// The filter and how it moves, if there is anything to do.
+    fn used(&mut self) -> Option<(&mut Filter, &ResponseLine)> {
+        self.is_used.then(|| (&mut self.filter, self.band.line()))
     }
 }
 
@@ -736,7 +736,7 @@ impl Memory for Stage {
 
     /// What is left of a kind that has gone does not count, as it is never heard again.
     fn end_step(&mut self) -> bool {
-        self.filter.end_step() || !self.is_used
+        !self.is_used || self.filter.end_step()
     }
 }
 
@@ -822,9 +822,8 @@ impl Ear {
         step: ControlStep,
         levels: &mut [S],
     ) {
-        for stage in &mut self.stages {
-            stage.process(first, heard.channels_mut());
-        }
+        let stages = self.stages.iter_mut().filter_map(Stage::used);
+        process_in_turn(stages, first, &mut heard);
         let [before, now] = self.scales.map(S::from_f64);
         Line::new(before, now, step).write(first, levels);
         for heard in heard.channels_mut() {
@@ -846,6 +845,10 @@ impl Memory for Ear {
     }
 
     fn end_step(&mut self) -> bool {
+        if self.kind.is_none() {
+            // It has forgotten everything.
+            return true;
+        }
         let is_silent = self.stages.end_step() & self.level.end_step();
         if is_silent {
             self.power = 0.0;

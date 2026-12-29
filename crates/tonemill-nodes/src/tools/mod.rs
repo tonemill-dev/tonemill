@@ -30,6 +30,7 @@ mod voices;
 
 pub use burst::{Blow, Burst, Reblow, Strokes};
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
+pub(crate) use filter::process_in_turn;
 pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 pub use level::{MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
