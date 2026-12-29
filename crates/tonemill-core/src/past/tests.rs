@@ -291,6 +291,17 @@ fn where_there_is_no_room_no_note_goes_on_for_ever() {
 }
 
 #[test]
+fn a_full_memory_has_room_again_once_nobody_looks_back() {
+    let mut past = NotePast::new(2, 1000);
+    past.push(&start(1, 1));
+    past.push(&start(2, 2));
+    assert!(!past.push(&end(3, 1)));
+    // The end of all notes has taken the spare place, so two have to go before there is room.
+    assert!(past.push(&start(9000, 3)));
+    assert_eq!(arriving(&past, &mut 4, 0, 0..9001), [(9000, 9000)]);
+}
+
+#[test]
 fn a_sound_begins_after_a_step_of_silence() {
     let mut onset = Onset::default();
     assert_eq!(onset.first, u64::MAX);

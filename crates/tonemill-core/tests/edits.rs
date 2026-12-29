@@ -32,7 +32,7 @@ use tonemill_core::node::{
     NodeType, NoteOutput, Place, Session, Start, Stretch,
 };
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::parameter::{Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, Descriptions, Key, Value, Values};
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, Plain, Ratio, Semitones, Time};
 use tonemill_core::{
@@ -69,6 +69,7 @@ fn types() -> Registry<f32> {
     types.insert(Gauge).expect("an unused name");
     types.insert(Hum).expect("an unused name");
     types.insert(Kicks).expect("an unused name");
+    types.insert(Steady).expect("an unused name");
     types
 }
 
@@ -398,6 +399,75 @@ impl<S: Sample> Node<S> for BoundedNode {
         let cutoff = stretch.parameter(self.cutoff);
         for value in [cutoff.before, cutoff.now] {
             assert!(value.0 <= self.most, "{value:?} is above {}", self.most);
+        }
+    }
+}
+
+/// Gives its parameter as sound. A setting decides the unit of that.
+struct Steady;
+
+const IN_HERTZ: Key<bool> = Key::new("in hertz");
+const AMOUNT: &str = "amount";
+
+impl NodeType for Steady {
+    type Settings = bool;
+
+    fn name(&self) -> &'static str {
+        "steady"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        let unit = Description::switch(IN_HERTZ, "Which unit the amount has.", false);
+        Ok(Descriptions::settings([unit])?)
+    }
+
+    fn read(&self, settings: &Values) -> Result<bool, NodeError> {
+        Ok(settings.get(IN_HERTZ)?)
+    }
+
+    fn describe(&self, in_hertz: &bool, _: &Session) -> Result<NodeDescription, NodeError> {
+        const TEXT: &str = "What it gives.";
+        let amount = if *in_hertz {
+            let range = Hertz(0.0)..=Hertz(1.0);
+            Description::number(Key::new(AMOUNT), TEXT, range, Hertz(0.25))?
+        } else {
+            let range = Ratio(0.0)..=Ratio(1.0);
+            Description::number(Key::new(AMOUNT), TEXT, range, Ratio(0.25))?
+        };
+        Ok(NodeDescription::new()
+            .with_audio_output(OUT, "The amount.", Channels::Fixed(Layout::mono()))
+            .with_parameters(Descriptions::parameters([amount])?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Steady {
+    fn make(&self, in_hertz: &bool, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(if *in_hertz {
+            SteadyNode::Hertz(start.place(Key::new(AMOUNT))?, start.place(OUT)?)
+        } else {
+            SteadyNode::Ratio(start.place(Key::new(AMOUNT))?, start.place(OUT)?)
+        })
+    }
+}
+
+enum SteadyNode {
+    Ratio(Place<Ratio>, Place<AudioOutput>),
+    Hertz(Place<Hertz>, Place<AudioOutput>),
+}
+
+impl<S: Sample> Node<S> for SteadyNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let (amount, output) = match *self {
+            Self::Ratio(amount, output) => (stretch.parameter(amount).now.0, output),
+            Self::Hertz(amount, output) => (stretch.parameter(amount).now.0, output),
+        };
+        let mut output = stretch.output(output);
+        for channel in output.channels_mut() {
+            channel.fill(S::from_f64(amount));
         }
     }
 }
@@ -1673,7 +1743,7 @@ fn an_edit_that_waits_says_so_and_what_is_sent_for_its_nodes_waits_with_it() {
                 sent.expect("the edit brings it");
                 let sent = control.send_curve(effect, LEVEL, &quiet);
                 sent.expect("the edit brings it");
-                let gain = tonemill_core::parameter::Value::from(Ratio(0.5));
+                let gain = Value::from(Ratio(0.5));
                 let sent = control.send_gain(EdgeId::new(21), at(TIME), gain);
                 sent.expect("the edit brings it");
             }
@@ -1736,6 +1806,47 @@ fn a_value_that_goes_on_in_another_node_stays_in_the_range_of_that_one() {
     send(&mut control, at(1610), [edit]);
     // The node itself says if it gets a value that it cannot take.
     Device::new(1000.0).play(&mut audio, 3000);
+}
+
+#[test]
+fn a_parameter_with_another_unit_is_another_one_under_the_same_name() {
+    let id = NodeId::new(3);
+    let start = [
+        add(3, NodeSpec::new("steady")),
+        add(2, mono(sink::NAME)),
+        edge(10, way(3, 2)),
+    ];
+    let settings = |in_hertz| Values::default().with(IN_HERTZ, in_hertz);
+    let play = |settings: Values| {
+        let (mut control, mut audio) = core().start(&graph(start.clone())).expect("a right graph");
+        for (time, amount) in [(100, 0.5), (4000, 0.75)] {
+            let amount = Value::from(Ratio(amount));
+            let sent = control.send_value_by_name(id, AMOUNT, 0, at(time), &amount);
+            sent.expect("there is room");
+        }
+        send(
+            &mut control,
+            at(1610),
+            [Change::ChangeSettings { id, settings }],
+        );
+        let mut device = Device::new(1000.0);
+        device.play(&mut audio, 5000);
+        let sound = device.of(SINK);
+        let lost = control.take_conditions().into_iter();
+        let lost = lost.filter_map(|condition| match condition {
+            Condition::NotFound { to, count, .. } => Some((to, count)),
+            _ => None,
+        });
+        (
+            [1600, 3900, 4900].map(|sample| sound[sample]),
+            lost.collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(play(settings(false)), ([0.5, 0.5, 0.75], vec![]));
+    // It begins anew, and what still waits for the one before finds nobody.
+    let (sound, lost) = play(settings(true));
+    assert_eq!(sound, [0.5, 0.25, 0.25]);
+    assert_eq!(lost.len(), 1, "{lost:?}");
 }
 
 #[test]

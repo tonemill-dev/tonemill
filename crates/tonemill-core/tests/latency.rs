@@ -465,6 +465,54 @@ fn everything_moves_with_the_sound() {
     }
 }
 
+/// Each edit brings another late node, and others look back further or less far at the nodes that stay. The
+/// places and the memory of what goes come back, also where the next edit does not wait for the fades.
+#[test]
+fn a_long_session_of_edits_takes_no_more_and_more_memory() {
+    let cv = |by| cv_and_copy(by, plain(5, "wave"), CV_OUT.name());
+    let graphs = [
+        sound_and_copy(By::One),
+        notes_and_copy(By::One),
+        cv(By::One),
+        piece(late(By::One)),
+    ];
+    for (place, graph) in graphs.iter().enumerate() {
+        let (mut control, mut audio) = core().start(graph).expect("a right graph");
+        let mut device = Device {
+            sound: noise,
+            first: 0,
+            heard: vec![0.0; 1500],
+        };
+        let mut session = || {
+            let used = allocation_counter::measure(|| {
+                for edit in 0..40 {
+                    let mut changes = changes_to(By::ALL[edit % By::ALL.len()]);
+                    if edit % 2 == 0 {
+                        changes.extend(graph.edges.iter().flat_map(|(&id, way)| {
+                            [Change::RemoveEdge { id }, edge(id.get(), way.clone())]
+                        }));
+                    }
+                    let ready = control.preparer().expect("nothing is withdrawn");
+                    let ready = ready.prepare(Edit::new(changes)).expect("it makes sense");
+                    let sent = control.send_edit(ready, When::Now);
+                    sent.expect("there is room");
+                    audio.compute(if edit % 4 == 0 { 1500 } else { 100 }, &mut device);
+                    drop(control.take_conditions());
+                }
+                // It is known for a minute what was heard when.
+                for _ in 0..61 * 32 {
+                    audio.compute(1500, &mut device);
+                }
+                drop(control.take_conditions());
+            });
+            used.bytes_current
+        };
+        // By then, each list is as long as it gets.
+        session();
+        assert_eq!(session(), 0, "bytes, graph {place}");
+    }
+}
+
 /// Gives the place of its choice in the list of all as sound.
 struct Chooser;
 
