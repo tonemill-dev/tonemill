@@ -932,6 +932,8 @@ impl<S: Sample> ControlSide<S> {
                 }
                 Back::Applied { edit, sample } => self.note_applied(edit, sample),
                 Back::Over(transition) => {
+                    // What the nodes in it have told comes before their end.
+                    self.collect_conditions();
                     let edit = transition.number;
                     self.first_not_over = edit.next();
                     self.free(*transition);
@@ -955,10 +957,14 @@ impl<S: Sample> ControlSide<S> {
                 }
             }
         }
+        self.collect_conditions();
+        self.forget_past();
+    }
+
+    fn collect_conditions(&mut self) {
         while let Some(condition) = self.queue.next_condition() {
             self.report(condition);
         }
-        self.forget_past();
     }
 
     /// Forgets what the graph was before an edit that has applied, as no message comes in time for it.
