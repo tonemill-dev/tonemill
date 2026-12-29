@@ -57,6 +57,12 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("wave", "Oscillators"),
             ("ring level", "Ring, modulation and noise"),
             ("filter", "Filter"),
+            ("envelope to pitch", "Oscillators"),
+            (
+                "envelope to frequency modulation",
+                "Ring, modulation and noise",
+            ),
+            ("envelope to oscillator level", "Oscillators"),
             ("attack", "Envelopes"),
             ("slow rate", "Slow movement"),
             ("velocity to level", "Velocity"),

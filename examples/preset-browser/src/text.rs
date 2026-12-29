@@ -480,6 +480,35 @@ mod tests {
         }
     }
 
+    /// Texts are kept and passed on, so what the page once wrote has to stay the same sound while the
+    /// instruments gain settings and the presets change. This is a preset as it was exported before
+    /// the synthesizer had the envelope to frequency modulation, the envelope to the level of each
+    /// oscillator and the slow fade in.
+    #[test]
+    fn a_text_from_before_an_addition_keeps_its_sound() {
+        let (types, session) = known();
+        let text = "Tonemill settings 1\n\ninstrument = synthesizer\npreset = Struck glass\n\n\
+                    [parameters]\nstart phase = fixed\nwave 1 = sine\nwave 2 = sine\n\
+                    tuning 2 = 21 semitones\nfine tuning 2 = 0.7 semitones\n\
+                    oscillator level 1 = 0 decibels\noscillator level 2 = silence\n\
+                    frequency modulation = 1.2 ratio\nslope = 12 dB\ncutoff = 300 hertz\n\
+                    resonance = 0 ratio\nkey to cutoff = 1 ratio\nenvelope to cutoff = 4.5 octaves\n\
+                    attack = 0.002 seconds\ndecay = 3.5 seconds\nsustain = 0 ratio\n\
+                    release = 2 seconds\nfilter attack = 0.001 seconds\n\
+                    filter decay = 1.6 seconds\nfilter sustain = 0 ratio\n\
+                    filter release = 1.6 seconds\n";
+        let (sound, problems) = read(text, &types, &session).expect("a valid text");
+        assert_eq!(problems, [""; 0]);
+        let described = Described::new(&sound, &types, &session).expect("a valid sound");
+        let written = sound.write(&described);
+        let values = |text: &str| -> Vec<String> {
+            let lines = text.lines().filter(|line| line.contains(" = "));
+            lines.map(str::to_owned).collect()
+        };
+        // Only what is not at its default is written, so the additions are at theirs.
+        assert_eq!(values(&written), values(text));
+    }
+
     #[test]
     fn what_does_not_fit_is_told_and_the_rest_counts() {
         let (types, session) = known();
