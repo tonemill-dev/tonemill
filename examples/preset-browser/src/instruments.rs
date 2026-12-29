@@ -153,10 +153,25 @@ impl Instrument {
 #[cfg(test)]
 mod tests {
     use tonemill::SampleRate;
-    use tonemill::node::Session;
+    use tonemill::node::{Session, Signal};
     use tonemill::parameter::Values;
 
     use super::*;
+
+    /// Presets and parameters appear on the page by themselves, but an instrument has to be named here.
+    #[test]
+    fn no_instrument_is_forgotten() {
+        let types = tonemill::nodes::registry::<f32>();
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        for name in types.names() {
+            let node = types.describe(name, &Values::new(), &session);
+            let node = node.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let takes = |signal| node.inputs().any(|input| input.signal == signal);
+            if takes(Signal::Notes) && !takes(Signal::Audio) {
+                assert!(find(name).is_some(), "{name}");
+            }
+        }
+    }
 
     /// A heading that names nothing would leave its controls under another one, and nobody would see
     /// why.

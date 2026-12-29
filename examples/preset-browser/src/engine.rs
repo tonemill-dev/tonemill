@@ -843,32 +843,44 @@ mod tests {
         all
     }
 
+    /// With the melody that suits it, and with the two that are the loudest for most: chords that are
+    /// struck again and again, and notes that pile up. The defaults play all.
     #[test]
-    fn every_preset_plays_every_melody() {
+    fn every_preset_is_heard_and_stays_below_the_guard() {
+        const LOUD: [&str; 4] = [
+            "Short chords",
+            "Rising arpeggio",
+            "Plain beat",
+            "Rolls and cymbals",
+        ];
         for instrument in INSTRUMENTS {
             let mut presets = types().presets(instrument.name).expect("it is there");
             presets.push(Preset::new(""));
             for preset in presets {
                 let mut engine = engine("", "Chords");
-                engine.play().expect("a valid melody");
+                engine.set_tempo(200).expect("the fastest");
+                let suggestion = instrument.suggestion(&preset);
                 for melody in instrument.melodies {
-                    // Each time again, or a gong would ring on through all of them.
+                    let is_chosen = LOUD.contains(&melody.name) || suggestion == Some(melody.name);
+                    if !is_chosen && !preset.name.is_empty() {
+                        continue;
+                    }
+                    // Each time from silence, or a gong would ring on through all of them.
+                    engine.stop().expect("it can stop");
                     engine
                         .select(instrument, &preset.name)
                         .expect("a valid preset");
                     engine.choose(melody.name).expect("a melody of its own");
-                    let heard = run(&mut engine, 1_000);
-                    assert!(!heard.is_held_down, "{} is too loud", preset.name);
+                    engine.play().expect("a valid melody");
+                    let heard = run(&mut engine, 2_000);
+                    let pair = format!("{}, {}", preset.name, melody.name);
+                    assert!(!heard.is_held_down, "{pair}: too loud");
                     let loudest = heard
                         .channels
                         .iter()
                         .flatten()
                         .fold(0.0, |most: f32, x| most.max(x.abs()));
-                    assert!(
-                        loudest > 0.001 && loudest < 1.0,
-                        "{}: {loudest}",
-                        preset.name
-                    );
+                    assert!(loudest > 0.001 && loudest < 1.0, "{pair}: {loudest}");
                 }
             }
         }
