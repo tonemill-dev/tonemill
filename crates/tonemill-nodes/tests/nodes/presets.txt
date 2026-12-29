@@ -40,7 +40,7 @@ drums
   Under felt (quiet)
     Dark and round, as if a cloth lay on every drum, for calm music.
   Swept skins (quiet)
-    Short and long breaths of soft noise in place of a snare, with a gentle kick and a ride with hardly any stroke, for ballads.
+    Soft noise that sweeps in place of a snare, rather than brushes, with a gentle kick and a ride with hardly any stroke, for calm electronic beats.
   Drum machine (electronic)
     A long humming kick, toms that sweep and thin cymbals, each stroke like the one before, for electronic beats.
   Clicks and hiss (electronic)
@@ -134,6 +134,12 @@ struck
     A few tones that swell and ebb slowly for half a minute, for moments of rest.
   Dark gong (glass and metal)
     Deep, dense and without a clear pitch, and its highs go long before its lows, for the start of something large.
+  Round gong (glass and metal)
+    One clear pitch that sways slowly under a soft stroke, for a slow pulse or a calm bass line.
+  Small gong (glass and metal)
+    High, bright and clanging, and gone after two seconds, for accents that cut through.
+  Opening gong (glass and metal)
+    A dull stroke out of which a bright shimmer opens, for a change that announces itself.
   Steel string (strings)
     Plucked near its end, thin and bright, for broken chords that cut through.
   Soft harp (strings)

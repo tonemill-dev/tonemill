@@ -30,6 +30,24 @@ fn rig(material: Material) -> Rig<f64> {
         .with(struck::NOISE, Decibels(f64::NEG_INFINITY))
 }
 
+fn tone(ratio: f64, level: f64, seconds: f64) -> OwnPartial {
+    OwnPartial {
+        ratio,
+        level,
+        seconds,
+    }
+}
+
+/// With partials of its own that build up in these times, and without the noise.
+fn building_up(partials: &[OwnPartial], rises: &[f64]) -> Rig<f64> {
+    let [tones, times] = [1, 2].map(DataId::new);
+    rig(Material::Own)
+        .data(tones, OwnPartial::data(partials))
+        .data(times, Data::Numbers(rises.into()))
+        .set(struck::PARTIALS, tones)
+        .set(struck::RISES, times)
+}
+
 /// Both sides when these things happen, each at the first sample of a control step.
 pub(crate) fn sides(rig: Rig<f64>, seconds: f64, events: &[(usize, NoteAction)]) -> [Vec<f64>; 2] {
     let mut steps = 0;
@@ -945,6 +963,18 @@ fn no_part_leans_to_one_side() {
             assert!(note.abs() < 2.0, "{material:?}, {key}: {note}");
         }
     }
+
+    // Nor does a note of which one half builds up.
+    let equal = [tone(1.0, 1.0, 6.0), tone(2.0, 1.0, 6.0)];
+    for rises in [[0.0; 2], [0.0, 1.0]] {
+        let [left, right] = sides(
+            building_up(&equal, &rises),
+            3.0,
+            &[(0, start(1, 60.0, 0.7))],
+        );
+        let note = mean(&right) - mean(&left);
+        assert!(note.abs() < 0.1, "{rises:?}: {note}");
+    }
 }
 
 /// The knock is short, as loud as asked, and never the same twice.
@@ -984,8 +1014,13 @@ fn a_strike_makes_a_short_noise() {
 #[test]
 fn what_is_struck_changes_only_with_the_next_note() {
     let step = 60;
-    let play = |changes: bool| {
-        let rig = rig(Material::Vibraphone).steps(200);
+    let play = |material, changes: bool| {
+        let own = [(1.0, 0.0), (2.0, 0.1), (3.0, 0.3)];
+        let rig = building_up(
+            &own.map(|(ratio, _)| tone(ratio, 1.0, 4.0)),
+            &own.map(|(_, rise)| rise),
+        );
+        let rig = rig.with(struck::MATERIAL, material).steps(200);
         let heard = rig.run_with(&[], |number, time, control| {
             if number == 0 {
                 control
@@ -1005,21 +1040,25 @@ fn what_is_struck_changes_only_with_the_next_note() {
                 control
                     .send_value(NODE, struck::STRETCH, time, Semitones(0.5))
                     .expect("room");
+                control
+                    .send_value(NODE, struck::SWELL, time, Ratio(0.0))
+                    .expect("room");
             }
         });
         heard.sound
     };
-    assert_eq!(play(true), play(false));
+    for material in [Material::Vibraphone, Material::Own] {
+        assert_eq!(play(material, true), play(material, false), "{material:?}");
+    }
 }
 
 #[test]
 fn an_application_can_give_its_own_partials() {
-    let bell = [(1.0, 1.0, 2.0), (1.63, 0.5, 1.0), (3.3, 0.25, 0.5)];
-    let bell = bell.map(|(ratio, level, seconds)| OwnPartial {
-        ratio,
-        level,
-        seconds,
-    });
+    let bell = [
+        tone(1.0, 1.0, 2.0),
+        tone(1.63, 0.5, 1.0),
+        tone(3.3, 0.25, 0.5),
+    ];
     let with = |data: Data| {
         let id = DataId::new(1);
         Rig::<f64>::new::<Struck>(HZ, Layout::stereo())
@@ -1039,14 +1078,21 @@ fn an_application_can_give_its_own_partials() {
     assert!((early(1.0) - late(1.0) - 12.0).abs() < 0.1);
     assert!((early(3.3) - late(3.3) - 48.0).abs() < 0.5);
 
+    // A partial that never falls is as loud as one that hardly does.
+    let lasts = |seconds| {
+        let all = [tone(1.0, 1.0, seconds), tone(2.0, 0.5, 1.0)];
+        ring(new(&all).with(struck::DECAY, Plain(4.0)), 0.5, 69.0)
+    };
+    let endless = lasts(f64::MAX);
+    let (ever, long) = (mean(&endless), mean(&lasts(1e6)));
+    assert!((ever - long).abs() < 0.01, "{ever}, {long}");
+    let after = |start| level_at(part(&endless, start, 0.1), HZ, 440.0);
+    let falls = after(0.1) - after(0.4);
+    assert!(falls.abs() < 0.01, "{falls}");
+
     // One that nobody can hear changes nothing, however far away it is.
     for far in [1e4, 1e155, 1e300] {
-        let far_one = OwnPartial {
-            ratio: far,
-            level: 1.0,
-            seconds: 1.0,
-        };
-        let more = [&bell[..], &[far_one]].concat();
+        let more = [&bell[..], &[tone(far, 1.0, 1.0)]].concat();
         assert_eq!(
             ring(new(&more), 0.1, 69.0),
             ring(new(&bell), 0.1, 69.0),
@@ -1072,6 +1118,103 @@ fn an_application_can_give_its_own_partials() {
         let refusal = with(Data::Numbers(numbers.into())).refusal();
         assert!(refusal.contains(reason), "{refusal}");
     }
+}
+
+/// The others are there at once, and in the end it is as loud against them as it would be.
+#[test]
+fn own_partials_can_build_up() {
+    let bell = [tone(1.0, 1.0, 4.0), tone(3.0, 1.0, 4.0)];
+    let new = |rises: &[f64]| ring(building_up(&bell, rises), 1.0, 69.0);
+    let (at_once, slowly) = (new(&[]), new(&[0.0, 0.1]));
+    for (time, part_there) in [(0.0, 0.181), (0.08, 0.632), (0.28, 0.950), (0.9, 1.0)] {
+        let changed = |ratio: f64| {
+            let level = |sound| level_at(part(sound, time, 0.04), HZ, ratio * 440.0);
+            level(&slowly) - level(&at_once)
+        };
+        let error = changed(3.0) - changed(1.0) - db(part_there);
+        assert!(error.abs() < 0.3, "{time}: {error}");
+    }
+
+    for (rises, reason) in [
+        (&[0.0; 3][..], "3 are more than the 2 partials"),
+        (&[0.0, -1.0], "partial 1 has -1"),
+        (&[f64::INFINITY], "partial 0 has inf"),
+        (&[f64::NAN], "partial 0 has NaN"),
+    ] {
+        let refusal = building_up(&bell, rises).refusal();
+        assert!(refusal.contains(reason), "{refusal}");
+    }
+}
+
+/// Without any swell, times of build-up change nothing at all. With more of it, the highs come later, and
+/// the whole note stays about as loud, struck softly or hard and however long it rings.
+#[test]
+fn the_swell_goes_from_none_to_all_of_it() {
+    let all: Vec<_> = (0..20)
+        .map(|place| tone(1.0 + 0.5 * f64::from(place), 1.0, 6.0))
+        .collect();
+    let rises: Vec<_> = (0..20).map(|place| 0.03 * f64::from(place)).collect();
+    for (velocity, decay) in [(0.7, 1.0), (0.1, 1.0), (1.0, 1.0), (0.7, 0.5)] {
+        let play = |rises: &[f64], swell: f64| {
+            let rig = building_up(&all, rises).with(struck::DECAY, Plain(decay));
+            let rig = rig.with(struck::SWELL, Ratio(swell));
+            play(rig, 3.0, &[(0, start(1, 57.0, velocity))])
+        };
+        let none = play(&rises, 0.0);
+        assert!(none.iter().eq(&play(&[], 1.0)));
+
+        let mut start = brightness(part(&none, 0.0, 0.05));
+        for swell in [0.25, 0.5, 0.75, 1.0] {
+            let sound = play(&rises, swell);
+            let louder = mean(&sound) - mean(&none);
+            assert!(louder.abs() < 0.5, "{velocity}, {decay}, {swell}: {louder}");
+            let darker = brightness(part(&sound, 0.0, 0.05));
+            assert!(
+                darker < 0.9 * start,
+                "{velocity}, {decay}, {swell}: {darker}, {start}"
+            );
+            start = darker;
+        }
+    }
+}
+
+/// Where hardly anything comes, the rest does not get louder without end. The knock is no part of it.
+#[test]
+fn a_swell_lifts_the_other_tones_only_so_far_and_never_the_noise() {
+    let both = [tone(1.0, 0.1, 4.0), tone(3.0, 1.0, 4.0)];
+    let play = |swell: f64, noise: f64| {
+        let rig = building_up(&both, &[0.0, 1_000.0]).with(struck::SWELL, Ratio(swell));
+        ring(rig.with(struck::NOISE, Decibels(noise)), 0.5, 69.0)
+    };
+    let there = |swell| level_at(&play(swell, f64::NEG_INFINITY), HZ, 440.0);
+    let louder = there(1.0) - there(0.0);
+    assert!((louder - 12.0).abs() < 0.1, "{louder}");
+
+    let knock = |swell| {
+        let (with, without) = (play(swell, 0.0), play(swell, f64::NEG_INFINITY));
+        let knock = with
+            .iter()
+            .zip(&without)
+            .map(|(with, without)| with - without);
+        mean(&knock.collect::<Vec<_>>())
+    };
+    let louder = knock(1.0) - knock(0.0);
+    assert!(louder.abs() < 0.01, "{louder}");
+}
+
+/// What holds a partial back at first is damped with it, also with as many partials as there can be.
+#[test]
+fn a_damper_silences_what_still_builds_up() {
+    let all: Vec<_> = (0..80)
+        .map(|place| tone(1.0 + 0.1 * f64::from(place), 1.0, 4.0))
+        .collect();
+    let rig = building_up(&all, &[0.5; 80]);
+    // It ends after 0.2 s.
+    let sound = play(rig, 1.5, &[(0, start(1, 60.0, 0.8)), (300, end(1))]);
+    let [first, before, after] = [(0.0, 0.000_5), (0.1, 0.1), (1.3, 0.1)]
+        .map(|(from, seconds)| mean(part(&sound, from, seconds)));
+    assert!(first < before - 20.0, "{first}, {before}");
+    assert!(after < before - 60.0, "{before}, {after}");
 }
 
 /// Nothing ticks when a note gives way, when it is damped, or when a parameter leaps. What a strike

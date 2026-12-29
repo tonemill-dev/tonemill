@@ -139,7 +139,7 @@ Unison spreads voices between left and right so that the sum in mono keeps its l
 
 A set of partials with their ratio, level and decay, from a choice of materials or given by the application. Hardness of the strike, place of the strike, damping when released, stretch of the tuning, and noise of the strike. Velocity changes brightness as well as level.
 
-Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. The stretch makes octaves wider or narrower than pure.
+Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. A second list can say how slowly each of them builds up, as the energy of a gong goes from its lows to its highs after the stroke. The swell goes from none of that to all of it. All partials get louder by what a note loses to the build-up, so it stays about as loud over its whole length, and its first moment is softer. The stretch makes octaves wider or narrower than pure.
 
 The partials of a note lie by turns to the left and to the right, and the half that sounds more lies closer to the middle. The keys spread only a little, around the middle of those that are usual for the material, and further where nearly all of a note is one partial, as in a marimba. So a part leans to neither side, and where it lies is up to the mixer.
 

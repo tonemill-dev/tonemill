@@ -7,7 +7,7 @@ use tonemill_core::math;
 use super::MOST;
 use super::materials::{Above, Bar, Bell, Body, Recipe, Ring, Strings, Tube, Tuning};
 use crate::strike::seconds;
-use crate::tools::number;
+use crate::tools::{TIMES, number};
 
 /// The mode of a struck body, apart from its pitch.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -19,8 +19,23 @@ pub(super) struct Mode {
     pub(super) level: f64,
     /// The time in which it falls by 60 dB if nothing damps it.
     pub(super) seconds: f64,
+    /// The time in seconds in which 63% of it have built up, or 0 if it is there at once.
+    pub(super) rise: f64,
     /// Which partial it belongs to, as the parts of one begin together.
     pub(super) partial: usize,
+}
+
+impl Mode {
+    /// What share of its energy is left to it by the time in which it builds up, if it rings `longer` than
+    /// it does by itself.
+    pub(super) fn built_up(&self, longer: f64) -> f64 {
+        if self.rise == 0.0 {
+            return 1.0;
+        }
+        // The energy of a fall that a faster one holds back at first.
+        let slower = self.rise * TIMES / (self.seconds * longer);
+        1.0 / ((1.0 + slower) * (1.0 + 2.0 * slower))
+    }
 }
 
 /// The modes of one note.
@@ -61,6 +76,7 @@ impl Modes {
                 octaves: math::log2(ratio),
                 level,
                 seconds,
+                rise: 0.0,
                 partial: self.partials,
             };
             self.count += 1;
