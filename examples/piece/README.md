@@ -66,6 +66,7 @@ The limiter looks ahead, so all sound comes a little later than the time for whi
 - Everything is sent with a time on the clock, so how far ahead makes no difference to the sound.
 - Every sound is almost as loud in mono as in stereo. A pad with more spread would not be.
 - The bell has a partial that is no harmonic: a minor third above the note, and almost as loud. So its notes are chosen by how that fits the chord, and it stays behind the others.
+- Nobody should notice the compressors. The one for the whole mix is slower than the beat and takes less than 2 dB, and the kick moves the bass down only as long as its stroke lasts. When a strip gets louder, look at both again.
 - The limiter has something to do at the loudest places alone, where it takes about 2 dB. How loud the piece is follows from the level at which the mix goes into it, in `build` in `graph.rs`. A strip that gets louder makes it work more.
 
-`tests/piece.rs` checks the sound in mono, that the time of sending makes no difference, that the whole piece plays without a condition and does not clip, and that the limiter changes nothing but the highest peaks. It also checks that meters and tempos are where the music says. Nothing checks the notes, or how the bell fits the chords: that takes ears.
+`tests/piece.rs` checks the sound in mono, that the time of sending makes no difference, that the whole piece plays without a condition and does not clip, that the limiter changes nothing but the highest peaks, and that the compressors take little. It also checks that meters and tempos are where the music says. Nothing checks the notes, or how the bell fits the chords: that takes ears.
