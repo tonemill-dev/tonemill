@@ -69,12 +69,12 @@ mod tests {
     use tonemill::node::Session;
     use tonemill::nodes::synthesizer::{self, OSCILLATOR_LEVEL};
     use tonemill::nodes::{self, sink};
-    use tonemill::unit::Decibels;
+    use tonemill::unit::{Decibels, Ratio};
     use tonemill::{Audio, Flicks, SampleRate};
 
     use super::Player;
     use crate::plan::Plan;
-    use crate::score::Score;
+    use crate::score::{Score, Writer};
 
     struct Loudest(f32);
 
@@ -88,28 +88,30 @@ mod tests {
         }
     }
 
-    /// The second oscillator sounds alone, and goes silent.
-    #[test]
-    fn a_parameter_that_repeats_moves_at_its_own_place() {
-        let (synth, out) = (NodeId::from_name("synth"), NodeId::from_name("out"));
+    const SYNTH: NodeId = NodeId::from_name("synth");
+    const WAY_OUT: EdgeId = EdgeId::from_name("out");
+
+    /// That a note of the second oscillator, which sounds alone, goes silent in its second bar.
+    fn check_that_it_goes_silent(what: &str, moved: impl FnOnce(&mut Writer<'_>)) {
+        let out = NodeId::from_name("out");
         let silence = Decibels(f64::NEG_INFINITY);
         let mut graph = Graph::default();
         graph.nodes.extend([
             (
-                synth,
+                SYNTH,
                 NodeSpec::new(synthesizer::NAME)
                     .with_value(OSCILLATOR_LEVEL.at(0), silence)
                     .with_value(OSCILLATOR_LEVEL.at(1), Decibels(-6.0)),
             ),
             (out, NodeSpec::new(sink::NAME)),
         ]);
-        let edge = Edge::new((synth, synthesizer::OUT), (out, sink::IN));
-        graph.edges.insert(EdgeId::from_name("out"), edge);
+        let edge = Edge::new((SYNTH, synthesizer::OUT), (out, sink::IN));
+        graph.edges.insert(WAY_OUT, edge);
 
         let mut score = Score::new(60);
         let mut part = score.part(2, [4, 4], None);
-        part.melody(synth, &[(0, 0, 32, 60, 0.8)]);
-        part.movement(synth, OSCILLATOR_LEVEL.at(1), 0, &[(1, 0, silence, Linear)]);
+        part.melody(SYNTH, &[(0, 0, 32, 60, 0.8)]);
+        moved(&mut part);
 
         let rate = SampleRate::new(16_000).expect("a rate");
         let core = Core::new(Session::new(rate), nodes::registry());
@@ -123,8 +125,23 @@ mod tests {
             audio.compute(seconds * 16_000, &mut loudest);
             loudest.0
         };
-        assert!(loudest(1) > 0.05);
+        assert!(loudest(1) > 0.05, "{what}");
         loudest(4);
-        assert!(loudest(1) < 1e-4);
+        assert!(loudest(1) < 1e-4, "{what}");
+    }
+
+    #[test]
+    fn a_parameter_that_repeats_moves_at_its_own_place() {
+        let silence = Decibels(f64::NEG_INFINITY);
+        check_that_it_goes_silent("the level", |part| {
+            part.movement(SYNTH, OSCILLATOR_LEVEL.at(1), 0, &[(1, 0, silence, Linear)]);
+        });
+    }
+
+    #[test]
+    fn the_gain_of_an_edge_moves() {
+        check_that_it_goes_silent("the gain", |part| {
+            part.movement_of_gain(WAY_OUT, 0, &[(1, 0, Ratio(0.0), Linear)]);
+        });
     }
 }

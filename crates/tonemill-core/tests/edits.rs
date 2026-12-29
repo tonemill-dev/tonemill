@@ -2006,7 +2006,8 @@ fn each_kind_of_thing_can_be_withdrawn_on_its_own() {
                 1 => control.send_value(voice, PITCH, at(510), Hertz(700.0)),
                 2 => control.send_gain_curve(gain, &up(Ratio(0.1))),
                 3 => control.send_curve(NodeId::new(3), HEIGHT, &up(Ratio(0.1))),
-                _ => control.send_note(NodeId::new(8), at(520), start(1, 60.0)),
+                // That of the source, which is heard without the voice as well.
+                _ => control.send_gain(EdgeId::new(10), at(520), Ratio(0.5)),
             };
             sent.expect("room");
         }
@@ -2031,7 +2032,10 @@ fn each_kind_of_thing_can_be_withdrawn_on_its_own() {
     ] {
         assert_eq!(play(&all, Some(what)), play(others, None), "{what:?}");
     }
-    assert_ne!(play(&all, None), play(&[0, 1, 3, 4], None));
+    for each in all {
+        let others: Vec<_> = all.into_iter().filter(|one| *one != each).collect();
+        assert_ne!(play(&all, None), play(&others, None), "{each} is not heard");
+    }
 }
 
 #[test]
@@ -4021,5 +4025,10 @@ fn an_edit_that_comes_too_late_applies_also_after_one_with_a_later_time() {
     // The one before has applied long ago, so nothing is out of order.
     let late = prepare(&mut control, [clear(3)]);
     let sent = control.send_edit(late, at(600));
-    assert!(sent.is_ok(), "{:?}", sent.err().map(|error| error.reason));
+    let sent = sent.map_err(|error| error.reason).expect("it may come");
+    drop(control.take_conditions());
+    device.play(&mut audio, 1920);
+    let conditions = control.take_conditions();
+    let applied = |told: &Condition| matches!(told, Condition::EditApplied { edit, .. } if *edit == sent.number);
+    assert!(conditions.iter().any(applied), "{conditions:?}");
 }

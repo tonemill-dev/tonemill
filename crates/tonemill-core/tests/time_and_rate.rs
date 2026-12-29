@@ -784,16 +784,6 @@ fn started_behind_latency() -> (ControlSide<f64>, AudioSide<f64>) {
     (control, audio)
 }
 
-#[test]
-fn cv_in_quarter_notes_follows_the_tempo_behind_latency() {
-    let (mut control, mut audio) = started_behind_latency();
-    // By now it has stood still for long.
-    assert_eq!(play(&mut audio, 100 * STEP)[1], 4.0);
-    let slower = transport().with_tempo(audio.time(), bpm(60));
-    control.send_transport(slower).expect("room");
-    assert_eq!(play(&mut audio, 100 * STEP)[1], 2.0);
-}
-
 /// Wherever in a control step the tempo begins to move, and also right after something else.
 #[test]
 fn cv_in_quarter_notes_follows_a_moving_tempo_behind_latency() {

@@ -257,23 +257,20 @@ fn what_is_for_now_never_comes_too_late() {
 
 #[test]
 fn what_is_for_now_applies_in_the_order_of_sending() {
-    let (mut control, mut audio) = core().start(&microphone()).expect("a right graph");
-    play(&mut audio, 512);
-    let mut sound = Vec::new();
-    for (when, gain) in [
-        (at(512).into(), 0.25),
-        (When::Now, 0.5),
-        (at(513).into(), 1.0),
-    ] {
-        control.send_gain(WAY, when, Ratio(gain)).expect("room");
-        if when == When::Now {
-            // What comes later in the step has not been sent yet.
-            sound = play(&mut audio, 32);
-        }
+    let both = [When::Now, at(512).into()];
+    for [first, second] in [both, [both[1], both[0]]] {
+        let (mut control, mut audio) = core().start(&microphone()).expect("a right graph");
+        play(&mut audio, 512);
+        let mut send = |when, gain| control.send_gain(WAY, when, Ratio(gain)).expect("room");
+        send(first, 0.25);
+        send(second, 0.5);
+        // What comes later in the step has not been sent yet.
+        let mut sound = play(&mut audio, 32);
+        send(at(513).into(), 1.0);
+        sound.extend(play(&mut audio, 64));
+        // The sink hears each a control step later, as the sound of the source does.
+        assert_eq!([sound[63], sound[95]], [0.5, 1.0], "{first:?}, {second:?}");
     }
-    sound.extend(play(&mut audio, 64));
-    // The sink hears each a control step later, as the sound of the source does.
-    assert_eq!([sound[63], sound[95]], [0.5, 1.0]);
 }
 
 fn late(conditions: Vec<Condition>) -> Vec<(Recipient, u64, Flicks)> {
@@ -630,15 +627,17 @@ fn a_device_gets_only_numbers() {
 }
 
 #[test]
-fn a_node_that_goes_says_what_it_had_no_room_for() {
+fn a_node_that_goes_says_what_became_of_its_notes_and_faults() {
     let mut graph = microphone();
     graph.nodes.insert(VOICE, NodeSpec::new("faulty"));
     graph.nodes.insert(OTHER, mono(source::NAME));
     let harmony = NodeId::new(77);
     graph.nodes.insert(harmony, NodeSpec::new("harmony"));
+    let hasty = NodeId::new(78);
+    graph.nodes.insert(hasty, NodeSpec::new("hasty"));
     let core = core_for(Session::new(rate()).with_note_events(1));
     let (mut control, mut audio) = core.start(&graph).expect("a right graph");
-    let gone = [VOICE, OTHER, harmony].map(|id| Change::RemoveNode { id });
+    let gone = [VOICE, OTHER, harmony, hasty].map(|id| Change::RemoveNode { id });
     let preparer = control.preparer().expect("nothing is withdrawn");
     let edit = preparer.prepare(Edit::new(gone));
     let edit = edit.expect("they are there");
@@ -646,6 +645,9 @@ fn a_node_that_goes_says_what_it_had_no_room_for() {
     control.send_edit(edit, at(gone)).expect("room");
     // It hands on one note, and has no room for the second one that it adds.
     let sent = control.send_note(harmony, at(gone - 10), start(1));
+    sent.expect("room");
+    // It gives its note for the next control step.
+    let sent = control.send_note(hasty, at(gone - 10), start(1));
     sent.expect("room");
     // The first fault is over by then.
     let heard = 60_000;
@@ -678,6 +680,11 @@ fn a_node_that_goes_says_what_it_had_no_room_for() {
         _ => false,
     };
     assert!(conditions.iter().any(is_dropped), "{conditions:?}");
+    let is_misplaced = |condition: &Condition| match condition {
+        Condition::NotesMisplaced { node, count, .. } => (*node, *count) == (hasty, 1),
+        _ => false,
+    };
+    assert!(conditions.iter().any(is_misplaced), "{conditions:?}");
 }
 
 #[test]

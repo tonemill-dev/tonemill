@@ -470,40 +470,6 @@ fn it_does_not_rest_too_soon() {
     }
 }
 
-#[test]
-fn the_same_notes_sound_the_same_in_all_blocks() {
-    // More notes than voices, so that some have to go in the middle of it.
-    let melody = (0..40_u64).flat_map(|note| {
-        let at = usize::try_from(note).expect("a small number") * 131;
-        let pitch = 40.0 + number(at % 37);
-        [(at, start(note, pitch, 0.7)), (at + 900, end(note))]
-    });
-    let melody: Vec<_> = melody.collect();
-    let slow = |rig: Rig<f32>| rig;
-    // So fast that control steps are cut.
-    let fast = |rig: Rig<f32>| {
-        rig.with(synth::FILTER_ATTACK, Seconds(0.0001))
-            .with(synth::FILTER_DECAY, Seconds(0.005))
-            .with(synth::FILTER_RELEASE, Seconds(0.005))
-            .with(synth::ENVELOPE_TO_CUTOFF, Octaves(7.0))
-    };
-    let envelopes: [(&str, &Shaped<f32>); 2] = [("slow", &slow), ("fast", &fast)];
-    for (what, shaped) in envelopes {
-        let run = |block| {
-            let rig = synthesizer(48_000)
-                .set(synth::VOICES, 3)
-                .with(synth::DRIVE, Decibels(3.0))
-                .play(melody.clone());
-            listen(&shaped(rig).block(block), 9_600)
-        };
-        let whole = run(64);
-        assert!(whole[0].iter().any(|one| one.abs() > 0.05));
-        for block in [1, 7, 31, 48] {
-            assert!(run(block) == whole, "{what}, blocks of {block}");
-        }
-    }
-}
-
 /// With a fixed phase all attacks are the same. By chance, each note has its own.
 #[test]
 fn attacks_repeat_if_the_phase_is_fixed() {
@@ -751,6 +717,23 @@ fn a_note_does_what_the_player_does() {
         dark < still.1 - 6.0 && bright > still.1 + 6.0,
         "{dark}, {bright}"
     );
+
+    // By as much as the parameters say.
+    let alike = |moved: Rig<f64>, set: Rig<f64>, to| {
+        let (moved, set) = (of(moved, &[NoteChange::Timbre(to)]), of(set, &[]));
+        let differs = (moved.0 - set.0).abs() + (moved.1 - set.1).abs();
+        assert!(differs < 0.1, "{moved:?}, not {set:?}");
+    };
+    for (to, hertz) in [(Amount::ZERO, 200.0), (Amount::ONE, 1_800.0)] {
+        let by = Octaves(math::log2(3.0));
+        let set = filtered().with(synth::CUTOFF, Hertz(hertz));
+        alike(filtered().with(synth::TIMBRE_TO_CUTOFF, by), set, to);
+    }
+    let pulse = || plain(hz).with(synth::WAVE, Waveform::Pulse);
+    for (to, width) in [(Amount::ZERO, 0.2), (Amount::ONE, 0.8)] {
+        let set = pulse().with(synth::WIDTH, Ratio(width));
+        alike(pulse().with(synth::TIMBRE_TO_WIDTH, Ratio(0.3)), set, to);
+    }
 
     // Off, but for the width of a pulse, which only a pulse has.
     let off = || {

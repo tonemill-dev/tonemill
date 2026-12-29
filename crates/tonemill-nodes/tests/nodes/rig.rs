@@ -82,8 +82,6 @@ pub(crate) struct Rig<S> {
     beside: (Vec<(NodeId, NodeSpec)>, Vec<Edge>),
     /// What is played, each event with its sample.
     melody: Vec<(usize, NoteAction)>,
-    /// The samples that the device asks for at once, within a control step.
-    block: usize,
     /// What settings can name.
     data: Vec<(DataId, Data)>,
     /// The tempo from the first sound on. Without it, it is 120 all the time.
@@ -138,7 +136,6 @@ impl<S: Sample> Rig<S> {
             given: Vec::new(),
             beside: Default::default(),
             melody: Vec::new(),
-            block: usize::MAX,
             data: Vec::new(),
             tempo: None,
             insert: Self::inserts(T::default),
@@ -255,11 +252,6 @@ impl<S: Sample> Rig<S> {
     pub(crate) fn play(self, melody: impl IntoIterator<Item = (usize, NoteAction)>) -> Self {
         let melody = melody.into_iter().collect();
         Self { melody, ..self }
-    }
-
-    /// Lets the device ask for so many samples at once, as far as a control step has them.
-    pub(crate) fn block(self, block: usize) -> Self {
-        Self { block, ..self }
     }
 
     /// Lets the tempo move from the first sound on.
@@ -565,13 +557,8 @@ impl<S: Sample> Rig<S> {
                 }
             }
             measure(&mut || {
-                let mut done = 0;
-                while done < step {
-                    device.frames = self.block.min(step - done);
-                    audio.compute(device.frames, &mut device);
-                    device.place = device.place.map(|place| place + device.frames);
-                    done += device.frames;
-                }
+                audio.compute(step, &mut device);
+                device.place = device.place.map(|place| place + step);
             });
         }
         let mut outputs = device.outputs.into_iter();

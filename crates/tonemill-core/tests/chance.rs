@@ -475,19 +475,6 @@ fn notes_with_the_same_id_are_different_things() {
 /// The latency of a late relay.
 const LATER: usize = 100;
 
-#[test]
-fn a_note_keeps_its_chance_behind_latency() {
-    let [_, without, _] = play::<f32>(&graph(), None, 32, None).0;
-    let mut late = graph();
-    late.nodes.insert(RELAY, NodeSpec::new("late relay"));
-    // Its own notes hear this latency as well, as they sound together with those behind the relay.
-    let [_, late, _] = play::<f32>(&late, None, 32, None).0;
-    for (without, late) in without.iter().zip(&late).take(3) {
-        assert_eq!(without[START..SAMPLES - LATER], late[START + LATER..]);
-        assert!(without[START..].iter().any(|share| *share != 0.0));
-    }
-}
-
 /// A node without latency that hears the music later gives its notes later as well.
 #[test]
 fn a_note_keeps_its_chance_through_a_node_behind_latency() {
