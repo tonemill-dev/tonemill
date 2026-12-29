@@ -64,8 +64,11 @@ impl AudioIo<f32> for Device {
     }
 
     fn write(&mut self, _: NodeId, _: usize, sound: Audio<'_, f32>) {
-        self.heard.extend(sound.channels().flatten());
-        self.send_due();
+        // The control side allocates, on a thread of its own.
+        allocation_counter::opt_out(|| {
+            self.heard.extend(sound.channels().flatten());
+            self.send_due();
+        });
     }
 }
 
@@ -79,6 +82,12 @@ impl Device {
             waiting: Vec::new(),
         };
         (device, audio)
+    }
+
+    /// Computes so many samples in one call, which must not allocate or free anything.
+    fn play(&mut self, audio: &mut AudioSide<f32>, frames: usize) {
+        let used = allocation_counter::measure(|| audio.compute(frames, self));
+        assert_eq!((used.count_total, used.count_current), (0, 0), "{used:?}");
     }
 
     fn send_due(&mut self) {
@@ -272,7 +281,7 @@ impl Step {
 fn play(steps: &[Step], is_during: bool) -> Device {
     let mut chain = vec![(10, None), (11, Some(By::ALL[0]))];
     let (mut device, mut audio) = Device::start(&graph(&chain));
-    audio.compute(4000, &mut device);
+    device.play(&mut audio, 4000);
     let (mut last, mut fresh) = (0, 100);
     for step in steps {
         let before = chain.clone();
@@ -292,10 +301,10 @@ fn play(steps: &[Step], is_during: bool) -> Device {
         if wait == 0 {
             device.send_due();
         }
-        audio.compute(step.frames, &mut device);
+        device.play(&mut audio, step.frames);
     }
     // Edits can wait for each other.
-    audio.compute(steps.len() * 4 * FADE, &mut device);
+    device.play(&mut audio, steps.len() * 4 * FADE);
     device
 }
 
@@ -337,9 +346,9 @@ fn what_an_edit_ends_fades_out_also_if_it_comes_late() {
             (sent, edit(3300, changes(&turned(), &vec![(4, None)]))),
         ];
         device.send_due();
-        audio.compute(3000, &mut device);
-        audio.compute(4096, &mut device);
-        audio.compute(4000, &mut device);
+        device.play(&mut audio, 3000);
+        device.play(&mut audio, 4096);
+        device.play(&mut audio, 4000);
         let (size, sample) = device.largest_step(1000);
         assert!(size < STEEPEST, "{size} at {sample}, sent at {sent}");
         assert_eq!(device.heard.last(), Some(&1.0));
@@ -362,9 +371,9 @@ fn a_value_waits_for_a_node_that_comes_later_than_planned() {
         (3500, edit(3300, changes(&turned(), &more))),
         (3500, quieter),
     ];
-    audio.compute(4320, &mut device);
+    device.play(&mut audio, 4320);
     for _ in 0..200 {
-        audio.compute(32, &mut device);
+        device.play(&mut audio, 32);
     }
     assert_eq!(device.heard.last(), Some(&0.5));
 }
@@ -390,7 +399,7 @@ fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
         (0, edit(3400, vec![again])),
     ];
     device.send_due();
-    audio.compute(8000, &mut device);
+    device.play(&mut audio, 8000);
     let applied = device.applied();
     assert!(applied[1] > 3400, "{applied:?}");
     assert_eq!(device.heard.last(), Some(&1.0), "{applied:?}");
@@ -403,7 +412,7 @@ fn an_edit_is_refused_if_32_wait_already() {
         let edit = device.control.preparer().expect("nothing is withdrawn");
         edit.prepare(Edit::new(changes)).expect("a right edit")
     };
-    audio.compute(4000, &mut device);
+    device.play(&mut audio, 4000);
     let mut chain = pair();
     let mut swap = |device: &mut Device| {
         let before = chain.clone();
@@ -427,14 +436,14 @@ fn an_edit_is_refused_if_32_wait_already() {
         let quieter = Ratio(0.5);
         let sent = (device.control).send_value(NodeId::new(3), LEVEL, When::Now, quieter);
         sent.expect("room");
-        audio.compute(32, &mut device);
+        device.play(&mut audio, 32);
     };
     assert_eq!(device.applied().len(), 2);
     // One for a time after all others does not wait.
     let nothing = prepare(&mut device, Vec::new());
     let sent = device.control.send_edit(nothing, last.at + at(1000));
     sent.expect("room");
-    audio.compute(40 * 3 * FADE, &mut device);
+    device.play(&mut audio, 40 * 3 * FADE);
     assert_eq!(device.applied().len(), 33);
     assert_eq!(device.heard.last(), Some(&0.5));
 }
@@ -462,9 +471,9 @@ fn cv_fades_if_all_but_the_first_of_three_edits_for_one_moment_come_late() {
         (2944, edit(3000, vec![lead(7, cv(-0.5 / 32.0))])),
     ];
     device.send_due();
-    audio.compute(2900, &mut device);
-    audio.compute(2000, &mut device);
-    audio.compute(2000, &mut device);
+    device.play(&mut audio, 2900);
+    device.play(&mut audio, 2000);
+    device.play(&mut audio, 2000);
     let (size, sample) = device.largest_step(1000);
     assert!(size < STEEPEST, "{size} at {sample}");
     assert_eq!(device.heard.last(), Some(&0.5));
