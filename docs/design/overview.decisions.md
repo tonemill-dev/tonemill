@@ -23,7 +23,7 @@ Where the owner decided, the row says so.
 | 17 | The audio side puts log records of a fixed size into a queue, and the control side writes them. Records that find no room are counted | design | Writing a log can block |
 | 18 | A repository of its own from the start | owner | Its organization holds the project itself, and nothing has to be moved later |
 | 19 | CI checks that the crates could be published, and publishes nothing | design | A dependency or a missing field that prevents it shows at once |
-| 20 | Agents live in `.claude/agents` of the repository, run on Sonnet, and on Opus where planted faults show that Sonnet misses them | design, owner | Agents are looked up from the folder in which a session starts |
+| 20 | Reviewers are agents in `.claude/agents` of the repository, run on Sonnet, and on Opus where planted faults show that Sonnet misses them | design, owner | Agents are looked up from the folder in which a session starts |
 | 21 | A bounce that the application stops early fades out | design | Its end would click otherwise |
 | 22 | Notes that a node makes get ids that follow from the original note and the node | design | One result |
 | 23 | Taking and restoring snapshots is the feature `snapshots`, on by default. Node types describe their state in any case | owner, design | Features add up across a build. If the contract changed with the feature, one crate that switches it on would break the nodes of another |

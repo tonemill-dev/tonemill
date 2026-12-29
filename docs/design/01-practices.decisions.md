@@ -10,3 +10,6 @@
 | 6 | The weekly release runs on Monday | design | Updates of dependencies arrive then too |
 | 7 | Agents do not read personal instructions | design | Their result should not depend on whose computer they run on |
 | 8 | Speed once a week with a limit of 10%, exemptions only for rates and false tones, reviews noted in the pull request, equal samples on three platforms, a changed sound that counts as broken, what stops a release, the limit of -90 dB | design | They came out of the reviews |
+| 9 | Instructions for agents are in `AGENTS.md` and `.agents/skills`, and what belongs to Claude Code only points there | owner | Agents of every kind read the same text, and there is no second copy to fall behind |
+| 10 | Each rule in `AGENTS.md` names what enforces it, or says that only care does | owner | Whoever works here knows where nothing will warn them |
+| 11 | Whoever changes an expected value of a test gives a reason, which the reviewer `tests` judges. No check asks for it | owner | A check would accept any text as a reason |
