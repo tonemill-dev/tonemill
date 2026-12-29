@@ -3807,7 +3807,8 @@ fn a_sink_in_another_layout_gives_its_sound_beside_the_old_one_while_they_fade()
 
 #[test]
 fn as_many_edits_as_there_is_room_for_can_apply_before_the_application_asks() {
-    const MOST: u64 = 64;
+    // They leave a quarter of the room to messages.
+    const MOST: u64 = 48;
     let core = core().with_queue_size(64);
     let (mut control, mut audio) = core.start(&studio()).expect("a right graph");
     for _ in 0..MOST {
@@ -3818,6 +3819,10 @@ fn as_many_edits_as_there_is_room_for_can_apply_before_the_application_asks() {
         refused(&mut control, more, When::Now).1,
         EditErrorReason::Full
     );
+    for _ in 0..16 {
+        let sent = control.send_value(NodeId::new(4), LEVEL, When::Now, Ratio(1.0));
+        sent.expect("room");
+    }
     // What it withdraws has room beside them.
     for _ in 0..8 {
         control
@@ -3826,7 +3831,7 @@ fn as_many_edits_as_there_is_room_for_can_apply_before_the_application_asks() {
     }
     Device::new(1000.0).play(&mut audio, 1000);
     let told = of_edits(control.take_conditions());
-    assert_eq!(told.len(), 2 * 64);
+    assert_eq!(told.len(), 2 * 48);
 }
 
 #[test]

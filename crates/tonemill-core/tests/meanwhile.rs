@@ -8,7 +8,7 @@ use proptest::sample::{Index, select};
 use simple::{BY, By, IN, LAYOUT, LEVEL, OUT, PLAIN_CV_OUT, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
-use tonemill_core::control::{ControlSide, Core};
+use tonemill_core::control::{ControlSide, Core, EditErrorReason, When};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::Session;
@@ -394,6 +394,49 @@ fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
     let applied = device.applied();
     assert!(applied[1] > 3400, "{applied:?}");
     assert_eq!(device.heard.last(), Some(&1.0), "{applied:?}");
+}
+
+#[test]
+fn an_edit_is_refused_if_32_wait_already() {
+    let (mut device, mut audio) = Device::start(&graph(&pair()));
+    let prepare = |device: &mut Device, changes: Vec<Change>| {
+        let edit = device.control.preparer().expect("nothing is withdrawn");
+        edit.prepare(Edit::new(changes)).expect("a right edit")
+    };
+    audio.compute(4000, &mut device);
+    let mut chain = pair();
+    let mut swap = |device: &mut Device| {
+        let before = chain.clone();
+        chain.swap(0, 1);
+        prepare(device, changes(&before, &chain))
+    };
+    // The first one has nothing to wait for.
+    for _ in 0..33 {
+        let edit = swap(&mut device);
+        device.control.send_edit(edit, When::Now).expect("room");
+    }
+    let mut edit = Box::new(swap(&mut device));
+    let last = loop {
+        let refused = match device.control.send_edit(*edit, When::Now) {
+            Ok(sent) => break sent,
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.reason, EditErrorReason::TooManyWait);
+        edit = refused.edit;
+        // A value still finds room.
+        let quieter = Ratio(0.5);
+        let sent = (device.control).send_value(NodeId::new(3), LEVEL, When::Now, quieter);
+        sent.expect("room");
+        audio.compute(32, &mut device);
+    };
+    assert_eq!(device.applied().len(), 2);
+    // One for a time after all others does not wait.
+    let nothing = prepare(&mut device, Vec::new());
+    let sent = device.control.send_edit(nothing, last.at + at(1000));
+    sent.expect("room");
+    audio.compute(40 * 3 * FADE, &mut device);
+    assert_eq!(device.applied().len(), 33);
+    assert_eq!(device.heard.last(), Some(&0.5));
 }
 
 #[test]

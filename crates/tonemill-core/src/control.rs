@@ -229,7 +229,7 @@ impl<S: Sample> Core<S> {
     /// The same with room for so many messages that wait, instead of 1,024. A note is among them until
     /// its node hears it, which is later behind [latency](ControlSide::latency_of), or goes, and a curve
     /// until it is over. An edit is until its fades are over and nobody hears any more, by latency, what was
-    /// before it.
+    /// before it. Edits take three quarters of the room at most, so that messages find some.
     #[must_use]
     pub fn with_queue_size(mut self, messages: usize) -> Self {
         self.messages = messages;
@@ -378,6 +378,10 @@ impl From<Flicks> for When {
         Self::At(time)
     }
 }
+
+/// So many edits can wait for the fades of others. Each knows of all that are not over before it, so
+/// the work of the audio side and the memory grow with the square of their number.
+const MOST_WAITING: usize = 32;
 
 /// The side of the core that an application talks to, from [`Core::start`].
 ///
@@ -783,9 +787,14 @@ impl<S: Sample> ControlSide<S> {
     /// exactly at its time goes into an edit of its own.
     ///
     /// An edit waits for the fades of others only where effects or nodes for notes change places: if
-    /// what is there and what comes would form a loop, and the edit changes something on it, it applies
-    /// once everything there has faded in. So effects that change places one edit after the other do so
-    /// one after the other, and all later edits wait as well.
+    /// what is there and what comes would form a loop, and the edit changes something on it, it is planned
+    /// for when everything there has faded in. So effects that change places one edit after the other
+    /// do so one after the other. All later edits wait as well, and one for a later time comes at least
+    /// a control step after them. What is sent for a time between two edits so reaches the nodes of the
+    /// first one. At most 32 edits can wait, and another one that would have to is refused.
+    ///
+    /// These are the times of the [answer](SentEdit). If an edit comes late, only those later ones
+    /// move with it that rely on something being silent by then.
     ///
     /// Everything else goes on while others still fade, and until that is over the audio side also
     /// computes all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41
@@ -820,10 +829,10 @@ impl<S: Sample> ControlSide<S> {
     ///
     /// # Errors
     ///
-    /// If it was prepared for another core, if its time is before that of an edit that waits, if the
-    /// queue is full, or if edits are being [withdrawn](Self::withdraw_edits). If another edit was
-    /// sent since it was prepared, also if it no longer fits the graph. The error gives the edit
-    /// back, which can be sent again.
+    /// If it was prepared for another core, if its time is before that of an edit that waits, if it
+    /// would have to wait behind 32 others, if the queue is full, or if edits are being
+    /// [withdrawn](Self::withdraw_edits). If another edit was sent since it was prepared, also if it no
+    /// longer fits the graph. The error gives the edit back, which can be sent again.
     #[expect(
         clippy::missing_panics_doc,
         reason = "only this side takes the room in the queue that it has found"
@@ -948,7 +957,7 @@ impl<S: Sample> ControlSide<S> {
                 }
                 Back::Past(pasts) => {
                     if pasts.edit > EditNumber::FIRST {
-                        self.queue.free(1);
+                        self.queue.free_edit();
                     }
                 }
                 Back::Unused(transition) => {
@@ -1016,7 +1025,10 @@ impl<S: Sample> ControlSide<S> {
         for state in &mut self.states {
             state.parts.forget(&returned);
         }
-        self.queue.free(returned.curves + usize::from(is_whole));
+        self.queue.free(returned.curves);
+        if is_whole {
+            self.queue.free_edit();
+        }
         for condition in returned.conditions {
             self.report(condition);
         }
@@ -1040,16 +1052,23 @@ impl<S: Sample> ControlSide<S> {
         if self.withdrawing_from.is_some() {
             return Err(EditErrorReason::Withdrawing);
         }
-        if !self.queue.has_room() {
+        if !self.queue.has_room_for_edit() {
             return Err(EditErrorReason::Full);
         }
         let session = self.session();
         let (last, time) = (self.last(), when.time());
         let asked = time.map_or(self.queue.next_sample(), |time| time.sample(session.rate()));
         // One that is late applies as soon as it arrives, which is after all that are late as well.
-        if asked.max(self.queue.next_sample()) < last.moment.asked {
+        let earliest = asked.max(self.queue.next_sample());
+        if earliest < last.moment.asked {
             let last = Flicks::from_sample(last.moment.asked, session.rate());
             return Err(EditErrorReason::BeforeLastEdit(last));
+        }
+        // These would still wait by then, and this one behind them.
+        let waiting = self.states.iter().rev();
+        let waiting = waiting.take_while(|state| state.moment.sample > earliest);
+        if waiting.count() >= MOST_WAITING {
+            return Err(EditErrorReason::TooManyWait);
         }
         // What is sent for a time between the two still finds the nodes of the first one.
         let has_waited = last.moment.sample > last.moment.asked;
@@ -1359,8 +1378,11 @@ impl<S: fmt::Debug> Error for EditError<S> {}
 pub enum EditErrorReason {
     /// It was prepared for another core, whose nodes can differ.
     OtherCore,
-    /// The queue is full, as in [`SendError::Full`].
+    /// The queue is full, as in [`SendError::Full`], or three quarters of it are full of edits.
     Full,
+    /// It would have to [wait](ControlSide::send_edit) behind 32 others that wait. There is room again
+    /// when one of them has applied.
+    TooManyWait,
     /// Edits are being withdrawn, and the audio side has not answered yet.
     Withdrawing,
     /// An edit that waits has this later time. Edits apply in the order in which they are sent.
@@ -1374,6 +1396,7 @@ impl fmt::Display for EditErrorReason {
         match self {
             Self::OtherCore => f.write_str("the edit was prepared for another core"),
             Self::Full => SendError::Full.fmt(f),
+            Self::TooManyWait => write!(f, "{MOST_WAITING} edits wait already"),
             Self::Withdrawing => SendError::Withdrawing.fmt(f),
             Self::BeforeLastEdit(time) => {
                 write!(f, "the last edit is for a later time: {}", time.get())
