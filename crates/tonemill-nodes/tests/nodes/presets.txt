@@ -138,7 +138,7 @@ synthesizer
   Dark flute (winds)
     A synthetic flute, round and with few highs, for lines that stay behind a voice.
   Airy flute (winds)
-    A synthetic flute with plenty of breath in the tone, for slow and sparse notes.
+    A synthetic flute with plenty of breath in the tone and air around it, for slow and sparse notes.
   Blown bottle (winds)
     Hollow and soft with breath around it, as if blown across a bottle, for low and slow notes.
   Simple organ (keys)
