@@ -88,6 +88,21 @@ In `crates/tonemill-nodes/src`:
 - **Movement.** Every parameter can move while sound plays without a click or a step that can be heard.
 - **Presets.** Each effect but the resonators lists some, as [Instruments](07-instruments.md) describes, with a category that says what they are for. Those of the reverb and the delay give only the effect, for a send, but for the category *insert*.
 - **Rest.** An effect says how long it rings, and rests once it has. All tools with memory share one interface: at the end of each control step they set to zero what is below -300 dB or no number, and say whether they are silent. So one bad sample cannot spoil an effect for good. Whatever numbers come in, numbers come out: a result beyond the largest one is held there.
+- **Exchange.** An effect whose setting or layout changes is another node, and so is one that changes places. If it follows a level it [goes on](03-graph.md#what-a-new-node-takes-over) from that of the old one, and otherwise it begins anew:
+
+  | Effect | What it takes over, or why nothing |
+  |---|---|
+  | Compressor | The mean level, if both find one, and all three parts of the reduction in decibels, each time the higher one |
+  | Equalizer | The same for each band that reacts to a level, by its number |
+  | Limiter | The gain and that of the slow stage, each time the lower one. So the ceiling holds for whatever has come in |
+  | Meter | The peak and the mean level, each time the higher one |
+  | Gain, pan, width, mix, convert, split, combine | They remember nothing. Their parameters move in the core, which hands them over for every node |
+  | Filters, in the equalizer and elsewhere | They hear the sound fade in, and most have found it again within milliseconds. A low and narrow band needs some hundred milliseconds, in which it does less than it should |
+  | A band, a time or a mix that is on its way to a parameter | The new one begins at the goal, and fades in there |
+  | Saturation, multiply | The oversampler forgets within a millisecond. The constant part that a bias adds is found again below 5 Hz, which nobody hears |
+  | Delay, *pure delay*, reverb | What rings in them is sound, and fades out. The movement of a reverb belongs to that and begins anew |
+  | Resonators | Notes end with the node that has heard them, as in an instrument |
+
 - **Stretches.** An effect computes any number of samples up to a control step, and the number does not change its result.
 
 **False tones** in *render*, below 0.9 of Nyquist:
@@ -221,6 +236,7 @@ Smaller choices: [decisions file](06-effects.decisions.md).
 | The conformance tests on every node | All shared rules |
 | False tones of every effect with the test tones and levels named here | Nyquist |
 | A drum loop, a chord and noise through each effect at 44.1, 48, 96 and 192 kHz, compared by spectrum and level | Every rate |
+| Drums and a steady tone through each effect that follows a level, while a setting or a layout changes or effects change places, against one that always had the setting | Going on from a level |
 | All of them in a chain with all parameters under random CV for a minute | No click, no value that is not a number |
 | Cost of each effect, against the version before | Speed |
 

@@ -152,6 +152,8 @@ A node that joins the graph starts at the value that its base and its CV give to
 | Conversion | Hertz and semitones, decibels and ratio, seconds and quarter notes; a plain number into any unit and back, by a scale and an offset. Silence counts as -300 dB on the way into a plain number |
 | Audio into CV, CV into audio | The sample at the end of a step; the straight line between steps |
 
+A follower whose setting or layout changes is another node, and [goes on](03-graph.md#what-a-new-node-takes-over) from the level of the old one if that is higher. The others have no such setting, and are exchanged only where nodes change places. Then an oscillator that does not follow the bars begins its cycle anew, and an envelope ends with its notes.
+
 ## Decisions
 
 | Decision | Alternatives rejected | Reason |
