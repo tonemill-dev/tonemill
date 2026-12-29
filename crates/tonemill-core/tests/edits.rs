@@ -44,9 +44,6 @@ const SOURCE: NodeId = NodeId::new(1);
 const SINK: NodeId = NodeId::new(2);
 /// How many samples a fade lasts.
 const FADE: usize = 480;
-/// The same for an edit by which effects change places, as what is new waits for a fade and a control
-/// step.
-const TWO_FADES: usize = 2 * FADE + 32;
 /// By how many samples a sink gives everything later where there is a source, whose sound takes one
 /// control step to come into the core.
 const LATENCY: usize = 32;
@@ -1669,11 +1666,11 @@ fn an_edit_that_is_sent_says_when_it_applies_and_when_its_fades_begin_and_end() 
         (0, vec![clear(4)], TIME, FADE),
         (0, vec![source(), clear(3), clear(4)], TIME, FADE),
         (0, instrument(), TIME, FADE),
-        (0, swap(), TIME, TWO_FADES),
+        (0, swap(), TIME, FADE),
         // Its nodes run for a whole control step first, for which 1,568 is the last beginning.
         (1568, vec![clear(4)], TIME, FADE),
         (1569, vec![clear(4)], 1632, FADE),
-        (2000, swap(), 2048, TWO_FADES),
+        (2000, swap(), 2048, FADE),
     ];
     for (played, changes, applies, length) in cases {
         let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
@@ -1701,12 +1698,8 @@ fn an_edit_that_is_sent_says_when_it_applies_and_when_its_fades_begin_and_end() 
 }
 
 #[test]
-fn an_edit_that_waits_says_so_and_what_is_sent_for_its_nodes_waits_with_it() {
+fn what_is_sent_for_the_nodes_of_a_late_edit_waits_with_it() {
     const TIME: usize = 980;
-    let hands_on = |from: u64, to: u64| {
-        let from = (NodeId::new(from), NOTES_OUT);
-        Edge::new(from, (NodeId::new(to), NOTES))
-    };
     let mut graph = two_senders();
     let mix = [
         lead(6, into_mix(4, 9, 0)),
@@ -1714,24 +1707,21 @@ fn an_edit_that_waits_says_so_and_what_is_sent_for_its_nodes_waits_with_it() {
         edge(24, way(9, 2)),
     ];
     apply(mix, &mut graph);
-    apply([edge(8, hands_on(5, 3))], &mut graph);
     let [new, effect] = [20, 22].map(NodeId::new);
     let quiet = Curve::new(at(TIME), [Point::new(at(1300), Ratio(0.1), Shape::Linear)]);
     let quiet = quiet.expect("a possible curve");
-    // Nodes for notes change places, for which the edit waits. Or it is in time, or too late.
-    let swap = vec![lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
-    for (played, others, applies) in [(0, swap, 992), (900, vec![], TIME), (1000, vec![], 1056)] {
+    // It is in time, or too late.
+    for (played, applies) in [(900, TIME), (1000, 1056)] {
         let play = |level: f64, note: Option<usize>, messages: bool| {
             let (mut control, mut audio) = core().start(&graph).expect("a right graph");
             let mut device = Device::new(1000.0);
             device.play(&mut audio, played);
-            let mut changes = others.clone();
-            changes.extend([
+            let changes = [
                 add(20, mono("tone")),
                 add(22, NodeSpec::new("level").with_value(LEVEL, Ratio(level))),
                 edge(23, way(20, 22)),
                 edge(21, into_mix(22, 9, 1)),
-            ]);
+            ];
             let edit = prepare(&mut control, changes);
             let sent = control.send_edit(edit, at(TIME)).expect("there is room");
             if let Some(note) = note {
@@ -2695,16 +2685,18 @@ fn nodes_for_cv_can_change_places() {
     ];
     let left = play_with(&graph, 2000, vec![]);
     let changed = play_with(&graph, 2000, vec![(640, swapped)]);
-    // Both only hand on what they hear, so that nothing differs but while the old edges make way for
-    // the new ones.
-    let differing = differing(changed.of(SINK), left.of(SINK));
-    assert!(differing.first().is_some_and(|first| *first >= 640));
-    assert!(differing.last().is_some_and(|last| *last < 640 + TWO_FADES));
+    // Both only hand on what they hear, so that nothing differs.
+    let both = changed.of(SINK).iter().zip(left.of(SINK));
+    for (at, (changed, left)) in both.enumerate() {
+        assert!(
+            (changed - left).abs() < 1e-6,
+            "{changed} for {left} at {at}"
+        );
+    }
 }
 
 #[test]
 fn a_sink_that_goes_stays_until_what_faded_there_is_over() {
-    // The first edit goes on for two fades, as effects change places.
     let id = EdgeId::new(14);
     let first = || {
         let mut changes = swaps().swap_remove(0);
@@ -2714,7 +2706,7 @@ fn a_sink_that_goes_stays_until_what_faded_there_is_over() {
     let left = play_with(&studio(), 2000, vec![first()]);
     let gone = play_with(&studio(), 2000, vec![first(), (640, vec![remove(2)])]);
     let gone = gone.of(SINK);
-    assert_eq!(gone.len(), 640 + LATENCY + TWO_FADES);
+    assert_eq!(gone.len(), 640 + LATENCY + FADE);
     assert_eq!(differing(gone, left.of(SINK)), []);
 }
 
@@ -2738,43 +2730,43 @@ fn chain_of_halves() -> Graph {
 }
 
 #[test]
-fn an_effect_that_has_faded_out_forms_no_loop_with_the_next_one_under_its_id() {
-    let edits = vec![
-        (1120, vec![remove(4), edge(14, way(1, 5))]),
-        // At the very sample at which that is over. The old effect 4 heard 3, and this one leads there.
-        (
-            1120 + LATENCY + FADE,
-            vec![
-                half(4),
-                edge(15, way(5, 4)),
-                lead(10, way(4, 3)),
-                lead(13, way(3, 2)),
-            ],
-        ),
+fn an_effect_that_is_gone_is_on_a_loop_until_it_has_faded_out() {
+    // The first edit takes 4 away, which 3 led to and 5 heard. The second one leads from 5 to 3.
+    let first = vec![remove(4), edge(14, way(1, 5))];
+    let back = vec![lead(10, way(5, 3)), lead(13, way(3, 2))];
+    // Another effect under the id of the old one makes no difference.
+    let through_the_next = vec![
+        half(4),
+        edge(15, way(5, 4)),
+        lead(10, way(4, 3)),
+        lead(13, way(3, 2)),
     ];
-    let device = play_with(&chain_of_halves(), 2800, edits);
-    // So nothing has to make way before something else comes.
-    for period in device.of(SINK)[1120..].chunks_exact(48) {
-        let peak = period.iter().copied().fold(0.0, math::max);
-        assert!(peak > 0.12, "{peak}");
-    }
-}
-
-#[test]
-fn a_loop_through_an_effect_that_is_gone_but_still_heard_is_found() {
-    let graph = chain_of_halves();
-    let edits = vec![
-        // The cleared effect begins in the middle of a sound, so that 4 is heard for two fades,
-        (1120, vec![lead(12, way(1, 5)), clear(3)]),
-        // although it goes with the next edit, which has nothing else to wait for.
-        (1152, vec![remove(4)]),
-        // From 5 to 3, from there to 4, and back to 5.
-        (1700, vec![lead(10, way(5, 3)), lead(13, way(3, 2))]),
-    ];
-    let device = play_with(&graph, 3600, edits);
-    let whole = play_with(&graph, 3600, vec![(0, vec![lead(13, way(1, 2))])]);
-    for (sample, whole) in device.of(SINK).iter().zip(whole.of(SINK)).skip(2900) {
-        assert_eq!(*sample, whole * 0.25);
+    let over = 1120 + LATENCY + FADE;
+    for (second, level) in [(back, 0.25), (through_the_next, 0.125)] {
+        for (time, renewed) in [
+            (over, vec![]),
+            (over - 1, vec![NodeId::new(3), NodeId::new(5)]),
+        ] {
+            let graph = chain_of_halves();
+            let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+            send(&mut control, at(1120), first.clone());
+            let prepared = prepare(&mut control, second.clone());
+            assert_eq!(prepared.renewed(), []);
+            let sent = control.send_edit(prepared, at(time)).expect("room");
+            assert_eq!((sent.at, sent.renewed), (at(time), renewed));
+            let mut flat = Flat {
+                first: 0,
+                taken: vec![0.0; 3000],
+            };
+            audio.compute(3000, &mut flat);
+            let after = &flat.taken[time + LATENCY + FADE..];
+            for sample in after {
+                assert_eq!(*sample, level);
+            }
+            // At the beginning it is as quiet as it ever gets.
+            let quietest = flat.taken[1000..].iter().copied().fold(1.0, math::min);
+            assert!(quietest > 0.125 - 1e-6, "{quietest}");
+        }
     }
 }
 
@@ -3391,7 +3383,7 @@ fn notes_end_with_their_edge_whatever_else_changes_in_that_step() {
         edge(14, way(11, 12)),
     ];
     apply(effects, &mut start_with);
-    // The effects change places, so old edges must not stand in the way of new ones.
+    // The effects change places, so that others come in the same step.
     let gone = Change::RemoveEdge { id: EdgeId::new(7) };
     let swap = vec![gone, lead(13, way(11, 10)), lead(14, way(10, 12))];
     let play = |after: Option<Change>| {
@@ -3433,55 +3425,84 @@ fn an_instrument_that_goes_hears_no_note_from_then_on() {
     assert_eq!(differing(&moved, &play(&sounding)), []);
 }
 
-#[test]
-fn nodes_for_notes_that_change_places_do_so_at_the_next_control_step() {
-    let hands_on = |from: u64, to: u64| {
-        let from = (NodeId::new(from), NOTES_OUT);
-        Edge::new(from, (NodeId::new(to), NOTES))
-    };
-    let mut graph = two_senders();
-    apply([edge(8, hands_on(5, 3))], &mut graph);
-    let swap = || vec![lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
-    let quieter = || {
-        let edge = way(4, 2).with_gain(Ratio(0.5));
-        vec![lead(6, edge)]
-    };
-    let applied = |edits: Vec<(usize, Vec<Change>)>| {
-        let device = {
-            let (mut control, mut audio) = core().start(&graph).expect("a right graph");
-            for (time, changes) in edits {
-                send(&mut control, at(time), changes);
-            }
-            Device::new(1000.0).play(&mut audio, 1200);
-            of_edits(control.take_conditions())
-        };
-        let applied = device.into_iter();
-        let applied = applied.filter(|(what, ..)| *what != "over");
-        applied.map(|(what, _, at)| (what, at)).collect::<Vec<_>>()
-    };
-    // It is not late, and one that is sent for a later time comes a control step after it.
-    assert_eq!(
-        applied(vec![(970, quieter()), (980, swap()), (985, quieter())]),
-        [("applied", 970), ("applied", 992), ("applied", 1024)]
-    );
-    // At the beginning of a step nothing has to wait, and neither if something else changes there.
-    assert_eq!(applied(vec![(992, swap())]), [("applied", 992)]);
-    let other = vec![lead(8, hands_on(5, 3)), lead(7, notes(5, NOTES_OUT, 4, 1))];
-    assert_eq!(applied(vec![(980, other)]), [("applied", 980)]);
-    // Notes from before it go the old way, which gives each a second one twice.
-    let edits = [(980, swap())];
-    let sent = [(5, 985, start(1, 60.0)), (5, 1000, end(1))];
-    let early = play_notes(&graph, &edits, &sent);
-    let never = play_notes(&graph, &edits, &[]);
-    assert_eq!(differing(&early, &never), (985..992).collect::<Vec<_>>());
+/// From one node for notes to another.
+fn hands_on(from: u64, to: u64) -> Edge {
+    let from = (NodeId::new(from), NOTES_OUT);
+    Edge::new(from, (NodeId::new(to), NOTES))
 }
 
 #[test]
-fn an_edit_waits_only_for_old_notes_that_would_go_around() {
-    let between = |from: u64, to: u64| {
-        let from = (NodeId::new(from), NOTES_OUT);
-        Edge::new(from, (NodeId::new(to), NOTES))
-    };
+fn an_edit_by_which_nodes_for_notes_change_places_keeps_its_time() {
+    let mut graph = two_senders();
+    apply([edge(8, hands_on(5, 3))], &mut graph);
+    let swap = vec![lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    let quieter = || vec![lead(6, way(4, 2).with_gain(Ratio(0.5)))];
+    let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    for (time, changes) in [(970, quieter()), (980, swap), (985, quieter())] {
+        send(&mut control, at(time), changes);
+    }
+    Device::new(1000.0).play(&mut audio, 1200);
+    let told = of_edits(control.take_conditions()).into_iter();
+    let applied = told.filter(|(what, ..)| *what == "applied");
+    let applied: Vec<_> = applied.map(|(.., at)| at).collect();
+    assert_eq!(applied, [970, 980, 985]);
+}
+
+#[test]
+fn no_note_is_lost_where_nodes_for_notes_are_exchanged_and_change_places() {
+    let mut before = two_senders();
+    apply([edge(8, hands_on(5, 3))], &mut before);
+    let swap = vec![lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
+    let mut after = before.clone();
+    apply(swap.clone(), &mut after);
+    for swapped in [416, 430, 447] {
+        // Right before that, one of them is replaced.
+        for replaced in [8, 400, 416, swapped] {
+            let again = vec![replace(NodeId::new(3), NodeSpec::new("harmony"))];
+            let edits = [(replaced, again), (swapped, swap.clone())];
+            // Those from then on sound as if it had always been so, whichever node hears them.
+            for node in [3, 5] {
+                for time in [swapped, swapped + 1, 448, 505, 900] {
+                    let sent = [(node, time, start(1, 60.0)), (node, 1300, end(1))];
+                    let expected = play_notes(&after, &[], &sent);
+                    assert!(
+                        expected[time + 40..1200]
+                            .iter()
+                            .any(|sample| *sample != 0.0)
+                    );
+                    let heard = play_notes(&before, &edits, &sent);
+                    let place = format!("{node} at {time}, {replaced} and {swapped}");
+                    let differs = differing(&heard, &expected);
+                    assert_eq!(differs.first(), None, "{place}");
+                }
+            }
+            // One from before that sounds up to there.
+            for time in [replaced.max(200).min(swapped - 1), swapped - 1] {
+                let sent = [(5, time, start(1, 60.0))];
+                let until = [sent[0], (5, swapped, end(1))];
+                let expected = play_notes(&before, &edits[..1], &until);
+                let heard = play_notes(&before, &edits, &sent);
+                assert_eq!(differing(&heard, &expected), [], "at {time}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_end_of_all_notes_leaves_alone_only_what_comes_after_it_from_the_same_place() {
+    let graph = two_senders();
+    let all = (3, 500, NoteAction::AllEnd);
+    let note = (3, 500, start(1, 60.0));
+    let play = |sent: &[_]| play_notes(&graph, &[], sent);
+    let after = play(&[note, all]);
+    assert_eq!(differing(&after, &play(&[note, (3, 500, end(1))])), []);
+    let before = play(&[all, note]);
+    assert_eq!(differing(&before, &play(&[note])), []);
+    assert_ne!(differing(&before, &after), []);
+}
+
+#[test]
+fn an_edit_says_which_nodes_it_exchanges_because_places_change() {
     let gone = |id| Change::RemoveEdge {
         id: EdgeId::new(id),
     };
@@ -3489,69 +3510,109 @@ fn an_edit_waits_only_for_old_notes_that_would_go_around() {
     let mut graph = two_senders();
     let chain = [
         node(9, "harmony"),
-        edge(20, between(3, 5)),
-        edge(21, between(5, 9)),
+        edge(20, hands_on(3, 5)),
+        edge(21, hands_on(5, 9)),
         lead(7, notes(9, NOTES_OUT, 4, 1)),
     ];
     apply(chain, &mut graph);
-    let applied = |edits: &[(usize, Vec<Change>)]| {
-        let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    let renewed = |edits: &[(usize, Vec<Change>)]| {
+        let (mut control, _audio) = core().start(&graph).expect("a right graph");
+        let mut renewed = Vec::new();
         for (time, changes) in edits {
-            send(&mut control, at(*time), changes.clone());
+            let edit = prepare(&mut control, changes.clone());
+            let known = edit.renewed().to_vec();
+            let sent = control.send_edit(edit, at(*time)).expect("room");
+            assert_eq!(sent.at, at(*time));
+            renewed = [known, sent.renewed]
+                .map(|nodes| nodes.into_iter().map(NodeId::get).collect::<Vec<_>>())
+                .into();
         }
-        Device::new(1000.0).play(&mut audio, 1100);
-        let told = of_edits(control.take_conditions()).into_iter();
-        let applied = told.filter(|(what, ..)| *what == "applied");
-        applied.map(|(.., at)| at).collect::<Vec<_>>()
+        renewed
     };
-    let back = |from, to| vec![edge(22, between(from, to))];
-    let reversed = |id, from, to| vec![gone(id), edge(22, between(from, to))];
-    // The old edge itself is turned, or the loop also has one that stays.
-    assert_eq!(applied(&[(980, reversed(20, 5, 3))]), [992]);
-    assert_eq!(applied(&[(980, reversed(20, 9, 3))]), [992]);
+    let back = |from, to| vec![edge(22, hands_on(from, to))];
+    let reversed = |id, from, to| vec![gone(id), edge(22, hands_on(from, to))];
+    // The first one on the loop stays.
+    assert_eq!(renewed(&[(980, reversed(20, 5, 3))]), [[5], [5]]);
+    assert_eq!(renewed(&[(980, reversed(20, 9, 3))]), [[5, 9], [5, 9]]);
     // An edit before it in the same step has taken the edge away, right then or for good.
     let cut = |time| (time, vec![gone(20)]);
-    assert_eq!(applied(&[cut(970), (980, back(5, 3))]), [970, 992]);
-    assert_eq!(applied(&[cut(960), (980, back(5, 3))]), [960, 980]);
-    assert_eq!(applied(&[cut(900), (980, back(5, 3))]), [900, 980]);
-    // An edge that is taken away before it has given anything makes no difference to that.
-    let mut turned = vec![gone(23), gone(20)];
-    turned.extend(back(5, 3));
-    let twice = [
-        (980, vec![edge(23, notes(3, SECONDS, 4, 2))]),
-        (980, turned),
-    ];
-    assert_eq!(applied(&twice), [980, 992]);
-    // But it counts itself, as the edit that takes it away can come late.
+    assert_eq!(renewed(&[cut(970), (980, back(5, 3))]), [vec![], vec![5]]);
+    for time in [960, 900] {
+        let none: [Vec<u64>; 2] = Default::default();
+        assert_eq!(renewed(&[cut(time), (980, back(5, 3))]), none);
+    }
+    // One that comes and goes at the same moment counts itself, as the second of these edits can come
+    // late.
     let come_and_go = [
         cut(900),
-        (980, vec![edge(23, between(3, 5))]),
-        (980, vec![gone(23), edge(22, between(5, 3))]),
+        (980, vec![edge(23, hands_on(3, 5))]),
+        (980, vec![gone(23), edge(22, hands_on(5, 3))]),
     ];
-    assert_eq!(applied(&come_and_go), [900, 980, 992]);
+    assert_eq!(renewed(&come_and_go), [[5], [5]]);
+}
+
+/// The nodes that an edit of a graph exchanges without naming them, before it is sent and after.
+fn exchanged(graph: &Graph, changes: impl Into<Vec<Change>>) -> [Vec<u64>; 2] {
+    let (mut control, _audio) = core().start(graph).expect("a right graph");
+    let edit = prepare(&mut control, changes);
+    let known = edit.renewed().to_vec();
+    let sent = control.send_edit(edit, at(980)).expect("room");
+    [known, sent.renewed].map(|nodes| nodes.into_iter().map(NodeId::get).collect())
 }
 
 #[test]
-fn nodes_for_notes_that_have_changed_places_hand_notes_on_at_once() {
-    let hands_on = |from: u64, to: u64| {
-        let from = (NodeId::new(from), NOTES_OUT);
-        Edge::new(from, (NodeId::new(to), NOTES))
+fn every_instrument_stays_whose_own_loop_has_nothing_else_that_stays() {
+    // Three of them go into a mix, and one hands its notes to another.
+    let follows = |id, to| {
+        let pitch = Target::parameter(NodeId::new(to), PITCH, CvAction::Moves);
+        let edge = Edge::new((NodeId::new(8), CV_OUT), pitch);
+        self::edge(id, edge.with_gain(Semitones(0.0)))
     };
-    let mut before = two_senders();
-    apply([edge(8, hands_on(5, 3))], &mut before);
-    let swap = [lead(8, hands_on(3, 5)), lead(7, notes(5, NOTES_OUT, 4, 1))];
-    let mut after = before.clone();
-    apply(swap.clone(), &mut after);
-    let sent = [(3, 1000, start(1, 60.0)), (3, 1100, end(1))];
-    let expected = play_notes(&after, &[], &sent);
-    assert!(expected.iter().any(|sample| *sample != 0.0));
-    for time in [980, 992] {
-        let edits = [(time, swap.to_vec())];
-        assert_eq!(
-            differing(&play_notes(&before, &edits, &sent), &expected),
-            []
-        );
-    }
+    let before = graph([
+        add(1, mono(source::NAME)),
+        add(2, mono(sink::NAME)),
+        add(3, mono("tone")),
+        add(4, mono("tone")),
+        add(5, mono("tone")),
+        node(7, "mix"),
+        node(8, "follower"),
+        edge(10, into_mix(3, 7, 0)),
+        edge(11, into_mix(4, 7, 1)),
+        edge(12, into_mix(5, 7, 2)),
+        edge(13, way(7, 8)),
+        edge(14, way(7, 2)),
+    ]);
+    // The level of the mix has done nothing, and that of the source now moves all of them.
+    let changes = [
+        lead(13, way(1, 8)),
+        follows(15, 3),
+        follows(16, 4),
+        follows(17, 5),
+    ];
+    assert_eq!(exchanged(&before, changes), [[7, 8], [7, 8]]);
+}
+
+#[test]
+fn an_instrument_to_which_sound_leads_until_the_edit_does_not_stay() {
+    let before = graph([
+        add(1, mono(source::NAME)),
+        add(2, mono(sink::NAME)),
+        add(3, mono("tone")),
+        node(4, "level"),
+        node(5, "level"),
+        edge(10, way(1, 4)),
+        edge(11, way(4, 5)),
+        edge(
+            12,
+            Edge::new((NodeId::new(5), OUT), (NodeId::new(3), SIDECHAIN)),
+        ),
+        edge(13, way(3, 2)),
+    ]);
+    let gone = Change::RemoveEdge {
+        id: EdgeId::new(12),
+    };
+    let changes = [gone, lead(10, way(3, 4)), lead(13, way(5, 2))];
+    assert_eq!(exchanged(&before, changes), [[3, 4, 5], [3, 4, 5]]);
 }
 
 /// Gives 1 for each sample, and adds up what all sinks give in their first channel.
@@ -3646,7 +3707,7 @@ fn a_sound_keeps_its_level_whatever_is_exchanged_along_its_way() {
             audio.compute(100, &mut flat);
             flat.first += 100;
         }
-        for (at, sample) in flat.taken.iter().enumerate().skip(TWO_FADES) {
+        for (at, sample) in flat.taken.iter().enumerate().skip(LATENCY + FADE) {
             assert!(
                 (sample - 1.0).abs() < 1e-6,
                 "{sample} at {at} in case {place}"
@@ -3656,7 +3717,7 @@ fn a_sound_keeps_its_level_whatever_is_exchanged_along_its_way() {
 }
 
 #[test]
-fn effects_that_change_places_leave_a_gap_of_13_ms_at_most() {
+fn sound_keeps_its_level_while_effects_change_places() {
     let level = || NodeSpec::new("level").with_value(LEVEL, Ratio(1.0));
     let start = graph(two_effects(level(), level()));
     // On the first sample of a control step, on its last one and in between.
@@ -3673,11 +3734,9 @@ fn effects_that_change_places_leave_a_gap_of_13_ms_at_most() {
             taken: vec![0.0; 3000],
         };
         audio.compute(3000, &mut flat);
-        let quiet = flat.taken[1500..].iter().filter(|sample| **sample < 0.5);
-        let quiet = quiet.count();
-        assert!(quiet <= 13 * 48, "{quiet} samples with an edit at {time}");
-        let after = &flat.taken[time + LATENCY + TWO_FADES..];
-        assert!(after.iter().all(|sample| (sample - 1.0).abs() < 1e-6));
+        for (at, sample) in flat.taken.iter().enumerate().skip(LATENCY + FADE) {
+            assert!((sample - 1.0).abs() < 1e-6, "{sample} at {at}, not {time}");
+        }
     }
 }
 
@@ -3707,7 +3766,7 @@ fn a_source_is_there_to_the_end_of_its_fade_while_effects_change_places() {
         lead(12, way(5, 4)),
         lead(13, way(4, 6)),
     ];
-    // Its fade ends in the control step in which the effects are heard again, or right before that.
+    // Also in the middle of a control step, as its fade then ends in one in which others go on.
     for time in [1600, 1601, 1610, 1631] {
         let play = |changes: &[Change]| {
             let device = play_with(&start, 3000, vec![(time, changes.to_vec())]);

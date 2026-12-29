@@ -1668,8 +1668,10 @@ impl<'a, S: Sample> Stretch<'a, S> {
         })
     }
 
-    /// What reaches the node of notes, in the order of time. At the same sample, what the
-    /// application sent comes first, and then one input after the other.
+    /// What reaches the node of notes, in the order of time. At the same sample, ends of
+    /// [all notes](crate::NoteAction::AllEnd) come first, so that they can be handed on without a look
+    /// at where they came from. Then comes what the application sent, and then one input after the
+    /// other. What comes from one place keeps its order.
     ///
     /// Notes from different [origins](NoteEvent::origin) have nothing to do with each other.
     #[must_use]

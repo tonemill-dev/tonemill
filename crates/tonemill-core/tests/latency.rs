@@ -1010,9 +1010,8 @@ fn a_removed_edge_ends_with_the_lag_of_its_reader() {
     );
 }
 
-/// Where effects change places, what was there ends when its last sound has come through, which can be
-/// after the lag that its reader has from then on. An edit meanwhile that has nothing to do with that
-/// leaves it alone.
+/// Where effects change places, what was there goes on until its last sound has come through. An edit
+/// meanwhile that has nothing to do with that leaves it alone.
 #[test]
 fn an_exchange_of_effects_goes_on_during_another_edit() {
     let graph = graph(vec![
@@ -1055,10 +1054,9 @@ fn an_exchange_of_effects_goes_on_during_another_edit() {
     assert!(is_same, "the other edit is heard");
 }
 
-/// Where effects change places, their edges wait until the old ones have faded out. Notes that are given
-/// meanwhile wait as well, also where the edge that brings them has only got another delay.
+/// Then it is another node that hears them, and hears the music less late than the one before it.
 #[test]
-fn notes_that_come_while_their_edge_waits_are_heard_when_it_begins() {
+fn all_notes_from_then_on_are_heard_where_an_instrument_and_an_effect_change_places() {
     const EDIT: usize = 1000;
     let notes = Edge::new(
         (NodeId::new(HARMONY), NOTES_OUT),
@@ -1084,8 +1082,6 @@ fn notes_that_come_while_their_edge_waits_are_heard_when_it_begins() {
         lead(11, way(GUIDE, LATE)),
         lead(12, way(LATE, SINK)),
     ];
-    // Fewer than the control steps in which the edges wait could bring, but more than those of the delay
-    // alone.
     let times = || (EDIT..EDIT + 512).step_by(2 * STEP);
     let heard = heard_by_the_guide(&graph, HARMONY, times(), (EDIT, swap));
     assert_eq!(heard, times().map(|_| 2.0).sum::<f32>());
@@ -1213,10 +1209,9 @@ fn effects_behind_much_latency_are_exchanged_when_their_moment_is_heard() {
     }
 }
 
-/// Old edges of a loop fade out before others fade in. What was on its way through the effect that
-/// came first is lost with them, and no more than that.
+/// The old ones give what is on its way through them, and the new ones what comes after that.
 #[test]
-fn effects_that_change_places_are_silent_for_one_gap_and_the_latency_of_the_first_one() {
+fn sound_keeps_its_level_while_effects_with_latency_change_places() {
     let lead = |id: u64, edge: Edge| Change::ReplaceEdge {
         id: EdgeId::new(id),
         edge,
@@ -1244,14 +1239,9 @@ fn effects_that_change_places_are_silent_for_one_gap_and_the_latency_of_the_firs
                 send(control, 2000, swap);
             },
         );
-        // From the middle of one fade to the middle of the other one.
-        let silent = heard[FADE + 1000..].iter().filter(|sample| **sample < 0.5);
-        let (silent, most) = (silent.count(), FADE + 4 * STEP + 8 + by.samples());
-        assert!(
-            (FADE..=most).contains(&silent),
-            "{by:?}: {silent} of {most}"
-        );
-        assert_eq!(heard[5000..], [1.0; 1000]);
+        for (at, sample) in heard.iter().enumerate().skip(1500) {
+            assert!((sample - 1.0).abs() < 1e-6, "{by:?}: {sample} at {at}");
+        }
     }
 }
 
@@ -1672,10 +1662,9 @@ fn a_playhead_waits_while_music_is_heard_twice_and_leaps_over_what_is_left_out()
     assert!(is_late(falls..7000, short));
 }
 
-/// Where effects change places, the old sound goes on until it has come through, however short the
-/// latency is from then on.
+/// Where effects change places and the latency falls, it does so with the sound.
 #[test]
-fn a_playhead_waits_for_effects_that_change_places() {
+fn a_playhead_leaps_while_effects_change_places() {
     let lead = |id: u64, edge: Edge| Change::ReplaceEdge {
         id: EdgeId::new(id),
         edge,
@@ -1702,10 +1691,10 @@ fn a_playhead_waits_for_effects_that_change_places() {
     let [short, long] = [By::One, By::MoreThanAFade].map(|by| STEP + by.samples());
     for (sample, sound) in shown.ramp.iter().enumerate().skip(FADE + long) {
         let heard = control.heard_at(at(sample));
-        // All old sound, then silence, then all new sound.
-        if sample < 2000 + long {
+        // All old sound, then a fade, then all new sound.
+        if sample < 2000 + short {
             assert_eq!((heard, *sound), (at(sample - long), ramp(sample - long)));
-        } else if sample >= 2000 + long + 2 * FADE + STEP {
+        } else if sample >= 2000 + short + FADE {
             assert_eq!((heard, *sound), (at(sample - short), ramp(sample - short)));
         }
     }

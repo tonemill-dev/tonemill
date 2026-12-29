@@ -8,7 +8,7 @@ use proptest::sample::{Index, select};
 use simple::{BY, By, IN, LAYOUT, LEVEL, OUT, PLAIN_CV_OUT, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
-use tonemill_core::control::{ControlSide, Core, EditErrorReason, When};
+use tonemill_core::control::{ControlSide, Core, When};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::Session;
@@ -303,7 +303,6 @@ fn play(steps: &[Step], is_during: bool) -> Device {
         }
         device.play(&mut audio, step.frames);
     }
-    // Edits can wait for each other.
     device.play(&mut audio, steps.len() * 4 * FADE);
     device
 }
@@ -325,40 +324,41 @@ proptest! {
     }
 }
 
-/// Two nodes.
-fn pair() -> Chain {
-    vec![(3, None), (4, None)]
-}
-
-/// The same after they have changed places.
-fn turned() -> Chain {
-    vec![(4, None), (3, None)]
-}
-
 #[test]
 fn a_value_waits_for_a_node_that_comes_later_than_planned() {
-    let (mut device, mut audio) = Device::start(&graph(&pair()));
-    // The nodes begin to change places too late, and the second edit waits for that. By its time, the
-    // node for the value is not there.
-    let more = vec![(4, None), (5, None), (3, None)];
+    let chain = vec![(3, None), (4, None), (5, None)];
+    let (mut device, mut audio) = Device::start(&graph(&chain));
+    // The first edit takes the way from 3 to 4, and the second one leads from 5 back to 3. That relies on
+    // the first one being over. As it comes too late, so does the second one, and by its time the node
+    // for the value is not there.
+    let cut = vec![lead(into(4), way(SOURCE, 4))];
+    let back = vec![
+        lead(into(5), way(SOURCE, 5)),
+        lead(into(3), way(5, 3)),
+        add(6, spec(None)),
+        connect(into(6), way(5, 6)),
+        lead(into(SINK), way(6, SINK)),
+    ];
     let quieter: Sending = Box::new(move |control| {
-        let sent = control.send_value(NodeId::new(5), LEVEL, at(4400), Ratio(0.5));
+        let sent = control.send_value(NodeId::new(6), LEVEL, at(4400), Ratio(0.5));
         sent.expect("it is there");
     });
     device.waiting = vec![
-        (3500, edit(3200, changes(&pair(), &turned()))),
-        (3500, edit(3300, changes(&turned(), &more))),
+        (3500, edit(3200, cut)),
+        (3500, edit(4200, back)),
         (3500, quieter),
     ];
     device.play(&mut audio, 4320);
     for _ in 0..200 {
         device.play(&mut audio, 32);
     }
+    let applied = device.applied();
+    assert!(applied[1] > 4400, "{applied:?}");
     assert_eq!(device.heard.last(), Some(&0.5));
 }
 
 #[test]
-fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
+fn a_value_does_not_reach_what_replaces_its_node_after_effects_have_changed_places() {
     let chain = |ids: &[u64]| -> Chain { ids.iter().map(|id| (*id, None)).collect() };
     let [first, turned, more] = [&[3, 4, 6][..], &[4, 3, 6], &[3, 4, 6, 5]].map(chain);
     let (mut device, mut audio) = Device::start(&graph(&first));
@@ -372,7 +372,6 @@ fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
     });
     device.waiting = vec![
         (0, edit(3000, changes(&first, &turned))),
-        // It waits for the first one until after the time of the third.
         (0, edit(3200, changes(&turned, &more))),
         (0, quieter),
         (0, edit(3400, vec![again])),
@@ -380,50 +379,31 @@ fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
     device.send_due();
     device.play(&mut audio, 8000);
     let applied = device.applied();
-    assert!(applied[1] > 3400, "{applied:?}");
-    assert_eq!(device.heard.last(), Some(&1.0), "{applied:?}");
+    assert_eq!(applied, [3000, 3200, 3400]);
+    assert_eq!(device.heard.last(), Some(&1.0));
 }
 
 #[test]
-fn an_edit_is_refused_if_32_wait_already() {
-    let (mut device, mut audio) = Device::start(&graph(&pair()));
-    let prepare = |device: &mut Device, changes: Vec<Change>| {
-        let edit = device.control.preparer().expect("nothing is withdrawn");
-        edit.prepare(Edit::new(changes)).expect("a right edit")
-    };
+fn effects_can_change_places_many_times_at_one_moment() {
+    let mut chain = vec![(3, None), (4, None)];
+    let (mut device, mut audio) = Device::start(&graph(&chain));
     device.play(&mut audio, 4000);
-    let mut chain = pair();
-    let mut swap = |device: &mut Device| {
+    for _ in 0..50 {
         let before = chain.clone();
         chain.swap(0, 1);
-        prepare(device, changes(&before, &chain))
-    };
-    // The first one has nothing to wait for.
-    for _ in 0..33 {
-        let edit = swap(&mut device);
+        let edit = device.control.preparer().expect("nothing is withdrawn");
+        let edit = edit.prepare(Edit::new(changes(&before, &chain)));
+        let edit = edit.expect("a right edit");
         device.control.send_edit(edit, When::Now).expect("room");
     }
-    let mut edit = Box::new(swap(&mut device));
-    let last = loop {
-        let refused = match device.control.send_edit(*edit, When::Now) {
-            Ok(sent) => break sent,
-            Err(refused) => refused,
-        };
-        assert_eq!(refused.reason, EditErrorReason::TooManyWait);
-        edit = refused.edit;
-        // A value still finds room.
-        let quieter = Ratio(0.5);
-        let sent = (device.control).send_value(NodeId::new(3), LEVEL, When::Now, quieter);
-        sent.expect("room");
-        device.play(&mut audio, 32);
-    };
-    assert_eq!(device.applied().len(), 2);
-    // One for a time after all others does not wait.
-    let nothing = prepare(&mut device, Vec::new());
-    let sent = device.control.send_edit(nothing, last.at + at(1000));
+    // What is sent after all of them reaches the last of these nodes.
+    let quieter = Ratio(0.5);
+    let sent = (device.control).send_value(NodeId::new(3), LEVEL, When::Now, quieter);
     sent.expect("room");
-    device.play(&mut audio, 40 * 3 * FADE);
-    assert_eq!(device.applied().len(), 33);
+    device.play(&mut audio, 4 * FADE);
+    let applied = device.applied();
+    assert_eq!(applied.len(), 50);
+    assert!(applied.iter().all(|time| *time == applied[0]));
     assert_eq!(device.heard.last(), Some(&0.5));
 }
 

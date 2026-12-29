@@ -13,7 +13,7 @@ use crate::node::Session;
 use crate::parts::{Coming, Entrance};
 use crate::profile::Profile;
 use crate::queue::Message;
-use crate::schedule::{Book, LiveValues, Plan, Turn};
+use crate::schedule::{Book, LiveValues, Turn};
 use crate::unit::Decibels;
 use crate::{AudioBuffer, Flicks, Sample, math};
 
@@ -239,7 +239,7 @@ impl<S: Sample> Fades<S> {
         }
         let most = before().map(|before| before.moment - before.sample).max();
         let late = earliest.saturating_sub(edit.sample).max(most.unwrap_or(0));
-        // Later by whole control steps, in which all begins and ends in the same order as planned.
+        // Later by whole control steps, so that all that was silent by the beginning of one still is.
         edit.sample + late.next_multiple_of(self.step)
     }
 
@@ -298,19 +298,6 @@ impl<S: Sample> Fades<S> {
         }
         let edit = self.edits.pop_front()?;
         Some((edit, self.edits.is_empty() && self.coming.is_empty()))
-    }
-
-    /// The plan that takes the place of the present one at the beginning of a control step.
-    pub(crate) fn next_plan(&mut self, start: u64) -> Option<&mut Plan> {
-        // The last edit knows about the fades of those before it.
-        let last = self.edits.back()?;
-        let (from, _) = last.plans.get(last.next_plan)?;
-        if self.first(Some(*from)) >= start + self.step {
-            return None;
-        }
-        let last = self.edits.back_mut()?;
-        last.next_plan += 1;
-        Some(&mut last.plans[last.next_plan - 1].1)
     }
 
     /// The first sample of an edit. `None` if its fades are over.

@@ -56,6 +56,8 @@ struct Seen {
     node: usize,
     step: usize,
     is_still: bool,
+    /// The first one of those that it has just gone on from, through others.
+    goes_on_from: Option<usize>,
     stand: Stand,
 }
 
@@ -114,6 +116,8 @@ impl<S: Sample> MakeNode<S> for Ear {
             node: self.made.fetch_add(1, Ordering::Relaxed),
             seen: self.seen.clone(),
             activity: self.activity,
+            origin: None,
+            goes_on_from: None,
         })
     }
 }
@@ -126,6 +130,9 @@ struct EarNode {
     node: usize,
     seen: Sender<Seen>,
     activity: Activity,
+    /// The first one of those that it has gone on from at any time.
+    origin: Option<usize>,
+    goes_on_from: Option<usize>,
 }
 
 impl<S: Sample> Node<S> for EarNode {
@@ -134,6 +141,7 @@ impl<S: Sample> Node<S> for EarNode {
             node: self.node,
             step: usize::try_from(controls.sample()).expect("small") / STEP,
             is_still: controls.are_still(),
+            goes_on_from: self.goes_on_from.take(),
             stand: Stand {
                 level: controls.parameter(self.level),
                 time: self.time.map(|time| controls.parameter(time)),
@@ -150,6 +158,11 @@ impl<S: Sample> Node<S> for EarNode {
 
     fn end_step(&mut self) -> Activity {
         self.activity
+    }
+
+    fn go_on_from(&mut self, old: &Self) {
+        self.origin = old.origin.or(Some(old.node));
+        self.goes_on_from = self.origin;
     }
 }
 
@@ -484,6 +497,92 @@ fn a_layout_that_changes_makes_a_node_that_knows_nothing_yet() {
     check("a layout", &seen);
     let made = seen.iter().find(|seen| seen.node > 0);
     assert!(made.is_some_and(|first| !first.is_still), "{made:?}");
+}
+
+/// What a node takes over from another one can be what it has worked something out from.
+#[test]
+fn a_node_that_goes_on_from_another_one_is_not_told_that_nothing_moves() {
+    const OTHER: NodeId = NodeId::new(6);
+    let mut graph = graph(false);
+    graph.nodes.insert(OTHER, NodeSpec::new("level"));
+    let to_other = EdgeId::new(12);
+    let ways = |first: NodeId, last: NodeId| {
+        let end = Edge::new((last, OUT), (SINK, sink::IN));
+        [
+            (TO_EAR, Edge::new((GIVER, OUT), (first, IN))),
+            (to_other, Edge::new((first, OUT), (last, IN))),
+            (FROM_EAR, end),
+        ]
+    };
+    graph.edges.extend(ways(EAR, OTHER));
+    let seen = told_in(&graph, Activity::Sounding, false, |control| {
+        let changes = ways(OTHER, EAR);
+        let changes = changes.map(|(id, edge)| Change::ReplaceEdge { id, edge });
+        let ready = control.preparer().expect("nothing is withdrawn");
+        let edit = ready.prepare(Edit::new(changes)).expect("it makes sense");
+        control.send_edit(edit, at(THEN)).expect("room");
+    });
+    check("another place", &seen);
+    let goes_on: Vec<_> = seen
+        .iter()
+        .filter(|seen| seen.goes_on_from.is_some())
+        .collect();
+    // Until its input has faded in.
+    assert_eq!(goes_on.len(), 480 / STEP);
+    assert!(goes_on.iter().all(|seen| !seen.is_still), "{goes_on:?}");
+}
+
+#[test]
+fn only_a_node_whose_setting_changes_goes_on_from_the_one_before_it() {
+    let ear = || NodeSpec::new("ear");
+    let settings = Change::ChangeSettings {
+        id: EAR,
+        settings: ear().settings,
+    };
+    let clear = Change::ClearNode { id: EAR };
+    let replace = Change::ReplaceNode {
+        id: EAR,
+        node: ear(),
+    };
+    for (change, expected) in [(settings, Some(0)), (clear, None), (replace, None)] {
+        let name = format!("{change:?}");
+        let seen = told(true, Activity::Sounding, false, |control| {
+            edit(control, THEN, change);
+        });
+        assert!(seen.iter().any(|seen| seen.node > 0), "{name}");
+        let from = seen.iter().find_map(|seen| seen.goes_on_from);
+        assert_eq!(from, expected, "{name}");
+    }
+}
+
+#[test]
+fn what_two_edits_exchange_in_one_step_is_handed_on_from_the_first_to_the_last() {
+    let seen = told(true, Activity::Sounding, false, |control| {
+        for _ in 0..2 {
+            let settings = NodeSpec::new("ear").settings;
+            edit(control, THEN, Change::ChangeSettings { id: EAR, settings });
+        }
+    });
+    // The second one gives CV elsewhere.
+    for node in [2, 3] {
+        let mut own = seen.iter().filter(|seen| seen.node == node);
+        let first = own.find_map(|seen| Some((seen.step, seen.goes_on_from?)));
+        assert_eq!(first, Some((THEN, 0)), "the node {node}");
+    }
+}
+
+/// Also if its first sound comes with a later edit, and so has not faded in by then.
+#[test]
+fn a_node_goes_on_from_another_one_only_while_that_is_there() {
+    let seen = told(false, Activity::Sounding, false, |control| {
+        let settings = NodeSpec::new("ear").settings;
+        edit(control, THEN, Change::ChangeSettings { id: EAR, settings });
+        edit(control, THEN + 5, add(Edge::new((GIVER, OUT), (EAR, IN))));
+    });
+    let steps = seen.iter().filter(|seen| seen.goes_on_from.is_some());
+    let steps: Vec<_> = steps.map(|seen| seen.step).collect();
+    let expected: Vec<_> = (THEN..THEN + 480 / STEP).collect();
+    assert_eq!(steps, expected);
 }
 
 #[test]

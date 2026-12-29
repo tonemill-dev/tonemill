@@ -9,7 +9,7 @@ use proptest::prelude::*;
 
 use crate::crossing::{Fitted, Touched, step_of};
 use crate::edit::{Change, Checked, Edit, EditNumber};
-use crate::fade::{Stage, length};
+use crate::fade::{Stage, length, spans};
 use crate::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use crate::node::{
     AudioInputs, AudioOutput, Channels, CvInputs, CvOutput, MakeNode, Node, NodeDescription,
@@ -205,7 +205,8 @@ fn check(parts: &Parts, plan: &Plan, start: u64, session: &Session) -> Result<()
             } else {
                 length(session)
             };
-            for (layer, span) in link.spans() {
+            let layers = link.layers.iter().rev();
+            for (layer, span) in spans(layers.map(|layer| (layer, layer.begin()))) {
                 let stage = Stage::of(&span, &step, length);
                 let was_there = layer
                     .coming
@@ -256,7 +257,7 @@ fn play(all: &[Next]) -> Result<(), TestCaseError> {
             .nodes
             .iter()
             .map(|node| is_first || touched.node(node.id));
-        let fitted = Fitted {
+        let mut fitted = Fitted {
             is_fresh: is_fresh.collect(),
             graph: Arc::new(after.clone()),
             touched,
@@ -272,25 +273,15 @@ fn play(all: &[Next]) -> Result<(), TestCaseError> {
             ends.iter()
                 .any(|(own, end)| *own == edit && *end <= step_with(sample, &session))
         };
-        let edited = parts
-            .settled(is_over)
-            .edited(&fitted, fade, &session, &mut accounts);
-        sample = edited.fade.sample;
+        let settled = parts.settled(is_over);
+        let between = settled.between_places(&fitted, sample, &session);
+        fitted.renew(&between);
+        let edited = settled.edited(&fitted, fade, &session, &mut accounts);
         let mut to = edited.parts;
-        let start = step_with(sample, &session);
-        let step = start..start + step_of(&session);
-        let mut pool = Pool::<f32>::new(&session);
-        let plans = to.plans(step, length(&session), &mut pool);
-        let mut plan = plans.first;
-        let mut plans = plans.next.into_iter().peekable();
-        let mut now = start;
+        let mut now = step_with(sample, &session);
+        let (order, _) = to.arrange(now, length(&session));
+        let plan = Plan::new(&to.all, &order, &mut Pool::<f32>::new(&session));
         while now < to.over + step_of(&session) {
-            let has_begun = |(coming, _): &(crate::parts::Coming, Plan)| {
-                coming.begin() < now + step_of(&session)
-            };
-            while let Some((_, next)) = plans.next_if(has_begun) {
-                plan = next;
-            }
             check(&to, &plan, now, &session)?;
             now += step_of(&session);
         }
@@ -335,7 +326,7 @@ fn an_edge_that_another_replaces_before_it_begins_takes_the_place_of_none() {
 }
 
 #[test]
-fn loops_that_share_an_edge_wait_together() {
+fn loops_that_share_an_edge_are_both_taken_apart() {
     let all = [
         after(0, [4, 2, 5, 0, 1, 3], [(0, 1, Sound)], &[]),
         after(

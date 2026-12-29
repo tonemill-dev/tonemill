@@ -6,13 +6,14 @@ use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Target};
 use tonemill_core::node::Session;
 use tonemill_core::nodes::{sink, source};
-use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
 use tonemill_core::{Audio, AudioMut, Flicks, Layout, math};
 use tonemill_nodes::basic::{gain, meter};
 use tonemill_nodes::compressor::{self, Detector};
 use tonemill_nodes::control::follower;
-use tonemill_nodes::{equalizer, limiter, registry};
+use tonemill_nodes::{equalizer, limiter, registry, synthesizer};
 
+use crate::every_instrument::start;
 use crate::support::{db, noise, number, rate, sine};
 
 const HZ: u32 = 48_000;
@@ -96,13 +97,27 @@ fn graph(effect: &NodeSpec, layout: &Layout) -> Graph {
 }
 
 /// What is heard of a graph, with an edit at its moment, and by how many samples it is late at the end.
-fn play(sound: &[f64], graph: &Graph, edit: Option<Change>) -> (Vec<f64>, usize) {
+fn play(sound: &[f64], graph: &Graph, edit: Vec<Change>) -> (Vec<f64>, usize) {
+    play_edits(sound, graph, vec![(MOMENT, edit)], None)
+}
+
+/// The same with more edits, each at a sample, and with a note that starts at once in a node.
+fn play_edits(
+    sound: &[f64],
+    graph: &Graph,
+    edits: Vec<(usize, Vec<Change>)>,
+    note: Option<NodeId>,
+) -> (Vec<f64>, usize) {
     let core = Core::new(Session::new(rate(HZ)), registry());
     let (mut control, mut audio) = core.start(graph).expect("the graph makes sense");
-    if let Some(change) = edit {
+    if let Some(node) = note {
+        let sent = control.send_note(node, Flicks::ZERO, start(1, 60.0, 0.8));
+        sent.expect("there is room");
+    }
+    for (sample, edit) in edits.into_iter().filter(|(_, edit)| !edit.is_empty()) {
         let preparer = control.preparer().expect("nothing is withdrawn");
-        let edit = preparer.prepare(Edit::new([change]));
-        let time = Flicks::from_sample(MOMENT as u64, rate(HZ));
+        let edit = preparer.prepare(Edit::new(edit));
+        let time = Flicks::from_sample(sample as u64, rate(HZ));
         let sent = control.send_edit(edit.expect("it fits"), time);
         sent.expect("there is room");
     }
@@ -167,9 +182,9 @@ fn goes_on(before: &NodeSpec, after: &NodeSpec, [layout, next_layout]: [&Layout;
     };
     for (sound, margin) in [(drums(), margin), (tone(), 0.1)] {
         let graph_before = graph(before, layout);
-        let (heard, latency) = play(&sound, &graph_before, Some(change.clone()));
-        let (old, old_latency) = play(&sound, &graph_before, None);
-        let (new, new_latency) = play(&sound, &graph(after, next_layout), None);
+        let (heard, latency) = play(&sound, &graph_before, vec![change.clone()]);
+        let (old, old_latency) = play(&sound, &graph_before, vec![]);
+        let (new, new_latency) = play(&sound, &graph(after, next_layout), vec![]);
         assert_eq!(latency, new_latency);
         let [heard, old, new] = [heard, old, new].map(|sound| levels(&sound));
         let faded_in = MOMENT + latency.max(old_latency) + FADE;
@@ -259,7 +274,7 @@ fn a_limiter_goes_on_waiting_for_as_long_as_the_one_before_it_would() {
         settings: after.settings,
     };
     let graph = graph(&before, &Layout::mono());
-    let [heard, left] = [Some(change), None].map(|edit| levels(&play(&sound, &graph, edit).0));
+    let [heard, left] = [vec![change], vec![]].map(|edit| levels(&play(&sound, &graph, edit).0));
     // By the end the gain rises faster.
     assert!(left[SAMPLES - WINDOW] > left[MOMENT] + 2.0);
     let after = heard.into_iter().zip(left).enumerate();
@@ -311,4 +326,124 @@ fn a_follower_goes_on_from_the_level_of_the_one_before_it() {
     let (mono, stereo) = (Layout::mono(), Layout::stereo());
     goes_on(&quick, &quick, [&mono, &stereo], 3.0);
     goes_on(&quick, &quick, [&stereo, &mono], 3.0);
+}
+
+/// The second edit takes latency away in front of the new effect, so that it hears sound sooner than the
+/// edit that has brought it had planned.
+#[test]
+fn an_effect_goes_on_also_if_sound_reaches_it_earlier_than_planned() {
+    let compressor = NodeSpec::new(compressor::NAME)
+        .with_value(compressor::THRESHOLD, Decibels(-30.0))
+        .with_value(compressor::RATIO, Plain(10.0))
+        .with_value(compressor::ATTACK, Seconds(0.1));
+    let first = GAINS[0];
+    let limiter =
+        |seconds| NodeSpec::new(limiter::NAME).with_setting(limiter::LOOK_AHEAD, Seconds(seconds));
+    let mut graph = graph(&compressor, &Layout::mono());
+    graph.nodes.insert(first, limiter(0.02));
+    graph.edges = [
+        Edge::new((SOURCE, source::OUT), (first, limiter::IN)),
+        Edge::new((first, limiter::OUT), (EFFECT, compressor::IN)),
+        Edge::new((EFFECT, compressor::OUT), (SINK, sink::IN)),
+    ]
+    .into_iter()
+    .zip(6..)
+    .map(|(edge, id)| (EdgeId::new(id), edge))
+    .collect();
+    let settings = |id, node: NodeSpec| Change::ChangeSettings {
+        id,
+        settings: node.settings,
+    };
+    let ahead = compressor.with_setting(compressor::LOOK_AHEAD, Seconds(0.005));
+    let sound = tone();
+    let before = levels(&play(&sound, &graph, vec![]).0)[MOMENT - WINDOW];
+    for distance in [1, 100, 400, 900, 1_500] {
+        let edits = vec![
+            (MOMENT, vec![settings(EFFECT, ahead.clone())]),
+            (MOMENT + distance, vec![settings(first, limiter(0.0005))]),
+        ];
+        let (heard, _) = play_edits(&sound, &graph, edits, None);
+        let loudest = levels(&heard)[MOMENT - WINDOW..]
+            .iter()
+            .fold(f64::NEG_INFINITY, |most, level| math::max(most, *level));
+        assert!(
+            loudest < before + 0.2,
+            "{distance} samples apart: {loudest} dB instead of {before}"
+        );
+    }
+}
+
+/// Two effects of which one changes nothing sound the same in both orders. So nothing must be heard but
+/// that the filters of the new ones begin.
+#[test]
+fn effects_that_change_places_go_on_from_their_levels() {
+    let compressor = NodeSpec::new(compressor::NAME)
+        .with_value(compressor::THRESHOLD, Decibels(-30.0))
+        .with_value(compressor::RATIO, Plain(4.0))
+        .with_value(compressor::RELEASE, Seconds(0.3));
+    let limiter = NodeSpec::new(limiter::NAME)
+        .with_value(limiter::CEILING, Decibels(-20.0))
+        .with_value(limiter::RELEASE, Seconds(0.3));
+    let next = GAINS[0];
+    let ways = |nodes: [NodeId; 4]| {
+        let pairs = nodes.windows(2).map(|pair| [pair[0], pair[1]]);
+        let edges = pairs.map(|[from, to]| Edge::new((from, gain::OUT), (to, gain::IN)));
+        (6..).map(EdgeId::new).zip(edges).collect::<Vec<_>>()
+    };
+    let before = ways([SOURCE, EFFECT, next, SINK]);
+    let after = ways([SOURCE, next, EFFECT, SINK]).into_iter();
+    let swap: Vec<_> = after
+        .map(|(id, edge)| Change::ReplaceEdge { id, edge })
+        .collect();
+    for (effect, margin) in [(compressor, 1.7), (limiter, 0.6)] {
+        let mut graph = graph(&effect, &Layout::mono());
+        graph.nodes.insert(next, NodeSpec::new(gain::NAME));
+        graph.edges = before.iter().cloned().collect();
+        for (sound, margin) in [(drums(), margin), (tone(), 0.1)] {
+            let (heard, _) = play(&sound, &graph, swap.clone());
+            let (left, _) = play(&sound, &graph, vec![]);
+            for (at, (heard, left)) in levels(&heard).into_iter().zip(levels(&left)).enumerate() {
+                assert!(
+                    (heard - left).abs() < margin,
+                    "{}, {at}: {heard} dB instead of {left}",
+                    effect.type_name
+                );
+            }
+        }
+    }
+}
+
+/// The level of one instrument moves another one, and then the other way around. Both hear each other
+/// during the fade if both stay, and the note of the first one ends if none does.
+#[test]
+fn an_instrument_keeps_its_notes_where_it_changes_places_with_another() {
+    let [first, second] = GAINS;
+    let instrument = || NodeSpec::new(synthesizer::NAME);
+    let mut graph = graph(&NodeSpec::new(meter::NAME), &Layout::stereo());
+    graph.nodes = [
+        (EFFECT, NodeSpec::new(meter::NAME)),
+        (first, instrument()),
+        (second, instrument()),
+        (SINK, NodeSpec::new(sink::NAME)),
+    ]
+    .into();
+    let ways = |from, to| {
+        let level = Target::parameter(to, synthesizer::LEVEL, CvAction::Moves);
+        [
+            Edge::new((from, synthesizer::OUT), (EFFECT, meter::IN)),
+            Edge::new((EFFECT, meter::PEAK), level).with_gain(Ratio(0.0)),
+        ]
+    };
+    let ids = || (6..).map(EdgeId::new);
+    graph.edges = ids().zip(ways(first, second)).collect();
+    let heard = Edge::new((first, synthesizer::OUT), (SINK, sink::IN));
+    graph.edges.insert(EdgeId::new(8), heard);
+    let back = ids().zip(ways(second, first));
+    let back = back.map(|(id, edge)| Change::ReplaceEdge { id, edge });
+    let silence = vec![0.0; SAMPLES];
+    let edits = vec![(MOMENT, back.collect())];
+    let (heard, _) = play_edits(&silence, &graph, edits, Some(first));
+    let (left, _) = play_edits(&silence, &graph, vec![], Some(first));
+    assert!(levels(&left)[MOMENT..].iter().all(|level| *level > -40.0));
+    assert!(heard == left, "its sound changes");
 }
