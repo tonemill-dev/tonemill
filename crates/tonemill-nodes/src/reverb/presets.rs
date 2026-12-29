@@ -11,7 +11,7 @@ use super::{
 /// The first three are those that the documentation of the reverb names.
 pub(super) fn presets() -> Vec<Preset> {
     vec![
-        Preset::new("Drum room")
+        Preset::new("drum-room", "Drum room")
             .with_category("drums")
             .with_text(
                 "Short, bright and without boom, to give drums a place without blurring them.",
@@ -23,7 +23,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(PRE_DELAY, Seconds(0.0).into())
             .with_value(LOW_CUT, Hertz(150.0))
             .with_value(HIGH_CUT, Hertz(14_000.0)),
-        Preset::new("Plate")
+        Preset::new("plate", "Plate")
             .with_category("voice")
             .with_text("Dense and bright at once and lean in the bass, for voices and snares.")
             .with_value(SIZE, Ratio(0.35))
@@ -33,7 +33,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(PRE_DELAY, Seconds(0.01).into())
             .with_value(LOW_CUT, Hertz(200.0))
             .with_value(HIGH_CUT, Hertz(40_000.0)),
-        Preset::new("Hall")
+        Preset::new("hall", "Hall")
             .with_category("instruments")
             .with_text(
                 "Wide and warm, and it lets the highs go first, for chords, strings and a \
@@ -46,7 +46,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(PRE_DELAY, Seconds(0.025).into())
             .with_value(LOW_CUT, Hertz(60.0))
             .with_value(HIGH_CUT, Hertz(10_000.0)),
-        Preset::new("Chamber")
+        Preset::new("chamber", "Chamber")
             .with_category("instruments")
             .with_text(
                 "Small, soft and nearly in the middle, to bring a dry recording into the same \
@@ -59,7 +59,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(LOW_CUT, Hertz(120.0))
             .with_value(HIGH_CUT, Hertz(6_000.0))
             .with_value(WIDTH, Ratio(0.35)),
-        Preset::new("Cathedral")
+        Preset::new("cathedral", "Cathedral")
             .with_category("space")
             .with_text("Vast and slow with a long bass, for single lines that have time to fade.")
             .with_value(SIZE, Ratio(1.0))
@@ -69,7 +69,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(PRE_DELAY, Seconds(0.05).into())
             .with_value(LOW_CUT, Hertz(80.0))
             .with_value(HIGH_CUT, Hertz(7_000.0)),
-        Preset::new("Dark cave")
+        Preset::new("dark-cave", "Dark cave")
             .with_category("space")
             .with_text(
                 "Only the warm part of the sound comes back, far behind it, for a hidden depth.",
@@ -81,7 +81,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(PRE_DELAY, Seconds(0.08).into())
             .with_value(LOW_CUT, Hertz(100.0))
             .with_value(HIGH_CUT, Hertz(1_800.0)),
-        Preset::new("Endless space")
+        Preset::new("endless-space", "Endless space")
             .with_category("space")
             .with_text("Keeps notes for up to half a minute, which turns a few of them into a pad.")
             .with_value(SIZE, Ratio(0.95))
@@ -92,7 +92,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(LOW_CUT, Hertz(200.0))
             .with_value(HIGH_CUT, Hertz(8_000.0))
             .with_value(MOVEMENT, Ratio(0.7)),
-        Preset::new("Light ambience")
+        Preset::new("light-ambience", "Light ambience")
             .with_category("insert")
             .with_text(
                 "Mostly the sound as it came, with a small room around it, to use without a \

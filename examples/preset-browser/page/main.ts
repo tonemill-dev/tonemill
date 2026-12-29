@@ -136,7 +136,7 @@ async function begin() {
       show(state);
       return state.problems;
     },
-    name: () => (state.preset || state.instrument).toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"),
+    name: () => state.preset || state.instrument,
   });
 
   part("instruments").append(...instruments.map(({ name }) => choice("instrument", name, capital(name), () =>
@@ -155,7 +155,7 @@ async function begin() {
       ...categories.map((category) => element("fieldset", { class: "keys-of" },
         element("legend", {}, capital(category)),
         ...instrument.presets.filter((preset) => preset.category === category)
-          .map(({ name }) => choice("preset", name, name, select(name))))),
+          .map(({ id, name }) => choice("preset", id, name, select(id))))),
     );
     const groups = [...new Set(instrument.melodies.map(({ group }) => group))];
     melody.replaceChildren(...groups.map((group) => element("optgroup", { label: group },
@@ -169,7 +169,7 @@ async function begin() {
   show = () => {
     list();
     const instrument = now();
-    const preset = instrument?.presets.find(({ name }) => name === state.preset);
+    const preset = instrument?.presets.find(({ id }) => id === state.preset);
     check("instrument", state.instrument);
     check("preset", state.preset);
     melody.value = state.melody;

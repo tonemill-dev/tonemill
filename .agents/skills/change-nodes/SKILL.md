@@ -26,6 +26,8 @@ First a test in the file of the node that fails because of the fault. The design
 
 For instruments that have presets, the module `presets` beside the node says at its top how to add one. For effects, do as the others in the file. A node that gets its first ones needs what `crates/tonemill-nodes/src/reverb.rs` has under the feature `presets`, and its type in the checks of level and mix in `crates/tonemill-nodes/tests/nodes/presets.rs`. No test notices when it is missing there.
 
+The id of a preset is in small letters with hyphens, follows from its first name, and stays when the name changes.
+
 The sentence of a preset has to be true of what is heard. If you cannot listen, say so in the pull request. `examples/preset-browser/README.md` says how a sound that was found by ear becomes a preset.
 
 ## What a change has to renew
@@ -35,7 +37,7 @@ Each of these tests fails by itself and prints what it expects or says what to r
 | What moved | Where it is kept |
 |---|---|
 | Names, ranges, defaults or sentences | `crates/tonemill-nodes/tests/nodes/names.txt`. Names and defaults are in files of users, so what is there stays |
-| Presets | `crates/tonemill-nodes/tests/nodes/presets.txt`. Names stay |
+| Ids of presets | `crates/tonemill-nodes/tests/nodes/presets.txt`. Lists of favourites and links hold them, so what is there stays |
 | The sound, to the last bit | `DIGESTS` in `every_node.rs` and `every_instrument.rs`, and in `crates/tonemill-nodes/tests/tools/every_tool.rs` for the tools |
 | Numbers and graphs of a report | "Numbers in the text" in `docs/reports/README.md`. Read the sentences around them again |
 

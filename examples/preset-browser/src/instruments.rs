@@ -27,8 +27,8 @@ pub(crate) struct Instrument {
     /// Its own sustain pedal. For any other instrument, the page holds the notes until the pedal of the
     /// melody goes up.
     pub(crate) pedal: Option<Key<Ratio>>,
-    /// The melody that suits a preset best, by its name or its category. The first that fits counts,
-    /// and a preset does without if there is none. The defaults are a preset without a name.
+    /// The melody that suits a preset best, by its id or its category. The first that fits counts,
+    /// and a preset does without if there is none. The defaults are a preset without an id.
     pub(crate) suggestions: &'static [(&'static str, &'static str)],
     /// Headings for its controls: each begins with the setting or the parameter of this name, in the
     /// order of the engine. What is added there later falls under the heading before it.
@@ -49,16 +49,16 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         pedal: None,
         suggestions: &[
             ("", "Slow line"),
-            ("Blown bottle", "Low line"),
-            ("Chord stab", "Short chords"),
-            ("Crisp pluck", "Fast notes"),
-            ("Slow pluck", "Low note and chords"),
-            ("Metal chime", "Call and answer"),
-            ("Struck glass", "High bells"),
-            ("Tremolo keys", "Broken chords"),
-            ("Random steps", "Long note"),
-            ("Deep kick", "Rising strength"),
-            ("Falling zap", "Call and answer"),
+            ("blown-bottle", "Low line"),
+            ("chord-stab", "Short chords"),
+            ("crisp-pluck", "Fast notes"),
+            ("slow-pluck", "Low note and chords"),
+            ("metal-chime", "Call and answer"),
+            ("struck-glass", "High bells"),
+            ("tremolo-keys", "Broken chords"),
+            ("random-steps", "Long note"),
+            ("deep-kick", "Rising strength"),
+            ("falling-zap", "Call and answer"),
             ("bass", "Bass line"),
             ("lead", "Bends and pressure"),
             ("pad", "Slow chords"),
@@ -97,18 +97,18 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         pedal: Some(piano::SUSTAIN_PEDAL),
         suggestions: &[
             ("", "Broken chords"),
-            ("Under the lid", "Broken chords"),
-            ("From the hall", "Low note and chords"),
-            ("Soft and close", "Two hands"),
-            ("Bright edge", "Short chords"),
-            ("Dry and short", "Fast notes"),
-            ("Narrow and even", "Rising arpeggio"),
-            ("Out of tune", "Two hands"),
-            ("Muted strings", "Fast notes"),
-            ("Deep and huge", "Low line"),
-            ("Small and thin", "Call and answer"),
-            ("Endless", "Long wash"),
-            ("Shimmer", "High bells"),
+            ("under-the-lid", "Broken chords"),
+            ("from-the-hall", "Low note and chords"),
+            ("soft-and-close", "Two hands"),
+            ("bright-edge", "Short chords"),
+            ("dry-and-short", "Fast notes"),
+            ("narrow-and-even", "Rising arpeggio"),
+            ("out-of-tune", "Two hands"),
+            ("muted-strings", "Fast notes"),
+            ("deep-and-huge", "Low line"),
+            ("small-and-thin", "Call and answer"),
+            ("endless", "Long wash"),
+            ("shimmer", "High bells"),
         ],
         headings: &[
             ("voices", "Notes and level"),
@@ -130,18 +130,18 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         pedal: None,
         suggestions: &[
             ("", "Call and answer"),
-            ("Soft mallets", "Slow chords"),
-            ("Muted bar", "Short chords"),
-            ("Deep wood", "Bass line"),
-            ("Dry wood", "Fast notes"),
-            ("Steel bars", "Slow line"),
-            ("Music box", "High bells"),
-            ("Tower bell", "Low line"),
-            ("Handbell", "Slow line"),
-            ("Wine glasses", "Call and answer"),
-            ("Steel string", "Fast notes"),
-            ("Long wire", "Long note"),
-            ("Glass dust", "Long wash"),
+            ("soft-mallets", "Slow chords"),
+            ("muted-bar", "Short chords"),
+            ("deep-wood", "Bass line"),
+            ("dry-wood", "Fast notes"),
+            ("steel-bars", "Slow line"),
+            ("music-box", "High bells"),
+            ("tower-bell", "Low line"),
+            ("handbell", "Slow line"),
+            ("wine-glasses", "Call and answer"),
+            ("steel-string", "Fast notes"),
+            ("long-wire", "Long note"),
+            ("glass-dust", "Long wash"),
             ("bars", "Two hands"),
             ("bells", "Call and answer"),
             ("glass and metal", "Long note"),
@@ -166,11 +166,11 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         pedal: None,
         suggestions: &[
             ("", "Plain beat"),
-            ("High and tight", "Busy beat"),
-            ("Deep and heavy", "Sparse beat"),
-            ("Clicks and hiss", "Sparse beat"),
-            ("Bare metal", "Sparse beat"),
-            ("Only cymbals", "Rolls and cymbals"),
+            ("high-and-tight", "Busy beat"),
+            ("deep-and-heavy", "Sparse beat"),
+            ("clicks-and-hiss", "Sparse beat"),
+            ("bare-metal", "Sparse beat"),
+            ("only-cymbals", "Rolls and cymbals"),
             ("acoustic", "Plain beat"),
             ("quiet", "Beat in six"),
             ("electronic", "Plain beat"),
@@ -197,7 +197,7 @@ impl Instrument {
     /// The name of the melody that suits a preset best.
     pub(crate) fn suggestion(&self, preset: &Preset) -> Option<&'static str> {
         let mut suggestions = self.suggestions.iter();
-        let fits = |about: &str| about == preset.name || about == preset.category;
+        let fits = |about: &str| about == preset.id || about == preset.category;
         Some(suggestions.find(|(about, _)| fits(about))?.1)
     }
 
@@ -260,13 +260,12 @@ mod tests {
             }
 
             let mut presets = types.presets(instrument.name).expect("the type itself");
-            presets.push(Preset::new(""));
+            presets.push(Preset::new("", ""));
             for (about, melody) in instrument.suggestions {
-                let mut presets = presets.iter();
-                assert!(
-                    presets.any(|one| one.name == *about || one.category == *about),
-                    "{about}"
-                );
+                // An id that is also a category would bring the melody to all of that category.
+                let is_id = presets.iter().any(|one| one.id == *about);
+                let is_category = presets.iter().any(|one| one.category == *about);
+                assert!(is_id != is_category || about.is_empty(), "{about}");
                 assert!(instrument.melody(melody).is_some(), "{melody}");
             }
         }

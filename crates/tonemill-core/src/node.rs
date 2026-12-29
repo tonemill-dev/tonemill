@@ -174,8 +174,10 @@ pub trait NodeType: Send + Sync + 'static {
 
     /// Values that are good places to start from. There are none unless a type says so.
     ///
-    /// Their names are as permanent as those of parameters, and it is up to the type that no two are
-    /// the same. Their values may change, as a graph has a copy of them.
+    /// Their ids are as permanent as the names of parameters. Nothing here checks them, so a test of
+    /// the type should: no two are the same, and each has the form that
+    /// [`id`](crate::preset::Preset::id) describes. All the rest may change. A graph has a copy of the
+    /// values, and names, categories and texts are for people only.
     ///
     /// The list is made each time and takes memory, so the audio side never asks for it.
     fn presets(&self) -> Vec<Preset> {

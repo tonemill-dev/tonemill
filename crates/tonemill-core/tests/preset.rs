@@ -46,7 +46,7 @@ impl NodeType for Own {
     }
 
     fn presets(&self) -> Vec<Preset> {
-        vec![Preset::new("Fifths").with_numbers(HARMONICS, &FIFTHS)]
+        vec![Preset::new("fifths", "Fifths").with_numbers(HARMONICS, &FIFTHS)]
     }
 }
 
@@ -93,8 +93,8 @@ fn a_registry_lists_presets_from_which_nodes_are_made() {
 /// Else a saved graph would find other numbers under its id once a preset has changed.
 #[test]
 fn the_id_of_numbers_follows_from_them() {
-    let with = |name, numbers: &[f64]| {
-        let preset = Preset::new(name).with_numbers(HARMONICS, numbers);
+    let with = |id, numbers: &[f64]| {
+        let preset = Preset::new(id, "Fifths").with_numbers(HARMONICS, numbers);
         preset.data[0].0
     };
     assert_eq!(with("one", &FIFTHS), with("another", &FIFTHS));

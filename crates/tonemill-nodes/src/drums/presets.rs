@@ -110,13 +110,14 @@ pub(super) fn presets() -> Vec<Preset> {
 }
 
 fn acoustic() -> Vec<Preset> {
-    let named = |name, text| {
-        let preset = Preset::new(name).with_category("acoustic");
+    let named = |id, name, text| {
+        let preset = Preset::new(id, name).with_category("acoustic");
         preset.with_text(text)
     };
     vec![
         kit(
             named(
+                "dry-and-close",
                 "Dry and close",
                 "Damped skins and short cymbals with clear strokes, for tight grooves and small \
                  rooms.",
@@ -165,6 +166,7 @@ fn acoustic() -> Vec<Preset> {
         ),
         kit(
             named(
+                "high-and-tight",
                 "High and tight",
                 "Small drums tuned high, bright and snapping, for fast beats with many strokes.",
             )
@@ -222,6 +224,7 @@ fn acoustic() -> Vec<Preset> {
         ),
         kit(
             named(
+                "loose-and-loud",
                 "Loose and loud",
                 "Rattling wires, open skins and cymbals that wash over everything, for choruses.",
             )
@@ -278,6 +281,7 @@ fn acoustic() -> Vec<Preset> {
         ),
         kit(
             named(
+                "deep-and-heavy",
                 "Deep and heavy",
                 "Large skins tuned low that ring for long under dark cymbals, for slow music.",
             )
@@ -337,10 +341,11 @@ fn acoustic() -> Vec<Preset> {
 }
 
 fn quiet() -> Vec<Preset> {
-    let named = |name, text| Preset::new(name).with_category("quiet").with_text(text);
+    let named = |id, name, text| Preset::new(id, name).with_category("quiet").with_text(text);
     vec![
         kit(
             named(
+                "under-felt",
                 "Under felt",
                 "Dark and round, as if a cloth lay on every drum, for calm music.",
             )
@@ -401,6 +406,7 @@ fn quiet() -> Vec<Preset> {
         ),
         kit(
             named(
+                "wire-brushes",
                 "Wire brushes",
                 "Taps and sweeps of brushes on the snare, with a soft kick and cymbals that are \
                  hardly touched, for ballads and quiet swing.",
@@ -476,6 +482,7 @@ fn quiet() -> Vec<Preset> {
         ),
         kit(
             named(
+                "swept-skins",
                 "Swept skins",
                 "Soft noise that sweeps in place of a snare, rather than brushes, with a gentle \
                  kick and a ride with hardly any stroke, for calm electronic beats.",
@@ -558,8 +565,8 @@ fn quiet() -> Vec<Preset> {
 }
 
 fn electronic() -> Vec<Preset> {
-    let named = |name, text| {
-        let preset = Preset::new(name).with_category("electronic");
+    let named = |id, name, text| {
+        let preset = Preset::new(id, name).with_category("electronic");
         preset.with_text(text)
     };
     // The bass drum drops from high above its pitch, which on a small drum is a sweep.
@@ -573,6 +580,7 @@ fn electronic() -> Vec<Preset> {
     vec![
         kit(
             named(
+                "drum-machine",
                 "Drum machine",
                 "A long humming kick, toms that sweep and thin cymbals, each stroke like the one \
                  before, for electronic beats.",
@@ -655,6 +663,7 @@ fn electronic() -> Vec<Preset> {
         ),
         kit(
             named(
+                "clicks-and-hiss",
                 "Clicks and hiss",
                 "Tiny ticks, blips and puffs of noise in place of drums, for sparse electronic \
                  music.",
@@ -763,8 +772,8 @@ fn electronic() -> Vec<Preset> {
 }
 
 fn percussion() -> Vec<Preset> {
-    let named = |name, text| {
-        let preset = Preset::new(name).with_category("percussion");
+    let named = |id, name, text| {
+        let preset = Preset::new(id, name).with_category("percussion");
         preset.with_text(text)
     };
     let of = |sound, tuning| Drum {
@@ -780,6 +789,7 @@ fn percussion() -> Vec<Preset> {
     vec![
         kit(
             named(
+                "played-by-hand",
                 "Played by hand",
                 "Congas, bongos, shakers and jingles on the keys of a drum kit, to turn any beat \
                  into a lighter one.",
@@ -877,6 +887,7 @@ fn percussion() -> Vec<Preset> {
         ),
         kit(
             named(
+                "bare-metal",
                 "Bare metal",
                 "Bells, bars and plates of metal on every key, for sparse and cold patterns.",
             )
@@ -994,6 +1005,7 @@ fn percussion() -> Vec<Preset> {
         ),
         kit(
             named(
+                "only-cymbals",
                 "Only cymbals",
                 "Plates of metal from a low clang to a short splash, with nothing from key 60 up, \
                  for swells and restless backgrounds.",

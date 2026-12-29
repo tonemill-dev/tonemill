@@ -11,7 +11,7 @@ use super::{
 
 pub(super) fn presets() -> Vec<Preset> {
     vec![
-        Preset::new("Gentle levelling")
+        Preset::new("gentle-levelling", "Gentle levelling")
             .with_category("voice")
             .with_text(
                 "Evens out loud and soft phrases and is hardly noticed, for voices and \
@@ -23,7 +23,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(ATTACK, Seconds(0.015))
             .with_value(RELEASE, Seconds(0.2))
             .with_value(MAKE_UP, Decibels(3.0)),
-        Preset::new("Mix glue")
+        Preset::new("mix-glue", "Mix glue")
             .with_category("mix")
             .with_text(
                 "Moves all parts a little together and does not react to the deepest bass, for \
@@ -37,7 +37,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(SIDECHAIN_LOW_CUT, Hertz(100.0))
             .with_value(SLOW_STAGE, true)
             .with_value(MAKE_UP, Decibels(1.5)),
-        Preset::new("Punchy drums")
+        Preset::new("punchy-drums", "Punchy drums")
             .with_category("drums")
             .with_text(
                 "Lets each stroke through and holds down what follows, so that the attack \
@@ -49,7 +49,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(ATTACK, Seconds(0.025))
             .with_value(RELEASE, Seconds(0.09))
             .with_value(MAKE_UP, Decibels(2.0)),
-        Preset::new("Parallel drums")
+        Preset::new("parallel-drums", "Parallel drums")
             .with_category("drums")
             .with_text(
                 "Adds a copy without any peaks under the drums, for weight without losing \
@@ -64,7 +64,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(RELEASE, Seconds(0.12))
             .with_value(MAKE_UP, Decibels(24.0))
             .with_value(MIX, Ratio(0.5)),
-        Preset::new("Even bass")
+        Preset::new("even-bass", "Even bass")
             .with_category("bass")
             .with_text(
                 "Firm, so that soft and hard notes of a bass line come much closer to each \
@@ -75,7 +75,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(ATTACK, Seconds(0.006))
             .with_value(RELEASE, Seconds(0.2))
             .with_value(MAKE_UP, Decibels(12.0)),
-        Preset::new("Peak catcher")
+        Preset::new("peak-catcher", "Peak catcher")
             .with_category("repair")
             .with_text("Turns down only the highest peaks just before they come, and nothing else.")
             .with_setting(DETECTOR, Detector::Peaks)
@@ -85,7 +85,7 @@ pub(super) fn presets() -> Vec<Preset> {
             .with_value(KNEE, Decibels(2.0))
             .with_value(ATTACK, Seconds(0.0005))
             .with_value(RELEASE, Seconds(0.05)),
-        Preset::new("Duck to the kick")
+        Preset::new("duck-to-the-kick", "Duck to the kick")
             .with_category("sidechain")
             .with_text(
                 "Pushes a pad or a bass down on each beat of a kick at the sidechain, for dance \

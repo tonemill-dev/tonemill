@@ -1,7 +1,7 @@
 //! Values to begin with. What a preset does not name is at its default.
 //!
-//! `../piano.rs` explains each parameter. To add a sound, copy one that is close, and change its name,
-//! its sentence and its values. Values that are the default are left out. The pedal belongs to the player,
+//! `../piano.rs` explains each parameter. To add a sound, copy one that is close, and change its id, its
+//! name, its sentence and its values. Values that are the default are left out. The pedal belongs to the player,
 //! so no preset moves it.
 //!
 //! `LEVEL` makes each about as loud as the piano without a preset, over whole phrases in low, middle and
@@ -25,9 +25,10 @@ pub(super) fn presets() -> Vec<Preset> {
 }
 
 fn solo() -> Vec<Preset> {
-    let piano = |name, text| Preset::new(name).with_category("solo").with_text(text);
+    let piano = |id, name, text| Preset::new(id, name).with_category("solo").with_text(text);
     vec![
         piano(
+            "under-the-lid",
             "Under the lid",
             "Wide and full, with near hammers, and with the pedal many strings that ring \
              along, for playing alone.",
@@ -41,6 +42,7 @@ fn solo() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(8.0))
         .with_value(LEVEL, Decibels(-2.0)),
         piano(
+            "from-the-hall",
             "From the hall",
             "Round and further away, where notes melt together, for slow pieces with much \
              pedal.",
@@ -55,6 +57,7 @@ fn solo() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(8.0))
         .with_value(LEVEL, Decibels(-0.5)),
         piano(
+            "soft-and-close",
             "Soft and close",
             "Dark and near, so that one hears each hammer knock, for calm pieces.",
         )
@@ -69,9 +72,10 @@ fn solo() -> Vec<Preset> {
 }
 
 fn mix() -> Vec<Preset> {
-    let piano = |name, text| Preset::new(name).with_category("mix").with_text(text);
+    let piano = |id, name, text| Preset::new(id, name).with_category("mix").with_text(text);
     vec![
         piano(
+            "bright-edge",
             "Bright edge",
             "Hard and clear at each stroke, to be heard through drums and guitars.",
         )
@@ -83,6 +87,7 @@ fn mix() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(-12.0))
         .with_value(LEVEL, Decibels(-1.5)),
         piano(
+            "dry-and-short",
             "Dry and short",
             "Firm strokes that soon make room again, for quick chords and rhythms.",
         )
@@ -93,6 +98,7 @@ fn mix() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(-24.0))
         .with_value(LEVEL, Decibels(2.0)),
         piano(
+            "narrow-and-even",
             "Narrow and even",
             "In the middle, with soft and hard notes close to each other, to stay behind a \
              voice.",
@@ -110,9 +116,14 @@ fn mix() -> Vec<Preset> {
 }
 
 fn character() -> Vec<Preset> {
-    let piano = |name, text| Preset::new(name).with_category("character").with_text(text);
+    let piano = |id, name, text| {
+        Preset::new(id, name)
+            .with_category("character")
+            .with_text(text)
+    };
     vec![
         piano(
+            "out-of-tune",
             "Out of tune",
             "Octaves that rub against each other, knocking and short like an old piano in a \
              corner, for rags and sad waltzes.",
@@ -126,6 +137,7 @@ fn character() -> Vec<Preset> {
         .with_value(STRETCH, Semitones(0.15))
         .with_value(LEVEL, Decibels(1.5)),
         piano(
+            "muted-strings",
             "Muted strings",
             "Dull and stopped at once, as with a hand on the strings, for patterns that tick \
              along.",
@@ -140,6 +152,7 @@ fn character() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(-24.0))
         .with_value(LEVEL, Decibels(3.5)),
         piano(
+            "deep-and-huge",
             "Deep and huge",
             "An octave below the key with long, growling strings, for bass lines and single \
              dark notes.",
@@ -151,6 +164,7 @@ fn character() -> Vec<Preset> {
         .with_value(TUNING, Semitones(-12.0))
         .with_value(LEVEL, Decibels(-2.5)),
         piano(
+            "small-and-thin",
             "Small and thin",
             "An octave above the key, short and glassy, for playful melodies.",
         )
@@ -166,13 +180,14 @@ fn character() -> Vec<Preset> {
 }
 
 fn atmosphere() -> Vec<Preset> {
-    let piano = |name, text| {
-        Preset::new(name)
+    let piano = |id, name, text| {
+        Preset::new(id, name)
             .with_category("atmosphere")
             .with_text(text)
     };
     vec![
         piano(
+            "endless",
             "Endless",
             "Soft strokes that go on long after their end and pile up, for few and slow notes.",
         )
@@ -185,6 +200,7 @@ fn atmosphere() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(12.0))
         .with_value(LEVEL, Decibels(-4.0)),
         piano(
+            "shimmer",
             "Shimmer",
             "High strings that hardly stop, with octaves a little too wide, for sparse \
              chords above everything else.",

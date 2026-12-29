@@ -205,9 +205,9 @@ impl Engine {
             audio,
             sound: Sound {
                 instrument,
-                values: Preset::new(""),
+                values: Preset::new("", ""),
             },
-            origin: Preset::new(""),
+            origin: Preset::new("", ""),
             transport: Transport::new(rate, tempo, meter),
             tempo,
             melody: &instrument.melodies[0],
@@ -280,17 +280,17 @@ impl Engine {
         Ok(())
     }
 
-    /// Goes to a preset of an instrument, or to its defaults if the name is empty.
+    /// Goes to a preset of an instrument, or to its defaults if the id is empty.
     pub(crate) fn select(
         &mut self,
         instrument: &'static Instrument,
         preset: &str,
     ) -> Result<(), String> {
         let values = if preset.is_empty() {
-            Preset::new("")
+            Preset::new("", "")
         } else {
             let presets = self.types().presets(instrument.name).unwrap_or_default();
-            let known = presets.into_iter().find(|known| known.name == preset);
+            let known = presets.into_iter().find(|known| known.id == preset);
             known.ok_or_else(|| format!("There is no preset “{preset}”."))?
         };
         self.exchange(Sound {
@@ -320,12 +320,12 @@ impl Engine {
             }
             self.exchange(rest)?;
         }
-        let name = self.sound.values.name.clone();
+        let id = self.sound.values.id.clone();
         let presets = self.types().presets(self.sound.instrument.name);
         let mut presets = presets.into_iter().flatten();
         self.origin = presets
-            .find(|preset| preset.name == name)
-            .unwrap_or_else(|| Preset::new(""));
+            .find(|preset| preset.id == id)
+            .unwrap_or_else(|| Preset::new("", ""));
         Ok(problems)
     }
 
@@ -1037,25 +1037,25 @@ mod tests {
         ];
         for instrument in INSTRUMENTS {
             let mut presets = types().presets(instrument.name).expect("it is there");
-            presets.push(Preset::new(""));
+            presets.push(Preset::new("", ""));
             for preset in presets {
                 let mut engine = engine("", "Chords");
                 engine.set_tempo(200).expect("the fastest");
                 let suggestion = instrument.suggestion(&preset);
                 for melody in instrument.melodies {
                     let is_chosen = LOUD.contains(&melody.name) || suggestion == Some(melody.name);
-                    if !is_chosen && !preset.name.is_empty() {
+                    if !is_chosen && !preset.id.is_empty() {
                         continue;
                     }
                     // Each time from silence, or a gong would ring on through all of them.
                     engine.stop().expect("it can stop");
                     engine
-                        .select(instrument, &preset.name)
+                        .select(instrument, &preset.id)
                         .expect("a valid preset");
                     engine.choose(melody.name).expect("a melody of its own");
                     engine.play().expect("a valid melody");
                     let heard = run(&mut engine, 2_000);
-                    let pair = format!("{}, {}", preset.name, melody.name);
+                    let pair = format!("{}, {}", preset.id, melody.name);
                     assert!(!heard.is_held_down, "{pair}: too loud");
                     let loudest = heard
                         .channels
@@ -1070,14 +1070,14 @@ mod tests {
 
     #[test]
     fn another_preset_goes_on_at_the_same_place() {
-        let mut steady = engine("Sub bass", "Slow line");
-        let mut changed = engine("Round bass", "Slow line");
+        let mut steady = engine("sub-bass", "Slow line");
+        let mut changed = engine("round-bass", "Slow line");
         for engine in [&mut steady, &mut changed] {
             engine.play().expect("a valid melody");
             run(engine, 1_000);
         }
         changed
-            .select(&INSTRUMENTS[0], "Warm pad")
+            .select(&INSTRUMENTS[0], "warm-pad")
             .expect("a preset that is there");
         // The note that sounds at the change begins once more. All others are the same, over the end of
         // the loop too.
@@ -1106,12 +1106,12 @@ mod tests {
     /// Both are so soft that a click would be steeper than anything in them.
     #[test]
     fn a_change_while_it_plays_makes_no_click() {
-        let mut engine = engine("Sub bass", "Long note");
+        let mut engine = engine("sub-bass", "Long note");
         engine.play().expect("a valid melody");
         run(&mut engine, 500);
         let mut steady = steepest(&run(&mut engine, 500).channels[0]);
         let mut around = Vec::new();
-        for preset in ["Hollow bass", "Sub bass", "Hollow bass"] {
+        for preset in ["hollow-bass", "sub-bass", "hollow-bass"] {
             engine
                 .select(&INSTRUMENTS[0], preset)
                 .expect("a preset that is there");
@@ -1136,12 +1136,12 @@ mod tests {
 
     #[test]
     fn nothing_hangs_after_many_changes() {
-        let mut engine = engine("Warm pad", "Chords");
+        let mut engine = engine("warm-pad", "Chords");
         engine.play().expect("a valid melody");
         let presets = types().presets("synthesizer").expect("it is there");
         for (index, preset) in (0..).zip(&presets) {
             engine
-                .select(&INSTRUMENTS[0], &preset.name)
+                .select(&INSTRUMENTS[0], &preset.id)
                 .expect("a valid preset");
             if index % 3 == 0 {
                 engine.set("tempo", "9").expect_err("no parameter");
@@ -1192,7 +1192,7 @@ mod tests {
                 },
             ];
             for change in changes {
-                let mut engine = engine("Sub bass", "Broken chords");
+                let mut engine = engine("sub-bass", "Broken chords");
                 engine.select(instrument, "").expect("the defaults");
                 engine.play().expect("a valid melody");
                 // The pedal is down, and holds notes whose keys are up.
@@ -1248,11 +1248,11 @@ mod tests {
     #[test]
     fn no_note_goes_on_after_changes_under_the_pedal() {
         let organ = |engine: &mut Engine| {
-            let organ = engine.select(&INSTRUMENTS[0], "Simple organ");
+            let organ = engine.select(&INSTRUMENTS[0], "simple-organ");
             organ.expect("a preset that is there");
         };
         for change in 0..4 {
-            let mut engine = engine("Simple organ", "Without and with");
+            let mut engine = engine("simple-organ", "Without and with");
             engine.set_tempo(200).expect("the fastest");
             engine.play().expect("a valid melody");
             // Into the bars with the pedal, and then to the first one of the next round.
@@ -1305,7 +1305,7 @@ mod tests {
     /// Notes sound on under the pedal, end with it, and are not held twice, over the end of the loop too.
     #[test]
     fn the_pedal_holds_notes_whose_keys_are_up() {
-        let mut engine = engine("Sub bass", "Without and with");
+        let mut engine = engine("sub-bass", "Without and with");
         engine.set_tempo(200).expect("the fastest");
         engine.play().expect("a valid melody");
         // Two rounds of eight bars of 1.2 seconds.
@@ -1431,8 +1431,8 @@ mod tests {
     /// Notes that sound end in their old pitch, and only later ones are moved.
     #[test]
     fn a_melody_is_transposed_from_the_next_note_on() {
-        let mut steady = engine("Sub bass", "Slow line");
-        let mut moved = engine("Sub bass", "Slow line");
+        let mut steady = engine("sub-bass", "Slow line");
+        let mut moved = engine("sub-bass", "Slow line");
         for engine in [&mut steady, &mut moved] {
             engine.play().expect("a valid melody");
             run(engine, 500);
@@ -1458,7 +1458,7 @@ mod tests {
 
     #[test]
     fn keys_that_do_not_exist_are_left_out_and_counted() {
-        let mut engine = engine("Sub bass", "Whole range");
+        let mut engine = engine("sub-bass", "Whole range");
         engine.transpose(37).expect_err("too far");
         engine.transpose(36).expect("the farthest");
         let reach = engine.reach();
@@ -1490,14 +1490,14 @@ mod tests {
     /// The picture follows a bend, and another preset takes over the note where it is.
     #[test]
     fn a_bend_goes_on_in_another_preset() {
-        let mut steady = engine("Sub bass", "Bends and pressure");
-        let mut changed = engine("Warm pad", "Bends and pressure");
+        let mut steady = engine("sub-bass", "Bends and pressure");
+        let mut changed = engine("warm-pad", "Bends and pressure");
         for engine in [&mut steady, &mut changed] {
             engine.play().expect("a valid melody");
             run(engine, 250);
         }
         changed
-            .select(&INSTRUMENTS[0], "Sub bass")
+            .select(&INSTRUMENTS[0], "sub-bass")
             .expect("a preset that is there");
         let heard = [&mut steady, &mut changed].map(|engine| {
             let events = run(engine, 500).events;
@@ -1526,7 +1526,7 @@ mod tests {
     /// Whatever somebody sets, or takes from a stranger, it must not hurt.
     #[test]
     fn the_guard_holds_the_loudest_sound_down() {
-        let mut engine = engine("Broad saws", "Chords");
+        let mut engine = engine("broad-saws", "Chords");
         for (key, value) in [
             ("level", "12"),
             ("drive", "24"),
@@ -1549,7 +1549,7 @@ mod tests {
 
     #[test]
     fn a_value_goes_there_and_back() {
-        let mut engine = engine("Round bass", "Bass line");
+        let mut engine = engine("round-bass", "Bass line");
         let origin = engine.origin().values.clone();
         engine.set("cutoff", "9 hertz").expect_err("too low");
         engine.set("wave", "saw").expect_err("which of the two?");
