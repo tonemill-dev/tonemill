@@ -357,11 +357,12 @@ impl<S: Sample> AudioSide<S> {
     fn join_edits(&mut self, number: u64, begin: Flicks) {
         let transport = self.transports.present();
         let end = self.next_step + self.session.step().samples() as u64;
-        while let Some((mut edit, sample)) = {
+        loop {
             let fades = &self.schedule.memory.fades;
             let moment = |edit: &_| fades.moment_of(edit, self.next_step);
-            self.queue.next_edit(end, moment)
-        } {
+            let Some((mut edit, sample)) = self.queue.next_edit(end, moment) else {
+                break;
+            };
             let applied = Back::Applied {
                 edit: edit.number,
                 sample,

@@ -1087,7 +1087,6 @@ impl<S: Sample> Reference<'_, S> {
         let sample = before.moment.sample;
         let start = sample - sample % self.step();
         let [mut all, old_notes] = self.leads(world, changes, before);
-        all.extend(&old_notes);
         let ids = all
             .iter()
             .map(|(from, to)| (world.players[*from].id, world.players[*to].id));
@@ -1117,6 +1116,7 @@ impl<S: Sample> Reference<'_, S> {
                 return Some(whole.next_multiple_of(self.step()));
             }
         }
+        all.extend(&old_notes);
         let all = tree(all.into_iter());
         let goes_around = |(from, to): &Pair| reached(&all, *to).contains(from);
         (start < sample && old_notes.iter().any(goes_around)).then(|| start + self.step())

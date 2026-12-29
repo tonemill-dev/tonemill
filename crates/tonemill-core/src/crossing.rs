@@ -279,8 +279,12 @@ impl Edited {
                 self.start_softly(&mut rewired);
             }
             let present = Present::new(&self.parts, before, &rewired, self.fade.sample, session);
-            let Some(later) = present.waits_until(&rewired) else {
-                present.break_loops(&mut rewired);
+            let [mut edges, old_notes] = present.old_edges();
+            edges.extend(new_edges(&rewired));
+            let loops = on_loops(&present.places(), &edges);
+            let later = present.waits_for_fades(&rewired, &loops);
+            let Some(later) = later.or_else(|| present.waits_for_notes(edges, &old_notes)) else {
+                present.break_loops(&mut rewired, &loops);
                 break rewired;
             };
             self.fade.sample = later;
@@ -528,21 +532,14 @@ impl<'a> Present<'a> {
         edges
     }
 
-    /// The first sample at which the edit can apply, if it has to wait.
+    /// The first sample at which the edit can apply, if it has to wait for the fades of others.
     ///
     /// Where no loops are, one order holds for all edges that can be heard, however far the fades of
     /// earlier edits are when this one applies. On loops, the order follows from what is heard when.
     /// So an edit that changes something there waits until all that others have brought there is whole.
     /// Then the fades of one edit alone say when the order changes, and those keep their distances
     /// also if the edit comes late.
-    ///
-    /// Old edges for notes end within the control step in which others take their places. Both are
-    /// needed there, so an edit after which they would form a loop waits for the next one.
-    fn waits_until(&self, rewired: &[Rewired]) -> Option<u64> {
-        let [mut edges, old_notes] = self.old_edges();
-        edges.extend(&old_notes);
-        edges.extend(new_edges(rewired));
-        let loops = on_loops(&self.places(), &edges);
+    fn waits_for_fades(&self, rewired: &[Rewired], loops: &BySlot<usize>) -> Option<u64> {
         let is_on_loop = |slot: Slot| loops.get(slot).is_some();
         let touches =
             |reader: Slot, link: &Link| is_on_loop(reader) || self.heard(link).any(is_on_loop);
@@ -556,22 +553,35 @@ impl<'a> Present<'a> {
         if !rewired.iter().any(is_new_there) {
             return None;
         }
-        let start = self.step.start;
         let links = self.parts_there().flat_map(|(reader, part)| {
             let links = part.links.iter();
             links.filter(move |link| touches(reader, link))
         });
         let whole =
             links.filter_map(|link| Some(link.whole_from(link.layers.last()?, self.length)));
-        if let Some(whole) = whole.max().filter(|whole| *whole > start) {
-            return Some(whole.next_multiple_of(self.step.end - start));
+        let Range { start, end } = self.step;
+        let whole = whole.max().filter(|whole| *whole > start)?;
+        Some(whole.next_multiple_of(end - start))
+    }
+
+    /// The same if it has to wait for old edges for notes. They end within the control step in which
+    /// others take their places. Both are needed there, so an edit after which they would form a loop
+    /// waits for the next one.
+    fn waits_for_notes(
+        &self,
+        mut edges: Vec<(Slot, Slot)>,
+        old_notes: &[(Slot, Slot)],
+    ) -> Option<u64> {
+        if old_notes.is_empty() || self.moment == self.step.start {
+            return None;
         }
+        edges.extend(old_notes);
         let loops = on_loops(&self.after.all.numbers(), &edges);
         let is_on_loop = |(from, to): &(Slot, Slot)| {
             let from = loops.get(*from);
             from.is_some() && from == loops.get(*to)
         };
-        let goes_around = self.moment > start && old_notes.iter().any(is_on_loop);
+        let goes_around = old_notes.iter().any(is_on_loop);
         goes_around.then_some(self.step.end)
     }
 
@@ -586,9 +596,9 @@ impl<'a> Present<'a> {
         nodes.collect()
     }
 
-    /// Finds the loops that old and new edges form together, and lets all that changes on them or
-    /// behind them come only when the old edges have faded out. What earlier edits have brought there
-    /// is [whole](Self::waits_until) by then.
+    /// Lets all that changes on the loops that old and new edges form together, or behind them, come
+    /// only when the old edges have faded out. What earlier edits have brought there is
+    /// [whole](Self::waits_for_fades) by then.
     ///
     /// Before the edit, each node hears the music later by its old lag, and after it by its new one.
     /// So its old edges end one after the other as the last sound comes through, and its new ones
@@ -601,12 +611,9 @@ impl<'a> Present<'a> {
     /// they can still be heard at the node where the new one comes from. This one's own new edges
     /// have not begun, and those behind it begin no earlier. So nobody hears the new edge yet, and
     /// there is no such loop.
-    fn break_loops(&self, rewired: &mut [Rewired]) {
-        let [mut edges, _] = self.old_edges();
-        edges.extend(new_edges(rewired));
-        let clusters = on_loops(&self.places(), &edges);
+    fn break_loops(&self, rewired: &mut [Rewired], loops: &BySlot<usize>) {
         let mut gaps = BTreeMap::new();
-        for (slot, cluster) in clusters.iter() {
+        for (slot, cluster) in loops.iter() {
             let id = self.after.all[slot].id;
             let gap = gaps.entry(*cluster).or_insert(self.second);
             let lags = [self.before, self.after].map(|parts| Some(parts.node(id)?.lag));
@@ -620,8 +627,8 @@ impl<'a> Present<'a> {
             let old = link.into_iter().flat_map(|link| self.heard(link));
             let from = new.way.as_ref().map(|way| way.from.node);
             let ends = old.chain(from).chain([new.reader]);
-            let loops = ends.filter_map(|end| clusters.get(end));
-            new.gap = loops.map(|cluster| gaps[cluster]).max();
+            let clusters = ends.filter_map(|end| loops.get(end));
+            new.gap = clusters.map(|cluster| gaps[cluster]).max();
         }
     }
 }
