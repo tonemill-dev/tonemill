@@ -428,10 +428,13 @@ impl<S: Sample> Rig<S> {
             };
             Edge::new(End::new(CHANCE, one.output), to)
         }));
-        // One step earlier, so that something has moved by the first sound.
-        let begin = (self.first() - 1) * self.step();
-        types.insert(Chance { moved, begin }).expect("a new name");
-        graph.nodes.insert(CHANCE, NodeSpec::new("chance"));
+        // It takes time to compute, also where nobody hears it.
+        if !moved.is_empty() || self.way == Way::CutAndSkipped {
+            // One step earlier, so that something has moved by the first sound.
+            let begin = (self.first() - 1) * self.step();
+            types.insert(Chance { moved, begin }).expect("a new name");
+            graph.nodes.insert(CHANCE, NodeSpec::new("chance"));
+        }
         graph.edges = (1_000..).map(EdgeId::new).zip(edges).collect();
         (graph, counts)
     }

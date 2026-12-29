@@ -1,5 +1,6 @@
 //! What a graph can say of each node, and what it says of itself to people. Files of users hold the
-//! names, so none of them may change, and a default that changes would change their sound.
+//! names, so none of them may change, and a default that changes would change their sound. The sentences
+//! for people may.
 
 use std::fmt::Write;
 
@@ -221,13 +222,13 @@ fn every_type() -> Vec<Shown> {
 }
 
 #[test]
-fn names_ranges_defaults_and_texts_stay() {
+fn names_ranges_and_defaults_stay() {
     let mut list = String::new();
     for one in every_type() {
         let latency = one.node.latency();
-        writeln!(list, "{}, late by {latency}\n    {}", one.name, one.text).expect("text");
-        for (line, text) in one.entries {
-            writeln!(list, "  {line}\n    {text}").expect("text");
+        writeln!(list, "{}, late by {latency}", one.name).expect("text");
+        for (line, _) in one.entries {
+            writeln!(list, "  {line}").expect("text");
         }
     }
     // By lines, as Git may change their ends.

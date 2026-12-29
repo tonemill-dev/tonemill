@@ -1,698 +1,349 @@
 source, late by 32
-    Brings sound into the graph, such as from a microphone or a file.
   output "out": audio in stereo
-    The sound that comes in, a moment late.
   setting "layout": any layout; stereo
-    The channels that come in, such as those of stereo or 5.1.
 sink, late by 0
-    Leads sound out of the graph, to the speakers or into a file.
   input "in": audio
-    The sound to play or to record.
   setting "layout": any layout; stereo
-    The channels that go out, such as those of stereo or 5.1.
 gain, late by 0
-    Makes sound louder or quieter, down to silence.
   input "in": audio
-    The sound to change.
   output "out": audio
-    The louder or quieter sound.
   parameter "gain": -inf to 24 decibels, by 0.1 decibels; 0
-    More is louder, 0 leaves the sound as it is, and the lowest value is silence.
 mix, late by 0
-    Adds up several sounds.
   input "in": audio, repeats
-    One of any number of sounds to put together.
   output "out": audio
-    All sounds together.
 convert, late by 0
-    Brings sound into another layout, such as 5.1 into stereo.
   input "in": audio
-    The sound in the layout that it has.
   output "out": audio in stereo
-    The same sound in the chosen layout.
   setting "layout": any layout; stereo
-    The channels that come out, such as mono, stereo or 5.1.
 split, late by 0
-    Gives each channel an output of its own, so that each can be treated alone.
   input "in": audio
-    The sound to take apart.
   output "front left": audio in mono
-    The front left channel alone.
   output "front right": audio in mono
-    The front right channel alone.
   setting "layout": any layout; stereo
-    The channels to take apart or to put together, such as those of 5.1.
   setting "pairs": off | on; off
-    When on, left and right of the same place stay together in stereo.
 combine, late by 0
-    Puts single channels together into one sound.
   input "front left": audio in mono
-    The front left channel alone.
   input "front right": audio in mono
-    The front right channel alone.
   output "out": audio in stereo
-    All channels as one sound.
   setting "layout": any layout; stereo
-    The channels to take apart or to put together, such as those of 5.1.
   setting "pairs": off | on; off
-    When on, left and right of the same place stay together in stereo.
 split, late by 0
-    Gives each channel an output of its own, so that each can be treated alone.
   input "in": audio
-    The sound to take apart.
   output "front left": audio in mono
-    The front left channel alone.
   output "front right": audio in mono
-    The front right channel alone.
   output "centre": audio in mono
-    The centre channel alone.
   output "low effects": audio in mono
-    The low effects channel alone.
   output "rear left": audio in mono
-    The rear left channel alone.
   output "rear right": audio in mono
-    The rear right channel alone.
   output "side left": audio in mono
-    The side left channel alone.
   output "side right": audio in mono
-    The side right channel alone.
   output "top front left": audio in mono
-    The top front left channel alone.
   output "top front right": audio in mono
-    The top front right channel alone.
   output "top rear left": audio in mono
-    The top rear left channel alone.
   output "top rear right": audio in mono
-    The top rear right channel alone.
   setting "layout": any layout; stereo
-    The channels to take apart or to put together, such as those of 5.1.
   setting "pairs": off | on; off
-    When on, left and right of the same place stay together in stereo.
 combine, late by 0
-    Puts single channels together into one sound.
   input "front": audio in stereo
-    The front channels, left and right together.
   input "centre": audio in mono
-    The centre channel alone.
   input "low effects": audio in mono
-    The low effects channel alone.
   input "rear": audio in stereo
-    The rear channels, left and right together.
   input "side": audio in stereo
-    The side channels, left and right together.
   input "top front": audio in stereo
-    The top front channels, left and right together.
   input "top rear": audio in stereo
-    The top rear channels, left and right together.
   output "out": audio in 7.1.4
-    All channels as one sound.
   setting "layout": any layout; stereo
-    The channels to take apart or to put together, such as those of 5.1.
   setting "pairs": off | on; off
-    When on, left and right of the same place stay together in stereo.
 pan, late by 0
-    Moves sound between left and right.
   input "in": audio
-    The sound to move.
   output "out": audio in stereo
-    The moved sound, always in stereo.
   setting "law": -3 dB compensated | -3 dB | -4.5 dB | -6 dB; -3 dB compensated
-    How much quieter mono sound is in the centre than at a side, so that it seems equally loud on its way.
   parameter "pan": -1 to 1 plain number, by 0.01 plain number; 0
-    Below 0 the sound moves to the left, and above 0 to the right.
 width, late by 0
-    Makes stereo sound narrower or wider.
   input "in": audio
-    The sound to change.
   output "out": audio
-    The narrower or wider sound.
   parameter "width": 0 to 2 ratio, by 0.01 ratio; 1
-    More sets left and right further apart, 1 leaves them as they are, and 0 is mono.
 multiply, late by 79
-    Multiplies one sound by another, for metallic tones and fast tremolo.
   input "in": audio
-    The sound to change.
   input "by": audio in any layout
-    The sound that shapes the first one, which is silent wherever this one is.
   output "out": audio
-    The product of both sounds.
 meter, late by 0
-    Tells how loud sound is, and passes it on unchanged.
   input "in": audio
-    The sound to measure.
   output "out": audio
-    The same sound, unchanged.
   output "peak": CV in decibels
-    The highest level of all channels, which rises at once and falls slowly.
   output "mean": CV in decibels
-    The average level of the loudest channel, which is close to how loud it seems.
   setting "mean time": 0.01 to 10 seconds, logarithmic, by 0.01 seconds; 0.3
-    A longer time makes the average level calmer, and a shorter one lets it move faster.
   parameter "fall": 0.1 to 10 seconds, logarithmic, by 0.1 seconds; 1.7
-    How long the peak level takes to drop by 20 dB, which is easier to read when it is longer.
 pure delay, late by 0
-    Makes sound come later, and changes nothing else.
   input "in": audio
-    The sound to hold back.
   output "out": audio
-    The same sound, only later.
   setting "longest time": 0.001 to 60 seconds, logarithmic, by 0.01 seconds; 1
-    How far the sound can be held back at most, where more takes more memory.
   parameter "time": 0 to 1 seconds, by 0.001 seconds, or 0 to 64 quarter notes; 0 seconds
-    How much later the sound comes.
 saturation, late by 89
-    Bends loud sound, for warmth and distortion.
   input "in": audio
-    The sound to bend.
   output "out": audio
-    The bent sound.
   parameter "drive": 0 to 24 decibels, by 0.1 decibels; 0
-    More adds warmth at first, and then distortion.
   parameter "curve": soft | cubic | hard; soft
-    Soft bends early, cubic bends late, and hard cuts peaks off, which is the harshest.
   parameter "bias": -1 to 1 plain number, by 0.01 plain number; 0
-    Further from 0 there are more even harmonics, which make the sound fuller, as long as there is some drive.
   parameter "tilt before": -12 to 12 decibels, by 0.1 decibels; 0
-    Above 0 the highs are bent more and the bass less, and below 0 it is the other way round.
   parameter "tilt after": -12 to 12 decibels, by 0.1 decibels; 0
-    Above 0 the result is brighter, and below 0 it is darker.
   parameter "keep level": off | on; on
-    When on, the sound stays about as loud when it is driven harder.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
-    How much of the sound is bent, while the rest stays as it came.
 equalizer, late by 0
-    Makes parts of the spectrum louder or quieter, from bass to treble.
   input "in": audio
-    The sound to shape.
   input "sidechain": audio in any layout
-    Another sound to which bands can react.
   output "out": audio
-    The shaped sound.
   setting "bands": 1 to 32; 4
-    How many parts of the spectrum can be changed, each with controls of its own.
   parameter "on", for each of "bands": off | on; on
-    When off, the band leaves the sound as it is.
   parameter "kind", for each of "bands": bell | low shelf | high shelf | low cut 12 dB | low cut 24 dB | high cut 12 dB | high cut 24 dB; low shelf, bell, high shelf
-    A bell changes what is around the frequency, a shelf changes all on one side of it, and a cut removes one side.
   parameter "frequency", for each of "bands": 10 to 40000 hertz, logarithmic, by 0.1 semitones; 100, 464.1589, 2154.4347, 10000
-    Where in the spectrum the band works, from bass to treble.
   parameter "gain", for each of "bands": -18 to 18 decibels, by 0.1 decibels; 0
-    Above 0 the band makes its part louder, and below 0 quieter, while cuts ignore this.
   parameter "q", for each of "bands": 0.1 to 10 plain number, logarithmic, by 0.01 plain number; 0.7071
-    More makes a bell narrower, and gives a shelf or a cut a bump at its edge.
   parameter "threshold", for each of "bands": -80 to 0 decibels, by 0.1 decibels; -24
-    The band reacts when its part of the sound is louder than this, so less makes it react more often.
   parameter "ratio", for each of "bands": 0.5 to 20 plain number, logarithmic, by 0.1 plain number; 1
-    Above 1 loud sound is held down, below 1 it is pushed up, and at 1 the band does not react.
   parameter "range", for each of "bands": 0 to 36 decibels, by 0.1 decibels; 36
-    How far the band can go at most when it reacts.
   parameter "attack", for each of "bands": 0.001 to 0.5 seconds, logarithmic, by 0.001 seconds; 0.01
-    How long the band takes to react when the sound gets loud.
   parameter "release", for each of "bands": 0.01 to 5 seconds, logarithmic, by 0.001 seconds; 0.15
-    How long the band takes to go back when the sound gets quieter.
   parameter "external", for each of "bands": off | on; off
-    When on, the band reacts to the sidechain instead of the sound itself.
 compressor, late by 0
-    Turns loud sound down, to even out levels or to make room for another sound.
   input "in": audio
-    The sound to even out.
   input "sidechain": audio in any layout
-    Another sound to react to, such as a kick that pushes a bass down.
   output "out": audio
-    The evened out sound.
   output "reduction": CV in decibels
-    How far the sound is turned down at the moment, where 0 is not at all.
   setting "look ahead": 0 to 0.02 seconds, by 0.0001 seconds; 0
-    More turns the sound down before a loud moment comes, and makes everything later by as much.
   setting "detector": mean level | peaks; mean level
-    Mean level goes by how loud the sound seems, and peaks also catches short strokes.
   parameter "threshold": -60 to 0 decibels, by 0.1 decibels; -18
-    Sound that is louder than this is turned down, so less compresses more.
   parameter "ratio": 1 to 20 plain number, logarithmic, by 0.1 plain number; 2
-    More holds loud sound down more firmly, and 1 does nothing.
   parameter "knee": 0 to 24 decibels, by 0.1 decibels; 6
-    More lets the compression set in more gently around the threshold.
   parameter "attack": 0.0001 to 0.5 seconds, logarithmic, by 0.0001 seconds; 0.01
-    More lets the beginning of each stroke through before the sound is turned down.
   parameter "release": 0.01 to 5 seconds, logarithmic, by 0.001 seconds; 0.1
-    More keeps the sound down for longer after a loud moment.
   parameter "make-up": 0 to 24 decibels, by 0.1 decibels; 0
-    More makes the result louder, to win back what was turned down.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
-    How much of the sound is compressed, while the rest stays as it came.
   parameter "sidechain low cut": 5 to 1000 hertz, logarithmic, by 1 semitones; 5
-    More keeps bass from causing the compression, while the bass itself stays in the sound.
   parameter "external": off | on; off
-    When on, the sidechain causes the compression instead of the sound itself.
   parameter "slow stage": off | on; off
-    When on, a slower stage evens out long loud passages, so that the fast one has less to do.
   parameter "slow stage attack": 0.1 to 10 seconds, logarithmic, by 0.1 seconds; 1.5
-    More lets a loud passage last longer before the slow stage has taken over.
   parameter "slow stage release": 0.1 to 30 seconds, logarithmic, by 0.1 seconds; 12
-    More lets the slow stage hold on for longer after a loud passage.
 limiter, late by 285
-    Holds peaks below a ceiling, so that nothing clips.
   input "in": audio
-    The sound whose peaks may be too high.
   output "out": audio
-    The sound with no peak above the ceiling.
   output "reduction": CV in decibels
-    How far the sound is turned down at the moment, where 0 is not at all.
   setting "look ahead": 0.0005 to 0.02 seconds, logarithmic, by 0.0001 seconds; 0.005
-    More turns the sound down more gently before a peak, and makes everything later by as much.
   parameter "ceiling": -24 to 0 decibels, by 0.1 decibels; -1
-    The highest level that comes out, so less holds more peaks down.
   parameter "release": 0.01 to 3 seconds, logarithmic, by 0.001 seconds; 0.1
-    More brings the level back more smoothly after a peak, and less keeps the sound louder.
   parameter "slow stage": off | on; off
-    When on, the sound stays down between dense peaks instead of coming back after each, so that it moves less.
 reverb, late by 0
-    Puts sound into a room, from a small chamber to a cathedral.
   input "in": audio
-    The sound that goes into the room.
   output "out": audio
-    The sound of the room, with as much of the original as the mix leaves.
   setting "echo lines": by quality | 16 | 32 | 64; by quality
-    How many delay lines make the echoes, where more ring more evenly and take longer to compute, and the choice by quality takes 16 in a draft and 32 in a render.
   parameter "size": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More moves the walls further apart, so that echoes follow each other more slowly.
   parameter "decay": 0.1 to 60 seconds, logarithmic, by 0.1 seconds; 2
-    How long the room rings on after a sound ends.
   parameter "low decay ratio": 0.2 to 4 ratio, logarithmic, by 0.01 ratio; 1
-    Above 1 the bass rings for longer than the rest, and below 1 it is gone sooner.
   parameter "high decay ratio": 0.1 to 1 ratio, logarithmic, by 0.01 ratio; 0.5
-    Less makes the highs fade sooner, which sounds darker and softer.
   parameter "low crossover": 50 to 1000 hertz, logarithmic, by 1 semitones; 250
-    More lets the decay of the bass reach further up.
   parameter "high crossover": 1000 to 16000 hertz, logarithmic, by 1 semitones; 4000
-    More lets only the highest sounds fade sooner, so the room stays brighter.
   parameter "pre-delay": 0 to 0.5 seconds, by 0.001 seconds, or 0 to 4 quarter notes; 0.02 seconds
-    How long the room waits before it answers, which sets the sound apart from it.
   parameter "low cut": 20 to 1000 hertz, logarithmic, by 1 semitones; 20
-    A higher value keeps more bass out of the room, which makes it clearer.
   parameter "high cut": 1000 to 40000 hertz, logarithmic, by 1 semitones; 12000
-    A lower value keeps more of the highs out of the room, which makes it darker.
   parameter "movement": 0 to 1 ratio, by 0.01 ratio; 0.35
-    More makes the room livelier while it rings, and at 0 it stands still.
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 1
-    More spreads the room out around the listener, and at 0 all channels are the same.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
-    More brings the room forward and the original back, until only the room is left at 1.
 delay, late by 0
-    Repeats sound as echoes.
   input "in": audio
-    The sound to repeat.
   output "out": audio
-    The echoes, with as much of the original as the mix leaves.
   setting "output layout": input | stereo; input
-    Stereo lets the echoes of mono sound come from both sides, and input keeps the layout that arrives.
   setting "taps": 1 to 16; 1
-    How many echoes there are before they all repeat, each with controls of its own.
   setting "longest time": 0.01 to 600 seconds, logarithmic, by 0.1 seconds; 5
-    How late an echo can come at most, where more takes more memory.
   parameter "on", for each of "taps": off | on; on
-    When off, this echo is not heard, while the rhythm of the repeats stays.
   parameter "time", for each of "taps": 0.001 to 5 seconds, logarithmic, by 0.001 seconds, or 0.015625 to 64 quarter notes, logarithmic; 0.5 quarter notes
-    How long after the sound this echo comes.
   parameter "level", for each of "taps": -inf to 12 decibels, by 0.1 decibels; 0
-    More makes this echo louder, and the lowest value is silence.
   parameter "pan", for each of "taps": -1 to 1 plain number, by 0.01 plain number; 0
-    Below 0 this echo moves to the left, and above 0 to the right.
   parameter "feedback": 0 to 1.25 ratio, by 0.01 ratio; 0.3
-    More makes the echoes repeat for longer, and above 1 they grow until they distort.
   parameter "ping-pong": off | on; off
-    When on, the echoes jump from side to side.
   parameter "ping-pong width": 0 to 1 ratio, by 0.01 ratio; 1
-    More lets the ping-pong jump further, from the middle at 0 to the very sides at 1.
   parameter "feedback low cut": 20 to 2000 hertz, logarithmic, by 1 semitones; 20
-    More takes bass away with each repeat, so that the echoes get thinner.
   parameter "feedback high cut": 200 to 40000 hertz, logarithmic, by 1 semitones; 40000
-    Less takes highs away with each repeat, so that the echoes get darker.
   parameter "feedback drive": 0 to 24 decibels, by 0.1 decibels; 0
-    More makes loud repeats warmer, and then distorts them.
   parameter "time change": fade | bend; fade
-    When the time of an echo changes, fade keeps the pitch, and bend slides it as a tape machine does.
   parameter "fade time": 0.001 to 2 seconds, logarithmic, by 0.001 seconds; 0.05
-    How long the old time fades into the other one.
   parameter "bend time": 0.01 to 10 seconds, logarithmic, by 0.01 seconds; 0.5
-    How long the pitch slides until the other time is reached.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
-    More brings the echoes forward and the original back, until only echoes are left at 1.
 resonators, late by 0
-    Lets the notes that are held ring out of any sound.
   input "in": audio
-    The sound that makes the notes ring.
   input "notes": notes
-    The notes that ring while they are held.
   output "out": audio
-    The ringing notes, with as much of the original as the mix leaves.
   setting "voices": 1 to 64; 16
-    How many notes can ring at once, after which older ones give way to new ones.
   parameter "decay": 0.1 to 60 seconds, logarithmic, by 0.01 seconds; 3
-    How long a held note rings on after the sound that made it ring.
   parameter "release": 0.01 to 60 seconds, logarithmic, by 0.01 seconds; 1
-    How long a note rings on after its end, but no longer than the decay.
   parameter "octaves": 0 to 1 ratio, by 0.01 ratio; 0.7
-    More lets the octaves above each note ring along.
   parameter "fifth": 0 to 1 ratio, by 0.01 ratio; 0.3
-    More lets the fifth above the octaves of each note ring along, as in a wind harp.
   parameter "brightness": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More brings octaves and fifths forward, the higher the more, and less leaves the notes dark.
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More spreads the resonances between left and right, and at 0 they ring where the sound is.
   parameter "mix": 0 to 1 ratio, by 0.01 ratio; 1
-    More brings the ringing notes forward and the original back: on a mix, they ring behind the rest at about 0.3, and at 1 only the notes are left.
 drums, late by 0
-    Plays a drum kit, with another sound for each pitch.
   input "notes": notes
-    The strikes, each with the pitch of its drum.
   output "out": audio in stereo
-    The sound of the whole kit, always in stereo.
   setting "voices": 1 to 64; 24
-    How many strikes ring at once before the quietest one makes room.
   setting "places": 1 to 47; 47
-    How many sounds the kit has, each with controls of its own.
   setting "pitch", 47 times: 0 to 127; 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81
-    The key that plays this sound, by its number in MIDI.
   setting "sound", 47 times: acoustic bass drum | bass drum | side stick | acoustic snare | hand clap | electric snare | low floor tom | closed hi-hat | high floor tom | pedal hi-hat | low tom | open hi-hat | low-mid tom | high-mid tom | crash cymbal | high tom | ride cymbal | chinese cymbal | ride bell | tambourine | splash cymbal | cowbell | second crash cymbal | vibraslap | second ride cymbal | high bongo | low bongo | mute high conga | open high conga | low conga | high timbale | low timbale | high agogo | low agogo | cabasa | maracas | short whistle | long whistle | short guiro | long guiro | claves | high wood block | low wood block | mute cuica | open cuica | mute triangle | open triangle | brush tap | brush sweep | brush double sweep; acoustic bass drum, bass drum, side stick, acoustic snare, hand clap, electric snare, low floor tom, closed hi-hat, high floor tom, pedal hi-hat, low tom, open hi-hat, low-mid tom, high-mid tom, crash cymbal, high tom, ride cymbal, chinese cymbal, ride bell, tambourine, splash cymbal, cowbell, second crash cymbal, vibraslap, second ride cymbal, high bongo, low bongo, mute high conga, open high conga, low conga, high timbale, low timbale, high agogo, low agogo, cabasa, maracas, short whistle, long whistle, short guiro, long guiro, claves, high wood block, low wood block, mute cuica, open cuica, mute triangle, open triangle
-    Which drum this is.
   parameter "tuning", for each of "places": -24 to 24 semitones, by 0.01 semitones; 0
-    Tightens the skin or loosens it, which moves this sound up or down.
   parameter "decay", for each of "places": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
-    How long this sound rings, and how long the sweep of a brush takes, as a multiple of what is natural for it.
   parameter "tone", for each of "places": -1 to 1 plain number, by 0.01 plain number; 0
-    Below 0 this sound gets darker, and above 0 brighter.
   parameter "noise", for each of "places": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud the wires, the beads or the stick of this sound are, against what rings.
   parameter "level", for each of "places": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud this sound is.
   parameter "pan", for each of "places": -1 to 1 plain number, by 0.01 plain number; 0, 0.25, -0.15, 0.2, -0.15, 0.1, -0.15, 0.03, -0.08, -0.23, -0.15, 0.23, 0.28, 0.23, 0.1, -0.1, 0.13, 0.2, -0.15, 0.18, -0.13, -0.05, 0.13, 0.05, 0.15, 0.23, -0.2, -0.18, 0.2, 0.15, -0.2, 0.1, 0.18, 0.15, -0.25
-    Below 0 this sound moves to the left, and above 0 to the right.
   parameter "choke group", for each of "places": 0 to 16; 0, 1, 0, 1, 0, 1, 0, 2, 3, 0, 4, 5
-    Sounds with the same number stop each other, as an open and a closed hi-hat do, and 0 is for none.
   parameter "variation": 0 to 1 ratio, by 0.01 ratio; 0.5
-    How much each strike differs from the one before, as with a hand that holds the stick, and how unevenly a hand presses that draws a brush, which no other sound has.
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
-    More makes soft strikes quieter and darker than hard ones, and at 0 all are the same.
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1
-    How firmly pressing a key down further stops its sound, as a hand on a cymbal does.
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
-    How much the timbre of each note makes its sound brighter or darker.
   parameter "kit level": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud the whole kit is.
 piano, late by 0
-    Plays a grand piano.
   input "notes": notes
-    The notes to play.
   output "out": audio in stereo
-    The sound of all notes, always in stereo.
   setting "voices": 1 to 64; 32
-    How many notes ring at once before the quietest one that has ended makes room.
   parameter "sustain pedal": 0 to 1 ratio, by 0.01 ratio; 0
-    Lifts the dampers, so that notes ring on after their end.
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
-    How hard the felt of the hammers is, where more is brighter and half is usual, for notes that start from then on, while soft notes are dark as they are and change little below half.
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud the knock of the hammers is, where 0 is usual, for notes that start from then on.
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
-    How long notes ring, as a multiple of what is natural.
   parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More stops a note sooner after its end, none lets it ring on, and half is usual.
   parameter "ringing along": -inf to 18 decibels, by 0.1 decibels; 0
-    How loud the strings that are not struck ring along while the pedal is down, where 0 is usual.
   parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
-    Moves all notes up or down.
   parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0
-    How much wider each octave is than a tuner makes it.
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
-    How much quieter and darker soft notes are than hard ones, where 0 makes all the same, for notes that start from then on.
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 0
-    How firmly pressing a key down further damps its note.
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
-    How much the timbre of each note makes it brighter or darker while it rings.
   parameter "seat": player | front; player
-    From where one hears the piano, while each note keeps the place it had at its start.
   parameter "distance": 0 to 1 ratio, by 0.01 ratio; 0.25
-    Less has more hammer and edge, and more is darker, narrower and more of the soundboard.
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More spreads the keyboard and each note out to the sides, and 0 is mono.
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud the instrument is.
 struck, late by 0
-    Plays bells, mallets and plucked strings.
   input "notes": notes
-    The notes to play.
   output "out": audio in stereo
-    The sound of all notes, always in stereo.
   setting "voices": 1 to 64; 24
-    How many notes ring at once before the quietest one that has ended makes room.
   setting "partials": numbers, for each partial its pitch as a multiple of the note, its level as a gain, and the seconds in which it falls by 60 dB; none
-    Tones of your own, for a bell or a string that is not among the materials.
   setting "rises": numbers, for each partial the seconds in which 63% of it have come, or 0 for at once; none
-    How slowly your own tones build up after the strike, as the highs of a gong do.
   parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | own; vibraphone
-    What is struck, for the notes that start from now on.
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
-    How hard the strike is, from dull felt to metal that clicks, where half is usual for the material, for notes that start from then on.
   parameter "place": 0 to 1 ratio, by 0.01 ratio; 0.5
-    Less strikes nearer to the edge, which sounds thinner, and more nearer to the middle, which sounds rounder or hollow, for notes that start from then on.
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud the knock of the strike is, where 0 is usual for the material, for notes that start from then on.
   parameter "swell": 0 to 1 ratio, by 0.01 ratio; 1
-    How slowly your own tones build up after the strike, from all at once to as slowly as their times say, where half makes a quarter of the times and all tones get louder to make up for what comes later, for notes that start from then on.
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
-    How long notes ring, as a multiple of what is natural for the material.
   parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5
-    More stops a note sooner after its end, none lets it ring on, and half is usual for the material.
   parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
-    Moves all notes up or down.
   parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0
-    How much wider than pure each octave is.
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
-    How much quieter and darker soft notes are than hard ones, where 0 makes all the same, for notes that start from then on.
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1
-    How firmly pressing a key down further damps its note, as a hand on the bar does.
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
-    How much the timbre of each note makes it brighter or darker while it rings.
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
-    How wide each note is, and how far low notes lie to the left and high ones to the right, where 0 is mono.
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud the instrument is.
 synthesizer, late by 0
-    Plays notes with simple waves, a filter and slow movement, for basses, pads, leads and more.
   input "notes": notes
-    The notes to play.
   input "modulation": audio in mono
-    A tone that makes the pitch swing so fast that new tones appear, once the input modulation is turned up.
   output "out": audio in stereo
-    All notes together.
   setting "voices": 1 to 64; 16
-    How many notes can sound at once, after which older ones give way to new ones.
   setting "own wave", 2 times: numbers, the level of each harmonic, from the first one on; none
-    A wave of your own, for an oscillator whose wave is set to own, where the second one takes that of the first if it has none.
   parameter "mode": poly | mono | legato; poly
-    Poly plays chords, mono plays one note at a time, and legato is mono without a new attack while notes overlap.
   parameter "glide": 0.001 to 5 seconds, logarithmic, by 0.001 seconds; 0.001
-    How long the pitch slides from one note to the next, where the lowest value lets it jump.
   parameter "glide time": for each step | for each octave; for each step
-    Whether each slide takes the time of the glide, or each octave of it does.
   parameter "glide notes": overlapping | all; overlapping
-    Whether the pitch slides only to notes that overlap with the one before, or to all.
   parameter "start phase": chance | fixed; chance
-    By chance the notes of a chord spread and each attack differs a little, and fixed makes all attacks the same, which suits drums.
   parameter "wave", 2 times: saw | pulse | triangle | sine | own; saw
-    The colour of the tone: saw is bright, pulse is hollow, triangle is soft, and sine is the purest, for notes that start from then on.
   parameter "wave position", 2 times: 0 to 1 ratio, by 0.01 ratio; 0, 1
-    Which wave the oscillator plays: 0 is that of the first oscillator, 1 that of the second one, and between them one turns into the other.
   parameter "tuning", 2 times: -36 to 36 semitones, by 1 semitones; 0
-    How far the oscillator plays above or below the note, where 12 is an octave.
   parameter "fine tuning", 2 times: -1 to 1 semitones, by 0.01 semitones; 0, 0.08
-    How far the oscillator plays above or below the note in small steps, so that both beat slowly against each other and sound wider, or fade out and in as two equal sines do.
   parameter "oscillator level", 2 times: -inf to 6 decibels, by 0.1 decibels; -3
-    How loud the oscillator is, down to silence.
   parameter "pulse width", 2 times: 0.02 to 0.98 ratio, by 0.01 ratio; 0.5
-    How long each cycle of a pulse is high: 0.5 is hollow, and further away it gets thinner.
   parameter "unison", 2 times: 1 to 9; 1
-    How many slightly different copies of the oscillator play together, where more is bigger and softer, for notes that start from then on.
   parameter "unison detune", 2 times: 0 to 1 semitones, by 0.01 semitones; 0.15
-    How far the copies in unison are out of tune: a little is lush, and a lot is rough.
   parameter "unison spread", 2 times: 0 to 1 ratio, by 0.01 ratio; 0.7
-    How far the copies in unison lie apart between left and right.
   parameter "ring level": -inf to 6 decibels, by 0.1 decibels; -inf
-    How loud both oscillators are multiplied with each other, which sounds metallic if they are tuned apart.
   parameter "frequency modulation": 0 to 2 ratio, by 0.01 ratio; 0
-    How far the second oscillator makes the pitch of the first one swing, from a little edge to bells and noise.
   parameter "input modulation": 0 to 2 ratio, by 0.01 ratio; 0
-    How far the sound at the modulation input makes the pitch of all voices swing.
   parameter "noise level": -inf to 6 decibels, by 0.1 decibels; -inf
-    How loud noise is beside the oscillators, for wind and attacks.
   parameter "noise colour": white | pink | brown; pink
-    White noise hisses, pink noise is as strong in the bass as in the highs, and brown noise is dark as a distant waterfall, for notes that start from then on.
   parameter "noise width": 0 to 1 ratio, by 0.01 ratio; 0
-    How much the noise and the breath differ between left and right, from the middle to all around.
   parameter "breath level": -inf to -10 decibels, by 0.1 decibels; -inf
-    How loud breath is around the tone, against the tone itself: -30 suits a flute, and much more sounds like wind.
   parameter "filter": off | low pass | band pass | high pass; low pass
-    Which part of the sound is left: low pass makes it darker, high pass thinner, and band pass leaves the middle, for notes that start from then on.
   parameter "slope": 12 dB | 24 dB; 24 dB
-    How steeply the filter takes away the rest for each octave, for notes that start from then on.
   parameter "cutoff": 20 to 20000 hertz, logarithmic, by 1 semitones; 1800
-    Where the filter begins to take away, so that with a low pass more is brighter.
   parameter "resonance": 0 to 1 ratio, by 0.01 ratio; 0.2
-    How much the filter stresses the place where it begins, up to a whistle of its own at the end.
   parameter "drive": 0 to 24 decibels, by 0.1 decibels; 0
-    More makes each note warmer at first and then distorted, and quiet or dark sound louder, for about ten times as much computing.
   parameter "key to cutoff": 0 to 1 ratio, by 0.01 ratio; 0.4
-    How far the filter follows the keys, often called key tracking or key follow: 0 is off, and 1 is full, so that all keys have the same colour.
   parameter "envelope to cutoff": -8 to 8 octaves, by 0.1 octaves; 2
-    How far the filter envelope opens the filter at the start of a note, or closes it below 0.
   parameter "envelope to pitch": -48 to 48 semitones, by 1 semitones; 0
-    How far the filter envelope moves the pitch at the start of a note, for kicks and effects.
   parameter "envelope to frequency modulation": -2 to 2 ratio, by 0.01 ratio; 0
-    How much further the second oscillator makes the pitch of the first one swing while the filter envelope is up, so that a note begins bright and settles.
   parameter "envelope to oscillator level", 2 times: -1 to 1 ratio, by 0.01 ratio; 0
-    How far the oscillator, but not its ring or its modulation, follows the filter envelope: at 1 it fades out with it, as the strike of a key does, and at -1 it is heard while the envelope is down, also at the very start and after the end.
   parameter "attack": 0.0001 to 10 seconds, logarithmic, by 0.0001 seconds; 0.005
-    How long a note takes to its full level, where less than 0.001 needs the fixed start phase, no unison, and a silent second oscillator if that modulates or rings.
   parameter "decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.6
-    How long a note then takes down to the level at which it is held.
   parameter "sustain": 0 to 1 ratio, by 0.01 ratio; 0.7
-    The level at which a note is held, where 0 lets it die away.
   parameter "release": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.3
-    How long a note fades after its end.
   parameter "filter attack": 0.0001 to 10 seconds, logarithmic, by 0.0001 seconds; 0.005
-    How long the filter envelope, which can also move the pitch and the oscillators, takes to its highest point.
   parameter "filter decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.6
-    How long the filter envelope then takes down to where it is held.
   parameter "filter sustain": 0 to 1 ratio, by 0.01 ratio; 0.3
-    Where the filter envelope stays while a note is held.
   parameter "filter release": 0.001 to 20 seconds, logarithmic, by 0.001 seconds; 0.3
-    How long the filter envelope takes back to its start after the end of a note.
   parameter "slow rate", 2 times: 0.01 to 20 hertz, logarithmic, by 0.01 hertz, or 0.0625 to 64 quarter notes, logarithmic; 5 hertz, 0.2 hertz
-    How fast the slow oscillator (LFO) swings, or how long a swing takes in time with the music.
   parameter "slow wave", 2 times: sine | triangle | rise | fall | square | random | wander; sine
-    How the slow oscillator (LFO) moves: smoothly, in lines, in steps, or by chance, where random jumps and wander drifts.
   parameter "slow restart", 2 times: off | on; off
-    When on, the movement begins anew with each note, and otherwise all notes move together.
   parameter "slow fade in", 2 times: 0.001 to 10 seconds, logarithmic, by 0.001 seconds; 0.001
-    How long the slow oscillator takes to its full depth after a note has started, as when a player lets the vibrato come in late.
   parameter "slow to pitch", 2 times: 0 to 12 semitones, by 0.01 semitones; 0
-    How far the slow oscillator moves the pitch, where a little is a vibrato.
   parameter "slow to width", 2 times: 0 to 0.48 ratio, by 0.01 ratio; 0
-    How far the slow oscillator moves the width of a pulse, which sounds like several oscillators.
   parameter "slow to wave position", 2 times: 0 to 1 ratio, by 0.01 ratio; 0
-    How far the slow oscillator moves both oscillators between their two waves, so that overtones come and go.
   parameter "slow to cutoff", 2 times: 0 to 5 octaves, by 0.1 octaves; 0
-    How far the slow oscillator moves the filter, for sweeps and pulsing chords.
   parameter "slow to level", 2 times: 0 to 40 decibels, by 0.1 decibels; 0
-    How much quieter the slow oscillator makes the sound at its lowest point, for a tremolo.
   parameter "velocity to level": 0 to 60 decibels, by 0.1 decibels; 20
-    How much quieter soft notes are than hard ones, where 0 makes all equally loud.
   parameter "velocity to cutoff": 0 to 6 octaves, by 0.1 octaves; 1
-    How much darker soft notes are than hard ones.
   parameter "pressure to level": 0 to 24 decibels, by 0.1 decibels; 6
-    How much louder a key makes its note when it is pressed further.
   parameter "pressure to cutoff": 0 to 6 octaves, by 0.1 octaves; 1
-    How much brighter a key makes its note when it is pressed further.
   parameter "timbre to cutoff": 0 to 6 octaves, by 0.1 octaves; 2
-    How far the timbre of a note, such as a finger that slides along its key, moves the filter.
   parameter "timbre to width": 0 to 0.48 ratio, by 0.01 ratio; 0.2
-    How far the timbre of a note moves the width of a pulse.
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
-    How loud everything is, down to silence.
 slow oscillator, late by 0
-    Swings slowly (LFO), to move what a knob would turn, such as a pan or a filter.
   input "notes": notes
-    Notes that can start it anew.
   output "out": CV in plain number
-    Where it is, from -1 to 1.
   parameter "rate": 0.01 to 20 hertz, logarithmic, by 0.01 hertz, or 0.0625 to 64 quarter notes, logarithmic; 0.2 hertz
-    How fast it swings, or how long a swing takes in time with the bars of the music.
   parameter "wave": sine | triangle | rise | fall | square | random | wander; sine
-    How it moves: smoothly, in lines, in steps, or by chance, where random jumps and wander drifts.
   parameter "restart": off | on; off
-    When on, it starts anew with each note, and otherwise it runs on or follows the bars.
 envelope, late by 0
-    Rises and falls with each note, to move what a knob would turn.
   input "notes": notes
-    The notes with which it rises and falls.
   output "out": CV in plain number
-    Where it is, from 0 to 1.
   parameter "delay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.001 seconds
-    How long it waits after the start of a note, where 1 ms is not at all.
   parameter "attack": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.01 seconds
-    How long it then takes up to the top, where 1 ms lets it jump.
   parameter "hold": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.001 seconds
-    How long it stays at the top, where 1 ms lets it fall at once.
   parameter "decay": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.3 seconds
-    How long it then takes down to the level at which it is held.
   parameter "sustain": 0 to 1 ratio, by 0.01 ratio; 0.5
-    Where it stays for as long as the note is held.
   parameter "release": 0.001 to 20 seconds, logarithmic, by 0.001 seconds, or 0.00390625 to 64 quarter notes, logarithmic; 0.3 seconds
-    How long it takes back to the bottom after the end of the note.
 follower, late by 0
-    Follows how loud a sound is, so that this can move something else.
   input "in": audio
-    The sound to follow.
   output "level": CV in decibels
-    How loud the loudest channel is.
   setting "detector": mean level | peaks; mean level
-    The mean level is close to how loud a sound seems, and peaks show each stroke.
   parameter "attack": 0.0001 to 1 seconds, logarithmic, by 0.0001 seconds; 0.01
-    How fast it follows a sound that gets louder.
   parameter "release": 0.001 to 10 seconds, logarithmic, by 0.001 seconds; 0.2
-    How fast it follows a sound that gets quieter.
 constant, late by 0
-    Gives one value, so that a single knob can turn several others.
   output "out": CV in plain number
-    The value that it gives.
   setting "unit": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
-    What the value counts, such as hertz or decibels.
   parameter "value": -1 to 1 plain number, by 0.01 plain number; 0
-    The value that it gives.
 cv mix, late by 0
-    Adds up several values, so that all of them move the same thing.
   input "in": CV in plain number, repeats
-    One of any number of values to add up.
   output "out": CV in plain number
-    The sum of all values.
   setting "unit": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
-    What the values count, which is the same for all of them.
 cv convert, late by 0
-    Brings a value into another unit, such as decibels into a ratio.
   input "in": CV in plain number
-    The value to convert.
   output "out": CV in plain number
-    The same value in the other unit.
   setting "from": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
-    What the value counts that comes in.
   setting "to": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
-    What the value counts that comes out.
   parameter "scale": -100 to 100 plain number, by 0.01 plain number; 1
-    How much a value of 1 becomes.
   parameter "offset": -100 to 100 plain number, by 0.01 plain number; 0
-    What a value of 0 becomes.
 cv convert, late by 0
-    Brings a value into another unit, such as decibels into a ratio.
   input "in": CV in hertz
-    The value to convert.
   output "out": CV in semitones
-    The same value in the other unit.
   setting "from": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
-    What the value counts that comes in.
   setting "to": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
-    What the value counts that comes out.
   parameter "reference": 1 to 20000 hertz, logarithmic, by 1 semitones; 440
-    The frequency that counts as 0 semitones.
 audio to cv, late by 0
-    Takes a slow signal that comes as sound, so that it can move what a knob would turn.
   input "in": audio in mono
-    The signal, as sound in mono.
   output "out": CV in plain number
-    The signal at the end of each control step.
 cv to audio, late by 0
-    Gives a value that moves as sound, for inputs that take nothing else.
   input "in": CV in plain number
-    The value to give as sound.
   output "out": audio in mono
-    The value at each sample, in mono.

@@ -21,7 +21,7 @@ fn with_knock() -> Rig<f64> {
     at_rate(HZ)
 }
 
-fn at_rate(hz: u32) -> Rig<f64> {
+fn at_rate<S: Sample>(hz: u32) -> Rig<S> {
     /// All tests play one piano, as it takes a while to make one. It is there for as long as a graph has
     /// it, and this one is never given back.
     static PIANO: LazyLock<Piano> = LazyLock::new(|| {
@@ -881,6 +881,8 @@ fn timbre_never_cracks() {
 /// across it and the strings that ring along are the same.
 #[test]
 fn a_note_is_the_same_at_every_rate() {
+    // One piano for each rate, as `at_rate` holds only the one for the usual rate.
+    let _held = [44_100, 96_000, 192_000].map(|hz| at_rate::<f64>(hz).keep());
     for (pitch, velocity) in [(28.0, 0.7), (60.0, 0.7), (96.0, 0.5), (108.0, 0.3)] {
         let sound = |hz: u32, pedal: f64, noise: f64| {
             let rig = at_rate(hz)
@@ -970,9 +972,11 @@ fn notes_ring_as_exactly_in_f32() {
         sound.skip(whole(1.5 * f64::from(hz))).collect()
     }
     let hz = 192_000;
+    // One piano for each type of sample.
+    let _held = (at_rate::<f64>(hz).keep(), at_rate::<f32>(hz).keep());
     for pitch in [45.0, 72.0] {
-        let exact = late(at_rate(hz), hz, pitch);
-        let sound = late(Rig::<f32>::new::<Piano>(hz, Layout::stereo()), hz, pitch);
+        let exact = late(at_rate::<f64>(hz), hz, pitch);
+        let sound = late(at_rate::<f32>(hz), hz, pitch);
         let differs = mean(&without(&sound, &exact)) - mean(&exact);
         assert!(differs < -68.0, "key {pitch}: {differs}");
     }
