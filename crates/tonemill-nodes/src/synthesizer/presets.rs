@@ -336,7 +336,7 @@ fn leads() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(0.95))
         .with_value(RELEASE, Seconds(0.15))
         .with_value(SLOW_RATE.at(0), Hertz(5.6).into())
-        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.25))
+        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.2))
         .with_value(SLOW_FADE_IN.at(0), Seconds(0.9))
         .with_value(VELOCITY_TO_LEVEL, Decibels(8.0))
         .with_value(LEVEL, Decibels(-4.5))
@@ -679,13 +679,17 @@ fn winds() -> Vec<Preset> {
         .with_value(SLOW_TO_LEVEL.at(1), Decibels(1.5)),
         wind(
             "Airy flute",
-            "A synthetic flute with plenty of breath in the tone, for slow and sparse notes.",
+            "A synthetic flute with plenty of breath in the tone and air around it, for slow and sparse \
+             notes.",
             &[1.0, 0.24, 0.14, 0.08, 0.02, 0.012, 0.006],
             &[1.0, 0.5, 0.36, 0.28, 0.1, 0.09, 0.045, 0.035, 0.015, 0.012],
         )
         .with_value(WAVE_POSITION.at(0), Ratio(0.5))
         .with_value(SLOW_TO_WAVE_POSITION.at(0), Ratio(0.4))
-        .with_value(BREATH_LEVEL, Decibels(-26.5))
+        // Breath moves all harmonics together, which sounds grainy when it is strong. Hiss does the rest.
+        .with_value(BREATH_LEVEL, Decibels(-30.0))
+        .with_value(NOISE_LEVEL, Decibels(-36.0))
+        .with_value(NOISE_COLOUR, NoiseColour::White)
         .with_value(NOISE_WIDTH, Ratio(0.5))
         .with_value(CUTOFF, Hertz(7_000.0))
         .with_value(ATTACK, Seconds(0.07))
