@@ -512,6 +512,11 @@ footer {
     column-gap: 0.4rem;
   }
 
+  /* All instruments in one row on the smallest phone too. */
+  .sides span {
+    padding-inline: clamp(0.5rem, 3vw, 0.9rem);
+  }
+
   /* Smaller letters make a phone zoom in when one writes. */
   .row .number input,
   .row .list,

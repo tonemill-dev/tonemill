@@ -8,6 +8,7 @@
 //! | Command | Answer |
 //! |---|---|
 //! | `catalog` | All instruments with their presets and melodies |
+//! | `prepare` | The state, once no instrument takes long to select any more |
 //! | `select <instrument>`, with a preset on the next line | The state |
 //! | `load`, with a [`text`] from the next line on | The state, and what of the text does not count |
 //! | `set <name> = <value>`, as in a text | The state |
@@ -96,6 +97,7 @@ fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
             let text = Json::Object(vec![("text", Json::Text(text))]);
             return Ok(text.to_string().into_bytes());
         }
+        "prepare" => engine.prepare()?,
         "select" => {
             let instrument = instruments::find(argument);
             let instrument = instrument.ok_or_else(|| format!("There is no “{argument}”."))?;

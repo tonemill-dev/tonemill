@@ -9,7 +9,7 @@ use std::ops::{Range, RangeInclusive};
 
 use tonemill::audio::{AudioIo, AudioSide};
 use tonemill::condition::Condition;
-use tonemill::control::{ControlSide, Core};
+use tonemill::control::{ControlSide, Core, PreparedEdit};
 use tonemill::curve::{Curve, Point, Shape};
 use tonemill::edit::{Change, Edit};
 use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
@@ -74,6 +74,8 @@ pub(crate) struct Engine {
     since: Flicks,
     /// What the page has not been told yet.
     events: Vec<Event>,
+    /// One of each instrument, never played. What the nodes of a type share stays computed with it.
+    kept: Vec<PreparedEdit<f32>>,
 }
 
 /// The way through a melody that is repeated.
@@ -192,6 +194,7 @@ impl Engine {
             playing: None,
             since: Flicks::ZERO,
             events: Vec::new(),
+            kept: Vec::new(),
         })
     }
 
@@ -240,6 +243,20 @@ impl Engine {
 
     pub(crate) fn described(&self) -> Result<Described, String> {
         Described::new(&self.sound, self.types(), self.session())
+    }
+
+    /// Makes one of each instrument. The first piano takes so long that the sound would stop if it
+    /// were made while another instrument plays.
+    pub(crate) fn prepare(&mut self) -> Result<(), String> {
+        let preparer = self.control.preparer().map_err(told)?;
+        let made = INSTRUMENTS.iter().map(|instrument| {
+            let id = INSTRUMENT;
+            let node = NodeSpec::new(instrument.name);
+            let edit = Edit::new([Change::ReplaceNode { id, node }]);
+            preparer.prepare(edit).map_err(told)
+        });
+        self.kept = made.collect::<Result<_, _>>()?;
+        Ok(())
     }
 
     /// Goes to a preset of an instrument, or to its defaults if the name is empty.

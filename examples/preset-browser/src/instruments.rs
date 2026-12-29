@@ -2,9 +2,11 @@
 //! and its controls, comes from what the engine says about it.
 
 use tonemill::nodes::drums::Drums;
+use tonemill::nodes::piano::Piano;
 use tonemill::nodes::struck::Struck;
 use tonemill::nodes::synthesizer::Synthesizer;
-use tonemill::nodes::{drums, struck, synthesizer};
+use tonemill::nodes::{drums, piano, struck, synthesizer};
+use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
 
 use crate::melodies::{BEATS, Melody, TUNES};
@@ -21,7 +23,7 @@ pub(crate) struct Instrument {
     /// Whether each strike has a sound of its own, which has no pitch that a picture could follow.
     pub(crate) is_kit: bool,
     /// The melody that suits a preset best, by its name or its category. The first that fits counts,
-    /// and a preset does without if there is none.
+    /// and a preset does without if there is none. The defaults are a preset without a name.
     pub(crate) suggestions: &'static [(&'static str, &'static str)],
     /// Headings for its controls: each begins with the setting or the parameter of this name, in the
     /// order of the engine. What is added there later falls under the heading before it.
@@ -40,6 +42,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_kit: false,
         suggestions: &[
+            ("", "Slow line"),
             ("Blown bottle", "Low line"),
             ("Chord stab", "Short chords"),
             ("Crisp pluck", "Fast notes"),
@@ -78,11 +81,29 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         ],
     },
     Instrument {
+        name: piano::NAME,
+        add: |types| types.insert(Piano::default()),
+        melodies: TUNES,
+        is_kit: false,
+        suggestions: &[("", "Two hands")],
+        headings: &[
+            ("voices", "Notes and level"),
+            ("sustain pedal", "Ringing"),
+            ("hardness", "Hammers"),
+            ("decay", "Ringing"),
+            ("tuning", "Tuning"),
+            ("velocity", "Notes and level"),
+            ("pressure", PRESSED_KEYS),
+            ("seat", "Where one listens"),
+            ("level", "Notes and level"),
+        ],
+    },
+    Instrument {
         name: struck::NAME,
         add: |types| types.insert(Struck),
         melodies: TUNES,
         is_kit: false,
-        suggestions: &[],
+        suggestions: &[("", "Call and answer")],
         headings: &[
             ("voices", "Notes and level"),
             ("partials", "What is struck, and how"),
@@ -98,7 +119,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         add: |types| types.insert(Drums),
         melodies: BEATS,
         is_kit: true,
-        suggestions: &[],
+        suggestions: &[("", "Plain beat")],
         headings: &[
             ("voices", "The whole kit"),
             ("pitch", "Each drum"),
@@ -116,6 +137,13 @@ pub(crate) fn find(name: &str) -> Option<&'static Instrument> {
 }
 
 impl Instrument {
+    /// The name of the melody that suits a preset best.
+    pub(crate) fn suggestion(&self, preset: &Preset) -> Option<&'static str> {
+        let mut suggestions = self.suggestions.iter();
+        let fits = |about: &str| about == preset.name || about == preset.category;
+        Some(suggestions.find(|(about, _)| fits(about))?.1)
+    }
+
     /// The melody with this name.
     pub(crate) fn melody(&self, name: &str) -> Option<&'static Melody> {
         self.melodies.iter().find(|melody| melody.name == name)
@@ -158,7 +186,8 @@ mod tests {
                 assert!(melody.is_none_or(|name| instrument.melody(name).is_some()));
             }
 
-            let presets = types.presets(instrument.name).expect("the type itself");
+            let mut presets = types.presets(instrument.name).expect("the type itself");
+            presets.push(Preset::new(""));
             for (about, melody) in instrument.suggestions {
                 let mut presets = presets.iter();
                 assert!(

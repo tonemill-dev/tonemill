@@ -36,7 +36,7 @@ Fonts, colors, sliders and the few system calls for the program are those of the
 
 - **A preset** or **a parameter** of an instrument needs nothing here. Both appear by themselves.
 - **An instrument** needs an entry in the list in `src/instruments.rs`: its type, what it plays, and headings for its parameters.
-- **A melody that suits** a category or a preset can be named in the same entry. Without one, the page suggests nothing.
+- **A melody that suits** a category, a preset or the defaults can be named in the same entry. Without one, the page suggests nothing.
 - **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre.
 
 ## From a text to a preset

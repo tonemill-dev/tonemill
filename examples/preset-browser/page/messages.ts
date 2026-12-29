@@ -62,6 +62,8 @@ export interface Instrument {
   text: string;
   /// Whether each strike has a sound of its own, without a pitch to follow.
   isKit: boolean;
+  /// The melody that suits it without a preset.
+  melody: string | null;
   presets: Preset[];
   melodies: { name: string; group: string; text: string }[];
 }

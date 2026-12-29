@@ -176,7 +176,8 @@ async function begin() {
     part<HTMLButtonElement>("back").disabled = changes === 0;
     part("chosen").textContent = (preset?.name ?? BASIC) + (changes > 0 ? ", changed" : "");
     part("about").textContent = preset?.text ?? "The instrument as it is without a preset.";
-    part("suits").textContent = preset?.melody ? `Suits this preset: ${preset.melody}` : "";
+    const suiting = (preset ?? instrument)?.melody;
+    part("suits").textContent = suiting ? `Suits this sound: ${suiting}` : "";
     for (const input of transposition.part.querySelectorAll("input")) input.disabled = instrument?.isKit ?? false;
     unmoved.disabled = semitones === 0 || (instrument?.isKit ?? false);
     transposition.part.classList.toggle("idle", instrument?.isKit ?? false);
@@ -258,6 +259,9 @@ async function begin() {
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+
+  // This takes a moment, so the page is there before it.
+  change("prepare", "prepare");
 }
 
 begin().catch((error) => say("failure", `The page cannot start. (${error instanceof Error ? error.message : error})`));

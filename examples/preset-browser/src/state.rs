@@ -2,6 +2,7 @@
 
 use tonemill::data::Content;
 use tonemill::parameter::{Description, Kind, Number, Scale, Value};
+use tonemill::preset::Preset;
 use tonemill::registry::Registry;
 use tonemill::unit::NoteValue;
 
@@ -13,19 +14,17 @@ use crate::text::{At, Sound};
 /// All instruments with their presets and melodies, and the lengths of notes that have a name.
 pub(crate) fn catalog(types: &Registry<f32>) -> Json {
     let instruments = INSTRUMENTS.iter().map(|instrument| {
+        let suggestion = |preset: &Preset| {
+            let melody = instrument.suggestion(preset);
+            ("melody", melody.map_or(Json::Null, Json::text))
+        };
         let presets = types.presets(instrument.name).unwrap_or_default();
         let presets = presets.iter().map(|preset| {
-            let mut suggestions = instrument.suggestions.iter();
-            let suggested =
-                suggestions.find(|(about, _)| *about == preset.name || *about == preset.category);
             Json::Object(vec![
                 ("name", Json::text(&*preset.name)),
                 ("category", Json::text(&*preset.category)),
                 ("text", Json::text(&*preset.text)),
-                (
-                    "melody",
-                    suggested.map_or(Json::Null, |(_, melody)| Json::text(*melody)),
-                ),
+                suggestion(preset),
             ])
         });
         let melodies = instrument.melodies.iter().map(|melody| {
@@ -42,6 +41,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
                 Json::text(types.text(instrument.name).unwrap_or_default()),
             ),
             ("isKit", Json::Bool(instrument.is_kit)),
+            suggestion(&Preset::new("")),
             ("presets", Json::list(presets)),
             ("melodies", Json::list(melodies)),
         ])
