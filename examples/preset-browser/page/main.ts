@@ -2,6 +2,7 @@
 
 import { button, element, slider } from "../../../docs/reports/page/controls.ts";
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
+import { Changes } from "./changes.ts";
 import type { Catalog, Reach, State } from "./messages.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
@@ -66,23 +67,6 @@ const player = new Player({
   },
 });
 
-/// Changes that wait for the one before them. Of two for the same thing only the later one counts, so
-/// a slider never leaves a queue behind.
-const waiting = new Map<string, string>();
-let isAsking = false;
-
-async function change(about: string, command: string) {
-  waiting.set(about, command);
-  if (isAsking) return;
-  isAsking = true;
-  while (waiting.size > 0) {
-    const [[key, next]] = waiting as unknown as [[string, string]];
-    waiting.delete(key);
-    await run(next);
-  }
-  isAsking = false;
-}
-
 let state: State;
 let show: (state: State) => void;
 
@@ -96,8 +80,11 @@ async function run(command: string) {
   } catch (error) {
     say("error", capital(error instanceof Error ? error.message : String(error)));
   }
-  if (waiting.size === 0) show(state);
+  if (changes.isLast) show(state);
 }
+
+const changes = new Changes(run);
+const change = (about: string, command: string) => void changes.add(about, command);
 
 async function play() {
   isPlaying = true;
@@ -134,12 +121,12 @@ async function begin() {
   const melody = part<HTMLSelectElement>("melody");
   melody.addEventListener("change", () => {
     melodies.set(state.instrument, melody.value);
-    void change("melody", `melody ${melody.value}`);
+    change("melody", `melody ${melody.value}`);
   });
 
   const drawing = new Drawing(part("picture"), part("full"), part("span"));
   const settings = new Settings(part("groups"), part("none"), notes, (key, value) =>
-    void change(`value ${key}`, value === undefined ? `reset ${key}` : `set ${key} = ${value}`));
+    change(`value ${key}`, value === undefined ? `reset ${key}` : `set ${key} = ${value}`));
   const share = new Share({
     text: async () => (await player.ask<{ text: string }>("text")).text,
     use: async (text) => {
@@ -151,12 +138,8 @@ async function begin() {
     name: () => (state.preset || state.instrument).toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"),
   });
 
-  part("instruments").append(...instruments.map(({ name }) => choice("instrument", name, capital(name), async () => {
-    await change("sound", `select ${name}\n`);
-    const chosen = melodies.get(name);
-    // Somebody may have gone on to another one meanwhile.
-    if (state.instrument === name && chosen && chosen !== state.melody) await change("melody", `melody ${chosen}`);
-  })));
+  part("instruments").append(...instruments.map(({ name }) => choice("instrument", name, capital(name), () =>
+    change("sound", `select ${name}\n`))));
 
   let listed = "";
   function list() {
@@ -164,7 +147,7 @@ async function begin() {
     if (!instrument || listed === instrument.name) return;
     listed = instrument.name;
     part("instrument").textContent = instrument.text;
-    const select = (preset: string) => () => void change("sound", `select ${instrument.name}\n${preset}`);
+    const select = (preset: string) => () => change("sound", `select ${instrument.name}\n${preset}`);
     const categories = [...new Set(instrument.presets.map(({ category }) => category))];
     part("presets").replaceChildren(
       element("fieldset", { class: "keys-of" }, element("legend", {}, "Defaults"), choice("preset", "", BASIC, select(""))),
@@ -178,6 +161,8 @@ async function begin() {
       ...instrument.melodies.filter((one) => one.group === group)
         .map(({ name }) => element("option", { value: name }, name)))));
     drawing.rule(instrument.isStruck);
+    const chosen = melodies.get(instrument.name);
+    if (chosen && chosen !== state.melody) change("melody", `melody ${chosen}`);
   }
 
   show = () => {
@@ -208,7 +193,7 @@ async function begin() {
   for (const input of [find, only]) {
     input.addEventListener("input", () => settings.filter(find.value, only.checked));
   }
-  part("back").addEventListener("click", () => void change("sound", `select ${state.instrument}\n${state.preset}`));
+  part("back").addEventListener("click", () => change("sound", `select ${state.instrument}\n${state.preset}`));
 
   const [slowest, fastest] = tempos;
   const tempo: NumberControl = {
@@ -220,7 +205,7 @@ async function begin() {
   });
   const speed = slider("play", tempo, (_, value) => {
     speed.set(Math.round(value));
-    void change("tempo", `tempo ${Math.round(value)}`);
+    change("tempo", `tempo ${Math.round(value)}`);
   });
   const [lowest, highest] = transpositions;
   const transpose: NumberControl = {
@@ -231,7 +216,7 @@ async function begin() {
   const move = (value: number) => {
     semitones = Math.round(value);
     transposition.set(semitones);
-    void change("transpose", `transpose ${semitones}`);
+    change("transpose", `transpose ${semitones}`);
   };
   const transposition = slider("play", transpose, (_, value) => move(value));
   const unmoved = button("Back to 0", () => {

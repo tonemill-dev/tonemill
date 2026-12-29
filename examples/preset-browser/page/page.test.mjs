@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { start } from "../../../docs/reports/page/wasi.ts";
+import { Changes } from "./changes.ts";
 import { Queue } from "./queue.ts";
 import { Height, Memory, Scope, drawn } from "./scope.ts";
 import { linkTo, textOf } from "./share.ts";
@@ -39,6 +40,24 @@ test("the program answers commands, and goes on after a wrong one", async () => 
     loudest = sound.reduce((most, sample) => Math.max(most, Math.abs(sample)), loudest);
   }
   assert(loudest > 0.05 && loudest <= 1);
+});
+
+test("changes run in the order in which they were asked for, and only the last of each", async () => {
+  const ran = [];
+  const lasts = [];
+  const changes = new Changes(async (command) => {
+    ran.push(command);
+    await undefined;
+    lasts.push(changes.isLast);
+    if (command === "preset 3") changes.add("melody", "melody");
+  });
+  const all = changes.add("sound", "preset 1");
+  for (const [about, command] of [["sound", "preset 2"], ["cutoff", "cutoff 1"], ["cutoff", "cutoff 2"], ["sound", "preset 3"]]) {
+    changes.add(about, command);
+  }
+  await all;
+  assert.deepEqual(ran, ["preset 1", "cutoff 2", "preset 3", "melody"]);
+  assert.deepEqual(lasts, [false, false, true, true]);
 });
 
 /// A second of a sound with these notes, and pictures from its second half at uneven times.
