@@ -472,7 +472,6 @@ impl<S: Sample> Running<S> {
             for (value, level) in values.iter_mut().zip(levels) {
                 *value = self.ear.power(*level);
             }
-            // What is no number is not quiet.
             if values.iter().all(|power| *power <= quiet) {
                 values.fill(0.0);
             } else {

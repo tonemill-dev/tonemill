@@ -3,8 +3,6 @@
 #[cfg(feature = "presets")]
 mod presets;
 
-use std::collections::VecDeque;
-
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, CvOutput, MakeNode, Node, NodeDescription,
     NodeError, NodeType, Place, Session, Start, Stretch,
@@ -233,38 +231,44 @@ impl Gain {
 }
 
 /// The lowest of the latest gains.
+///
+/// They come in parts, each as long as the window. So the window always holds the end of one part and
+/// the beginning of the next, and the lowest gain of both is known without a search.
 #[derive(Debug, Clone)]
 struct Lowest {
-    /// Those that can still become the lowest one, with their ages counted back from `now`. Each is
-    /// lower than those after it.
-    waiting: VecDeque<(u64, Gain)>,
-    now: u64,
-    samples: u64,
+    /// Before `place`, the gains of the part that is running. From `place` on, each entry is the
+    /// lowest gain from there to the end of the part before.
+    gains: Box<[Gain]>,
+    place: usize,
+    /// The lowest gain of the part that is running.
+    running: Gain,
 }
 
 impl Lowest {
     /// The lowest of so many gains, which all were 1 until now.
     fn new(samples: usize) -> Self {
-        let mut waiting = VecDeque::with_capacity(samples + 1);
-        waiting.push_back((0, Gain::ONE));
         Self {
-            waiting,
-            now: 0,
-            samples: samples as u64,
+            gains: vec![Gain::ONE; samples].into(),
+            place: 0,
+            running: Gain::ONE,
         }
     }
 
     fn next(&mut self, gain: Gain) -> Gain {
-        self.now += 1;
-        while self.waiting.back().is_some_and(|(_, last)| *last >= gain) {
-            self.waiting.pop_back();
+        self.running = self.running.min(gain);
+        self.gains[self.place] = gain;
+        self.place += 1;
+        if let Some(before) = self.gains.get(self.place) {
+            return self.running.min(*before);
         }
-        self.waiting.push_back((self.now, gain));
-        let oldest = self.now.saturating_sub(self.samples);
-        while self.waiting.front().is_some_and(|(at, _)| *at <= oldest) {
-            self.waiting.pop_front();
+        let mut lowest = Gain::ONE;
+        for gain in self.gains.iter_mut().rev() {
+            lowest = lowest.min(*gain);
+            *gain = lowest;
         }
-        self.waiting.front().map_or(gain, |(_, lowest)| *lowest)
+        self.place = 0;
+        self.running = Gain::ONE;
+        lowest
     }
 }
 
@@ -364,6 +368,11 @@ impl Smooth {
         }
     }
 
+    /// Whether all gains that it remembers are 1.
+    const fn is_open(&self) -> bool {
+        self.second.total == self.all
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         reason = "rounded in the last bit, and exact for 1"
@@ -412,24 +421,38 @@ impl<S: Sample> Node<S> for Running<S> {
         }
         let gains = &mut self.gains[..frames];
         stretch.write_line(stretch.parameter(self.ceiling), gains);
-        for (gain, highest) in gains.iter_mut().zip(highest) {
-            let needed = if *highest > *gain {
-                Gain::new((*gain).into() / (*highest).into())
-            } else {
-                Gain::ONE
-            };
-            let mut lowest = self.lowest.next(needed);
-            if has_slow_stage {
-                lowest = self.slow_stage.next(lowest);
+        #[expect(
+            clippy::needless_bitwise_bool,
+            reason = "without an early end, the compiler compares several at once"
+        )]
+        let is_too_high = highest
+            .iter()
+            .zip(&*gains)
+            .fold(false, |is, (highest, ceiling)| is | (highest > ceiling));
+        // If the smooth gain is fully open, so is the released one, which is no higher than any gain
+        // that `lowest` and the slow stage remember. So all of them stay at 1.
+        if self.smooth.is_open() && !is_too_high {
+            gains.fill(S::ONE);
+        } else {
+            for (gain, highest) in gains.iter_mut().zip(highest) {
+                let needed = if *highest > *gain {
+                    Gain::new((*gain).into() / (*highest).into())
+                } else {
+                    Gain::ONE
+                };
+                let mut lowest = self.lowest.next(needed);
+                if has_slow_stage {
+                    lowest = self.slow_stage.next(lowest);
+                }
+                self.released = if lowest <= self.released {
+                    lowest
+                } else {
+                    let distance = lowest.0 - self.released.0;
+                    Gain(lowest.0 - left(distance, kept))
+                };
+                self.gain = self.smooth.next(self.released);
+                *gain = S::from_f64(self.gain);
             }
-            self.released = if lowest <= self.released {
-                lowest
-            } else {
-                let distance = lowest.0 - self.released.0;
-                Gain(lowest.0 - left(distance, kept))
-            };
-            self.gain = self.smooth.next(self.released);
-            *gain = S::from_f64(self.gain);
         }
 
         if !self.sound.is_silent() || !stretch.is_silent(self.input) {
