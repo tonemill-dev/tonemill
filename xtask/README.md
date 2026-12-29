@@ -8,6 +8,7 @@
 | `src/run.rs` | Running them. When there are several, their output goes into the folder `check` where Cargo builds, usually `target` |
 | `src/names.rs` | The part `instructions`: whether READMEs, `AGENTS.md`, skills and agents name only what exists |
 | `src/lists.rs` | The parts `forbidden` and `examples` |
+| `src/sizes.rs`, `sizes.txt` | How large the WASM programs of the pages may be, and what to do when one is larger |
 
 What needs care here:
 

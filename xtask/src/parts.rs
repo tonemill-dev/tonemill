@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::{lists, names};
+use crate::{lists, names, sizes};
 
 /// One check. It can run alone, and beside all others.
 #[derive(Debug)]
@@ -120,13 +120,19 @@ pub(crate) static PARTS: [Part; 13] = [
     },
     Part {
         name: "reports",
-        about: "the pages of the reports, with their tests",
-        steps: &[run("npm --prefix docs/reports run build")],
+        about: "the pages of the reports, with their tests and the size of their program",
+        steps: &[
+            run("npm --prefix docs/reports run build"),
+            Step::Look(sizes::of_reports),
+        ],
     },
     Part {
         name: "preset-browser",
-        about: "the page of the preset browser, with its tests",
-        steps: &[run("npm --prefix examples/preset-browser run build")],
+        about: "the page of the preset browser, with its tests and the size of its program",
+        steps: &[
+            run("npm --prefix examples/preset-browser run build"),
+            Step::Look(sizes::of_preset_browser),
+        ],
     },
 ];
 

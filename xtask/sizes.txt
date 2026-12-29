@@ -1,0 +1,9 @@
+# The most bytes that each WASM program of a page may have, which a reader has to load.
+#
+# When one is larger: build it on `main` and in the change, and find what made it grow, such as a
+# table, a recorded sound, a dependency, or code that is compiled once for each type. Make that
+# smaller. If it is worth its size, raise the limit here to about a fifth above the program, and say
+# why in the pull request.
+
+docs/reports/program/bin/tonemill-reports.wasm 2600000
+examples/preset-browser/program/bin/preset-browser.wasm 2330000
