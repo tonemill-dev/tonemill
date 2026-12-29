@@ -74,7 +74,7 @@ fn points(count: usize, edge: f64) -> Vec<f64> {
 /// sample that the first output needs, and has `LANES + 2 * points.len() - 1` samples.
 #[expect(
     clippy::inline_always,
-    reason = "a call hands the outputs over in memory, which costs as much as the shortest filters"
+    reason = "a call hands the outputs over in memory, which costs much where there are few points"
 )]
 #[inline(always)]
 fn sums<S: Sample, const LANES: usize>(points: &[S], window: &[S]) -> [S; LANES] {
@@ -89,6 +89,16 @@ fn sums<S: Sample, const LANES: usize>(points: &[S], window: &[S]) -> [S; LANES]
         }
     }
     sums
+}
+
+/// Adds up one output of the filter without its centre.
+#[inline]
+fn sum<S: Sample, const COUNT: usize>(points: &[S; COUNT], window: &[S]) -> S {
+    let mut sum = S::ZERO;
+    for (distance, point) in points.iter().enumerate() {
+        sum += (window[COUNT - 1 - distance] + window[COUNT + distance]) * *point;
+    }
+    sum
 }
 
 /// Doubles a rate, and delays by `2 * count - 1` samples of the higher one.
@@ -119,6 +129,27 @@ impl<S: Sample> Doubler<S> {
     /// Doubles the rate of the stretch in the input, half as long as `raised`.
     pub(super) fn run(&mut self, raised: &mut [S]) {
         let samples = raised.len() / 2;
+        match *self.points {
+            [a, b] => self.short([a, b], raised),
+            [a, b, c] => self.short([a, b, c], raised),
+            [a, b, c, d] => self.short([a, b, c, d], raised),
+            _ => self.long(raised),
+        }
+        self.sound.end(samples);
+    }
+
+    /// Most samples come from filters with few points. With a number of them that the compiler knows,
+    /// it computes several samples at once, but only in a function of its own.
+    #[inline(never)]
+    fn short<const COUNT: usize>(&self, points: [S; COUNT], raised: &mut [S]) {
+        let windows = self.sound.all().windows(2 * COUNT);
+        for (pair, window) in raised.chunks_exact_mut(2).zip(windows) {
+            pair[0] = sum(&points, window);
+            pair[1] = window[COUNT];
+        }
+    }
+
+    fn long(&self, raised: &mut [S]) {
         let mut blocks = raised.chunks_exact_mut(2 * LANES);
         let mut place = 0;
         for block in &mut blocks {
@@ -129,7 +160,6 @@ impl<S: Sample> Doubler<S> {
             self.block::<1>(place, pair);
             place += 1;
         }
-        self.sound.end(samples);
     }
 
     #[inline]
@@ -186,7 +216,29 @@ impl<S: Sample> Halver<S> {
             *second = pair[1];
         }
 
-        let mut blocks = sound[..samples].chunks_exact_mut(LANES);
+        let lowered = &mut sound[..samples];
+        match *self.points {
+            [a, b] => self.short([a, b], lowered),
+            [a, b, c] => self.short([a, b, c], lowered),
+            [a, b, c, d] => self.short([a, b, c, d], lowered),
+            _ => self.long(lowered),
+        }
+        self.first.end(samples);
+        self.second.end(samples);
+    }
+
+    /// As [`Doubler::short`].
+    #[inline(never)]
+    fn short<const COUNT: usize>(&self, points: [S; COUNT], lowered: &mut [S]) {
+        let half = S::from_f64(0.5);
+        let windows = self.first.all().windows(2 * COUNT);
+        for ((lowered, centre), window) in lowered.iter_mut().zip(self.second.all()).zip(windows) {
+            *lowered = sum(&points, window) + *centre * half;
+        }
+    }
+
+    fn long(&self, lowered: &mut [S]) {
+        let mut blocks = lowered.chunks_exact_mut(LANES);
         let mut place = 0;
         for block in &mut blocks {
             self.block::<LANES>(place, block);
@@ -196,8 +248,6 @@ impl<S: Sample> Halver<S> {
             self.block::<1>(place, sample);
             place += 1;
         }
-        self.first.end(samples);
-        self.second.end(samples);
     }
 
     #[inline]
