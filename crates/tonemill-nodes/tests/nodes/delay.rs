@@ -1225,6 +1225,33 @@ fn no_leap_of_a_parameter_ticks() {
     );
 }
 
+/// With *ping-pong*, exactly opposite sides cancel on their way into the lines. They stay silent
+/// then, and the sound that passes them by still must not leap.
+#[test]
+fn a_mix_goes_evenly_while_opposite_sides_cancel() {
+    let at = 4_800;
+    let sound = [1.0, -1.0].map(|side| vec![side; 9_600]);
+    for (from, to) in [(0.0, 1.0), (1.0, 0.0)] {
+        let rig = wet::<f64>(48_000, Layout::stereo())
+            .with(delay::PING_PONG, true)
+            .with(delay::MIX, Ratio(from));
+        let heard = rig.run_with(&[&sound], |number, time, control| {
+            if number == at / rig.step() {
+                let sent = control.send_value(NODE, delay::MIX, time, Ratio(to));
+                sent.expect("it fits");
+            }
+        });
+        for (heard, side) in heard.sound.iter().zip([1.0, -1.0]) {
+            let steps = heard[at - 1..].windows(2);
+            let largest = steps.map(|pair| (pair[1] - pair[0]).abs());
+            let largest = largest.fold(0.0, math::max);
+            assert!(largest < 0.01, "{from} to {to}: {largest}");
+            let last = heard[heard.len() - 1];
+            assert!((last - side * (1.0 - to)).abs() < 1e-9, "{last}");
+        }
+    }
+}
+
 #[test]
 fn no_change_between_bends_and_fades_ticks() {
     check_leaps(delay::TIME_CHANGE, Change::Bend, Change::Fade);
