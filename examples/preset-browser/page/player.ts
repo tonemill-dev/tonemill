@@ -45,7 +45,7 @@ export class Player {
   /// Whether the output is on, and whether a melody plays.
   #isOn = false;
   #isPlaying = false;
-  /// Whether it was asked to start, and does not run yet.
+  /// Whether it was asked to start, and has not answered yet.
   #isStarting = false;
   /// One after the last frame that can be heard.
   #loud = 0;
@@ -58,10 +58,8 @@ export class Player {
     this.#worker.onmessage = ({ data }: MessageEvent<FromWorker>) => this.#hear(data);
     this.#worker.onerror = (event) => listener.failure(event.message || "The engine did not start.");
     this.#context.addEventListener("statechange", () => {
-      const isRunning = this.#context.state === "running";
-      if (isRunning) this.#isStarting = false;
-      // The end of the last rest can be told after the next start.
-      if (this.#isOn && !isRunning && !this.#isStarting) {
+      // The beginning of the last rest can be told after the next start.
+      if (this.#isOn && this.#context.state !== "running" && !this.#isStarting) {
         this.#switch(false);
         listener.interrupted();
       }
@@ -115,8 +113,12 @@ export class Player {
     // A phone would otherwise silence it with the switch for the ring tone.
     const { audioSession } = navigator as { audioSession?: { type: string } };
     if (audioSession) audioSession.type = "playback";
-    this.#isStarting = this.#context.state !== "running";
-    this.#context.resume().catch((error) => {
+    // Also when it says that it runs: it may be about to rest.
+    this.#isStarting = true;
+    this.#context.resume().then(() => {
+      this.#isStarting = false;
+    }, (error) => {
+      this.#isStarting = false;
       this.#switch(false);
       this.#listener.interrupted(String(error));
     });

@@ -80,11 +80,14 @@ export class Share {
     if (!this.#isEdited) this.#area.value = this.#latest;
   }
 
-  async use(text: string) {
+  /// Says how much of the text is in use.
+  async use(text: string): Promise<"all" | "some" | "nothing"> {
     const problems = part("problems");
+    let used: "all" | "some" | "nothing" = "nothing";
     try {
       const told = await this.#sound.use(text);
       problems.replaceChildren(...told.map((problem) => element("li", {}, problem)));
+      used = told.length > 0 ? "some" : "all";
       this.#say(told.length > 0 ? "The sound is in use, except for this:" : "The sound is in use.");
       this.#edited(false);
       await this.show();
@@ -96,6 +99,7 @@ export class Share {
       this.#panel.open = true;
     }
     if (problems.childElementCount > 0) this.#panel.open = true;
+    return used;
   }
 
   #edited(isEdited: boolean) {

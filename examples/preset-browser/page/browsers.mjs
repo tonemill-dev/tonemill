@@ -226,6 +226,7 @@ async function test(browser, name) {
   await broken.addInitScript(silence);
   await broken.goto(`${address}#settings=nonsense`);
   await broken.locator("#shared").filter({ hasText: "no settings" }).waitFor();
+  await broken.locator("#message").filter({ hasText: "The link cannot be read" }).waitFor();
   await broken.close();
 
   // On a phone, the chosen preset stays in sight, below the strip, and a value that changes moves nothing.
@@ -264,6 +265,22 @@ async function test(browser, name) {
   await page.getByRole("button", { name: "Play" }).click();
   await page.waitForTimeout(1000);
   assert(await peak(page) > 0.001, "it does not start again");
+
+  // Also in the moment in which the output begins to rest, which takes a while in some browsers.
+  await page.evaluate(() => {
+    const suspend = AudioContext.prototype.suspend;
+    AudioContext.prototype.suspend = function () {
+      AudioContext.prototype.suspend = suspend;
+      const resting = suspend.call(this);
+      document.querySelector("#play").click();
+      return resting;
+    };
+  });
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.waitForFunction(() => document.querySelector("#play").textContent === "Stop", undefined, { timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  assert.equal(await page.locator("#play").textContent(), "Stop");
+  assert(await peak(page) > 0.001, "it does not start while it goes to rest");
   assert.deepEqual(missing(), []);
   if (name === "chromium") await testUnsafe(browser);
   if (process.env.PICTURES) await take(browser, name);

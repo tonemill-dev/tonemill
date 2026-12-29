@@ -244,7 +244,10 @@ async function begin() {
     if (text === undefined) return;
     // From here on, the address says nothing about what the sound has become.
     history.replaceState(null, "", location.pathname + location.search);
-    await share.use(text);
+    const used = await share.use(text);
+    // The panel with the reasons is far below.
+    if (used === "nothing") say("error", "The link cannot be read. “Share or keep this sound” says why.");
+    if (used === "some") say("error", "Some of the link does not count. “Share or keep this sound” says what.");
   }
   await useAddress();
   window.addEventListener("hashchange", () => void useAddress());
