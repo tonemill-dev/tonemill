@@ -200,7 +200,8 @@ pub trait MakeNode<S: Sample>: NodeType {
 /// What runs in a graph.
 pub trait Node<S: Sample>: Send + 'static {
     /// Begins a control step, before the first of its stretches. What a node does once for each step
-    /// has its place here, such as to work out where its parameters lead.
+    /// has its place here, such as to work out where its parameters lead. Once it has arrived
+    /// there, it can leave that out while [nothing moves it](Controls::are_still).
     ///
     /// The core leaves out the steps in which a node [rests](Activity::Resting), so the last one that
     /// a node has seen can be long ago.
@@ -1407,6 +1408,21 @@ impl<'a, S: Sample> Controls<'a, S> {
         self.number_at(place.index)
     }
 
+    /// Whether all parameters and CV inputs stand where they stood in the last control step that the
+    /// node has computed, and nothing changed the transport since. A node can then keep what it worked
+    /// out from them. One that never asks works it out again and gets the same.
+    ///
+    /// Ask in every control step, as a move is told only once.
+    ///
+    /// Do not keep what follows from the time, such as the position. Music that plays on is no change,
+    /// so that moves all the same, and so does a tempo that is on its way to another one.
+    ///
+    /// Where the core is not sure, as with CV or during an edit, this is false although nothing moves.
+    #[must_use]
+    pub const fn are_still(&self) -> bool {
+        self.heard.is_still
+    }
+
     fn number_at(&self, index: usize) -> Reading<f64> {
         self.heard.parameters[index].value.reading()
     }
@@ -1433,6 +1449,8 @@ pub(crate) struct Heard<'a, S> {
     /// The first sample of the stretch, counted from there.
     pub(crate) offset: usize,
     pub(crate) frames: usize,
+    /// Whether nothing has moved the node since the last control step that it computed.
+    pub(crate) is_still: bool,
 }
 
 impl<'a, S: Sample> Stretch<'a, S> {

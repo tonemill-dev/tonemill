@@ -360,6 +360,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
             steering,
             output: start.place(OUT)?,
             bands: (0..settings.bands).map(band).collect::<Result<_, _>>()?,
+            is_settled: false,
             is_sound_silent: true,
             is_input_zero: true,
             heard: AudioBuffer::new(listened, step),
@@ -376,6 +377,8 @@ struct Running<S> {
     steering: Steering,
     output: Place<AudioOutput>,
     bands: Box<[Band]>,
+    /// Whether all bands stay as they are until something moves them.
+    is_settled: bool,
     /// Whether nothing of the sound is left: silence came in for a whole control step, and no filter
     /// that it goes through rings.
     is_sound_silent: bool,
@@ -389,8 +392,12 @@ struct Running<S> {
 
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        if self.is_settled && controls.are_still() {
+            return;
+        }
+        self.is_settled = true;
         for band in &mut self.bands {
-            band.begin(controls, self.is_sound_silent);
+            self.is_settled &= band.begin(controls, self.is_sound_silent);
         }
     }
 
@@ -591,7 +598,9 @@ impl Band {
     ///
     /// Without any sound left, nothing has to fade. It also makes no difference then whether the
     /// core left the node out while it was silent and a parameter moved.
-    fn begin<S: Sample>(&mut self, controls: &Controls<'_, S>, is_sound_silent: bool) {
+    ///
+    /// Tells whether it has arrived where its parameters lead, and stays there while they do not move.
+    fn begin<S: Sample>(&mut self, controls: &Controls<'_, S>, is_sound_silent: bool) -> bool {
         let parameters = &self.parameters;
         let is_on = controls.parameter(parameters.on).now;
         let wanted = is_on.then(|| controls.parameter(parameters.kind).now);
@@ -661,6 +670,8 @@ impl Band {
             }
         }
         self.ear.begin([before, self.shape]);
+        // One that listens moves with what it hears.
+        self.shares[0] >= 1.0 && before == self.shape && self.ear.kind.is_none()
     }
 
     /// Whether it still fades from one kind to another in this control step.

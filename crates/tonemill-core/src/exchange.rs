@@ -756,14 +756,17 @@ impl<S: Sample> Filling<S> {
         };
         let parameters = node.description.parameters();
         let places = part.parameters.iter().enumerate();
-        for ((description, place), (index, slot)) in parameters.all_places().zip(places) {
+        for ((description, place), (index, own)) in parameters.all_places().zip(places) {
             let name = description.name();
             let value = node.values.by_name(name, place);
             let value = value.and_then(|value| parameters.check(name, place, value).ok());
             let value = value.expect("the first values are complete, and were checked");
             let is_steered = part.lag > 0 || part.present(LinkPlace::Parameter(index)).is_some();
-            let value = Playing::new(LiveValue::waiting(description, value), is_steered);
-            self.values.push((slot, value));
+            let value = Playing {
+                owner: Some(slot),
+                ..Playing::new(LiveValue::waiting(description, value), is_steered)
+            };
+            self.values.push((own, value));
         }
         let outputs = Outputs::new(part, session);
         self.outputs.push((slot, outputs));
