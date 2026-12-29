@@ -336,7 +336,7 @@ fn leads() -> Vec<Preset> {
         .with_value(SUSTAIN, Ratio(0.95))
         .with_value(RELEASE, Seconds(0.15))
         .with_value(SLOW_RATE.at(0), Hertz(5.6).into())
-        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.25))
+        .with_value(SLOW_TO_PITCH.at(0), Semitones(0.2))
         .with_value(SLOW_FADE_IN.at(0), Seconds(0.9))
         .with_value(VELOCITY_TO_LEVEL, Decibels(8.0))
         .with_value(LEVEL, Decibels(-4.5))
