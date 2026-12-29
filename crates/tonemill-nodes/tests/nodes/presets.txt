@@ -84,6 +84,43 @@ saturation
     Bends and lifts the highs more than the rest, which wakes up dull drums and strings.
   Bass for small speakers (bass)
     Gives a deep bass overtones, by which a telephone or a laptop lets it be heard.
+struck
+  Soft mallets (bars)
+    Bars of metal under felt, round and without a stroke, and they ring on after each note, for calm chords.
+  Hard mallets (bars)
+    Bars of metal under hard mallets, bright at the stroke and round soon after, for melodies that lead.
+  Muted bar (bars)
+    Short and dull like a bar with a hand on it, for patterns that stay behind.
+  Deep wood (bars)
+    Large bars of wood under soft mallets, warm and low, for bass lines and slow patterns.
+  Dry wood (bars)
+    Small bars of wood under hard mallets, high, knocking and gone at once, for fast figures.
+  Steel bars (bars)
+    Two octaves above the key, thin and glittering, to double a melody.
+  Music box (bars)
+    Small and clear with a faint click, and notes ring into each other, for lullabies.
+  Tower bell (bells)
+    Heavy and dark with a minor third in its ring, for single strokes that have time to fade.
+  Handbell (bells)
+    Bright for a moment and then nearly one pure tone, for clear and simple melodies.
+  Tube chimes (bells)
+    Solemn and bright, with a pitch that seems to come from below, for accents.
+  Wine glasses (glass and metal)
+    Thin and clear with a slight waver and short highs, for sparse notes.
+  Singing bowl (glass and metal)
+    A few tones that swell and ebb slowly for half a minute, for moments of rest.
+  Dark gong (glass and metal)
+    Deep, dense and without a clear pitch, and its highs go long before its lows, for the start of something large.
+  Steel string (strings)
+    Plucked near its end, thin and bright, for broken chords that cut through.
+  Soft harp (strings)
+    Plucked nearer to the middle with a soft finger, round and ringing on, for slow figures.
+  Long wire (strings)
+    Two octaves below the key, buzzing with all its overtones and slow to fall, for drones.
+  Undertones (texture)
+    Its partials lie below the key instead of above it and add up to a minor chord, for strange and dark melodies.
+  Glass dust (texture)
+    Only fine high tones that shimmer without a clear pitch, to lay over other sounds.
 synthesizer
   Round bass (bass)
     Round and short of highs, for lines that carry a song without drawing attention.
