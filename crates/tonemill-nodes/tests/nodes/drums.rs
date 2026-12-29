@@ -774,6 +774,25 @@ fn each_place_has_its_own_parameters() {
     assert_eq!(same, None);
 }
 
+/// By as much as asked, on top of the level of each place, and whether it is a skin or a plate.
+#[test]
+fn one_level_moves_the_whole_kit() {
+    let (_, tom) = key(Sound::LowFloorTom);
+    let hits = [Sound::LowFloorTom, Sound::CrashCymbal, Sound::HandClap].map(key);
+    let hits: Vec<_> = (1..)
+        .zip(hits)
+        .map(|(id, (pitch, _))| (0, 0, start(id, pitch, 0.8)))
+        .collect();
+    let rig = || kit(HZ).with(drums::LEVEL.at(tom), Decibels(-6.0));
+    let heard = |level| play(rig().with(drums::KIT_LEVEL, level), 0.3, &hits);
+    let plain = play(rig(), 0.3, &hits);
+    let gain = math::db_to_gain(-9.0);
+    for (quieter, sample) in heard(Decibels(-9.0)).iter().zip(&plain) {
+        assert!((quieter - gain * sample).abs() < 1e-12);
+    }
+    assert!(heard(SILENT).iter().all(|sample| *sample == 0.0));
+}
+
 #[test]
 fn velocity_changes_level_and_tone_evenly() {
     for sound in [Sound::AcousticSnare, Sound::BassDrum, Sound::CrashCymbal] {

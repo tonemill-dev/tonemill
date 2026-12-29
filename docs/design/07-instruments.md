@@ -159,7 +159,7 @@ What is computed of the keys follows from the sample rate and the type of the sa
 
 ### Drum kit
 
-The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Each sound has tuning, decay, tone, noise, level and place. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
+The sounds and the pitches that play them are settings, with a standard kit in the order of General MIDI. Each sound has tuning, decay, tone, noise, level and place, and one level moves the whole kit. Sounds in the same choke group end each other, as an open and a closed hi-hat do. Repeated notes differ slightly by chance, and how much is a parameter.
 
 A sound rings until it has decayed, so the end of a note means nothing. The choke group is a parameter that begins with what is usual for the sound. Sounds that start at the same sample do not end each other.
 

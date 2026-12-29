@@ -396,6 +396,8 @@ drums, late by 0
     How firmly pressing a key down further stops its sound, as a hand on a cymbal does.
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
     How much the timbre of each note makes its sound brighter or darker.
+  parameter "kit level": -inf to 12 decibels, by 0.1 decibels; 0
+    How loud the whole kit is.
 piano, late by 0
     Plays a grand piano.
   input "notes": notes
