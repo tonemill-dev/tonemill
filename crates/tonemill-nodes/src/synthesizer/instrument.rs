@@ -11,16 +11,15 @@ use tonemill_core::unit::QuarterNotes;
 use tonemill_core::{ControlStep, NoteEvent, Sample, SampleRate, math};
 
 use super::moment::{Begins, Moment, Numbers, Places};
-use super::slow::SlowPhase;
 use super::sound::{self, Need, NoiseChances, Rates, Scratch, Sound, Stage, Task};
 use super::unison::UNISON;
 use super::voice::{Chosen, Motion, Shared};
 use super::waves::{Harmonics, OwnWaves, Waves};
 use super::{MODULATION, OUT, StartPhase, Waveform};
-use crate::common::{Latest, activity, fade, hold, line, steps_per_second};
+use crate::common::{Latest, activity, cycles_by_bars, fade, hold, line, steps_per_second};
 use crate::tools::{
-    EnvelopeRates, EnvelopeTimes, Factor, Held, Memory, Phase, Playing, Voice, VoiceAction, Voices,
-    number, whole,
+    EnvelopeRates, EnvelopeTimes, Factor, Held, Memory, Phase, Playing, SlowPhase, Voice,
+    VoiceAction, Voices, number, whole,
 };
 
 /// The states of all voices at the rate of a stage.
@@ -220,7 +219,7 @@ impl<S: Sample> Node<S> for Running<S> {
         let session = controls.session();
         let seconds = 1.0 / steps_per_second(session);
         let cycles = self.places.cycles(controls);
-        let bars = Places::bars(cycles, controls);
+        let bars = cycles.map(|cycle| cycles_by_bars(cycle, controls));
         let rates = self.places.slow_rates(controls);
         for (which, slow) in self.slow.iter_mut().enumerate() {
             // While the length of a cycle moves, the bars would lead it through many cycles.

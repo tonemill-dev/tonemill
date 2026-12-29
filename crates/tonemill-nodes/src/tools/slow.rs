@@ -6,11 +6,33 @@ use tonemill_core::chance::Chance;
 use tonemill_core::math;
 use tonemill_core::parameter::Reading;
 
-use super::SlowWave;
+/// How a slow oscillator moves. Steps take about 2 ms, so that they do not click.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SlowWave {
+    /// Smoothly from the middle up, down and back.
+    #[default]
+    Sine,
+    /// The same in straight lines.
+    Triangle,
+    /// Up in a line, and back at once.
+    Rise,
+    /// Down in a line, and back at once.
+    Fall,
+    /// High for one half of the cycle, and then low.
+    Square,
+    /// To another level at the start of each cycle.
+    Random,
+    /// To another level with each cycle as well, but smoothly all the way.
+    Wander,
+}
+
+/// How long a step takes, in seconds, so that it does not click.
+const LEAP: f64 = 0.002;
 
 /// The phase of a slow oscillator through a control step.
 #[derive(Debug, Default, Clone, Copy)]
-pub(super) struct SlowPhase {
+pub(crate) struct SlowPhase {
     /// In cycles since it began, at both ends of the step.
     ends: [f64; 2],
     /// The same if no bars had ever led it elsewhere.
@@ -25,7 +47,7 @@ impl SlowPhase {
     /// Goes on by the rate for a control step of so many seconds. If the bars say where it should be
     /// at the end, it comes closer to that, and is there after about two cycles. On the way it goes
     /// at most twice as fast, and never backwards, so that it does not stand out.
-    pub(super) fn begin(&mut self, hertz: Reading<f64>, seconds: f64, bars: Option<f64>) {
+    pub(crate) fn begin(&mut self, hertz: Reading<f64>, seconds: f64, bars: Option<f64>) {
         /// So close, in cycles, nobody hears the last step.
         const THERE: f64 = 1e-4;
 
@@ -50,7 +72,7 @@ impl SlowPhase {
 
     /// Begins anew with a note that nothing came before, after a share of the control step: at the
     /// start of a cycle, or where the bars say.
-    pub(super) fn restart(&mut self, share: f64, bars: Option<f64>) {
+    pub(crate) fn restart(&mut self, share: f64, bars: Option<f64>) {
         // Nothing of what came before may be left, as it differs if the core has left out a rest.
         let end = bars.unwrap_or(self.way * (1.0 - share));
         self.ends = [end - self.way, end];
@@ -58,7 +80,7 @@ impl SlowPhase {
     }
 
     /// The same through a part of the control step, from one share of it to another.
-    pub(super) fn part(&self, [from, to]: [f64; 2]) -> Self {
+    pub(crate) fn part(&self, [from, to]: [f64; 2]) -> Self {
         Self {
             ends: [self.at(from), self.at(to)],
             alone: [self.alone_at(from), self.alone_at(to)],
@@ -68,21 +90,19 @@ impl SlowPhase {
     }
 
     /// The phase after a share of the control step.
-    pub(super) fn at(&self, share: f64) -> f64 {
+    pub(crate) fn at(&self, share: f64) -> f64 {
         self.ends[0] + (self.ends[1] - self.ends[0]) * share
     }
 
     /// The same for a voice that has let it start with its note, and so does not follow the bars.
-    pub(super) fn alone_at(&self, share: f64) -> f64 {
+    pub(crate) fn alone_at(&self, share: f64) -> f64 {
         self.alone[0] + (self.alone[1] - self.alone[0]) * share
     }
 
     /// The value of a wave at a phase, from -1 to 1. Its steps take about 2 ms, so that they do not
     /// click. `chance` is for the random one.
-    pub(super) fn value(&self, wave: SlowWave, phase: f64, chance: Chance) -> f64 {
-        const STEP: f64 = 0.002;
-
-        let step = math::clamp(STEP * self.hertz, 1e-9, 0.25);
+    pub(crate) fn value(&self, wave: SlowWave, phase: f64, chance: Chance) -> f64 {
+        let step = math::clamp(LEAP * self.hertz, 1e-9, 0.25);
         let cycle = phase.floor();
         let place = phase - cycle;
         // From 0 to 1 at the start of the cycle.

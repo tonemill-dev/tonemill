@@ -7,11 +7,12 @@ use tonemill_core::chance::Chance;
 use tonemill_core::{ControlStep, Line, SampleRate, math};
 
 use super::moment::{Moment, Oscillator};
-use super::slow::SlowPhase;
 use super::unison::Unison;
 use super::{Filtering, SlowWave, Waveform};
 use crate::common::is;
-use crate::tools::{Envelope, EnvelopeRates, Memory, Pass, Slope, Voice, VoiceBand, number};
+use crate::tools::{
+    Envelope, EnvelopeRates, Memory, Pass, Slope, SlowPhase, Voice, VoiceBand, number,
+};
 
 /// A voice alone, against full scale. Four of the hardest notes that start at once then stay below
 /// it, but for one chord in a hundred or so, though the oscillators of each begin nearly in step. Eight
