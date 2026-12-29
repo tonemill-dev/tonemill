@@ -29,7 +29,8 @@ use crate::melodies::{Melody, Move, To};
 use crate::text::{self, At, Described, Sound};
 
 const INSTRUMENT: NodeId = NodeId::from_name("instrument");
-/// Holds down what is so loud that it could hurt. All presets stay below it, and pass bit for bit.
+/// Holds down what is so loud that it could hurt. Presets stay below it, and pass bit for bit, except
+/// for moments of a few bass notes at the fastest tempo.
 const GUARD: NodeId = NodeId::from_name("guard");
 const SPEAKERS: NodeId = NodeId::from_name("speakers");
 

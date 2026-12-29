@@ -525,3 +525,10 @@ footer {
     font-size: 16px;
   }
 }
+
+/* Here the longest sentences about a preset take four lines. */
+@media (width < 24rem) {
+  #about {
+    height: 5.9em;
+  }
+}
