@@ -1,6 +1,6 @@
 //! The delay: when, where and how loud echoes come, and what the loop does to them.
 
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2, TAU};
 
 use tonemill_core::control::ControlSide;
 use tonemill_core::parameter::{Key, ParameterType};
@@ -229,6 +229,123 @@ fn a_ping_pong_goes_from_side_to_side() {
     // Mono has no sides.
     let heard = rig(Layout::mono()).run(&[&[click(1_000)]]).sound;
     assert_eq!(echoes(&heard[0]), [(480, 1.0), (960, 0.5)]);
+}
+
+/// The echoes come closer together, still take turns and keep their power, whatever side the sound is on.
+/// A sum of both sides loses nothing.
+#[test]
+fn a_ping_pong_goes_as_far_as_its_width() {
+    let heard = |layout: Layout, output, width: f64, pan: f64, sound: &[Vec<f64>]| {
+        let rig = wet::<f64>(48_000, layout)
+            .set(delay::OUTPUT_LAYOUT, output)
+            .with(delay::TIME, Seconds(0.01))
+            .with(delay::PING_PONG, true)
+            .with(delay::PING_PONG_WIDTH, Ratio(width))
+            .with(delay::PAN, Plain(pan))
+            .with(delay::FEEDBACK, Ratio(1.0));
+        let heard = rig.run(&[sound]).sound;
+        [1, 2, 3, 4].map(|repeat| [heard[0][480 * repeat], heard[1][480 * repeat]])
+    };
+    let sound = |[left, right]: [f64; 2]| {
+        [left, right].map(|level| {
+            click(2_000)
+                .iter()
+                .map(|one| level * one)
+                .collect::<Vec<_>>()
+        })
+    };
+    let input = delay::OutputLayout::Input;
+    for sides in [[1.0, 1.0], [1.0, 0.0], [0.0, 1.0]] {
+        let level = (sides[0] + sides[1]) * FRAC_1_SQRT_2;
+        // How far the quieter side is below the louder one.
+        for (width, share) in [(1.0, 0.0), (0.5, 0.414_213_562), (0.0, 1.0)] {
+            let echoes = heard(Layout::stereo(), input, width, 0.0, &sound(sides));
+            for (repeat, [left, right]) in echoes.into_iter().enumerate() {
+                let what = format!("{sides:?}, {width}, {repeat}: {left}, {right}");
+                let [near, far] = if repeat % 2 == 0 {
+                    [left, right]
+                } else {
+                    [right, left]
+                };
+                assert!((far - share * near).abs() < 1e-9, "{what}");
+                let power = left * left + right * right;
+                assert!((power - level * level).abs() < 1e-9, "{what}");
+                assert!(left + right > level - 1e-9, "{what}");
+            }
+        }
+    }
+    // Exactly opposite sides cancel at every width, as the ping-pong adds them up.
+    for width in [0.0, 1.0] {
+        let echoes = heard(Layout::stereo(), input, width, 0.0, &sound([1.0, -1.0]));
+        assert!(
+            echoes.iter().flatten().all(|one| one.abs() < 1e-12),
+            "{echoes:?}"
+        );
+    }
+    // Mono sound is on both sides, and does the same. From the middle, a tap still gets to its place.
+    let mono = [click(2_000)];
+    let stereo = delay::OutputLayout::Stereo;
+    for (pan, wanted) in [(0.0, [1.0; 2]), (-1.0, [SQRT_2, 0.0])] {
+        for echo in heard(Layout::mono(), stereo, 0.0, pan, &mono) {
+            let is_there = echo
+                .iter()
+                .zip(wanted)
+                .all(|(one, wanted)| (one - wanted).abs() < 1e-9);
+            assert!(is_there, "{pan}: {echo:?}");
+        }
+    }
+}
+
+#[test]
+fn a_width_does_nothing_without_a_ping_pong() {
+    let sounds = [noise::<f64>(2_000), click(2_000)];
+    let heard = [0.0, 1.0].map(|width| {
+        let rig = wet::<f64>(48_000, Layout::stereo())
+            .with(delay::TIME, Seconds(0.01))
+            .with(delay::PING_PONG_WIDTH, Ratio(width));
+        rig.run(&[&sounds]).sound
+    });
+    assert_eq!(heard[0], heard[1]);
+}
+
+/// Echoes that sound already go to where the width puts them, and stay as loud on their way.
+#[test]
+fn a_width_that_moves_leaves_the_echoes_as_loud() {
+    let burst = noise::<f64>(4_800);
+    let sound = [burst.clone(), vec![0.0; 4_800 * 9]].concat();
+    let rig = wet::<f64>(48_000, Layout::stereo())
+        .with(delay::TIME, Seconds(0.1))
+        .with(delay::PING_PONG, true)
+        .with(delay::FEEDBACK, Ratio(1.0));
+    let heard = rig.run_with(&[&[sound.clone(), sound]], |step, at, control| {
+        if step % 100 == 99 {
+            let width = if step % 200 == 99 { 0.0 } else { 1.0 };
+            let sent = control.send_value(NODE, delay::PING_PONG_WIDTH, at, Ratio(width));
+            sent.expect("it fits");
+        }
+    });
+    let parts = heard.sound[0].chunks(480).zip(heard.sound[1].chunks(480));
+    for (place, (left, right)) in parts.enumerate().skip(10) {
+        let power = |sound: &[f64]| sound.iter().map(|one| one * one).sum::<f64>();
+        let source = &burst[480 * (place % 10)..][..480];
+        let change = 0.5 * db((power(left) + power(right)) / (2.0 * power(source)));
+        assert!(change.abs() < 0.05, "{place}: {change} dB");
+
+        // The control steps since the width became narrow, and wide again after a hundred. Each part has
+        // 15 of them.
+        let since = (15 * place + 100) % 200;
+        if (16..80).contains(&(since % 100)) {
+            let is_there = left.iter().zip(right).all(|(left, right)| {
+                let rest = if since < 100 {
+                    left - right
+                } else {
+                    left * right
+                };
+                rest.abs() < 1e-9
+            });
+            assert!(is_there, "{place}: not where the width puts them");
+        }
+    }
 }
 
 /// For ever, without a loss, and without a tick when a hand switches it.
@@ -1218,6 +1335,15 @@ fn no_leap_of_a_parameter_ticks() {
     check_leaps(delay::FEEDBACK_HIGH_CUT, Hertz(200.0), Hertz(40_000.0));
     check_leaps(delay::FEEDBACK_HIGH_CUT, Hertz(15_000.0), Hertz(300.0));
     check_leaps(delay::MIX, Ratio(0.0), Ratio(1.0));
+    for ends in [[0.0, 1.0], [1.0, 0.0]] {
+        check_ticks("ping-pong width", |is_first, time, control| {
+            let width = if is_first { ends[0] } else { ends[1] };
+            let sent = control.send_value(NODE, delay::PING_PONG, time, true);
+            sent.expect("it fits");
+            let sent = control.send_value(NODE, delay::PING_PONG_WIDTH, time, Ratio(width));
+            sent.expect("it fits");
+        });
+    }
     check_leaps(
         delay::TIME.at(1),
         Seconds(0.33).into(),
@@ -1325,6 +1451,7 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
                 .set(delay::TAPS, 3)
                 // At 8 kHz it is shorter than the shortest repeat of a loop that saturates.
                 .set(delay::LONGEST, Seconds(0.01))
+                .with(delay::PING_PONG, in_notes)
                 .way(way);
             let mut random = 1_u32;
             let heard = rig.run_with(&[&sounds], |_, at, control| {
@@ -1337,7 +1464,7 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
                 let part = math::clamp(f64::from(much) / 128.0 - 0.5, 0.0, 1.0);
                 let tap = u32::from(tap % 3);
                 let between = |from: f64, to: f64| from * math::powf(to / from, part);
-                let sent = match what % 12 {
+                let sent = match what % 13 {
                     0 => control.send_value(NODE, delay::ON.at(tap), at, part < 0.7),
                     1 | 2 => {
                         let time = if in_notes {
@@ -1374,6 +1501,7 @@ fn whatever_moves_it_stays_bounded_and_the_same_however_it_is_cut() {
                         let time = Seconds(between(0.01, 0.1));
                         control.send_value(NODE, delay::BEND_TIME, at, time)
                     }
+                    11 => control.send_value(NODE, delay::PING_PONG_WIDTH, at, Ratio(part)),
                     _ => control.send_value(NODE, delay::MIX, at, Ratio(part)),
                 };
                 sent.expect("it fits");

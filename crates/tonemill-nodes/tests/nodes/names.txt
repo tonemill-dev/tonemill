@@ -322,6 +322,8 @@ delay, late by 0
     More makes the echoes repeat for longer, and above 1 they grow until they distort.
   parameter "ping-pong": off | on; off
     When on, the echoes jump from side to side.
+  parameter "ping-pong width": 0 to 1 ratio, by 0.01 ratio; 1
+    More lets the ping-pong jump further, from the middle at 0 to the very sides at 1.
   parameter "feedback low cut": 20 to 2000 hertz, logarithmic, by 1 semitones; 20
     More takes bass away with each repeat, so that the echoes get thinner.
   parameter "feedback high cut": 200 to 40000 hertz, logarithmic, by 1 semitones; 40000
