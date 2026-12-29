@@ -475,7 +475,7 @@ struct Running<S> {
     /// The forces of all notes on the soundboard, and what of them belongs to the sides.
     sounds: Strikes<Sound<S>, S>,
     /// The way across the soundboard, and the board itself, which both of them move.
-    crossing: Crossing<S>,
+    crossing: Crossing,
     board: Bank<S, 2>,
     /// The strings that ring along, with dampers and without, and how they are tuned.
     along: Along,

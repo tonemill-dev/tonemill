@@ -479,7 +479,7 @@ impl Strings<'_> {
             / math::powf(1.0 + dull * dull, grand::DULL / 2.0)
             * math::powf(self.board.yields(hertz).across, grand::UNEVEN);
         let force = level / math::max(middle.level(), grand::LEFT);
-        let crossed = middle.by(Crossing::<f64>::gives(hertz, self.board.rate()));
+        let crossed = middle.by(Crossing::gives(hertz, self.board.rate()));
         let close = close_by(hertz, self.board.rate());
         // The wave comes from the other end of the string, where each second partial is upside down.
         let way = if partial % 2 == 0 { -1.0 } else { 1.0 };

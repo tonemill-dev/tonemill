@@ -93,6 +93,15 @@ impl<S: Sample> Points<S> {
         }
     }
 
+    /// These after a turn, given as what is different from no turn.
+    #[inline]
+    pub(super) fn moved(self, by: Self) -> Self {
+        Self {
+            across: self.across + (self.across * by.across - self.up * by.up),
+            up: self.up + self.up_after(by),
+        }
+    }
+
     /// What is up of these after a turn.
     #[inline]
     pub(super) fn up_after(self, turn: Self) -> Four<S> {
@@ -118,6 +127,16 @@ impl<S: Sample> Lanes<S> {
     #[inline]
     pub(super) fn by(&self, turns: &Self) -> Self {
         Self(from_fn(|four| self.0[four].by(turns.0[four])))
+    }
+
+    /// These after a turn, given as what is different from no turn.
+    ///
+    /// Tones that turn many thousand times go on this way. What a tone loses with each sample is so small
+    /// that a number close to 1 holds it only roughly in `f32`, the more so the higher the rate is. Then
+    /// notes would fade and beat in another way.
+    #[inline]
+    pub(super) fn moved(&self, by: &Self) -> Self {
+        Self(from_fn(|four| self.0[four].moved(by.0[four])))
     }
 
     /// The sum of the squares of all levels.
