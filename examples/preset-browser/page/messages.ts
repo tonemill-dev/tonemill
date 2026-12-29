@@ -114,6 +114,9 @@ export type FromWorker =
   | { kind: "report"; text: string }
   | { kind: "failure"; text: string };
 
+/// A piece of what goes to the loudspeaker.
+export type Sound = [left: Float32Array<ArrayBuffer>, right: Float32Array<ArrayBuffer>];
+
 /// Where the output is: this many frames have been taken at a time of its clock.
 export interface Taken {
   frames: number;

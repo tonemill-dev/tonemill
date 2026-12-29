@@ -1,14 +1,16 @@
 /// The sound that waits for its time, where the output takes it.
 
+import type { Sound } from "./messages.ts";
+
 export class Queue {
-  #pieces: [left: Float32Array, right: Float32Array][] = [];
+  #pieces: Sound[] = [];
   /// How much of the first piece is gone.
   #start = 0;
   /// How many frames were taken since the beginning.
   taken = 0;
 
-  push(piece: [Float32Array, Float32Array]) {
-    this.#pieces.push(piece);
+  push(...pieces: Sound[]) {
+    this.#pieces.push(...pieces);
   }
 
   /// Fills the two channels, and says how many frames were missing. In their place is silence.

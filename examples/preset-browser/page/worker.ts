@@ -2,7 +2,7 @@
 
 import address from "../program/bin/preset-browser.wasm?url";
 import { type Started, start } from "../../../docs/reports/page/wasi.ts";
-import type { FromWorker, Heading, Taken, ToWorker } from "./messages.ts";
+import type { FromWorker, Heading, Sound, Taken, ToWorker } from "./messages.ts";
 
 /// How many frames are computed at once. A command waits for no more than these.
 const FRAMES = 512;
@@ -44,6 +44,7 @@ function compute() {
 }
 
 function fill() {
+  const pieces: Sound[] = [];
   while (isRunning && sent - taken < Math.max(wanted, needed) * rate) {
     const { heading, left, right } = compute();
     const { isHeldDown, isSilent } = heading;
@@ -52,10 +53,13 @@ function fill() {
     const events = heading.events.map(({ sample, ...event }) => ({ ...event, frame: sample + offset }));
     const mono = left.map((sample, index) => (sample + (right[index] ?? 0)) / 2);
     say({ kind: "piece", piece: { frame: sent, mono, events, isHeldDown, isSilent } }, [mono.buffer]);
-    speaker.postMessage([left, right], [left.buffer, right.buffer]);
+    pieces.push([left, right]);
     sent += FRAMES;
     computed += FRAMES;
   }
+  // All in one message. An output that begins asks for a lot at once, and with a message for each
+  // piece it could find only the first of them.
+  if (pieces.length > 0) speaker.postMessage(pieces, pieces.flat().map(({ buffer }) => buffer));
 }
 
 async function begin(message: ToWorker & { kind: "start" }) {

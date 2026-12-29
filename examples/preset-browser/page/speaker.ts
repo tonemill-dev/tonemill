@@ -22,7 +22,7 @@ class Speaker extends AudioWorkletProcessor {
     super();
     this.port.onmessage = ({ data }: MessageEvent<MessagePort>) => {
       this.#worker = data;
-      data.onmessage = (event) => this.#queue.push(event.data);
+      data.onmessage = (event) => this.#queue.push(...event.data);
     };
   }
 

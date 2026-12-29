@@ -85,7 +85,7 @@ export class Player {
       speaker.connect(this.#volume);
     } else {
       const queue = new Queue();
-      forSpeaker.onmessage = ({ data }) => queue.push(data);
+      forSpeaker.onmessage = ({ data }) => queue.push(...data);
       const speaker = this.#context.createScriptProcessor(1024, 0, 2);
       speaker.onaudioprocess = ({ outputBuffer, playbackTime }) => {
         const missing = queue.take(outputBuffer.getChannelData(0), outputBuffer.getChannelData(1));
