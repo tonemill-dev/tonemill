@@ -29,13 +29,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown, wasm32-wasip1
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # Each release of the action installs one version of wasmtime, so updates of the action
-      # bring those of wasmtime.
-      - uses: taiki-e/install-action@v2.91.10
-        with:
-          tool: wasmtime
       - run: cargo fmt --all -- --check
       # Clippy reads one file for each crate. A link would be a plain text file on some systems.
       - run: cmp crates/tonemill-core/clippy.toml crates/tonemill-nodes/clippy.toml
@@ -44,8 +39,6 @@ jobs:
       # Without the presets, which an application can leave out.
       - run: cargo clippy -p tonemill-nodes --all-targets --no-default-features --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # The reports take long. The job for their pages runs their program in WASM.
-      - run: cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
@@ -57,6 +50,24 @@ jobs:
       # and Cargo looks for that crate on crates.io, as it is marked as not to be published. Once it is
       # there with its features, `tonemill` can be packed here as well.
       - run: cargo package --workspace --exclude piece --exclude tonemill --exclude tonemill-reports --locked
+
+  wasm:
+    name: Tests in WASM
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      # Each release of the action installs one version of wasmtime, so updates of the action
+      # bring those of wasmtime.
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: wasmtime
+      # The reports take long. The job for their pages runs their program in WASM.
+      - run: cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1
 
   arm:
     name: Tests on ARM
@@ -89,7 +100,7 @@ jobs:
   # as passed.
   ci:
     name: CI
-    needs: [check, arm, reports]
+    needs: [check, wasm, arm, reports]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
