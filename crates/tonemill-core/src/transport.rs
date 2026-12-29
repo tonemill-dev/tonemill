@@ -438,6 +438,8 @@ pub(crate) struct TransportPast {
     before: Transport,
     /// In the order of time.
     changes: VecDeque<TransportChange>,
+    /// The last sample at which a node may hear early what holds after a change that was skipped.
+    pub(crate) early_until: u64,
 }
 
 /// From when a node hears the music by how much later.
@@ -461,6 +463,7 @@ impl TransportPast {
         Self {
             before: transport,
             changes: VecDeque::with_capacity(Self::MOST),
+            early_until: 0,
         }
     }
 
@@ -471,7 +474,11 @@ impl TransportPast {
         for change in changes {
             if self.changes.len() == Self::MOST {
                 if let Some(oldest) = self.changes.pop_front() {
-                    skipped += u64::from(lag > 0 && oldest.sample + lag >= start);
+                    let heard = oldest.sample + lag;
+                    if lag > 0 && heard >= start {
+                        skipped += 1;
+                        self.early_until = heard;
+                    }
                     self.before = oldest.transport;
                 }
             }

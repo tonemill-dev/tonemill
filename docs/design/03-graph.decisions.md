@@ -22,3 +22,4 @@
 | 18 | An event outside the time that a node was asked for goes to the nearest sample, and is reported | latency | No end of a note is lost, and the author learns of it |
 | 19 | Effects that change places leave one gap for each loop, not for each edit | latency | Exchanges that have nothing to do with the loop stay without a gap |
 | 20 | At most 32 edits wait for the fades of others, and edits take three quarters of the queue at most | edits | What each carries of those before it makes work and memory grow with the square of their number. Notes and values always find some room |
+| 21 | A node hears once for everything that it stands still, and not for each parameter. Where the core is not sure, as with CV or during an edit, it says that something moves | nodes | To look at each parameter costs more than many nodes do besides. Saying that something moves when nothing does costs time, and the opposite would be heard |

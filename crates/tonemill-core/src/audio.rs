@@ -18,8 +18,8 @@ use crate::past::{NotePast, Onset, StepEnd, arrive};
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Selected};
 use crate::schedule::{
     AudioEdge, AudioWay, CvEdge, CvWay, Fault, Gathered, HandSize, Hands, LagStage, Lead,
-    LiveValues, Memory, NoteEdge, NotePlace, Output, Outputs, Playing, Role, Running, Schedule,
-    Slot, Steered, Turn, Wiring,
+    LiveValues, Memory, NoteEdge, NotePlace, Output, Outputs, Places, Playing, Role, Running,
+    Schedule, Slot, Steered, Turn, Wiring,
 };
 use crate::transport::{LagSpan, TransportPast};
 use crate::unit::Movement;
@@ -291,6 +291,7 @@ impl<S: Sample> AudioSide<S> {
         };
         let transport = step.transports.at_end();
         memory.fades.keep_together(&mut memory.values, step.end);
+        memory.values.stir(nodes, number);
         memory.values.keep(number, step.end, transport);
         memory.values.step(step.end, transport, &mut self.queue);
         let mut run = |turns: &[Turn], buffers: &[usize], memory: &mut Memory<S>, waits: bool| {
@@ -514,6 +515,15 @@ impl LiveValues {
         &mut self.all[place].value
     }
 
+    /// Tells the nodes whose parameters may move in a control step, as they have to look at them.
+    fn stir<S>(&self, nodes: &mut Places<Running<S>>, number: u64) {
+        for &place in self.moving.iter().chain(&self.kept) {
+            if let Some(owner) = self.all[place].owner {
+                nodes[owner].stirred = number;
+            }
+        }
+    }
+
     /// Keeps where all bases stand at the end of a control step, for those that hear the music later.
     fn keep(&mut self, number: u64, end: Flicks, transport: &Transport) {
         let Self {
@@ -646,6 +656,9 @@ impl<S: Sample> Running<S> {
     ) {
         let is_new = std::mem::take(&mut self.is_new);
         let sent = std::mem::take(&mut self.sent);
+        if self.wiring.has_cv || self.wiring.settled.is_none() {
+            self.stirred = step.number;
+        }
         // Outputs give only numbers, but a gain can lead beyond them. A filter that heard that once
         // would never forget it.
         let mut is_right = true;
@@ -657,7 +670,7 @@ impl<S: Sample> Running<S> {
             {
                 memory.steer(steered[0].parameter, steered, step, is_new, queue);
             }
-        } else if self.parameters.iter().next().is_some() {
+        } else if self.stirred == step.number {
             self.steer_behind(step, is_new, memory, queue);
         }
         let mut buffers = buffers.iter().copied();
@@ -878,6 +891,10 @@ impl<S: Sample> Running<S> {
         } else {
             (&hands.at_start, hands.transports.changes())
         };
+        let may_hear_early = settled != Some(0) && step.start <= step.past.early_until;
+        if !changes.is_empty() || may_hear_early {
+            self.stirred = step.number;
+        }
         let heard = Heard {
             session: step.session,
             chance: step.chance,
@@ -891,8 +908,10 @@ impl<S: Sample> Running<S> {
             step_start: step.start,
             offset: 0,
             frames: step.session.step().samples(),
+            is_still: self.stirred < self.ran,
         };
         if !self.rests || heard.wakes() {
+            self.ran = step.number;
             node.begin_step(&heard.controls());
             node.compute(&mut Stretch::new(heard, audio, cv, notes));
             self.rests = node.end_step() == Activity::Resting;

@@ -564,6 +564,10 @@ pub(crate) struct Running<S> {
     pub(crate) parameters: Slots,
     /// By which of its parameters messages find it.
     pub(crate) names: Arc<[Name]>,
+    /// The last control step in which something that moves it may have done so, and the last one in
+    /// which it was not left out. Once the second is later, it knows where everything stands.
+    pub(crate) stirred: u64,
+    pub(crate) ran: u64,
     /// Whether it has not run yet.
     pub(crate) is_new: bool,
     /// Whether the edit that brings it has not applied yet. Until then only that edit runs it, and
@@ -611,6 +615,8 @@ impl<S> Default for Running<S> {
             latency: 0,
             parameters: Slots::default(),
             names: Arc::default(),
+            stirred: 0,
+            ran: 0,
             is_new: false,
             waits: false,
             stood: None,
@@ -678,6 +684,8 @@ pub(crate) struct Wiring<S> {
     /// The same where it does not change and the node stays, as for most nodes. They do not have to
     /// look at the list.
     pub(crate) settled: Option<u64>,
+    /// Whether CV reaches the node, which can move in every control step.
+    pub(crate) has_cv: bool,
 }
 
 /// By how many samples a node hears the music later, from some moment on.
@@ -699,6 +707,7 @@ impl<S> Default for Wiring<S> {
             leaves: None,
             lags: Vec::new(),
             settled: Some(0),
+            has_cv: false,
         }
     }
 }
@@ -1026,6 +1035,8 @@ impl LiveValues {
 )]
 pub(crate) struct Playing {
     pub(crate) value: LiveValue,
+    /// The node whose parameter it is. `None` for a gain.
+    pub(crate) owner: Option<Slot>,
     /// Where its base stood in the last control steps, if somebody hears the music later.
     pub(crate) past: Past<Stand>,
     /// Whether that moves, or has not stood still for long enough.
@@ -1045,6 +1056,7 @@ impl Playing {
     pub(crate) fn new(value: LiveValue, is_steered: bool) -> Self {
         Self {
             value,
+            owner: None,
             past: Past::default(),
             is_kept: false,
             is_steered,
@@ -1347,6 +1359,8 @@ impl<S: Sample> Wiring<S> {
                 wiring.add(part, link.place, layer);
             }
         }
+        let is_led = |edges: &Vec<_>| !edges.is_empty();
+        wiring.has_cv = !wiring.steered.is_empty() || wiring.inputs.cv.iter().any(is_led);
         wiring
     }
 

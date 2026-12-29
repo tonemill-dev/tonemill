@@ -157,6 +157,7 @@ For each audio input the type can say that the node only *listens* to it, as a c
 
 - Inputs and several outputs can be used side by side. For tests, a stretch can be made from plain samples.
 - A stretch is a control step. In a loop it can be shorter, down to one sample. The samples must be the same however a step is cut. What a node does once for each step it does in a method of its own, before the first stretch or after the last one. The first sees parameters, CV and the transport, but no sound. The second says whether the node rests.
+- The core says whether a node stands still: no parameter, no CV and no change of the transport has moved it since the last control step that it computed. Then it can keep what it worked out from them, such as the numbers of a filter, but not what follows from the time, such as the position. A node that never asks works them out again and gets the same.
 - For nodes that make sound, the core offers a tool that cuts a stretch where notes and transport change. It gives one piece after the other, each with the events at its beginning, and a piece is itself a stretch. So the author writes one loop for sound without changes, and pays nothing for it.
 - A type can ask to be called with whole steps only, and one that gives CV always is. So every loop that such a node is part of needs one loop delay of at least a control step, or the edit is refused.
 - Nodes are `Send`, and are never used by two threads at once. Node types and shared data are `Send` and `Sync`. Each side of the core can be moved to a thread.

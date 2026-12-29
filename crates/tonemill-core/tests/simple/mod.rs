@@ -6,9 +6,9 @@
 use std::collections::VecDeque;
 
 use tonemill_core::node::{
-    Activity, AudioInput, AudioInputs, AudioOutput, Channels, CvInput, CvInputs, CvOutput,
-    MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteInputs, NoteOutput, Place,
-    Session, Start, Stretch,
+    Activity, AudioInput, AudioInputs, AudioOutput, Channels, Controls, CvInput, CvInputs,
+    CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeType, NoteInput, NoteInputs,
+    NoteOutput, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Reading, Values};
 use tonemill_core::registry::Registry;
@@ -236,6 +236,18 @@ fn line<S: Sample, Q: AnyQuantity>(stretch: &Stretch<'_, S>, reading: Reading<Q>
     assert!(stretch.frames() <= values.len());
     stretch.write_line(reading, &mut values);
     values
+}
+
+/// What a node has read. It reads again only when the core says that something may have moved.
+struct Kept<T>(Option<T>);
+
+impl<T: Copy> Kept<T> {
+    fn read<S: Sample>(&mut self, controls: &Controls<'_, S>, read: impl FnOnce() -> T) -> T {
+        if !controls.are_still() {
+            self.0 = Some(read());
+        }
+        self.0.expect("nothing is still for a new node")
+    }
 }
 
 /// Declares a node type whose nodes are made of its places, with names for what the compiler does
@@ -788,6 +800,7 @@ impl<S: Sample> MakeNode<S> for Swing {
             output: start.place(PLAIN_CV_OUT)?,
             time: start.place(TIME)?,
             rate: start.place(RATE)?,
+            kept: Kept(None),
             phase: S::ZERO,
             cycle: None,
         })
@@ -800,6 +813,7 @@ pub(crate) struct SwingNode<S> {
     output: Place<CvOutput<Plain>>,
     time: Place<Time>,
     rate: Place<Rate>,
+    kept: Kept<(Reading<Seconds>, Reading<Hertz>, Option<QuarterNotes>)>,
     /// At the end of the last control step.
     phase: S,
     cycle: Option<QuarterNotes>,
@@ -807,10 +821,12 @@ pub(crate) struct SwingNode<S> {
 
 impl<S: Sample> Node<S> for SwingNode<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let (time, rate) = (stretch.parameter(self.time), stretch.parameter(self.rate));
+        let (time, rate, cycle) = self.kept.read(&stretch.controls(), || {
+            let (time, rate) = (stretch.parameter(self.time), stretch.parameter(self.rate));
+            (time, rate, stretch.cycle(self.rate))
+        });
         let ways = [line(stretch, time), line(stretch, rate)];
         let last = stretch.sample() + stretch.frames() as u64 - 1;
-        let cycle = stretch.cycle(self.rate);
         let before = std::mem::replace(&mut self.cycle, cycle);
         self.phase = S::from_f64(match cycle {
             Some(cycle) if before.is_none_or(|before| before == cycle) => {
@@ -883,6 +899,7 @@ impl<S: Sample> MakeNode<S> for Late {
             values: std::iter::repeat_n(S::ZERO, by).collect(),
             events: VecDeque::with_capacity(4096),
             by,
+            kept: Kept(None),
             has_begun: false,
         })
     }
@@ -900,13 +917,16 @@ struct LateNode<S> {
     values: VecDeque<S>,
     events: VecDeque<NoteEvent>,
     by: usize,
+    kept: Kept<(Reading<Ratio>, Reading<Plain>)>,
     has_begun: bool,
 }
 
 impl<S: Sample> Node<S> for LateNode<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
-        let level = line(stretch, stretch.parameter(self.level));
-        let mut cv = stretch.cv(self.cv);
+        let (level, mut cv) = self.kept.read(&stretch.controls(), || {
+            (stretch.parameter(self.level), stretch.cv(self.cv))
+        });
+        let level = line(stretch, level);
         if !std::mem::replace(&mut self.has_begun, true) {
             // What there is at the end of its first control step has always been there.
             cv.before = cv.now;
