@@ -120,7 +120,8 @@ impl<S: Sample> Table<S> {
     /// Reads `LANES` samples side by side, each on the cubic curve through the four points around it.
     #[inline]
     fn lanes<const LANES: usize>(&self, phases: &[u32], sound: &mut [S]) {
-        let [half, third, sixth] = [0.5, 1.0 / 3.0, 1.0 / 6.0].map(S::from_f64);
+        // The step between two phases is a power of two, so nothing is rounded twice.
+        let [half, third, sixth, one] = [0.5, 1.0 / 3.0, 1.0 / 6.0, 1.0 / CYCLE].map(S::from_f64);
         let mut points = [[S::ZERO; 4]; LANES];
         for (points, phase) in points.iter_mut().zip(phases) {
             let index = (phase >> self.shift) as usize;
@@ -129,7 +130,7 @@ impl<S: Sample> Table<S> {
         let mut parts = [S::ZERO; LANES];
         for (part, phase) in parts.iter_mut().zip(phases) {
             let rest = phase << (u32::BITS - self.shift);
-            *part = S::from_f64(f64::from(rest) * (1.0 / CYCLE));
+            *part = S::from_u32(rest) * one;
         }
         for ((sample, points), part) in sound.iter_mut().zip(&points).zip(&parts) {
             let [before, here, next, after] = *points;
@@ -215,7 +216,7 @@ impl<S: Sample> Wave<S> {
     /// If there are not as many phases as samples.
     pub fn read(&self, line: TableLine, first: usize, phases: &[u32], sound: &mut [S]) {
         assert_eq!(phases.len(), sound.len(), "a phase for each sample");
-        let mut blend = Blend::standing(&line);
+        let mut blend = self.blend(&line);
         for ((phases, sound), place) in (phases.chunks(LONGEST))
             .zip(sound.chunks_mut(LONGEST))
             .zip((first..).step_by(LONGEST))
@@ -246,7 +247,7 @@ impl<S: Sample> Wave<S> {
         sound: &mut [S],
     ) {
         assert_eq!(phases.len(), sound.len(), "a phase for each sample");
-        let mut blend = Blend::standing(&line);
+        let mut blend = self.blend(&line);
         let mut widths = [0.0; LONGEST];
         let (mut later, mut second) = ([0; LONGEST], [S::ZERO; LONGEST]);
         for ((phases, sound), place) in (phases.chunks(LONGEST))
@@ -267,23 +268,42 @@ impl<S: Sample> Wave<S> {
         }
     }
 
+    /// Finds the tables for a control step.
+    fn blend(&self, line: &TableLine) -> Blend<S> {
+        let richest = self.tables.len() - 1;
+        let [start, end] = [line.pitch.start(), line.pitch.end()]
+            .map(|pitch| Blend::at(line.highest, pitch, richest));
+        let (table, share) = end;
+        // The pitch goes in a line, so what holds at both ends holds in between.
+        if start == end && share == S::ONE {
+            return Blend::Alone(table);
+        }
+        Blend::Pairs {
+            richest,
+            tables: [table; LONGEST],
+            shares: [share; LONGEST],
+        }
+    }
+
     /// Reads up to `LONGEST` samples from the tables that belong to each.
     fn blended(&self, blend: &Blend<S>, phases: &[u32], sound: &mut [S]) {
-        let richest = self.tables.len() - 1;
+        let (tables, shares) = match blend {
+            Blend::Alone(table) => return self.tables[*table].read(phases, sound),
+            Blend::Pairs { tables, shares, .. } => (tables, shares),
+        };
         let mut start = 0;
-        for run in blend.octaves[..sound.len()].chunk_by(|one, next| one == next) {
+        for run in tables[..sound.len()].chunk_by(|one, next| one == next) {
             let range = start..start + run.len();
             start = range.end;
             let (phases, sound) = (&phases[range.clone()], &mut sound[range.clone()]);
-            let (octave, shares) = (run[0], &blend.shares[range]);
-            self.tables[octave.min(richest)].read(phases, sound);
-            // The richest table has no richer one into which it could fade.
-            if octave == 0 || octave > richest || shares.iter().all(|share| *share == S::ONE) {
+            let (table, shares) = (run[0], &shares[range]);
+            self.tables[table].read(phases, sound);
+            if shares.iter().all(|share| *share == S::ONE) {
                 continue;
             }
             let mut poorer = [S::ZERO; LONGEST];
             let poorer = &mut poorer[..sound.len()];
-            self.tables[octave - 1].read(phases, poorer);
+            self.tables[table - 1].read(phases, poorer);
             for ((sample, poorer), share) in sound.iter_mut().zip(poorer).zip(shares) {
                 // The same bits as without the other table.
                 if *share != S::ONE {
@@ -294,39 +314,49 @@ impl<S: Sample> Wave<S> {
     }
 }
 
-/// From which tables some samples come.
-struct Blend<S> {
-    /// The richer one of two neighbours, and its share.
-    octaves: [usize; LONGEST],
-    shares: [S; LONGEST],
+/// From which tables the samples of a control step come.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there is one at a time, on the stack"
+)]
+enum Blend<S> {
+    /// All of them from this one.
+    Alone(usize),
+    /// Each from two neighbours: the richer one, and its share.
+    Pairs {
+        tables: [usize; LONGEST],
+        shares: [S; LONGEST],
+        /// The richest one that there is.
+        richest: usize,
+    },
 }
 
 impl<S: Sample> Blend<S> {
-    /// For the end of a line, where it stands still.
-    fn standing(line: &TableLine) -> Self {
-        let (octave, share) = Self::at(line.highest, line.pitch.end());
-        Self {
-            octaves: [octave; LONGEST],
-            shares: [share; LONGEST],
-        }
-    }
-
     /// For so many samples from a place in the control step on.
     fn follow(&mut self, line: &TableLine, place: usize, samples: usize) {
+        let Self::Pairs {
+            tables,
+            shares,
+            richest,
+        } = self
+        else {
+            return;
+        };
         if line.pitch.is_still() {
             return;
         }
         let mut pitches = [0.0; LONGEST];
         line.pitch.write(place, &mut pitches[..samples]);
-        let blends = self.octaves.iter_mut().zip(&mut self.shares);
-        for ((octave, share), pitch) in blends.zip(&pitches[..samples]) {
-            (*octave, *share) = Self::at(line.highest, *pitch);
+        let blends = tables.iter_mut().zip(shares);
+        for ((table, share), pitch) in blends.zip(&pitches[..samples]) {
+            (*table, *share) = Self::at(line.highest, *pitch, *richest);
         }
     }
 
-    /// For one sample. The harmonics of the pitch may go up to `highest`.
+    /// The richer table for one sample, and its share. The harmonics of the pitch may go up to
+    /// `highest`.
     #[inline]
-    fn at(highest: f64, pitch: f64) -> (usize, S) {
+    fn at(highest: f64, pitch: f64, richest: usize) -> (usize, S) {
         const FRACTION: u32 = f64::MANTISSA_DIGITS - 1;
         const ONE: u64 = 1.0_f64.to_bits();
         /// One over the way from a power of two to the middle of the octave above it.
@@ -336,6 +366,10 @@ impl<S: Sample> Blend<S> {
         let room = math::max(highest / pitch, 1.0).to_bits() - ONE;
         // The exponent counts octaves, and the fraction is the place between two of them.
         let octave = (room >> FRACTION) as usize;
+        // The first table has no poorer one beside it, and the richest one no richer one.
+        if octave == 0 || octave > richest {
+            return (octave.min(richest), S::ONE);
+        }
         let place = f64::from_bits(room & ((1 << FRACTION) - 1) | ONE) - 1.0;
         let share = math::min(place * TO_MIDDLE, 1.0);
         (octave, S::from_f64(share * share * (3.0 - 2.0 * share)))

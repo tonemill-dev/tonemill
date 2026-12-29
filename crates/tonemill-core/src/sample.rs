@@ -43,6 +43,11 @@ pub trait Sample:
     #[must_use]
     fn from_f64(value: f64) -> Self;
 
+    /// The nearest value of this type to a whole number, such as the place of a sample. It is the same
+    /// as by way of an `f64`, in one step.
+    #[must_use]
+    fn from_u32(value: u32) -> Self;
+
     /// The value without its sign.
     #[must_use]
     fn abs(self) -> Self;
@@ -66,6 +71,12 @@ impl Sample for f32 {
     #[inline]
     #[expect(clippy::cast_possible_truncation, reason = "it rounds to the nearest")]
     fn from_f64(value: f64) -> Self {
+        value as Self
+    }
+
+    #[inline]
+    #[expect(clippy::cast_precision_loss, reason = "it rounds to the nearest")]
+    fn from_u32(value: u32) -> Self {
         value as Self
     }
 
@@ -95,6 +106,11 @@ impl Sample for f64 {
     #[inline]
     fn from_f64(value: f64) -> Self {
         value
+    }
+
+    #[inline]
+    fn from_u32(value: u32) -> Self {
+        value.into()
     }
 
     #[inline]
