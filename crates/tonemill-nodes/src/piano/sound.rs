@@ -139,6 +139,65 @@ impl<S: Sample> Group<S> {
     }
 }
 
+/// The gains of the partials of a note, as logarithms, and the way they go to others.
+///
+/// The turns of the tones hold how fast the gains grow. So the tones have to follow once when a way
+/// begins, and once more when it is over.
+#[derive(Debug)]
+struct Gains {
+    /// Where they are or go, and by how much they grow in a second until they are there.
+    goals: [f64; PARTIALS],
+    grows: [f64; PARTIALS],
+    /// How many samples this takes.
+    left: usize,
+    is_moving: bool,
+    /// Those from this one on belong to partials that do not sound.
+    used: usize,
+}
+
+impl Gains {
+    /// All partials as the hammer made them.
+    const USUAL: Self = Self {
+        goals: [0.0; PARTIALS],
+        grows: [0.0; PARTIALS],
+        left: 0,
+        is_moving: false,
+        used: 0,
+    };
+
+    /// Begins a way to other gains, or goes on with the one it is on, at a sample that is so many
+    /// samples before the end of a control step.
+    fn go(&mut self, to: Option<&Loudness>, ahead: usize, step: usize, rate: SampleRate) {
+        let each_second = f64::from(rate.hz());
+        let behind = number(self.left) / each_second;
+        self.left = match (to, self.left) {
+            (None, 0) => 0,
+            // The turns only change when the note follows again, so this ends with a control step.
+            (None, left) => ahead + left.saturating_sub(ahead).next_multiple_of(step),
+            (Some(_), _) => ahead + whole(GLIDES * each_second).next_multiple_of(step),
+        };
+        self.is_moving = self.left > 0;
+        let gains = self.goals[..self.used].iter_mut().zip(&mut self.grows);
+        for (partial, (goal, grows)) in gains.enumerate() {
+            // Where it is by now, which is not where it was to go if something else came between.
+            let here = *goal - *grows * behind;
+            if let Some(to) = to {
+                *goal = math::ln(to.of(math::log2(number(partial + 1))));
+            }
+            *grows = if self.is_moving {
+                (*goal - here) * each_second / number(self.left)
+            } else {
+                0.0
+            };
+        }
+    }
+
+    /// Lets some samples pass.
+    fn pass(&mut self, samples: usize) {
+        self.left = self.left.saturating_sub(samples);
+    }
+}
+
 /// The sound of one note.
 #[derive(Debug)]
 pub(super) struct Sound<S> {
@@ -161,14 +220,8 @@ pub(super) struct Sound<S> {
     used: usize,
     /// By how many samples the tones are behind what was heard.
     behind: usize,
-    /// The gains that the partials have or are on the way to, as logarithms, by how much they grow in a
-    /// second until they are there, and how many samples this takes. The tones wait for the end of the
-    /// onset, and so does this. Those after the highest partial that sounds have none.
-    gains: [f64; PARTIALS],
-    grows: [f64; PARTIALS],
-    left: usize,
-    is_moving: bool,
-    partials: usize,
+    /// The tones wait for the end of the onset, and so do these.
+    gains: Gains,
     /// How many control steps it has sounded.
     steps: u32,
     /// How far the note as a whole is to the right, where its end is, how much it moves there with each
@@ -205,11 +258,7 @@ impl<S: Sample> Sound<S> {
             count: 0,
             used: 0,
             behind: 0,
-            gains: [0.0; PARTIALS],
-            grows: [0.0; PARTIALS],
-            left: 0,
-            is_moving: false,
-            partials: 0,
+            gains: Gains::USUAL,
             steps: 0,
             lean: S::ZERO,
             lean_at_end: S::ZERO,
@@ -260,8 +309,7 @@ impl<S: Sample> Sound<S> {
             loudness: Loudness::new([self.struck; 2], 0.0),
             ..self.motion_of(&self.causes(note, now, sample))
         };
-        self.gains = [0.0; PARTIALS];
-        (self.left, self.is_moving, self.partials) = (0, false, 0);
+        self.gains = Gains::USUAL;
         self.is_stale = true;
 
         let velocity = 1.0 - now.velocity * (1.0 - note.velocity().get());
@@ -301,7 +349,7 @@ impl<S: Sample> Sound<S> {
                 .turns
                 .set(lane, self.motion.turn(part, 0.0, self.rate));
             self.parts[self.count] = index;
-            self.partials = self.partials.max(part.partial + 1);
+            self.gains.used = self.gains.used.max(part.partial + 1);
             self.count += 1;
         }
         self.used = self.count.div_ceil(LANES);
@@ -354,38 +402,17 @@ impl<S: Sample> Sound<S> {
         self.is_stale = false;
         self.note = Some(*note);
         let causes = self.causes(note, now, sample);
-        if self.causes == Some(causes) && !self.is_moving {
+        if self.causes == Some(causes) && !self.gains.is_moving {
             return;
         }
         self.causes = Some(causes);
         let motion = self.motion_of(&causes);
-        if motion == self.motion && !self.is_moving {
+        if motion == self.motion && !self.gains.is_moving {
             return;
         }
         let is_other = motion.loudness != self.motion.loudness;
-        let each_second = f64::from(self.rate.hz());
-        let behind = number(self.left) / each_second;
-        self.left = match (is_other, self.left) {
-            (false, 0) => 0,
-            // The turns only change when the note follows again, so this ends with a control step.
-            (false, left) => ahead + left.saturating_sub(ahead).next_multiple_of(self.step),
-            (true, _) => ahead + whole(GLIDES * each_second).next_multiple_of(self.step),
-        };
-        self.is_moving = self.left > 0;
-        let gains = self.gains[..self.partials].iter_mut();
-        let gains = gains.zip(&mut self.grows);
-        for (partial, (gain, grows)) in gains.enumerate() {
-            // Where it is by now, which is not where it was to go if something else came between.
-            let here = *gain - *grows * behind;
-            if is_other {
-                *gain = math::ln(motion.loudness.of(math::log2(number(partial + 1))));
-            }
-            *grows = if self.is_moving {
-                (*gain - here) * each_second / number(self.left)
-            } else {
-                0.0
-            };
-        }
+        let to = is_other.then_some(&motion.loudness);
+        self.gains.go(to, ahead, self.step, self.rate);
         self.motion = motion;
         self.settle();
         let parts = &self.grand.key(self.key).parts;
@@ -393,7 +420,7 @@ impl<S: Sample> Sound<S> {
             let group = &mut self.groups[tone / LANES];
             if !group.is_silent {
                 let part = &parts[usize::from(*part)];
-                let turn = motion.turn(part, self.grows[part.partial], self.rate);
+                let turn = motion.turn(part, self.gains.grows[part.partial], self.rate);
                 group.turns.set(tone % LANES, turn);
             }
         }
@@ -446,7 +473,7 @@ impl<S: Sample> Strike<S> for Sound<S> {
             }
         }
         let ringing = &mut force[rings_from..];
-        self.left = self.left.saturating_sub(ringing.len());
+        self.gains.pass(ringing.len());
         for force in ringing.chunks_mut(BLOCK) {
             let mut sums = [Four::ZERO; BLOCK];
             let sums = &mut sums[..force.len()];
