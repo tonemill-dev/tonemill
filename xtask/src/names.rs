@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-use crate::parts::PARTS;
+use crate::parts::find;
 
 /// A name that ends like this is a file, also without a folder before it.
 const ENDINGS: [&str; 13] = [
@@ -235,7 +235,7 @@ impl Repository {
         };
         match own {
             ["cargo", "xtask", "check", parts @ ..] => {
-                let is_known = |name: &str| PARTS.iter().any(|part| part.name == name);
+                let is_known = |name: &str| find(name).is_some();
                 let mut names = parts.iter().filter(|word| !is_free(word));
                 let unknown = names.find(|name| !is_known(name))?;
                 Some(format!("`cargo xtask check` has no part {unknown}"))

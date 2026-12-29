@@ -12,6 +12,6 @@
 
 What needs care here:
 
-- A check that is added needs an entry in `PARTS` and a step in `.github/workflows/ci.yml`.
+- A check that is added needs an entry in `PARTS` and a step in `.github/workflows/ci.yml`. In `OTHERS` is what runs only when it is named, as `.github/workflows/daily.yml` does.
 - Everything depends on the standard library alone, so that each job of CI builds it within moments.
 - The part `instructions` looks at paths in backticks, links, skills, names of crates, tests and examples after `cargo`, and scripts after `npm run`. A path counts as found when it is there from any folder on, so `src/lib.rs` always is. Whether a sentence is true, nothing checks. Each fact therefore belongs in one place, to which the others point.

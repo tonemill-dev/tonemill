@@ -1,4 +1,4 @@
-//! The checks of a pull request. This is the only list of them: CI runs these parts by their names.
+//! The checks. This is the only list of them: CI runs these parts by their names.
 
 use std::io;
 use std::path::Path;
@@ -38,6 +38,7 @@ const fn run(line: &'static str) -> Step {
     })
 }
 
+/// The checks of a pull request.
 pub(crate) static PARTS: [Part; 13] = [
     Part {
         name: "format",
@@ -83,18 +84,27 @@ pub(crate) static PARTS: [Part; 13] = [
             is_apart: false,
         })],
     },
+    // Without `--tests`, Cargo would build the examples too, which the part `lints` checks.
     Part {
         name: "tests",
         about: "all tests",
-        steps: &[run("cargo test --workspace --locked")],
+        steps: &[
+            run("cargo test --workspace --tests --locked"),
+            run("cargo test --workspace --doc --locked"),
+        ],
     },
-    // The reports take long, and the part `reports` runs their program in WASM.
+    // They compare samples of every node bit for bit. The other tests measure what follows from such samples,
+    // and run on every platform once a day.
     Part {
         name: "wasm-tests",
-        about: "the tests in WASM, with wasmtime",
-        steps: &[run(
-            "cargo test --workspace --exclude tonemill-reports --locked --target wasm32-wasip1",
-        )],
+        about: "in WASM, with wasmtime, the tests that a platform could change",
+        steps: &[
+            run("cargo test -p tonemill-core --tests --locked --target wasm32-wasip1"),
+            run("cargo test -p tonemill-nodes --test tools --locked --target wasm32-wasip1"),
+            run(
+                "cargo test -p tonemill-nodes --test nodes --locked --target wasm32-wasip1 -- every_node:: every_instrument:: control::",
+            ),
+        ],
     },
     Part {
         name: "wasm-build",
@@ -136,6 +146,33 @@ pub(crate) static PARTS: [Part; 13] = [
     },
 ];
 
+/// What runs only when it is named.
+pub(crate) static OTHERS: [Part; 2] = [
+    Part {
+        name: "platform-tests",
+        about: "the same as wasm-tests, on the processor of this computer",
+        steps: &[
+            run("cargo test -p tonemill-core --tests --locked"),
+            run("cargo test -p tonemill-nodes --test tools --locked"),
+            run(
+                "cargo test -p tonemill-nodes --test nodes --locked -- every_node:: every_instrument:: control::",
+            ),
+        ],
+    },
+    Part {
+        name: "all-wasm-tests",
+        about: "all tests in WASM, which takes long",
+        steps: &[
+            run("cargo test --workspace --exclude xtask --tests --locked --target wasm32-wasip1"),
+            run("cargo test --workspace --exclude xtask --doc --locked --target wasm32-wasip1"),
+        ],
+    },
+];
+
+pub(crate) fn find(name: &str) -> Option<&'static Part> {
+    PARTS.iter().chain(&OTHERS).find(|part| part.name == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,12 +190,39 @@ mod tests {
     }
 
     #[test]
-    fn ci_runs_every_part_and_the_tests_on_two_processors() {
+    fn ci_runs_every_part_and_some_tests_on_another_processor() {
         let mut expected: Vec<_> = PARTS.iter().map(|part| part.name).collect();
         expected.retain(|name| *name != NOT_IN_CI);
-        expected.push("tests");
+        expected.push("platform-tests");
         expected.sort_unstable();
         let workflow = include_str!("../../.github/workflows/ci.yml");
         assert_eq!(in_workflow(workflow), expected);
+    }
+
+    #[test]
+    fn all_tests_run_on_every_platform_once_a_day() {
+        let workflow = include_str!("../../.github/workflows/daily.yml");
+        assert_eq!(in_workflow(workflow), ["all-wasm-tests", "tests"]);
+        assert!(workflow.contains("runner: [ubuntu-latest, ubuntu-24.04-arm]"));
+    }
+
+    #[test]
+    fn the_same_tests_run_on_each_platform() {
+        const IN_WASM: &str = " --target wasm32-wasip1";
+        let lines = |name| {
+            let steps = find(name).expect("it is there").steps.iter();
+            let lines = steps.map(|step| match step {
+                Step::Run(command) => command.line,
+                Step::Look(_) => panic!("only commands"),
+            });
+            lines.collect::<Vec<_>>()
+        };
+        for name in ["wasm-tests", "all-wasm-tests"] {
+            let mut lines = lines(name).into_iter();
+            assert!(lines.all(|line| line.contains(IN_WASM)), "{name}");
+        }
+        let in_wasm = lines("wasm-tests").into_iter();
+        let here: Vec<_> = in_wasm.map(|line| line.replace(IN_WASM, "")).collect();
+        assert_eq!(here, lines("platform-tests"));
     }
 }

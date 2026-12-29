@@ -614,14 +614,12 @@ fn brushes_tap_and_sweep() {
     };
     for slower in [1.0, 2.0] {
         let once = around(Sound::BrushSweep, slower);
-        println!("{once:?}");
         let [_, middle, _, end, after] = once;
         assert!(
             is_faster(middle, end) && rings_on(after, middle),
             "{slower}: {once:?}"
         );
         let twice = around(Sound::BrushDoubleSweep, slower);
-        println!("{twice:?}");
         let [there, turn, back, _, after] = twice;
         assert!(
             is_faster(there, turn) && is_faster(back, turn) && rings_on(after, back),
