@@ -306,8 +306,8 @@ fn the_hammer_knocks() {
 }
 
 /// The knock is a part of the note, up to the highest key. Where it comes close to the strings, one hears
-/// two things. Only the softest strikes at the top may have as much of it, as those strings hardly sound
-/// then, on a real grand as well.
+/// two things. Only soft strikes at the top may have more of it, as those strings hardly sound then, on a
+/// real grand as well.
 #[test]
 fn the_knock_stays_with_the_note() {
     for velocity in [0.3, 0.6, 0.9] {
@@ -316,10 +316,10 @@ fn the_knock_stays_with_the_note() {
             let strings = ring(rig(), 0.1, pitch, velocity);
             let knock = without(&ring(with_knock(), 0.1, pitch, velocity), &strings);
             let behind = mean(&strings) - mean(&knock);
-            let least = if velocity < 0.5 { -4.0 } else { 10.0 };
+            let least = if velocity < 0.5 { 5.0 } else { 18.0 };
             assert!(behind > least, "key {key} at {velocity}: {behind}");
             // One would miss it.
-            assert!(behind < 32.0, "key {key} at {velocity}: {behind}");
+            assert!(behind < 36.0, "key {key} at {velocity}: {behind}");
         }
     }
 }

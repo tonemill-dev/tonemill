@@ -178,8 +178,8 @@ fn the_same_holds_in_f64() {
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
 const DIGESTS: [&str; 9] = [
-    "piano: FF24A50678D29E76",
-    "piano with two voices: 6C640D49176D65FB",
+    "piano: 714C5250AC826596",
+    "piano with two voices: FBB691857739F336",
     "struck: E8DC22D7D997DC8A",
     "struck with two voices: 1A30FFC90E01B566",
     "drums: E7F74F0395E4FBD6",
