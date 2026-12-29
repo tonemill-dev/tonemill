@@ -397,7 +397,7 @@ fn a_value_does_not_reach_what_replaces_its_node_after_a_wait() {
 }
 
 #[test]
-fn cv_fades_if_the_second_of_two_edits_for_one_moment_comes_late() {
+fn cv_fades_if_all_but_the_first_of_three_edits_for_one_moment_come_late() {
     // A follower gives the sum of a whole control step.
     let cv = |amount: f64| {
         let to = Target::parameter(NodeId::new(5), LEVEL, CvAction::Moves);
@@ -415,6 +415,7 @@ fn cv_fades_if_the_second_of_two_edits_for_one_moment_comes_late() {
     let (mut device, mut audio) = Device::start(&graph(&before));
     device.waiting = vec![
         (0, edit(3000, first)),
+        (2944, edit(3000, vec![lead(7, cv(-0.2 / 32.0))])),
         (2944, edit(3000, vec![lead(7, cv(-0.5 / 32.0))])),
     ];
     device.send_due();
