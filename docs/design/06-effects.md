@@ -28,10 +28,10 @@ A mix needs a small set of effects that are good enough to finish music with. Th
 
 **The oversampler** raises the rate, lets the node compute, and lowers it again. Both ways can be used alone. Its filters delay every frequency by the same whole number of samples, because a path beside it can only be lined up with a delay that is the same for all. Where no other path carries the same sound, as inside an instrument, it can use filters with minimum phase instead. They report no latency.
 
-| Profile | Factor for saturation | Delay in samples | Cost in stereo, per second of sound | False tones from sines at full scale |
+| Profile | Factor for saturation | Delay in samples | Cost of a saturation | False tones from sines at full scale |
 |---|---|---|---|---|
-| Render | 32 | 89 | 5.8 ms | -104 dB at worst, driven 16 times |
-| Draft | 4 | 69 | 1.2 ms | -93 dB at worst, driven once |
+| Render | 32 | 89 | About three times that in *draft* | -104 dB at worst, driven 16 times |
+| Draft | 4 | 69 | About that of a compressor | -93 dB at worst, driven once |
 
 The numbers are measured at 48 kHz, and the worst case at 44.1 kHz, with sines up to 20 kHz. Uses that need less take a lower factor.
 

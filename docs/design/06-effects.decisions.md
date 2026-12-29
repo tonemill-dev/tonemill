@@ -5,8 +5,8 @@ Measured on one computer in steps of 32 samples. The numbers serve to compare.
 | # | Decision | By | Why |
 |---|----------|----|-----|
 | 1 | Filters of the oversampler: 159, 27, 15, 11 and 7 points for *render*, 127 and 23 for *draft* | design | Flat to 0.0001 dB up to 20 kHz at 44.1 kHz. With 127 points in front, *render* stops at -102 dB |
-| 2 | The reverb takes over a method that is proven in another engine, with line lengths in seconds | design | At 48 kHz it takes 8.4 ms for a second of sound in stereo and 1.1 MB. The 2.2 ms that were planned are out of reach for 32 lines with two mixing stages before them, and even 16 lines take twice that. With 16 lines and one stage inside the loop, the level swung by up to 7 dB in the first 100 ms |
-| 3 | A curve is fitted to the analog one at 24 places when a value moves | design | 4.6 µs for one band. For 5% of shelves the fit finds no solution and a formula takes over; the promise includes them |
+| 2 | The reverb takes over a method that is proven in another engine, with line lengths in seconds | design | With the saturation in *render*, it is the most expensive effect, and takes 1.1 MB at 48 kHz. The time that was planned is a third of what 32 lines with two mixing stages before them need, and even 16 lines need half as much again. With 16 lines and one stage inside the loop, the level swung by up to 7 dB in the first 100 ms |
+| 3 | A curve is fitted to the analog one at 24 places when a value moves | design | Less than a microsecond for one band. For 5% of shelves the fit finds no solution and a formula takes over; the promise includes them |
 | 4 | Low and high cuts get the same fit | design | With a known formula they miss by up to 1.7 and 5.6 dB near 20 kHz at 44.1 kHz |
 | 5 | The compressor smooths its level over 5 ms, with the turned copy in *draft* too | design | A cheaper level left harmonics of the bass at -61 dB, and the compressor reacted otherwise than in *render*. The copy costs 0.5 ms for a second of sound in stereo |
 | 6 | Fades of the delay take 50 ms unless told otherwise | design | Short enough to follow a hand, long enough not to click |

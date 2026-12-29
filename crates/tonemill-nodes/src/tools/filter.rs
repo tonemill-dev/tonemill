@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
-use tonemill_core::{ControlStep, Sample, SampleRate, math};
+use tonemill_core::{AudioMut, ControlStep, Sample, SampleRate, math};
 
 use super::channels::Channels;
 use super::memory::{Memory, QUIETEST, settle};
@@ -89,10 +89,10 @@ impl Band {
         // response to another: the first part goes with its square, and the last one with one over
         // it.
         let scale = 1.0 / (below.0[0] * below.0[2]).sqrt();
-        Response {
-            above: above.raised(scale * math::db_to_gain(2.0 * boost.raised)),
-            below: below.raised(scale),
-        }
+        Response::new(
+            above.raised(scale * math::db_to_gain(2.0 * boost.raised)),
+            below.raised(scale),
+        )
     }
 }
 
@@ -410,21 +410,42 @@ fn solve(mut rows: [[f64; 4]; 4], mut target: [f64; 4]) -> [f64; 4] {
 /// on the way than at both ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Response {
-    pub(super) above: Power,
+    above: Power,
     /// Never 0 at 0 Hz.
-    pub(super) below: Power,
+    below: Power,
+    /// What follows from both. A filter that stands still would compute it again for each stretch.
+    next: Next,
 }
 
 impl Response {
+    fn new(above: Power, below: Power) -> Self {
+        Self {
+            above,
+            below,
+            next: Next(Next::numbers(above, below)),
+        }
+    }
+
     /// Whether it leaves the sound as it is.
     fn is_neutral(&self) -> bool {
         self.above == self.below
     }
 
-    fn toward(&self, other: &Self, share: f64) -> Self {
-        Self {
-            above: self.above.toward(other.above, share),
-            below: self.below.toward(other.below, share),
+    /// Works out what a filter does at these shares of the way to another response.
+    fn go_toward(&self, other: &Self, shares: &[f64; AT_ONCE], result: &mut [Next; AT_ONCE]) {
+        // One kind of number after the other, so that the compiler computes several places at once.
+        let mut rows = [[0.0; AT_ONCE]; 6];
+        for (place, share) in shares.iter().enumerate() {
+            let numbers = Next::numbers(
+                self.above.toward(other.above, *share),
+                self.below.toward(other.below, *share),
+            );
+            for (row, number) in rows.iter_mut().zip(numbers) {
+                row[place] = number;
+            }
+        }
+        for (place, next) in result.iter_mut().enumerate() {
+            *next = Next(rows.each_ref().map(|row| row[place]));
         }
     }
 }
@@ -548,21 +569,7 @@ impl Filter {
         first: usize,
         channels: impl IntoIterator<Item = &'a mut [S]>,
     ) {
-        let mut channels = Channels::new(channels);
-        for states in self.channels.chunks_mut(2) {
-            match states {
-                [one, two] => {
-                    let sound = [channels.next(), channels.next()];
-                    run(response, first, [one, two], sound);
-                }
-                states => {
-                    for state in states {
-                        run(response, first, [state], [channels.next()]);
-                    }
-                }
-            }
-        }
-        channels.end();
+        process_all([(self, response)], first, channels);
     }
 }
 
@@ -576,73 +583,138 @@ impl Memory for Filter {
     }
 }
 
-/// Filters some channels side by side.
-fn run<S: Sample, const LANES: usize>(
-    line: &ResponseLine,
+/// Lets a stretch of sound, which begins at sample `first` of the control step, go through any number
+/// of filters, one after the other.
+///
+/// Each sample of a filter has to wait for the one before. In the meantime a processor computes what
+/// the other filters do, so that several take little more time than one.
+pub(crate) fn process_in_turn<'f, S: Sample>(
+    filters: impl IntoIterator<Item = (&'f mut Filter, &'f ResponseLine)>,
     first: usize,
-    states: [&mut [f64; 2]; LANES],
+    sound: &mut AudioMut<'_, S>,
+) {
+    let mut filters = filters.into_iter();
+    loop {
+        // With more at once, a processor would run out of places for their numbers.
+        match [(); 4].map(|()| filters.next()) {
+            [None, ..] => return,
+            [Some(a), None, ..] => process_all([a], first, sound.channels_mut()),
+            [Some(a), Some(b), None, _] => process_all([a, b], first, sound.channels_mut()),
+            [Some(a), Some(b), Some(c), None] => {
+                process_all([a, b, c], first, sound.channels_mut());
+            }
+            [Some(a), Some(b), Some(c), Some(d)] => {
+                process_all([a, b, c, d], first, sound.channels_mut());
+            }
+        }
+    }
+}
+
+/// The same for a few filters.
+pub(crate) fn process_all<'a, S: Sample, const FILTERS: usize>(
+    mut filters: [(&mut Filter, &ResponseLine); FILTERS],
+    first: usize,
+    channels: impl IntoIterator<Item = &'a mut [S]>,
+) {
+    let mut channels = Channels::new(channels);
+    let count = filters
+        .first()
+        .map_or(0, |(filter, _)| filter.channels.len());
+    // Two channels fit into one vector.
+    for place in (0..count).step_by(2) {
+        let filters = filters.each_mut();
+        let filters = filters.map(|(filter, line)| (&mut filter.channels[place..], &**line));
+        if place + 1 < count {
+            run(filters, first, [channels.next(), channels.next()]);
+        } else {
+            run(filters, first, [channels.next()]);
+        }
+    }
+    channels.end();
+}
+
+/// For so many samples at a time, the numbers of a filter that moves are worked out.
+const AT_ONCE: usize = 8;
+
+/// Lets some channels, side by side, go through filters. Each of these has its states for them.
+fn run<S: Sample, const FILTERS: usize, const LANES: usize>(
+    filters: [(&mut [[f64; 2]], &ResponseLine); FILTERS],
+    first: usize,
     mut sound: [&mut [S]; LANES],
 ) {
-    let mut lanes = Lanes::<LANES> {
+    let samples = sound.first().map_or(0, |sound| sound.len());
+    let ways = filters
+        .each_ref()
+        .map(|(_, line)| Way::new(line, first, samples));
+    let are_neutral = ways.each_ref().map(|way| way.is_neutral);
+    let mut states = filters.each_ref().map(|(states, _)| Lanes::<LANES> {
         first: std::array::from_fn(|lane| states[lane][0]),
         second: std::array::from_fn(|lane| states[lane][1]),
-    };
-    let samples = sound.first().map_or(0, |sound| sound.len());
-    let way = Way::new(line, first, samples);
-    for place in 0..samples {
-        let mut moving = None;
-        let gains = way.gains(place, &mut moving);
-        let input: [f64; LANES] = std::array::from_fn(|lane| sound[lane][place].into());
-        let result = lanes.next(gains, input);
-        // The states go on listening, so that nothing clicks once the band changes something.
-        if !way.is_neutral {
-            for (sound, result) in sound.iter_mut().zip(result) {
-                sound[place] = S::from_f64(result);
-            }
-        }
-    }
-    for (lane, state) in states.into_iter().enumerate() {
-        *state = [lanes.first[lane], lanes.second[lane]];
-    }
-}
-
-/// Filters one channel with two filters, one after the other. That gives the same bits as if each had
-/// the stretch for itself, but a processor computes much of both at once.
-pub(crate) fn process_both<S: Sample>(
-    filters: [&mut Filter; 2],
-    responses: [&ResponseLine; 2],
-    first: usize,
-    sound: &mut [S],
-) {
-    let ways = responses.map(|line| Way::new(line, first, sound.len()));
-    let mut lanes = filters.each_ref().map(|filter| {
-        let [first, second] = filter.channels[0];
-        Lanes::<1> {
-            first: [first],
-            second: [second],
-        }
     });
-    for (place, sample) in sound.iter_mut().enumerate() {
-        for (way, lanes) in ways.iter().zip(&mut lanes) {
-            let mut moving = None;
-            let [result] = lanes.next(way.gains(place, &mut moving), [(*sample).into()]);
-            if !way.is_neutral {
-                *sample = S::from_f64(result);
+
+    let still = ways.each_ref().map(|way| &way.line.to.next);
+    let moving = ways.iter().fold(0, |most, way| most.max(way.before_end));
+    if moving > 0 {
+        let mut numbers = [[Next([0.0; 6]); AT_ONCE]; FILTERS];
+        for start in (0..moving).step_by(AT_ONCE) {
+            for (way, numbers) in ways.iter().zip(&mut numbers) {
+                way.go_on(start, numbers);
             }
+            let places = (start..moving).zip(0..AT_ONCE).map(|(place, index)| {
+                let numbers = std::array::from_fn(|filter| {
+                    if ways[filter].before_end == 0 {
+                        still[filter]
+                    } else {
+                        &numbers[filter][index]
+                    }
+                });
+                (place, numbers)
+            });
+            states = follow(states, are_neutral, &mut sound, places);
         }
     }
-    for (filter, lanes) in filters.into_iter().zip(lanes) {
-        filter.channels[0] = [lanes.first[0], lanes.second[0]];
+    let places = (moving..samples).map(|place| (place, still));
+    states = follow(states, are_neutral, &mut sound, places);
+
+    for ((all, _), lanes) in filters.into_iter().zip(states) {
+        for (state, values) in all
+            .iter_mut()
+            .zip(lanes.first.into_iter().zip(lanes.second))
+        {
+            *state = values.into();
+        }
     }
 }
 
-/// The gains of a filter in a stretch of a control step.
+/// Lets the samples at some places go through all filters, each with its numbers there.
+fn follow<'n, S: Sample, const FILTERS: usize, const LANES: usize>(
+    mut states: [Lanes<LANES>; FILTERS],
+    are_neutral: [bool; FILTERS],
+    sound: &mut [&mut [S]; LANES],
+    places: impl Iterator<Item = (usize, [&'n Next; FILTERS])>,
+) -> [Lanes<LANES>; FILTERS] {
+    for (place, numbers) in places {
+        let mut values = sound.each_ref().map(|sound| sound[place].into());
+        for ((states, numbers), is_neutral) in states.iter_mut().zip(numbers).zip(are_neutral) {
+            let result = states.next(numbers, values);
+            // The states go on listening, so that nothing clicks once the band changes something.
+            if !is_neutral {
+                values = result;
+            }
+        }
+        for (sound, value) in sound.iter_mut().zip(values) {
+            sound[place] = S::from_f64(value);
+        }
+    }
+    states
+}
+
+/// What a filter does in a stretch of a control step.
 struct Way<'l> {
     line: &'l ResponseLine,
     first: usize,
     /// How many samples of the stretch come before its end.
     before_end: usize,
-    end: Gains,
     is_neutral: bool,
 }
 
@@ -657,19 +729,18 @@ impl<'l> Way<'l> {
             line,
             first,
             before_end,
-            end: Gains::of(&line.to),
             is_neutral: line.from.is_neutral() && line.to.is_neutral(),
         }
     }
 
-    /// Those at a place in the stretch. `moving` is memory for them.
-    #[inline]
-    fn gains<'g>(&'g self, place: usize, moving: &'g mut Option<Gains>) -> &'g Gains {
-        if place >= self.before_end {
-            return &self.end;
+    /// If it moves, works out what it does at some places of the stretch, beginning with this one.
+    fn go_on(&self, start: usize, numbers: &mut [Next; AT_ONCE]) {
+        if self.before_end > 0 {
+            let ResponseLine { from, to, step } = self.line;
+            let place = |index: usize| number(self.first + start + index + 1);
+            let shares = std::array::from_fn(|index| place(index) / number(step.samples()));
+            from.go_toward(to, &shares, numbers);
         }
-        let share = number(self.first + place + 1) / number(self.line.step.samples());
-        moving.insert(Gains::of(&self.line.from.toward(&self.line.to, share)))
     }
 }
 
@@ -698,12 +769,12 @@ pub(super) struct Gains {
 
 impl Parts {
     #[inline]
-    pub(super) fn of(response: &Response) -> Self {
-        let Power([one, first, second]) = response.below;
+    pub(super) fn of(above: Power, below: Power) -> Self {
+        let Power([one, first, second]) = below;
         let square = (one / second).sqrt();
         let to_middle = square / one;
 
-        let Power([low, band, high]) = response.above;
+        let Power([low, band, high]) = above;
         let low = (low / one).sqrt();
         let high = (high / second).sqrt();
         Self {
@@ -735,13 +806,37 @@ impl Parts {
     }
 }
 
-impl Gains {
+/// The same worked out for a whole sample, with less to compute for each: what of the first state,
+/// and of the distance between the sound and the second one, is in both of them next.
+///
+/// These are: what the first state keeps of itself, what goes from the first state into the second
+/// and from that distance into the first, what goes from the distance into the second, and how much
+/// of the sound and of both states is in the result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Next([f64; 6]);
+
+impl Next {
     #[inline]
-    fn of(response: &Response) -> Self {
-        Parts::of(response).gains()
+    fn numbers(above: Power, below: Power) -> [f64; 6] {
+        let Gains {
+            own,
+            cross,
+            through,
+            mix: [direct, first, second],
+        } = Parts::of(above, below).gains();
+        let from_distance = first * cross + second * through;
+        [
+            2.0 * own - 1.0,
+            2.0 * cross,
+            2.0 * through,
+            direct + from_distance,
+            first * own + second * cross,
+            second - from_distance,
+        ]
     }
 }
 
+/// The states of a filter for one or two channels.
 struct Lanes<const LANES: usize> {
     first: [f64; LANES],
     second: [f64; LANES],
@@ -749,15 +844,13 @@ struct Lanes<const LANES: usize> {
 
 impl<const LANES: usize> Lanes<LANES> {
     #[inline]
-    fn next(&mut self, gains: &Gains, input: [f64; LANES]) -> [f64; LANES] {
-        let [direct, from_first, from_second] = gains.mix;
+    fn next(&mut self, numbers: &Next, input: [f64; LANES]) -> [f64; LANES] {
+        let Next([own, cross, through, direct, from_first, from_second]) = numbers;
         std::array::from_fn(|lane| {
-            let input = input[lane];
-            let rest = input - self.second[lane];
-            let first = gains.own * self.first[lane] + gains.cross * rest;
-            let second = self.second[lane] + gains.cross * self.first[lane] + gains.through * rest;
-            self.first[lane] = 2.0 * first - self.first[lane];
-            self.second[lane] = 2.0 * second - self.second[lane];
+            let (input, first, second) = (input[lane], self.first[lane], self.second[lane]);
+            let distance = input - second;
+            self.first[lane] = own * first + cross * distance;
+            self.second[lane] = second + cross * first + through * distance;
             direct * input + from_first * first + from_second * second
         })
     }

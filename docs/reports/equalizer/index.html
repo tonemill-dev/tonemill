@@ -87,7 +87,7 @@
                 </th>
               </tr>
               <tr>
-                <td><data value="noise-f32-eight">−157 dBFS</data></td>
+                <td><data value="noise-f32-eight">−163 dBFS</data></td>
                 <th scope="row">
                   Noise of eight bands
                   <small>
@@ -105,11 +105,11 @@
                 </th>
               </tr>
               <tr>
-                <td><data value="cost-four">0.20%</data></td>
+                <td><data value="cost-four">0.15%</data></td>
                 <th scope="row">
                   Share of one processor core for four bands
                   <small>
-                    in stereo at 48&nbsp;kHz, at rest; <data value="cost-four-reacting">1.11%</data> when all four react; on a desktop ARM processor from 2023
+                    in stereo at 48&nbsp;kHz, at rest; <data value="cost-four-reacting">0.97%</data> when all four react; on a desktop ARM processor from 2023
                   </small>
                 </th>
               </tr>
@@ -611,14 +611,14 @@
           <figcaption>
             What the arithmetic adds to white noise with a peak of −12&nbsp;dBFS. The dashed line is the least that
             <code>f32</code> can have: the exact result, rounded once. The filters compute in <code>f64</code> and round
-            after each band, so one band lies on that line, at <data value="noise-f32">−166 dBFS</data> in all, and eight
-            bands come to <data value="noise-f32-eight">−157 dBFS</data>. This noise rises and falls with the sound: for one that peaks at full scale it is 12&nbsp;dB louder.
+            once for up to four filters of steady bands, of which a cut with 24&nbsp;dB has two. So one band lies on that line, at <data value="noise-f32">−166 dBFS</data> in all, and eight
+            bands come to <data value="noise-f32-eight">−163 dBFS</data>. This noise rises and falls with the sound: for one that peaks at full scale it is 12&nbsp;dB louder.
           </figcaption>
         </figure>
         <p>
-          A graph in <code>f64</code> leaves <data value="noise-f64">−322 dBFS</data> with one band at 50&nbsp;Hz. The hardest case
+          A graph in <code>f64</code> leaves <data value="noise-f64">−326 dBFS</data> with one band at 50&nbsp;Hz. The hardest case
           for a filter is a low frequency at a high rate. At 20&nbsp;Hz and 192&nbsp;kHz the noise is
-          <data value="noise-f64-hard">−319 dBFS</data>.
+          <data value="noise-f64-hard">−325 dBFS</data>.
         </p>
       </section>
 
@@ -663,11 +663,11 @@
           </figcaption>
         </figure>
         <p>
-          In stereo at 48&nbsp;kHz, 32 bands take <data value="cost-most">1.39%</data> of one core, and at 192&nbsp;kHz
-          <data value="cost-192">3.73%</data>. In 7.1.4 they take <data value="cost-large">6.02%</data>. A band that reacts costs
-          <data value="cost-reacting">6.7</data> times as much as one at rest, since it also filters what it listens to and
+          In stereo at 48&nbsp;kHz, 32 bands take <data value="cost-most">0.88%</data> of one core, and at 192&nbsp;kHz
+          <data value="cost-192">1.86%</data>. In 7.1.4 they take <data value="cost-large">2.40%</data>. A band that reacts costs
+          <data value="cost-reacting">9.1</data> times as much as one at rest, since it also filters what it listens to and
           finds the level. One whose frequency is sent anew for each control step costs
-          <data value="cost-moving">4.6</data> times as much, with the sending included. 
+          <data value="cost-moving">7.0</data> times as much, with the sending included. 
         </p>
       </section>
 

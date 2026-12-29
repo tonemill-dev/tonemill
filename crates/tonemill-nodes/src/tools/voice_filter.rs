@@ -4,7 +4,7 @@ use std::f64::consts::{PI, SQRT_2, TAU};
 
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
-use super::filter::{Gains, Parts, Power, Response};
+use super::filter::{Gains, Parts, Power};
 use super::memory::{Memory, QUIETEST, settle};
 use super::number;
 
@@ -168,7 +168,7 @@ impl VoiceBand {
             (at_top - second * x, second)
         };
         let above = Power([analog.0[0], first, second]);
-        let mut parts = Parts::of(&Response { above, below });
+        let mut parts = Parts::of(above, below);
         parts.damping *= damping / some;
         parts.gains()
     }

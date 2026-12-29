@@ -7,7 +7,7 @@ use tonemill_core::node::Session;
 use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
-use tonemill_core::{Layout, Sample, math};
+use tonemill_core::{Flicks, Layout, Sample, math};
 use tonemill_nodes::equalizer::{self, Equalizer, Kind};
 use tonemill_nodes::tools::{Band, FilterKind};
 
@@ -63,6 +63,58 @@ fn check_neutral<S: Sample>(layout: Layout) {
 fn without_a_gain_every_bit_passes() {
     check_neutral::<f32>(Layout::surround_5_1());
     check_neutral::<f64>(Layout::mono());
+}
+
+/// In `f64`, where nothing is rounded between bands.
+#[test]
+fn several_bands_sound_like_one_after_the_other() {
+    let bands = [
+        (Kind::LowCut24, 60.0, 0.0),
+        (Kind::Bell, 300.0, 6.0),
+        (Kind::LowShelf, 200.0, -4.0),
+        (Kind::Bell, 2_000.0, -9.0),
+        (Kind::HighShelf, 6_000.0, 3.0),
+        (Kind::HighCut24, 12_000.0, 0.0),
+    ];
+    let with_band = |rig: Rig<f64>, place, (kind, hertz, gain)| {
+        rig.with(equalizer::KIND.at(place), kind)
+            .with(equalizer::FREQUENCY.at(place), Hertz(hertz))
+            .with(equalizer::GAIN.at(place), Decibels(gain))
+    };
+    // One band moves, and later another one becomes something else, while the rest stand still.
+    let change = |wanted: usize, place| {
+        move |step, time, control: &mut ControlSide<f64>| {
+            let sent = match (step, wanted) {
+                (40, 1) => {
+                    control.send_value(NODE, equalizer::FREQUENCY.at(place), time, Hertz(900.0))
+                }
+                (60, 3) => {
+                    control.send_value(NODE, equalizer::KIND.at(place), time, Kind::HighShelf)
+                }
+                _ => return,
+            };
+            sent.expect("it fits");
+        }
+    };
+    let sound = [noise::<f64>(9_600)];
+    let silence = [vec![0.0; 9_600]];
+
+    let mut together = Rig::new::<Equalizer>(48_000, Layout::mono()).set(equalizer::BANDS, 6);
+    for (place, band) in (0..).zip(bands) {
+        together = with_band(together, place, band);
+    }
+    let together = together.run_with(&[&sound, &silence], |step, time, control| {
+        change(1, 1)(step, time, control);
+        change(3, 3)(step, time, control);
+    });
+
+    let mut one_by_one = sound.clone();
+    for (index, band) in bands.into_iter().enumerate() {
+        let rig = with_band(single(48_000), 0, band);
+        let heard = rig.run_with(&[&one_by_one, &silence], change(index, 0));
+        one_by_one[0].clone_from(&heard.sound[0]);
+    }
+    assert_eq!(together.sound[0], one_by_one[0]);
 }
 
 #[test]
@@ -788,6 +840,51 @@ fn another_kind_and_switching_off_leave_no_step() {
     // In the end the low cut has taken away the wave, and then it is gone.
     assert!(heard[150 * 32..199 * 32].iter().all(|one| one.abs() < 1e-3));
     assert_eq!(heard[220 * 32..], sound[0][220 * 32..]);
+}
+
+/// A narrow bell rings loudly when it becomes a shelf, 100 ms into the sound.
+fn bell_that_becomes_a_shelf() -> Rig<f64> {
+    single(48_000)
+        .with(equalizer::Q, Plain(10.0))
+        .with(equalizer::GAIN, Decibels(12.0))
+}
+
+/// A tone where that bell rings, for 200 ms, and then a second of the same at another level.
+fn tone_and_then(level: f64) -> [Vec<f64>; 1] {
+    let tone =
+        (0..57_600).map(|place| sine(1, 48, place) * if place < 9_600 { 1.0 } else { level });
+    [tone.collect()]
+}
+
+fn send_kind(control: &mut ControlSide<f64>, time: Flicks, kind: Kind) {
+    let sent = control.send_value(NODE, equalizer::KIND, time, kind);
+    sent.expect("it fits");
+}
+
+#[test]
+fn a_band_rests_although_the_kind_that_has_gone_still_rang() {
+    let sound = tone_and_then(0.0);
+    let heard = bell_that_becomes_a_shelf().run_with(&[&sound, &sound], |step, time, control| {
+        if step == 150 {
+            send_kind(control, time, Kind::LowShelf);
+        }
+    });
+    assert!(heard.awake < 28_800, "{}", heard.awake);
+}
+
+#[test]
+fn a_kind_that_comes_back_has_forgotten_the_past() {
+    // So quiet that a rest of the past would stand out, but no silence, in which all is forgotten.
+    let sound = tone_and_then(1e-9);
+    let heard =
+        bell_that_becomes_a_shelf().run_with(&[&sound, &sound], |step, time, control| match step {
+            150 => send_kind(control, time, Kind::LowShelf),
+            900 => send_kind(control, time, Kind::Bell),
+            _ => {}
+        });
+    let highest = heard.sound[0][900 * 32..].iter().map(|one| one.abs());
+    let highest = highest.fold(0.0, math::max);
+    assert!(highest < 1e-7, "{highest}");
 }
 
 #[test]

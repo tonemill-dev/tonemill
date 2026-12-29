@@ -59,5 +59,6 @@ What needs care here:
 - What a node keeps while it is silent follows from its parameters alone, so it makes no difference whether the core leaves out one that rests.
 - At the end of each control step, `Memory::end_step` clears what is not a number or too quiet to matter, and tells whether a tool is silent.
 - Numbers of filters are computed and not copied from somewhere, so that they fit every sample rate.
+- `examples/speed.rs` measures how long each effect computes, natively and in WASM. Its head says how to use it.
 
 Until version 0.1.0, any release may change anything.

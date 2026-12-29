@@ -537,7 +537,7 @@ fn around(count: usize) -> Layout {
 /// No channel is louder than others, and none is like another, however many there are.
 #[test]
 fn every_channel_gets_a_mixture_of_its_own() {
-    for count in [2, 6, 12, 24, 64] {
+    for count in [2, 6, 7, 8, 12, 24, 64] {
         let layout = around(count);
         let heard = click(&room(48_000, layout, 0.5, 1.0), 48_000);
         // Beyond 31 channels, two of them can have a half in common.
@@ -586,6 +586,29 @@ fn low_effects_stay_out_of_the_room() {
     let heard = rig.with(reverb::MIX, Ratio(0.25)).run(&[&sound]).sound;
     for (heard, sound) in heard[LOW_EFFECTS].iter().zip(&sound[LOW_EFFECTS]) {
         assert_eq!(*heard, 0.75 * sound);
+    }
+}
+
+/// The room is silent then, and the sound that passes it by still must not leap.
+#[test]
+fn a_mix_goes_evenly_while_only_low_effects_sound() {
+    const LOW_EFFECTS: usize = 3;
+    let at = 4_800;
+    let mut sound = vec![vec![0.0; 9_600]; 6];
+    sound[LOW_EFFECTS].fill(1.0);
+    for (from, to) in [(0.0, 1.0), (1.0, 0.0)] {
+        let rig = room(48_000, Layout::surround_5_1(), 0.5, 0.5).with(reverb::MIX, Ratio(from));
+        let heard = rig.run_with(&[&sound], |number, time, control| {
+            if number == at / rig.step() {
+                let sent = control.send_value(NODE, reverb::MIX, time, Ratio(to));
+                sent.expect("it fits");
+            }
+        });
+        for (place, heard) in heard.sound[LOW_EFFECTS].iter().enumerate() {
+            let way = number((place + 1).saturating_sub(at)) / 960.0;
+            let wanted = 1.0 - math::clamp(to, from - way, from + way);
+            assert!((heard - wanted).abs() < 1e-12, "{from} to {to}, {place}");
+        }
     }
 }
 
