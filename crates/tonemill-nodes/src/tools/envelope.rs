@@ -193,6 +193,11 @@ impl Envelope {
         self.part == Part::Rest
     }
 
+    /// Whether it is in the same part as at another moment of the same note.
+    pub(crate) fn is_in_part_of(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.part) == std::mem::discriminant(&other.part)
+    }
+
     fn begin(&mut self, part: Part) {
         *self = Self {
             part,

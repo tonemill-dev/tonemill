@@ -81,6 +81,10 @@ struct Raised<S, T> {
 struct Response {
     way: Way,
     band: VoiceBand,
+    /// The length of the way.
+    step: ControlStep,
+    /// Whether it is at the end of the way, and the next one begins there.
+    has_arrived: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -90,11 +94,10 @@ enum Way {
 }
 
 impl Response {
-    /// Where it is before a sample of the control step, at the rate of a stage. At the start of a
-    /// step it is still where the one before has led.
-    fn at(&self, sample: usize, stage: &Rates) -> VoiceResponse {
-        let sample = if sample == 0 {
-            stage.step.samples()
+    /// Where it is before a sample of the control step, at the rate of a stage.
+    fn at(&self, sample: usize) -> VoiceResponse {
+        let sample = if self.has_arrived {
+            self.step.samples()
         } else {
             sample
         };
@@ -285,9 +288,25 @@ impl<S: Sample> Sound<S> {
     /// Holds the filter where it stands before a sample of the control step.
     pub(super) fn hold(&mut self, stage: &Rates, sample: usize) {
         if let Some(response) = &mut self.response {
-            let now = response.at(sample * stage.factor.get(), stage);
+            let now = response.at(sample * stage.factor.get());
             response.way = Way::Straight(VoiceResponseLine::new(now, now, 0, stage.step));
         }
+    }
+
+    /// Stands at the end of a control step or of a part of one, where the next one begins.
+    pub(super) fn arrive(&mut self) {
+        if let Some(response) = &mut self.response {
+            response.has_arrived = true;
+        }
+    }
+
+    /// Stands before a sample, where another part begins.
+    pub(super) fn cut(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, sample: usize) {
+        self.hold(stage, sample);
+        if let (Some(response), Some(band)) = (&mut self.response, motion.band(shared, sample)) {
+            response.band = band;
+        }
+        self.arrive();
     }
 
     /// Adds up the second oscillator while the depth of its swing moves. For each sample of its `wave`,
@@ -334,11 +353,11 @@ impl<S: Sample> Sound<S> {
         };
         let first = sample * stage.factor.get();
         let start = match &self.response {
-            Some(response) if sample == 0 => response.band,
+            Some(response) if response.has_arrived => response.band,
             _ => motion.band(shared, sample).unwrap_or(band),
         };
         let from = match &self.response {
-            Some(response) => response.at(first, stage),
+            Some(response) => response.at(first),
             None => start.response(stage.rate),
         };
         let way = if sample == 0 && start == band && self.response.is_some() {
@@ -350,7 +369,12 @@ impl<S: Sample> Sound<S> {
             let to = band.response(stage.rate);
             Way::Straight(VoiceResponseLine::new(from, to, first, stage.step))
         };
-        self.response = Some(Response { way, band });
+        self.response = Some(Response {
+            way,
+            band,
+            step: stage.step,
+            has_arrived: false,
+        });
     }
 }
 
@@ -370,6 +394,13 @@ impl Rates {
             rate: factor.rate(rate)?,
             step: factor.step(step)?,
         })
+    }
+
+    /// The same for a part of the control step, of so many samples of the session.
+    pub(super) fn during(self, step: ControlStep) -> Self {
+        // One that fits the whole step fits each part.
+        let step = self.factor.step(step).unwrap_or(self.step);
+        Self { step, ..self }
     }
 }
 
@@ -395,6 +426,8 @@ pub(super) struct Task<'a, S> {
     pub(super) swing: [f64; 2],
     /// The samples of the control step.
     pub(super) samples: Range<usize>,
+    /// Where they begin in the stretch.
+    pub(super) place: usize,
 }
 
 /// Memory for what is on its way.
@@ -498,8 +531,19 @@ impl<S: Sample> Stage<S> {
         }
     }
 
-    /// Hears a stretch of the sound that modulates the voices, or that there is none.
-    pub(super) fn listen(&mut self, input: Option<&[S]>) {
+    /// Computes a control step from here on, or a part of one, of so many samples of the session.
+    fn go_through(&mut self, step: ControlStep) {
+        let rates = self.rates.during(step);
+        if rates.step != self.rates.step {
+            self.rates = rates;
+            self.choices = self.choices.map(|choice| choice.during(rates.step));
+        }
+    }
+
+    /// Begins a stretch of so many samples, with the sound that modulates the voices in it, if there
+    /// is any.
+    pub(super) fn begin_stretch(&mut self, input: Option<&[S]>, samples: usize) {
+        self.clear(samples);
         self.has_input = input.is_some();
         if let Some(input) = input {
             let raised = input.len() * self.rates.factor.get();
@@ -509,19 +553,11 @@ impl<S: Sample> Stage<S> {
         }
     }
 
-    /// Computes a stretch of the sum of all voices.
-    pub(super) fn compute<'v>(
-        &mut self,
-        voices: impl Iterator<Item = (&'v Motion, &'v mut Sound<S>)>,
-        task: &Task<'_, S>,
-        scratch: &mut Scratch<S>,
-        output: [&mut [S]; 2],
-    ) {
-        self.add_up(voices, task, scratch);
-        let samples = task.samples.len() * self.rates.factor.get();
+    /// Ends a stretch, and gives the sum of all voices that were added to it.
+    pub(super) fn end_stretch(&mut self, output: [&mut [S]; 2]) {
         let sides = self.mix.iter_mut().zip(&mut self.tails);
         for (((mix, tail), lowerer), output) in sides.zip(&mut self.lowerers).zip(output) {
-            let mix = &mut mix[..samples];
+            let mix = &mut mix[..output.len() * self.rates.factor.get()];
             tail.add_to(mix);
             lowerer.process(mix, output);
         }
@@ -538,7 +574,8 @@ impl<S: Sample> Stage<S> {
         let mut later = 0;
         self.has_input = false;
         while !sound.envelope.is_over() {
-            self.add_up(std::iter::once((motion, &mut *sound)), task, scratch);
+            self.clear(task.samples.len());
+            self.add(std::iter::once((motion, &mut *sound)), task, scratch);
             let samples = task.samples.len() * self.rates.factor.get();
             for (mix, tail) in self.mix.iter().zip(&mut self.tails) {
                 tail.add(later, &mix[..samples]);
@@ -563,17 +600,20 @@ impl<S: Sample> Stage<S> {
 type Batch<'v, S> = [Option<(&'v Motion, &'v mut Sound<S>, Range<usize>)>; LANES];
 
 impl<S: Sample> Stage<S> {
-    /// Fills the mix with the sum of voices.
-    fn add_up<'v>(
+    fn clear(&mut self, samples: usize) {
+        for mix in &mut self.mix {
+            mix[..samples * self.rates.factor.get()].fill(S::ZERO);
+        }
+    }
+
+    /// Adds voices to the mix.
+    pub(super) fn add<'v>(
         &mut self,
         voices: impl Iterator<Item = (&'v Motion, &'v mut Sound<S>)>,
         task: &Task<'_, S>,
         scratch: &mut Scratch<S>,
     ) {
-        let samples = task.samples.len() * self.rates.factor.get();
-        for mix in &mut self.mix {
-            mix[..samples].fill(S::ZERO);
-        }
+        self.go_through(task.shared.step);
         let sustain = task.shared.line(|moment| moment.common.sustain);
         let is_held_silent = sustain.is_still() && sustain.end() == 0.0;
         let moments = &task.shared.moments;
@@ -737,7 +777,13 @@ impl<S: Sample> Stage<S> {
         }
         if self.has_input {
             let depths = common.map(|common| common.by_input);
-            hear(&self.input[..samples], [INPUT_HERTZ; 2], depths, task.swing);
+            let from = task.place * self.rates.factor.get();
+            hear(
+                &self.input[from..from + samples],
+                [INPUT_HERTZ; 2],
+                depths,
+                task.swing,
+            );
         }
         if which == 0 {
             // Each change of the depth counts from the mean of what the second one adds up to.
@@ -968,10 +1014,8 @@ impl<S: Sample> Stage<S> {
         }
     }
 
-    /// Lets the sound of some voices through their filters, drives it, gives it the level of the
-    /// notes and adds it to the mix.
+    /// Lets the sound of some voices through their filters and on to the mix.
     fn pass_on(&mut self, batch: &mut Batch<'_, S>, task: &Task<'_, S>, scratch: &mut Scratch<S>) {
-        let shared = task.shared;
         let factor = self.rates.factor.get();
         let frames = task.samples.len();
         let samples = frames * factor;
@@ -1007,6 +1051,26 @@ impl<S: Sample> Stage<S> {
         });
         VoiceFilter::process_all(parts, first);
 
+        for (motion, sound, own) in batch.iter_mut().flatten() {
+            self.breathe(motion, sound, task, scratch, own.clone());
+        }
+        self.add_to_mix(batch, task, scratch);
+        batch.fill_with(|| None);
+    }
+
+    /// Drives the sound of some voices, gives it the level of the notes and adds it to the mix.
+    fn add_to_mix(
+        &mut self,
+        batch: &mut Batch<'_, S>,
+        task: &Task<'_, S>,
+        scratch: &mut Scratch<S>,
+    ) {
+        let shared = task.shared;
+        let frames = task.samples.len();
+        let factor = self.rates.factor.get();
+        let samples = frames * factor;
+        let first = task.samples.start * factor;
+
         let shapes = shared
             .moments
             .each_ref()
@@ -1020,7 +1084,6 @@ impl<S: Sample> Stage<S> {
         let sustain = shared.line(|moment| moment.common.sustain);
         let share = S::from_f64(1.0 / number(factor));
         for (motion, sound, own) in batch.iter_mut().flatten() {
-            self.breathe(motion, sound, task, scratch, own.clone());
             let lanes = &mut scratch.lanes[own.clone()];
             if self.need == Need::Driven {
                 for (lane, saturation) in lanes.iter_mut().zip(&mut sound.saturations) {
@@ -1068,13 +1131,13 @@ impl<S: Sample> Stage<S> {
                 sound.level = level;
             }
             for (side, mix) in self.mix.iter_mut().enumerate() {
+                let mix = &mut mix[task.place * factor..][..samples];
                 let lane = &lanes[side.min(own.len() - 1)][..samples];
                 for ((mix, sample), level) in mix.iter_mut().zip(lane).zip(&*raised) {
                     *mix += *sample * *level;
                 }
             }
         }
-        batch.fill_with(|| None);
     }
 }
 
