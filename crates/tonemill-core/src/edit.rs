@@ -1235,8 +1235,8 @@ impl Checked {
     }
 
     /// Lets the graph hold the layouts of its nodes, and says which of them were not there before.
-    pub(crate) fn keep_layouts(&self, graph: &mut Graph) -> Vec<NodeId> {
-        let mut changed = Vec::new();
+    pub(crate) fn keep_layouts(&self, graph: &mut Graph) -> BTreeSet<NodeId> {
+        let mut changed = BTreeSet::new();
         graph.visit_mut(&mut |graph| {
             for (&id, spec) in &mut graph.nodes {
                 let nodes = &self.nodes[..self.nodes.len() - self.loop_delays.len()];
@@ -1244,7 +1244,7 @@ impl Checked {
                 let layouts = &self.layouts[place.expect("every node was checked")];
                 if spec.layouts.as_ref() != Some(layouts) {
                     spec.layouts = Some(layouts.clone());
-                    changed.push(id);
+                    changed.insert(id);
                 }
             }
         });

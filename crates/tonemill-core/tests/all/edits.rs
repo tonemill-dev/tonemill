@@ -3140,6 +3140,31 @@ fn the_answer_says_what_an_edit_did_in_the_end() {
 }
 
 #[test]
+fn an_edit_names_the_nodes_that_it_exchanges_in_order_also_those_in_groups() {
+    let mut inside = Graph::default();
+    inside.nodes.insert(NodeId::new(9), NodeSpec::new("level"));
+    let group = Group {
+        graph: inside,
+        ..Group::default()
+    };
+    let (id, parent) = (GroupId::new(20), None);
+    let graph = graph([
+        add(3, mono(source::NAME)),
+        node(4, "level"),
+        Change::AddGroup { id, group, parent },
+        node(5, sink::NAME),
+        edge(30, way(3, 9)),
+        edge(31, way(9, 4)),
+        edge(32, way(4, 5)),
+    ]);
+    let (mut control, _audio) = core().start(&graph).expect("it makes sense");
+    let id = NodeId::new(3);
+    let settings = NodeSpec::new(source::NAME).settings;
+    let wider = prepare(&mut control, [Change::ChangeSettings { id, settings }]);
+    assert_eq!(wider.renewed(), [4, 9].map(NodeId::new));
+}
+
+#[test]
 fn nobody_hears_that_nodes_get_a_larger_layout() {
     let graph = graph([
         add(1, mono(source::NAME)),

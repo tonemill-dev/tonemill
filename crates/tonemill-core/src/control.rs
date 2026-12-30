@@ -184,7 +184,6 @@ impl<S: Sample> Workshop<S> {
             };
             renewed.retain(|id| !given.contains(id));
             renewed.extend(given.into_iter().filter(is_other));
-            renewed.sort_unstable();
         }
         let mut touched = Touched::by(edit);
         renewed.retain(|id| !touched.node(*id));
@@ -197,7 +196,7 @@ impl<S: Sample> Workshop<S> {
             graph: Arc::new(graph),
             checked: Arc::new(checked),
             touched,
-            renewed,
+            renewed: renewed.into_iter().collect(),
         };
         let between = fitted.between_places(before, &self.session);
         if !between.is_empty() {
