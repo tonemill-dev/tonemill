@@ -1311,6 +1311,12 @@ impl<S: Sample> Preparer<S> {
         self
     }
 
+    /// The graph that the edits which this prepares change, with the layouts of its nodes.
+    #[must_use]
+    pub const fn graph(&self) -> &Arc<Graph> {
+        &self.graph
+    }
+
     /// Checks an edit and makes its nodes. One that is not sent can be dropped.
     ///
     /// # Errors

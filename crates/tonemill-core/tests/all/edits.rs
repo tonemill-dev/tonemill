@@ -2317,6 +2317,28 @@ fn edits_that_build_on_each_other_can_be_prepared_before_any_is_sent() {
 }
 
 #[test]
+fn a_preparer_says_which_graph_its_edits_change() {
+    let first = studio();
+    let (mut control, mut audio) = core().start(&first).expect("a right graph");
+    let preparer = control.preparer().expect("nothing is withdrawn");
+    assert_eq!(**preparer.graph(), first);
+    let edit = Edit::new([node(40, "damp"), edge(41, way(3, 40))]);
+    let ready = preparer.prepare(edit).expect("it makes sense");
+    let next = preparer.after(&ready);
+    let sent = control.send_edit(ready, at(320)).expect("room");
+    assert_eq!(next.graph(), &sent.graph);
+    // One that waits counts, and no longer once it has come back.
+    let present = control.preparer().expect("nothing is withdrawn");
+    assert_eq!(present.graph(), &sent.graph);
+    control.withdraw_edits(sent.number).expect("room");
+    let error = control.preparer().expect_err("nobody knows it yet");
+    assert_eq!(error, SendError::Withdrawing);
+    Device::new(1000.0).play(&mut audio, 100);
+    let present = control.preparer().expect("all has come back");
+    assert_eq!(**present.graph(), first);
+}
+
+#[test]
 fn an_edit_that_was_prepared_for_another_core_is_refused() {
     let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
     let (mut other, _audio) = core().start(&studio()).expect("a right graph");

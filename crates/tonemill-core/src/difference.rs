@@ -22,20 +22,41 @@ impl Graph {
     /// [edit](Edit::apply) or a core has made them. If the other one does not, nodes that no sound
     /// reaches keep those that they have.
     ///
-    /// What was [sent](crate::control::ControlSide::send_value) for a parameter or a gain is in no
-    /// graph. So an application that has moved some writes their present values into its graphs, and
-    /// the edit moves those that differ.
+    /// The [preparer](crate::control::Preparer::graph)'s graph holds what the last edit brought, not what
+    /// was [sent](crate::control::ControlSide::send_value) since. So take a copy, write the present values
+    /// into it, and ask that copy for the edit:
     ///
     /// ```
-    /// use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+    /// # use tonemill_core::SampleRate;
+    /// # use tonemill_core::control::{Core, When};
+    /// # use tonemill_core::graph::{Edge, EdgeId, NodeSpec};
+    /// # use tonemill_core::node::Session;
+    /// # use tonemill_core::nodes::{sink, source};
+    /// # use tonemill_core::registry::Registry;
+    /// use tonemill_core::edit::Change;
+    /// use tonemill_core::graph::{Graph, NodeId};
+    /// use tonemill_core::unit::Ratio;
     ///
-    /// let (id, node) = (NodeId::from_name("speakers"), NodeSpec::new("sink"));
-    /// let (nothing, mut graph) = (Graph::default(), Graph::default());
-    /// graph.nodes.insert(id, node);
-    /// // One edit adds the node, and the other one removes it.
-    /// assert_eq!(nothing.edit_to(&graph).changes.len(), 1);
-    /// assert_eq!(graph.edit_to(&nothing).changes.len(), 1);
-    /// assert!(graph.edit_to(&graph).changes.is_empty());
+    /// # let [input, output] = ["input", "output"].map(NodeId::from_name);
+    /// # let edge = EdgeId::from_name("way");
+    /// # let mut graph = Graph::default();
+    /// # graph.nodes.insert(input, NodeSpec::new(source::NAME));
+    /// # graph.nodes.insert(output, NodeSpec::new(sink::NAME));
+    /// # graph.edges.insert(edge, Edge::new((input, source::OUT), (output, sink::IN)));
+    /// # let rate = SampleRate::new(48_000).expect("a valid rate");
+    /// # let core: Core<f32> = Core::new(Session::new(rate), Registry::new());
+    /// # let (mut control, _audio) = core.start(&graph)?;
+    /// let earlier = Graph::clone(control.preparer()?.graph());
+    /// control.send_gain(edge, When::Now, Ratio(0.5))?;
+    ///
+    /// let preparer = control.preparer()?;
+    /// let mut present = Graph::clone(preparer.graph());
+    /// present.edges.get_mut(&edge).expect("it is there").gain = Ratio(0.5).into();
+    /// let edit = present.edit_to(&earlier);
+    /// let gain = Ratio(1.0).into();
+    /// assert_eq!(edit.changes, [Change::ChangeGain { id: edge, gain }]);
+    /// control.send_edit(preparer.prepare(edit)?, When::Now)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
     pub fn edit_to(&self, other: &Self) -> Edit {
