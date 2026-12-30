@@ -21,11 +21,13 @@ pub(crate) use layouts::layouts_of;
 
 use tonemill_core::curve::Curve;
 use tonemill_core::edit::{Change, Edit};
-use tonemill_core::graph::{CvAction, EdgeId, Graph, NodeId, NodeSpec, Owner, Target};
+use tonemill_core::graph::{CvAction, EdgeId, End, Graph, Group, NodeId, NodeSpec, Owner, Target};
 use tonemill_core::live::{Cv, LiveValue};
 use tonemill_core::node::{NodeDescription, NodeLayouts, Session, Signal};
 use tonemill_core::nodes::{loop_delay, sink, source};
-use tonemill_core::parameter::{Description, Descriptions, Kind, Name, Reading, Value};
+use tonemill_core::parameter::{
+    CheckedValue, Description, Descriptions, Kind, Name, Reading, Value,
+};
 use tonemill_core::profile::ShortestLoopDelay;
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, QuarterNotes, Unit};
@@ -211,6 +213,7 @@ impl<S> World<S> {
             if let Some(moving) = from.get(name) {
                 own.live = moving.live.clone();
                 own.ends.clone_from(&moving.ends);
+                own.reached.clone_from(&moving.reached);
             }
         }
     }
@@ -224,6 +227,8 @@ struct Moving {
     live: LiveValue,
     /// Which withdrawals end its curve.
     ends: BTreeSet<usize>,
+    /// How much was sent before each message that has moved it, and the sample from which on that counts.
+    reached: Vec<(usize, usize)>,
     reading: Reading<f64>,
     /// Of a rate that comes from a length in quarter notes.
     cycle: Option<QuarterNotes>,
@@ -440,8 +445,18 @@ impl Touched {
                 Change::AddEdge { id, .. } | Change::ReplaceEdge { id, .. } => {
                     touched.edges.insert(*id);
                 }
-                Change::RemoveNode { .. } | Change::RemoveEdge { .. } => {}
-                other => panic!("the reference knows no groups, as in {other:?}"),
+                Change::RemoveNode { .. }
+                | Change::RemoveEdge { .. }
+                | Change::ChangeValue { .. }
+                | Change::ChangeGain { .. }
+                | Change::ChangeLayouts { .. }
+                | Change::ChangeText { .. }
+                // Nobody hears a group, and what leads elsewhere by a name is found in the graph.
+                | Change::RemoveGroup { .. }
+                | Change::ChangeNames { .. }
+                | Change::Move { .. } => {}
+                Change::AddGroup { group, .. } if group.graph == Graph::default() => {}
+                other => panic!("the reference does not know {other:?}"),
             }
         }
         touched
@@ -490,13 +505,24 @@ struct Book {
     edges: BTreeMap<EdgeId, usize>,
 }
 
+/// Parameters by their players and names, each with the value to which it moves.
+type MovedValues = Vec<(usize, String, CheckedValue)>;
+type MovedGains = Vec<(usize, CheckedValue)>;
+
 /// An edit whose nodes are there.
 #[derive(Clone)]
 struct Entered {
+    /// The nodes that it exchanged and that keep their values.
+    together: Vec<(usize, usize, usize)>,
+    /// What it moves when it applies.
+    values: MovedValues,
+    gains: MovedGains,
     /// How many were sent before it.
     order: usize,
-    /// The sample for which it was sent, and that at which it applies.
+    /// The sample for which it was sent, that of the edit before it if that is later, and that at which
+    /// it applies.
     asked: usize,
+    planned: usize,
     sample: usize,
     book: Book,
     has_applied: bool,
@@ -505,7 +531,9 @@ struct Entered {
 /// Everything that there is at one time.
 #[derive(Clone)]
 struct World<S> {
-    /// After all edits whose nodes are there.
+    /// After all edits whose nodes are there, with the groups that the application has made.
+    grouped: Graph,
+    /// The same without them.
     graph: Graph,
     /// The same with two nodes for each loop delay.
     split: Graph,
@@ -541,6 +569,7 @@ impl<S: Sample> Reference<'_, S> {
     /// The sound of every sink, and how many messages found nobody. `None` if some of it is no number.
     pub(crate) fn compute(&self, graph: &Graph, sent: &[Sent]) -> Option<Computed<S>> {
         let mut world = World {
+            grouped: graph.clone(),
             graph: Graph::default(),
             split: Graph::default(),
             latest: Book::default(),
@@ -560,7 +589,7 @@ impl<S: Sample> Reference<'_, S> {
             stored: BTreeMap::new(),
         };
         let start = Moment { born: 0, sample: 0 };
-        self.enter(&mut world, graph.clone(), &Edit::default(), start);
+        self.enter(&mut world, without_groups(graph), &Edit::default(), start);
         world.present = world.latest.clone();
         let mut sounds = Sounds::new();
         let mut post = Post::new(sent);
@@ -668,12 +697,24 @@ impl<S: Sample> Reference<'_, S> {
         usize::try_from(self.sample(sent.time)).expect("a short time")
     }
 
+    /// The same for something that waits in the order of its samples. Values and curves that come too late
+    /// are for the beginning of the control step in which they arrive.
+    fn counts_from(&self, sent: &Sent) -> usize {
+        let asked = self.asked(sent);
+        match sent.what {
+            What::Value(..) | What::Curve(..) | What::Gain(..) | What::GainCurve(..) => {
+                asked.max(sent.arrives * self.step())
+            }
+            _ => asked,
+        }
+    }
+
     /// Takes the messages that are there for a control step, with the sample at which each applies.
     fn due<'s>(&self, post: &mut Post<'s>, step: usize) -> Due<'s> {
         let end = (step + 1) * self.step();
         let mut due = Due::new();
         post.waiting.retain(|(order, sent)| {
-            let asked = self.asked(sent);
+            let asked = self.counts_from(sent);
             let turn = turn_of(*order, asked, &sent.what, post.held.get(order).copied());
             let is_due = sent.arrives <= step && turn.0 < end;
             if is_due {
@@ -697,12 +738,19 @@ impl<S: Sample> Reference<'_, S> {
             if sent.arrives > step || sample >= end + self.step() {
                 break;
             }
+            let before = world.together.len();
             let renewed = self.edit(world, edit, Moment { born: step, sample });
+            let together = world.together[before..].to_vec();
             assert_eq!(renewed, sent.renewed, "{edit:?}");
             post.last_edit = planned;
+            let (values, gains) = moved(world, edit);
             world.edits.push(Entered {
                 order: *order,
+                together,
+                values,
+                gains,
                 asked,
+                planned,
                 sample,
                 book: world.latest.clone(),
                 has_applied: false,
@@ -733,7 +781,7 @@ impl<S: Sample> Reference<'_, S> {
             let Some((((sample, _), asked, order), sent)) = due.pop_first() else {
                 break;
             };
-            let Some(edit) = world.waits_for(order, asked, &sent.what) else {
+            let Some(edit) = world.waits_for(order, self.asked(sent), &sent.what) else {
                 self.apply_at(world, order, sent, step, sample.max(start));
                 continue;
             };
@@ -753,13 +801,19 @@ impl<S: Sample> Reference<'_, S> {
         let edit = world.edits.iter_mut().find(|edit| !edit.has_applied);
         let edit = edit.expect("it was found before");
         edit.has_applied = true;
-        world.present = edit.book.clone();
-        let moment = edit.sample;
-        for (old, new, sample) in world.together.clone() {
+        let edit = edit.clone();
+        world.present.clone_from(&edit.book);
+        for &(old, new, _) in &edit.together {
             // What was sent for an earlier sample of this control step has only reached the old one.
-            if sample == moment {
-                world.copy_values(old, new);
-            }
+            world.copy_values(old, new);
+        }
+        for (player, name, value) in &edit.values {
+            let moving = world.players[*player].parameters.get_mut(name);
+            let moving = moving.expect("the edit was accepted");
+            moving.move_with(&edit, *value);
+        }
+        for &(gain, value) in &edit.gains {
+            world.gains[gain].1.move_with(&edit, value);
         }
     }
 
@@ -820,6 +874,7 @@ impl<S: Sample> Reference<'_, S> {
                         return false;
                     };
                     let value = player.description.parameters().check(name, 0, value);
+                    moving.reached.push((order, self.counts_from(sent)));
                     let _ = moving.live.set(value.expect("it fits"));
                     moving.ends = ends;
                     true
@@ -833,6 +888,7 @@ impl<S: Sample> Reference<'_, S> {
                     };
                     let parameters = player.description.parameters();
                     let curve = parameters.check_curve(name, 0, curve.clone());
+                    moving.reached.push((order, self.counts_from(sent)));
                     let _ = moving
                         .live
                         .follow(curve.expect("it fits"), begin, &transport);
@@ -850,6 +906,7 @@ impl<S: Sample> Reference<'_, S> {
                     let Ok(value) = describe_gain(*unit).check("gain", 0, value) else {
                         return false;
                     };
+                    moving.reached.push((order, self.counts_from(sent)));
                     let _ = moving.live.set(value);
                     moving.ends = ends;
                     true
@@ -864,6 +921,7 @@ impl<S: Sample> Reference<'_, S> {
                 gain.is_some_and(|(unit, moving)| {
                     let curve = describe_gain(*unit).check_curve("gain", 0, curve.clone());
                     let Ok(curve) = curve else { return false };
+                    moving.reached.push((order, self.counts_from(sent)));
                     let _ = moving.live.follow(curve, begin, &transport);
                     moving.end_with(ends, &stops);
                     true
@@ -889,9 +947,9 @@ impl<S: Sample> Reference<'_, S> {
 
     /// Changes the graph, and says which nodes that exchanges without naming them.
     fn edit(&self, world: &mut World<S>, edit: &Edit, moment: Moment) -> Vec<NodeId> {
-        let mut graph = world.graph.clone();
-        let applied = edit.apply(&mut graph, self.types, self.session);
+        let applied = edit.apply(&mut world.grouped, self.types, self.session);
         applied.expect("it was accepted");
+        let graph = without_groups(&world.grouped);
         self.enter(world, graph, edit, moment)
     }
 
@@ -916,14 +974,20 @@ impl<S: Sample> Reference<'_, S> {
         });
         let descriptions: BTreeMap<_, _> = descriptions.collect();
         let before = |id: &NodeId| {
-            let before = world
-                .graph
-                .nodes
-                .get(id)
-                .filter(|_| !touched.replaced.contains(id));
-            before.and_then(|spec| spec.layouts.clone())
+            // One that comes back from a graph brings the layouts that it had there.
+            let brought = edit.changes.iter().rev().find_map(|change| match change {
+                Change::AddNode { id: own, node, .. } | Change::ReplaceNode { id: own, node } => {
+                    (own == id).then(|| node.layouts.clone())
+                }
+                Change::ChangeLayouts { id: own, layouts } => {
+                    (own == id).then(|| Some(layouts.clone()))
+                }
+                _ => None,
+            });
+            brought.unwrap_or_else(|| world.graph.nodes.get(id)?.layouts.clone())
         };
         let layouts = give_layouts(&mut graph, &descriptions, before, &mut touched.renewed);
+        relay(edit, [&world.graph, &graph], &named, &mut touched.renewed);
         let split = split(&graph);
         let lined_up = self.line_up(&split, &descriptions);
         let next = Next {
@@ -1001,7 +1065,8 @@ impl<S: Sample> Reference<'_, S> {
             .collect()
     }
 
-    /// Gives each edge its gain: the one that it had, unless the edit names it.
+    /// Gives each edge its gain: the one that it had, unless the edit names it, or a name leads it to
+    /// something in another unit.
     fn give_gains(
         &self,
         world: &mut World<S>,
@@ -1011,7 +1076,9 @@ impl<S: Sample> Reference<'_, S> {
     ) {
         let old_edges = std::mem::take(&mut world.latest.edges);
         for (&id, edge) in &graph.edges {
-            let known = old_edges.get(&id).filter(|_| !named.contains(&id));
+            let known = old_edges.get(&id).filter(|gain| {
+                !named.contains(&id) && world.gains[**gain].0 == unit_of(&edge.gain)
+            });
             let gain = known.copied().unwrap_or_else(|| {
                 let unit = unit_of(&edge.gain);
                 let gain = describe_gain(unit);
@@ -2510,7 +2577,18 @@ impl Moving {
             goes_on: false,
             live,
             ends: BTreeSet::new(),
+            reached: Vec::new(),
         }
+    }
+
+    /// Lets an edit move it, unless something has that was sent later and not for an earlier time.
+    fn move_with(&mut self, edit: &Entered, value: CheckedValue) {
+        let mut reached = self.reached.iter();
+        if reached.any(|(order, sample)| *order > edit.order && *sample >= edit.planned) {
+            return;
+        }
+        let _ = self.live.set(value);
+        self.ends.clear();
     }
 
     /// Keeps the value of a control step, once everything has reached it.
@@ -2533,6 +2611,54 @@ impl<S> Player<S> {
     fn is_over(&self, start: usize) -> bool {
         self.leaves.is_some_and(|[_, over]| over <= start)
     }
+}
+
+/// A node to which an edit gives layouts is another one only if these are not those that it had.
+fn relay(
+    edit: &Edit,
+    [before, after]: [&Graph; 2],
+    named: &BTreeSet<NodeId>,
+    renewed: &mut BTreeSet<NodeId>,
+) {
+    for change in &edit.changes {
+        let Change::ChangeLayouts { id, .. } = change else {
+            continue;
+        };
+        let known = before.nodes.get(id);
+        if known.is_some_and(|known| known.layouts != after.nodes[id].layouts) {
+            renewed.insert(*id);
+        } else if !named.contains(id) {
+            renewed.remove(id);
+        }
+    }
+}
+
+/// What an edit moves that has just been entered: parameters by their players and names, and gains.
+fn moved<S: Sample>(world: &World<S>, edit: &Edit) -> (MovedValues, MovedGains) {
+    let begins = Touched::by(edit);
+    let (mut values, mut gains) = (Vec::new(), Vec::new());
+    for change in &edit.changes {
+        match change {
+            Change::ChangeValue { id, name, .. } if !begins.replaced.contains(id) => {
+                let player = world.latest.nodes[id];
+                let parameters = world.players[player].description.parameters();
+                let all = parameters.complete(&world.graph.nodes[id].values);
+                let all = all.expect("the edit was accepted");
+                if let Some(value) = all.by_name(name, 0) {
+                    let value = parameters.check(name, 0, value).expect("it is complete");
+                    values.push((player, name.clone(), value));
+                }
+            }
+            Change::ChangeGain { id, .. } if !begins.edges.contains(id) => {
+                let gain = world.latest.edges[id];
+                let value = &world.graph.edges[id].gain;
+                let value = describe_gain(world.gains[gain].0).check("gain", 0, value);
+                gains.push((gain, value.expect("the edit was accepted")));
+            }
+            _ => {}
+        }
+    }
+    (values, gains)
 }
 
 /// Lets the values of a node go on in the next one.
@@ -2749,6 +2875,31 @@ fn length_of(spec: &NodeSpec) -> usize {
 /// The id of the node that stores for a loop delay, and that of the loop delay for this one.
 fn twin(id: NodeId) -> NodeId {
     NodeId::new(id.get() ^ (1 << 63))
+}
+
+/// The same graph without groups. What a name of one leads to is addressed directly.
+pub(crate) fn without_groups(graph: &Graph) -> Graph {
+    let groups = graph.all_groups();
+    let lead = |end: &mut End, names: fn(&Group) -> &BTreeMap<String, End>| {
+        while let Owner::Group(id) = end.of {
+            *end = names(groups[&id])[&end.name].clone();
+        }
+    };
+    let edges = graph.all_edges().into_iter().map(|(id, edge)| {
+        let mut edge = edge.clone();
+        lead(&mut edge.from, |group| &group.outputs);
+        match &mut edge.to {
+            Target::Input { end, .. } => lead(end, |group| &group.inputs),
+            Target::Parameter { end, .. } => lead(end, |group| &group.parameters),
+        }
+        (id, edge)
+    });
+    let nodes = graph.all_nodes().into_iter();
+    Graph {
+        nodes: nodes.map(|(id, node)| (id, node.clone())).collect(),
+        edges: edges.collect(),
+        ..Graph::default()
+    }
 }
 
 /// A graph in which each loop delay is two nodes. What leads to it leads to the one that stores.
