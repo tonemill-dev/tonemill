@@ -5,18 +5,23 @@ flowchart LR
   Voices --> Piano["Piano"]
   Voices --> Drums["Drum kit"]
   Voices --> Tuned["Tuned noise"]
+  Voices --> Additive["Additive"]
   Tables["Tables for waves, shared"] --> Synth
   Envelope["Envelopes"] --> Synth
   Envelope --> Drums
   Envelope --> Tuned
+  Envelope --> Additive
   Noise["Noise"] --> Synth
   Noise --> Struck
   Noise --> Drums
   Partials["Decaying partials"] --> Struck
   Partials --> Drums
   Carriers["Sines with gains that move"] --> Tuned
+  Carriers --> Additive
   Slow["Slow noise"] --> Tuned
+  Slow --> Additive
   Meetings["Tones that give way"] --> Tuned
+  Meetings --> Additive
   Filter["Filters and oversampler, shared with the effects"] --> Synth
   Filter --> Drums
   Modulation["Audio input"] -- "modulates frequency" --> Synth

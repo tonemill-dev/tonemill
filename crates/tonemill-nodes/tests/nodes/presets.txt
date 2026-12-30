@@ -1,3 +1,20 @@
+additive
+  bottle-choir
+  bowed-plates
+  breathing-flutes
+  chapel
+  drawbars
+  hollow-hall
+  horns-far-off
+  opening-saws
+  paper-lute
+  resting-finger
+  sleepy-chimes
+  slow-ensemble
+  small-harmonium
+  springy-bass
+  turning-wheel
+  warm-floor
 compressor
   duck-to-the-kick
   even-bass

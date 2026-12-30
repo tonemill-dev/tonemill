@@ -38,6 +38,8 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 **Tuned noise** is a fifth one, for breaths of air at the pitch of a note and for strings in the wind. None of the four can make it: the synthesizer has a single filter for each voice, and its noise trembles once that is narrow.
 
+**Additive** is a sixth one, for pads, organs and basses that lie under everything for minutes. In the synthesizer, two notes of a chord whose harmonics nearly meet flutter, and no filter can take that away. A sound that is made of partials can: the ones that would flutter give way.
+
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
 **Noise without notes.** Wind, surf and the air of a room have no notes. The node `noise` sounds as long as it is in a graph, and its level is a parameter that a curve, a hand or an envelope moves.
@@ -61,14 +63,15 @@ In `crates/tonemill-nodes/src`:
 | `tools/meetings.rs` | Which tones of a chord give way, as they would tremble with a stronger one |
 | `tools/burst.rs` | Short noise, as of a stick or of wires |
 | `tools/tail.rs` | The ends of voices that lost their place |
+| `tools/settling.rs` | Where a partial lies that agrees with the keyboard |
 | `sustained.rs` | The sound of a note that lasts, made of such sines, and which of its tones give way |
-| `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs`, `tuned_noise.rs` | One instrument each, with a folder for its parts |
+| `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs`, `tuned_noise.rs`, `additive.rs` | One instrument each, with a folder for its parts |
 | `noise.rs` | The node for noise |
 | `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
 | `piano/strings.rs`, `piano/board.rs`, `piano/sound.rs` | The keys with their strings and hammers, the soundboard, and the sound of one note |
-| `strike.rs` | What the struck instrument, the piano, the drum kit and tuned noise share |
+| `strike.rs` | What the struck instrument, the piano, the drum kit, tuned noise and the additive instrument share |
 
 ## Boundaries and contracts
 
@@ -91,8 +94,9 @@ In `crates/tonemill-nodes/src`:
 | Piano | Damps the note, with a depth that begins at 0, as a key does nothing more once it is down | Changes its brightness |
 | Drum kit | Chokes the sound | Moves its tone |
 | Tuned noise | Raises the level | Moves the high cut |
+| Additive | Raises the level | Moves the high cut |
 
-**Chords** in the note signal are there for nodes that follow the harmony. Of these instruments only the struck one hears them, if its partials are tuned to the chord.
+**Chords** in the note signal are there for nodes that follow the harmony. Of these instruments two can hear them: the struck one if its partials are tuned to the chord, and the additive one if it is set to give way to what others play.
 
 **Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note, where it came from and the time at which it starts, so a key can be the id of its notes.
 
@@ -235,6 +239,22 @@ The [resonators](06-effects.md) make something close to it from the sound that t
 
 **Notes that beat.** Where ringing bands of two notes are so close that they would tremble with each other, the weaker one fades within about two seconds, and comes back once it is alone. A note that comes slowly counts for as much as is heard of it, and one that has ended for little. Air trembles anyway, so there nothing gives way.
 
+### Additive
+
+A note is a sum of 16 partials. Each has a pitch, a level and a decay as parameters, so all of them can move while notes sound. They begin as the harmonics of a saw.
+
+The struck instrument has partials as well. It is the one to take for what is hit or plucked and rings by itself: it sets hundreds of tones at the strike and leaves them alone. The additive one holds few of them and moves each. The synthesizer is the one for sharp, loud and quick sounds, as it has all harmonics, drive and fast modulation.
+
+**Agreement.** A partial within a fifth of a semitone of the keyboard moves onto it. So the fifth harmonic of a note is the major third that another note plays, and both are one tone. Where partials of two notes would still tremble with each other, the weaker one gives way, as in tuned noise. The first partial never does, so no note gets lost. It can also give way to the chord in the note signal, which something else plays. Both can be turned off, for a single line with a steady wave.
+
+**Sway.** Beside each partial there is a weaker one, by default 0.3 Hz away. Both together lean from one side to the other and never vanish on either. In unison there are two of them, one on each side, and the sound spreads and closes again.
+
+**Loudness.** Only the level is a volume. A note is about as loud with one partial as with 16, with any cut, breath or width. What moves within a note is heard as such: a sweep, a decay, a swell. Neither its lowest partial nor its strongest one is louder in a sweep than after it, so it does not go under while it opens.
+
+**Touch.** What starts a note is heard as a short noise: a finger that leaves a string, a bow, or the breath in a pipe. It has a level against the note and a time in which it fades, and lies below the high cut as that is when the note starts. By default there is none.
+
+**Cut.** The high cut and its resonance are gains, one for each partial, as a filter with 12 dB per octave would have them. They hold for the pitches that the partials have at each moment, and nothing rings when they leap.
+
 ## Critical procedures
 
 **Taking a voice** (protects exact attacks without clicks).
@@ -261,6 +281,7 @@ The [resonators](06-effects.md) make something close to it from the sound that t
 | A node for noise without notes | Noise as an instrument with voices; the noise of the synthesizer | Wind has no beginning that a note could give. Held notes would each add a noise of their own, and a player would have to hold one all the time. The synthesizer has three colours and no movement in them, and computes much that such a noise does not need |
 | Tuned noise as an instrument | More noise in the synthesizer; only a recipe of `noise` and resonators | Four bands with swells of their own are more than one filter can give. The recipe rings, but gives no breath, its loudness follows the chord, and a scene of several costs too much |
 | Own partials as parameters too | Only the list of the setting; a parameter that fades between two lists; a type of its own | Another list makes another node, and its notes have to fade out while the next ones ring in. Two lists fix where the way leads. A type of its own would repeat all that strikes, damps and spreads a note |
+| Additive as an instrument of its own | The synthesizer with own waves; struck sounds that are held | A wave is one tone, so none of its harmonics can give way or sway alone. The struck instrument computes its tones once, at the strike, which is why it can have hundreds. Holding and moving them costs more for each, and all of that would be for nothing in a bell |
 | Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
 
 Smaller choices: [decisions file](07-instruments.decisions.md).
@@ -278,6 +299,7 @@ Smaller choices: [decisions file](07-instruments.decisions.md).
 | `tools/partials.rs` | Pitch and decay over a minute, in both sample types | 95% |
 | `noise.rs` | The slope and the cuts at every rate, the same loudness whatever moves, no tick and no burst when a parameter leaps | 90% |
 | `tuned_noise.rs` | Where the bands lie and how wide they are at every rate, the same loudness whatever moves, which bands give way, no tick when a parameter leaps | 90% |
+| `additive.rs` | Where the partials lie and how strong they are at every rate, the same loudness whatever moves, which partials give way and when they come back, no tick when a parameter leaps | 90% |
 | Each instrument | Its parameters at their ends, its modes, notes with changes | 90% |
 
 **Integration tests**

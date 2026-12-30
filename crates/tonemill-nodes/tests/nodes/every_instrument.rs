@@ -8,11 +8,12 @@ use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
-use tonemill_core::unit::Decibels;
+use tonemill_core::unit::{Decibels, Ratio};
 use tonemill_core::{
     Amount, Chord, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, PitchClass, Sample,
     SampleRate, math,
 };
+use tonemill_nodes::additive::{self, Additive};
 use tonemill_nodes::drums::{self, Drums};
 use tonemill_nodes::piano::{self, ComputingRate, Piano};
 use tonemill_nodes::resonators::{self, Resonators};
@@ -106,6 +107,16 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
             Rig::in_session::<TunedNoise>(session, Layout::stereo())
                 .set(tuned_noise::VOICES, 2)
                 .still(tuned_noise::ATTACK)
+        }),
+        ("additive", |session| {
+            Rig::in_session::<Additive>(session, Layout::stereo())
+                .with(additive::BREATH, Ratio(0.5))
+                .still(additive::ATTACK)
+        }),
+        ("additive with two voices", |session| {
+            Rig::in_session::<Additive>(session, Layout::stereo())
+                .set(additive::VOICES, 2)
+                .still(additive::ATTACK)
         }),
     ]
 }
@@ -247,7 +258,7 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 14] = [
+const DIGESTS: [&str; 16] = [
     "piano: 3F98739B4B4E08BE",
     "piano with two voices: A42314D622806939",
     "piano at half the rate: F56EB62C7FDCEAB3",
@@ -262,6 +273,8 @@ const DIGESTS: [&str; 14] = [
     "resonators with two voices: 1A9F7F19FF2F4143",
     "tuned noise: 2E660F6D08D3B24D",
     "tuned noise with two voices: EEB389EAA0ECB5BD",
+    "additive: 94DFA8780EEA2AF2",
+    "additive with two voices: 7E5BB48CD0AA5416",
 ];
 
 #[test]
@@ -408,11 +421,12 @@ fn a_thousand_notes_at_once_stay_in_bounds() {
             let highest = channel
                 .iter()
                 .fold(0.0, |most, one| math::max(most, one.abs()));
-            // The resonators ring out of white noise, of which only a small part is near a pitch, and tuned
-            // noise takes longer to come.
+            // The resonators ring out of white noise, of which only a small part is near a pitch, and
+            // tuned noise and the additive instrument take longer to come.
             let least = match name {
                 name if name.starts_with("resonators") => 0.02,
                 name if name.starts_with("tuned noise") => 0.01,
+                name if name.starts_with("additive") => 0.02,
                 _ => 0.05,
             };
             assert!((least..8.0).contains(&highest), "{name}: {highest}");

@@ -155,13 +155,42 @@ impl Swings {
     /// Where one of them is at the end of the control step, from -1 to 1. Chance says where each
     /// began.
     pub(crate) fn value(&self, member: usize, chance: Chance) -> f64 {
-        /// Neighbours among its multiples lie as far apart within 1 as they can.
-        const GOLDEN: f64 = 0.618_033_988_749_894_9;
-
-        let pace = 0.7 + 0.7 * (number(member) * GOLDEN).fract();
+        let pace = pace(member);
         let begin = chance.of(member as u64).share();
         let phase = self.0.at(1.0) * pace + begin;
         self.0.value(SlowWave::Sine, phase, chance)
+    }
+}
+
+/// How fast one of many swings goes against the medium pace.
+fn pace(member: usize) -> f64 {
+    /// Neighbours among its multiples lie as far apart within 1 as they can.
+    const GOLDEN: f64 = 0.618_033_988_749_894_9;
+
+    0.7 + 0.7 * (number(member) * GOLDEN).fract()
+}
+
+/// The swings of some things that belong together, such as the partials of a note.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Group<const COUNT: usize> {
+    /// Against the medium pace, and where each one began in its cycle.
+    paces: [f64; COUNT],
+    begins: [f64; COUNT],
+}
+
+impl<const COUNT: usize> Group<COUNT> {
+    /// Chance says where each one begins. Groups with other first numbers go at other paces.
+    pub(crate) fn new(first: usize, chance: Chance) -> Self {
+        Self {
+            paces: std::array::from_fn(|member| pace(first + member)),
+            begins: std::array::from_fn(|member| chance.of(member as u64).share()),
+        }
+    }
+
+    /// Where they are at the end of the control step, from -1 to 1.
+    pub(crate) fn values(&self, swings: &Swings) -> [f64; COUNT] {
+        let phase = swings.0.at(1.0);
+        std::array::from_fn(|member| cycle(phase * self.paces[member] + self.begins[member]))
     }
 }
 
@@ -170,6 +199,16 @@ pub(crate) fn swell(depth: f64, swing: f64) -> f64 {
     let middle = 1.0 - 0.5 * depth;
     let power = middle * middle + 0.125 * depth * depth;
     (middle + 0.5 * depth * swing) / power.sqrt()
+}
+
+/// The sine of a phase in cycles, to about a thousandth and without a corner. Several are computed side by
+/// side.
+#[inline]
+pub(crate) fn cycle(phase: f64) -> f64 {
+    let place = phase - (phase + 0.5).floor();
+    // A parabola for each half, and a share of its square for the shape.
+    let arch = place * (8.0 - 16.0 * place.abs());
+    arch * (0.775 + 0.225 * arch.abs())
 }
 
 /// From -1 to 1, and back within the step at the end.
@@ -204,4 +243,40 @@ fn wander([before, from, to, after]: [f64; 4], place: f64) -> f64 {
 fn level(chance: Chance, cycle: f64) -> f64 {
     // Two whole numbers are never the same bits.
     2.0 * chance.of(cycle.to_bits()).share() - 1.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cycle_is_nearly_a_sine() {
+        for step in -300..300 {
+            let phase = f64::from(step) / 100.0;
+            let wrong = cycle(phase) - math::sin(TAU * phase);
+            assert!(wrong.abs() < 0.0012, "{wrong} at {phase}");
+        }
+    }
+
+    /// They would swell as one, or meet again and again.
+    #[test]
+    fn the_members_of_a_group_drift_apart() {
+        let mut swings = Swings::default();
+        let group = Group::<17>::new(3, Chance::new(1));
+        let one = |time| Reading {
+            before: time,
+            now: time,
+        };
+        let courses: Vec<_> = (0..400)
+            .map(|_| {
+                swings.begin(one(1.0), 0.05);
+                group.values(&swings)
+            })
+            .collect();
+        for member in 1..17 {
+            let of = |a: usize, b: usize| courses.iter().map(|all| all[a] * all[b]).sum::<f64>();
+            let together = of(0, member) / (of(0, 0) * of(member, member)).sqrt();
+            assert!(together.abs() < 0.6, "{member}: {together}");
+        }
+    }
 }

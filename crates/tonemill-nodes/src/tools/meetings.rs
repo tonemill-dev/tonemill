@@ -1,6 +1,6 @@
 //! Tones of different notes that would tremble with each other.
 
-use tonemill_core::math;
+use tonemill_core::{Chord, Pitch, math};
 
 /// Finds the tones of an instrument that are so close to a stronger one of another note that both would be
 /// heard as one that trembles.
@@ -21,6 +21,8 @@ struct Met {
     strength: f64,
     note: usize,
     place: usize,
+    /// It never gives way.
+    is_firm: bool,
     stays: bool,
 }
 
@@ -33,6 +35,16 @@ fn tremble(one: f64, other: f64) -> bool {
     let band = 24.7 * (0.004_37 * math::max(one, other) + 1.0);
     let apart = (one - other).abs();
     apart > APART[0] && apart < math::min(APART[1], band / 3.0)
+}
+
+/// Whether a tone would tremble with a pitch of a chord, in whatever octave.
+pub(crate) fn meets_chord(hertz: f64, chord: &Chord) -> bool {
+    let semitones = 69.0 + math::ratio_to_semitones(hertz / 440.0);
+    chord.pitches().iter().any(|class| {
+        let octaves = ((semitones - class.semitones()) / 12.0).round();
+        let nearest = Pitch::new(class.semitones() + 12.0 * octaves);
+        nearest.is_some_and(|pitch| tremble(hertz, pitch.hertz()))
+    })
 }
 
 impl Meetings {
@@ -51,13 +63,23 @@ impl Meetings {
 
     /// Adds a tone of a note, by the places of both. One that is silent meets nobody, and one that there is
     /// no room for is left out.
-    pub(crate) fn add(&mut self, [note, place]: [usize; 2], hertz: f64, strength: f64) {
+    pub(crate) fn add(&mut self, places: [usize; 2], hertz: f64, strength: f64) {
+        self.add_one(places, hertz, strength, false);
+    }
+
+    /// The same for one that stays whatever it meets.
+    pub(crate) fn add_firm(&mut self, places: [usize; 2], hertz: f64, strength: f64) {
+        self.add_one(places, hertz, strength, true);
+    }
+
+    fn add_one(&mut self, [note, place]: [usize; 2], hertz: f64, strength: f64, is_firm: bool) {
         if strength > 0.0 && hertz.is_finite() && self.tones.len() < self.tones.capacity() {
             self.tones.push(Met {
                 hertz,
                 strength,
                 note,
                 place,
+                is_firm,
                 stays: false,
             });
         }
@@ -89,7 +111,7 @@ impl Meetings {
             let mut stronger = below
                 .chain(above)
                 .filter(|other| other.stays && other.note != tone.note);
-            if stronger.any(|other| tremble(other.hertz, tone.hertz)) {
+            if !tone.is_firm && stronger.any(|other| tremble(other.hertz, tone.hertz)) {
                 gives_way([tone.note, tone.place]);
             } else {
                 tones[*index].stays = true;
@@ -138,6 +160,8 @@ impl<const COUNT: usize> Yielding<COUNT> {
 
 #[cfg(test)]
 mod tests {
+    use tonemill_core::PitchClass;
+
     use super::*;
 
     /// Which of these tones give way, each a note of its own.
@@ -171,6 +195,36 @@ mod tests {
     #[test]
     fn one_that_gives_way_takes_nobody_with_it() {
         assert_eq!(yielding(&[(130.8, 1.0), (138.6, 0.9), (146.8, 0.8)]), [1]);
+    }
+
+    #[test]
+    fn a_chord_is_met_in_every_octave() {
+        let class = |semitones| PitchClass::from(Pitch::new(semitones).expect("a pitch"));
+        let chord = Chord::new(class(0.0), [0.0, 4.0, 7.0].map(class)).expect("a chord");
+        let hertz = |semitones| Pitch::new(semitones).expect("a pitch").hertz();
+        // It lies 31 cents below a B flat, far from every note of the chord.
+        assert!(!meets_chord(7.0 * hertz(36.0), &chord));
+        // Below and above the E and the G, and on both.
+        for (semitones, meets) in [
+            (54.0, true),
+            (51.0, true),
+            (53.0, true),
+            (52.0, false),
+            (56.0, true),
+            (55.0, false),
+        ] {
+            assert_eq!(meets_chord(hertz(semitones), &chord), meets, "{semitones}");
+        }
+        // So high they are heard as two.
+        assert!(!meets_chord(hertz(99.0), &chord));
+    }
+
+    #[test]
+    fn a_firm_tone_stays() {
+        let mut meetings = Meetings::new(2);
+        meetings.add([0, 0], 220.0, 1.0);
+        meetings.add_firm([1, 0], 233.0, 0.5);
+        meetings.find(|places| panic!("{places:?}"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! What the struck instrument, the piano, the drum kit and tuned noise share: what is heard of a partial,
-//! and the sounds of all strikes.
+//! What the struck instrument, the piano, the drum kit, tuned noise and the additive instrument share: what
+//! is heard of a partial, and the sounds of all strikes.
 
 use tonemill_core::node::Activity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
@@ -18,6 +18,12 @@ pub(crate) fn heard(hertz: f64) -> f64 {
     hertz / (hertz + low) / (1.0 + highs * highs)
 }
 
+/// How much a tone counts for the loudness of a note that is always about as loud: as much as is [`heard`] of
+/// it, but not so little that the whole would have to be raised beyond measure.
+pub(crate) fn counted(hertz: f64) -> f64 {
+    math::max(heard(hertz), 0.25)
+}
+
 /// The velocity at which a strike has the usual tone. Harder ones are brighter, softer ones darker.
 pub(crate) const USUAL: f64 = 0.7;
 
@@ -33,6 +39,15 @@ pub(crate) fn strength(velocity: f64, depth: f64) -> f64 {
 /// nobody hears is left out, so that a note is the same at every rate.
 pub(crate) fn audible(hertz: f64) -> f64 {
     math::clamp((20_000.0 - hertz) / 2_000.0, 0.0, 1.0)
+}
+
+/// The share of a tone that is played if its pitch can move: what is [`audible`] of it, and nothing at the
+/// end of what the sample rate can hold.
+pub(crate) fn carried(hertz: f64, rate: f64) -> f64 {
+    /// The part of the sample rate below Nyquist in which tones fade out.
+    const LAST: f64 = 0.025;
+
+    audible(hertz) * math::clamp((0.5 - hertz / rate) / LAST, 0.0, 1.0)
 }
 
 /// Where the sine of a partial begins, by its place among the others: at 0, but up or down by turns
@@ -180,9 +195,14 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
         matches!(self.all[place].1, Stage::Fading(_))
     }
 
-    /// The sounds in all places, among them what is left in free ones.
+    /// The sounds in all places, among them what is left in free ones. Those that have given way are gone
+    /// with their fade.
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.all.iter_mut().map(|(sound, _)| sound)
+        let left = self
+            .all
+            .iter_mut()
+            .filter(|(_, stage)| !matches!(stage, Stage::Fading(fade) if fade.is_over()));
+        left.map(|(sound, _)| sound)
     }
 
     /// The sound in a free place, which is about to be struck.

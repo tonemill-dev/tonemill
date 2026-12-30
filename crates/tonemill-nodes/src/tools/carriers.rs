@@ -151,6 +151,30 @@ impl<S: Sample, const LANES: usize> Carriers<S, LANES> {
         self.is_known = false;
     }
 
+    /// Is at other pitches at once, as nobody hears it.
+    pub(crate) fn leap_to(&mut self, hertz: [f64; LANES]) {
+        if self.left > 0 || hertz.map(f64::to_bits) != self.hertz.map(f64::to_bits) {
+            self.hertz = hertz;
+            self.arrive();
+        }
+    }
+
+    /// Where they were so many blocks ago, if their pitches have not moved since.
+    pub(crate) fn points(&self, blocks: usize) -> [Point; LANES] {
+        let mut points = self.points;
+        for _ in 0..blocks {
+            for (point, whole) in points.iter_mut().zip(&self.whole) {
+                *point = point.by(whole.mirrored());
+            }
+        }
+        points
+    }
+
+    /// Goes on from these points.
+    pub(crate) fn go_on_from(&mut self, points: [Point; LANES]) {
+        self.points = points;
+    }
+
     fn arrive(&mut self) {
         // Half a cycle in a sample is as fast as a sine can turn.
         let angle = |hertz: f64| math::clamp(hertz * self.angle, 0.0, PI);

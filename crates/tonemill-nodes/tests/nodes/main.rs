@@ -1,5 +1,6 @@
 //! What the nodes promise, measured through a graph.
 
+mod additive;
 mod basic;
 mod chance;
 mod compressor;

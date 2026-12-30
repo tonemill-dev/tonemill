@@ -9,6 +9,7 @@ use tonemill_core::preset::Preset;
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::Ratio;
 use tonemill_core::{Layout, Sample, SampleRate, math};
+use tonemill_nodes::additive::Additive;
 use tonemill_nodes::compressor::Compressor;
 use tonemill_nodes::delay::{self, Delay};
 use tonemill_nodes::drums::Drums;
@@ -203,6 +204,17 @@ fn a_bass_line_of_the_struck_instrument_leaves_headroom() {
         let rig = rig.play(notes.clone()).steps(4_000);
         let loudest = loudest_moment(&rig.run(&[]).sound);
         assert!(loudest < -8.5, "{name} has {loudest} dB");
+    }
+}
+
+#[test]
+fn sounds_of_the_additive_instrument_are_about_equally_loud() {
+    for (name, rig) in rigs::<f32, Additive>() {
+        let seconds = 10;
+        let rig = rig.play([(0, start(1, 60.0, 1.0))]).steps(seconds * 1_500);
+        let (peak, mean) = levels(&rig.run(&[]).sound);
+        assert!(peak < -3.0, "{name} has a peak of {peak} dB");
+        assert!((-29.0..-20.0).contains(&mean), "{name} has {mean} dB");
     }
 }
 

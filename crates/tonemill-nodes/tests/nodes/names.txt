@@ -346,6 +346,38 @@ tuned noise, late by 0
   parameter "pressure to level": 0 to 24 decibels, by 0.1 decibels; 6
   parameter "timbre to high cut": 0 to 6 octaves, by 0.1 octaves; 2
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
+additive, late by 0
+  input "notes": notes
+  output "out": audio in stereo
+  setting "voices": 1 to 64; 16
+  parameter "partial pitch", 16 times: 0.25 to 64 plain number, logarithmic, by 0.01 plain number; 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+  parameter "partial level", 16 times: -inf to 0 decibels, by 0.1 decibels; 0, -6, -9.5, -12, -14, -15.6, -16.9, -18.1, -19.1, -20, -20.8, -21.6, -22.3, -22.9, -23.5, -24.1
+  parameter "partial decay", 16 times: 0.01 to 1000 seconds, logarithmic, by 0.01 seconds; 1000
+  parameter "partial tuning": tempered | pure; tempered
+  parameter "beating": gives way | gives way to the chord too | stays; gives way
+  parameter "start phase": chance | fixed; chance
+  parameter "detune": 0 to 5 hertz, by 0.01 hertz; 0.3
+  parameter "unison": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "unison time": 1 to 60 seconds, logarithmic, by 0.1 seconds; 10
+  parameter "breath": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "touch": -inf to 12 decibels, by 0.1 decibels; -inf
+  parameter "touch time": 0.01 to 5 seconds, logarithmic, by 0.01 seconds; 0.07
+  parameter "pulse": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "high cut": 20 to 40000 hertz, logarithmic, by 1 hertz; 1200
+  parameter "resonance": 0 to 18 decibels, by 0.1 decibels; 0
+  parameter "sweep": -6 to 6 octaves, by 0.1 octaves; 0
+  parameter "sweep time": 0.01 to 30 seconds, logarithmic, by 0.01 seconds; 1
+  parameter "movement": 0 to 1 ratio, by 0.01 ratio; 0.4
+  parameter "movement time": 1 to 300 seconds, logarithmic, by 0.1 seconds; 20
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.8
+  parameter "attack": 0.001 to 30 seconds, logarithmic, by 0.001 seconds; 0.3
+  parameter "decay": 0.001 to 60 seconds, logarithmic, by 0.001 seconds; 1
+  parameter "sustain": 0 to 1 ratio, by 0.01 ratio; 1
+  parameter "release": 0.001 to 60 seconds, logarithmic, by 0.001 seconds; 1
+  parameter "velocity to level": 0 to 60 decibels, by 0.1 decibels; 20
+  parameter "pressure to level": 0 to 24 decibels, by 0.1 decibels; 6
+  parameter "timbre to high cut": 0 to 6 octaves, by 0.1 octaves; 2
+  parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
 slow oscillator, late by 0
   input "notes": notes
   output "out": CV in plain number
