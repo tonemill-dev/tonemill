@@ -741,8 +741,9 @@ impl<S: Sample> Exchange<S> {
         let memory = &mut schedule.memory;
         for (slot, wiring) in &mut self.wiring {
             let node = &mut schedule.nodes[*slot];
-            if node.waits {
-                // It has come with a later edit, and the one for whom this is has faded out.
+            // The one for whom this is can have faded out. Then nobody has its place, or a node that comes
+            // with a later edit. Its parameters can have made room for others as well.
+            if node.waits || matches!(node.role, Role::Vacant) {
                 continue;
             }
             std::mem::swap(&mut node.wiring, wiring);

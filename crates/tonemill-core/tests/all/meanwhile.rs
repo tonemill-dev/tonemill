@@ -1020,3 +1020,52 @@ fn a_new_sound_that_stops_meanwhile_lets_the_next_one_rise_on() {
     let (size, sample) = device.largest_step(1215);
     assert!(size < STEEPEST, "{size} at {sample}");
 }
+
+#[test]
+fn a_new_parameter_can_have_the_place_of_one_that_goes_before_an_edit_applies() {
+    let id = NodeId::new(10);
+    let height = Target::parameter(id, HEIGHT, CvAction::Moves);
+    let cv = |gain| Edge::new((NodeId::new(WAVE), CV_OUT), height.clone()).with_gain(Ratio(gain));
+    let sink = || NodeSpec::new(sink::NAME).with_setting(LAYOUT, Layout::mono());
+    let nodes = [
+        (WAVE, NodeSpec::new("wave")),
+        (10, NodeSpec::new("wave").with_value(DEPTH, Ratio(0.0))),
+        (TO_AUDIO, NodeSpec::new("to audio")),
+        (SINK, sink()),
+        (40, sink()),
+    ];
+    let edges = [
+        (30, cv(0.1)),
+        (
+            31,
+            Edge::new((id, CV_OUT), (NodeId::new(TO_AUDIO), PLAIN_CV)),
+        ),
+        (32, way(TO_AUDIO, SINK)),
+    ];
+    let mut graph = Graph::default();
+    let nodes = nodes.map(|(id, node)| (NodeId::new(id), node));
+    graph.nodes.extend(nodes);
+    let edges = edges.map(|(id, edge)| (EdgeId::new(id), edge));
+    graph.edges.extend(edges);
+
+    let (mut device, mut audio) = Device::start(&graph);
+    device.waiting = vec![
+        (0, edit(1000, vec![lead(30, cv(0.2))])),
+        (0, edit(1100, vec![Change::ClearNode { id }])),
+        (0, edit(1200, vec![remove(40)])),
+        // By now the first fade is over, and the old node still fades. It has gone when this applies.
+        (1520, edit(5000, vec![remove(WAVE)])),
+        // The new node comes in the place of the sink, and its parameters in that of the old ones.
+        (3000, edit(5000, vec![Change::ClearNode { id }])),
+    ];
+    while device.heard.len() < 4500 {
+        device.send_due();
+        device.play(&mut audio, 10);
+    }
+    let sent = device.control.send_value(id, HEIGHT, at(5100), Ratio(0.5));
+    sent.expect("there is room");
+    device.play(&mut audio, 1500);
+    // The parameter has moved long before the fade is over.
+    let sound = device.heard[5000 + FADE];
+    assert!((sound - 0.5).abs() < 1e-3, "{sound}");
+}
