@@ -120,6 +120,12 @@ struck
   tube-chimes
   undertones
   wine-glasses
+surf
+  along-the-beach
+  behind-the-dunes
+  heavy-surf
+  rolling-surf
+  small-waves
 synthesizer
   airy-flute
   blown-bottle

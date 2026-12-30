@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::ops::Range;
 
 use tonemill_core::node::{MakeNode, NodeType, Session};
 use tonemill_core::parameter::Key;
@@ -20,6 +21,7 @@ use tonemill_nodes::piano::{Piano, SUSTAIN_PEDAL};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::struck::{MATERIAL, Material, PARTIAL_LEVEL, PARTIALS, Struck};
+use tonemill_nodes::surf::Surf;
 use tonemill_nodes::synthesizer::{OWN_WAVE, START_PHASE, StartPhase, Synthesizer, WAVE, Waveform};
 use tonemill_nodes::tuned_noise::TunedNoise;
 
@@ -236,10 +238,9 @@ fn sounds_of_tuned_noise_are_about_equally_loud() {
     }
 }
 
-/// In the mean over many gusts. The deeper they are, the lower it has to be for the strongest ones to stay
-/// below full scale.
-#[test]
-fn sounds_of_noise_are_about_equally_loud() {
+/// Checks the presets of a node that lasts, against how loud a [`Noise`] is by default, by the mean over so
+/// many seconds with each of some seeds.
+fn check_lasting<T: MakeNode<f32> + Default>(seconds: usize, range: Range<f64>) {
     let loud = |sound: &[Vec<f32>]| {
         let power: f64 = sound.iter().flatten().map(|one| f64::from(one * one)).sum();
         db((power / number(2 * sound[0].len())).sqrt())
@@ -252,8 +253,8 @@ fn sounds_of_noise_are_about_equally_loud() {
     );
     let mut powers = [0.0; 3].map(|_| Vec::new());
     for (seed, powers) in (0..).zip(&mut powers) {
-        for (name, rig) in rigs::<f32, Noise>() {
-            let sound = rig.seed(seed).steps(120 * 1_500).run(&[]).sound;
+        for (name, rig) in rigs::<f32, T>() {
+            let sound = rig.seed(seed).steps(seconds * 1_500).run(&[]).sound;
             let (peak, _) = levels(&sound);
             assert!(peak < 0.0, "{name} has a peak of {peak} dB");
             let course = sound[0].chunks_exact(12_000).map(|part| {
@@ -268,13 +269,25 @@ fn sounds_of_noise_are_about_equally_loud() {
             powers.push((name, gain * gain));
         }
     }
-    // Chance can leave out the strong gusts for two minutes, but hardly in all three.
     for which in 0..powers[0].len() {
         let name = &powers[0][which].0;
         let mean = powers.iter().map(|powers| powers[which].1).sum::<f64>() / 3.0;
         let differs = 0.5 * db(mean) - usual;
-        assert!((-10.0..2.0).contains(&differs), "{name}: {differs} dB");
+        assert!(range.contains(&differs), "{name}: {differs} dB");
     }
+}
+
+/// In the mean over many gusts. The deeper they are, the lower it has to be for the strongest ones to stay
+/// below full scale. Chance can leave out the strong ones for two minutes, but hardly in all three.
+#[test]
+fn sounds_of_noise_are_about_equally_loud() {
+    check_lasting::<Noise>(120, -10.0..2.0);
+}
+
+/// Between two waves there is a pause, so the mean is far below the crests.
+#[test]
+fn sounds_of_the_surf_are_about_equally_loud() {
+    check_lasting::<Surf>(120, -13.0..-6.0);
 }
 
 /// Low, middle and high keys count alike, as how long they ring differs most between them.

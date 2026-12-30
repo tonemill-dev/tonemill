@@ -1,12 +1,12 @@
 //! How strong a wind or a surf is from moment to moment.
 
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use tonemill_core::chance::Chance;
 use tonemill_core::math;
 use tonemill_core::parameter::Reading;
 
-use crate::tools::{SlowPhase, SlowWave};
+use crate::tools::{ShoreWave, SlowPhase, SlowWave};
 
 /// How many swells make a gust, and their paces, each 2.6 times as fast as the one before. The speed of real
 /// wind has no pace of its own either: with each octave there is a third less power, down to a second or so.
@@ -26,7 +26,6 @@ const SIDES: u64 = 10;
 const FROM: u64 = 20;
 const STRENGTH: u64 = 30;
 const PLACE: u64 = 31;
-const SETS: u64 = 32;
 const BRIGHT: u64 = 33;
 const SUDDEN: u64 = 40;
 
@@ -181,26 +180,17 @@ fn wave(chance: Chance, phase: f64, is_light: bool) -> f64 {
     const RISES: f64 = 0.22;
     const FADES: f64 = 2.2;
 
-    // Two surfs begin at places of their own.
-    let phase = phase + 133.0 * chance.of(SETS).share();
-    let number = phase.floor();
     // The last one may still be louder than the present one, which has only begun.
-    let waves = [number - 1.0, number, number + 1.0].map(|number| {
-        let own = chance.of(number.to_bits());
-        let late = 0.3 * (own.of(PLACE).share() - 0.5);
-        let since = phase - number - late;
-        if since < 0.0 {
+    let waves = ShoreWave::around(chance, phase).map(|wave| {
+        if wave.since < 0.0 {
             return -2.0;
         }
-        // Waves come in sets of about seven, and no two sets are alike.
-        let set = number / 7.0 + 0.35 * math::sin(TAU * number / 19.0);
-        let height = 0.4 * math::sin(TAU * set) + 0.9 * (own.of(STRENGTH).share() - 0.5);
-        let crest = 1.6 + height;
-        let rise = 0.5 - 0.5 * math::cos(PI * math::min(since / RISES, 1.0));
-        let left = math::exp(-FADES * math::max(since - RISES, 0.0));
+        let crest = 1.6 + wave.height();
+        let rise = 0.5 - 0.5 * math::cos(PI * math::min(wave.since / RISES, 1.0));
+        let left = math::exp(-FADES * math::max(wave.since - RISES, 0.0));
         // Some waves break much brighter than the others, and are soon as dark as those.
         let bright = if is_light {
-            let bright = own.of(BRIGHT).share();
+            let bright = wave.chance.of(BRIGHT).share();
             (2.8 * bright * bright - 0.2) * rise * left * left
         } else {
             0.0
