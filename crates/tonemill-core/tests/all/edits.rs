@@ -1,9 +1,6 @@
 //! Edits of a core while it plays: what is heard of them, what is refused, what comes back, and what
 //! is taken back.
 
-mod errors;
-mod simple;
-
 use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -11,11 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use errors::chain;
-use simple::{
-    CARRIES, CV, CV_OUT, Carried, DEPTH, HEIGHT, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT,
-    PITCH, PLAIN_CV, QUIET, SECONDS, SIDECHAIN, TIME, registry,
-};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
 use tonemill_core::control::{
@@ -38,6 +30,12 @@ use tonemill_core::unit::{Hertz, Plain, Ratio, Semitones, Time};
 use tonemill_core::{
     Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, Sample, SampleRate,
     Tempo, Transport, math,
+};
+
+use crate::errors::chain;
+use crate::simple::{
+    CARRIES, CV, CV_OUT, Carried, DEPTH, HEIGHT, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT,
+    PITCH, PLAIN_CV, QUIET, SECONDS, SIDECHAIN, TIME, registry,
 };
 
 const SOURCE: NodeId = NodeId::new(1);

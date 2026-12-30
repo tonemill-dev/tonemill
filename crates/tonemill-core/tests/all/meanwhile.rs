@@ -1,13 +1,8 @@
 //! Edits that are sent while the audio side computes, as another thread can. They apply later than the
 //! control side has planned, and the fades of others are not as far as it takes them to be.
 
-mod simple;
-
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use simple::{
-    BY, By, CV_OUT, DEPTH, HEIGHT, IN, LAYOUT, LEVEL, OUT, PLAIN_CV, PLAIN_CV_OUT, registry,
-};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core, When};
@@ -18,6 +13,10 @@ use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::Choice as _;
 use tonemill_core::unit::Ratio;
 use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate, math};
+
+use crate::simple::{
+    BY, By, CV_OUT, DEPTH, HEIGHT, IN, LAYOUT, LEVEL, OUT, PLAIN_CV, PLAIN_CV_OUT, registry,
+};
 
 const SOURCE: u64 = 1;
 const SINK: u64 = 2;

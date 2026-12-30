@@ -1,7 +1,5 @@
 //! Nothing on the audio side takes or gives back memory, and a graph takes no more than it needs.
 
-mod simple;
-
 use tonemill_core::control::Core;
 use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use tonemill_core::node::Session;
@@ -9,6 +7,8 @@ use tonemill_core::{
     Amount, AudioBuffer, Bars, ControlStep, Conversion, Flicks, Layout, Meter, NoteAction,
     NoteBuffer, NoteEvent, NoteId, Pitch, Position, SampleRate, Tempo, Transport, TransportBuffer,
 };
+
+use crate::simple;
 
 /// Runs this and checks that it leaves the memory alone.
 fn without_allocations(run: impl FnOnce()) {

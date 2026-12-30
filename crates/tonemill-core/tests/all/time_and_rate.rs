@@ -1,14 +1,7 @@
 //! Times and rates: what an application can send in two units, and what a node hears of it while the
 //! tempo moves.
 
-mod errors;
-mod simple;
-
-use errors::chain;
 use proptest::prelude::*;
-use simple::{
-    CARRIES, CV_OUT, Carried, DEPTH, HEIGHT, OUT, PACE, PLAIN_CV_OUT, RATE, TIME, registry,
-};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Phase};
 use tonemill_core::control::{ControlSide, Core, SendError, When};
@@ -23,6 +16,11 @@ use tonemill_core::parameter::{
 };
 use tonemill_core::unit::{Hertz, Octaves, QuarterNotes, Rate, Ratio, Seconds, Time, Unit};
 use tonemill_core::{Audio, Flicks, Meter, Position, SampleRate, Tempo, TempoLine, Transport};
+
+use crate::errors::chain;
+use crate::simple::{
+    CARRIES, CV_OUT, Carried, DEPTH, HEIGHT, OUT, PACE, PLAIN_CV_OUT, RATE, TIME, registry,
+};
 
 fn seconds(seconds: u64) -> Flicks {
     Flicks::from_seconds(seconds)

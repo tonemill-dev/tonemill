@@ -1,0 +1,34 @@
+//! What the core promises, tested from outside.
+
+mod allocations;
+mod chance;
+mod control;
+mod curve;
+mod data;
+mod edits;
+mod errors;
+mod graph;
+mod latency;
+mod layout;
+mod live;
+mod log;
+mod loops;
+mod math;
+mod meanwhile;
+mod meter;
+mod node;
+mod note;
+mod parameter;
+mod preset;
+mod profile;
+mod random;
+mod reference;
+mod signal;
+mod simple;
+mod steps;
+mod still;
+mod tempo;
+mod time;
+mod time_and_rate;
+mod transport;
+mod unit;
