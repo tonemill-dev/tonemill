@@ -5,7 +5,7 @@
 /// oscillators that are a little out of tune. For these, the picture follows the phase of the
 /// fundamental. A sound without one, such as noise, stays with the cycles of the note.
 
-import type { NoteEvent, Piece } from "./messages.ts";
+import type { Moves, NoteEvent, Piece } from "./messages.ts";
 
 /// How many cycles of the note the picture shows.
 export const CYCLES = 3;
@@ -95,6 +95,8 @@ export class Scope {
   #chord: number[] = [];
   /// The one of them that is heard alone, from an instrument that plays one note at a time.
   #alone: number | undefined;
+  /// What the melody does at the moment that is heard.
+  moves: Moves = { held: [], pedal: 0 };
   /// The frame of the last strike.
   #strike = Number.NEGATIVE_INFINITY;
   /// Where a cycle begins.
@@ -114,11 +116,15 @@ export class Scope {
     this.#events.push(...events);
   }
 
-  /// The view when everything before a frame has been heard. `undefined` before the first note.
-  view(heard: number, isKit: boolean): View | undefined {
-    // After hours in a hidden tab there are very many, and to take them away one by one would be slow.
+  /// Takes what was heard before a frame. A hidden tab asks for no pictures, and would collect it for hours.
+  pass(heard: number) {
     const next = this.#events.findIndex(({ frame }) => frame > heard);
     for (const event of this.#events.splice(0, next < 0 ? this.#events.length : next)) this.#take(event);
+  }
+
+  /// The view when everything before a frame has been heard. `undefined` before the first note.
+  view(heard: number, isKit: boolean): View | undefined {
+    this.pass(heard);
     if (isKit) {
       const start = this.#strike;
       return Number.isFinite(start) ? { start, length: STRIKE * this.#rate, cycles: 0 } : undefined;
@@ -126,11 +132,12 @@ export class Scope {
     return this.#period > 0 ? this.#follow(heard) : undefined;
   }
 
-  #take({ frame, held, isStrike }: NoteEvent) {
+  #take({ frame, held, pedal, isStrike }: NoteEvent) {
+    this.moves = { held, pedal };
     if (isStrike) this.#strike = frame;
     // After the end of a note, its sound rings on.
     if (held.length === 0) return;
-    this.#chord = held.map((frequency) => this.#rate / frequency);
+    this.#chord = held.map(([frequency]) => this.#rate / frequency);
     const period = Math.max(...this.#chord);
     if (period === this.#period) return;
     this.#former = this.#period;

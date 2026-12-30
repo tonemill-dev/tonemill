@@ -32,6 +32,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
                 ("name", Json::text(melody.name)),
                 ("group", Json::text(melody.group)),
                 ("text", Json::text(melody.text)),
+                ("uses", Json::list(melody.uses().map(Json::Bool))),
             ])
         });
         Json::Object(vec![
@@ -184,12 +185,14 @@ pub(crate) fn computed(computed: &Computed) -> Json {
     let events = computed.events.iter().map(|event| {
         #[expect(clippy::cast_precision_loss, reason = "exact for thousands of years")]
         let sample = Json::Number(event.sample as f64);
+        let held = event.held.iter().map(|note| {
+            let all = [note.hertz, note.bend, note.pressure, note.timbre];
+            Json::list(all.map(Json::Number))
+        });
         Json::Object(vec![
             ("sample", sample),
-            (
-                "held",
-                Json::list(event.held.iter().copied().map(Json::Number)),
-            ),
+            ("held", Json::list(held)),
+            ("pedal", Json::Number(event.pedal)),
             ("isStrike", Json::Bool(event.is_strike)),
         ])
     });

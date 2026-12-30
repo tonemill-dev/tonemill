@@ -97,7 +97,7 @@ async function test(browser, name) {
 
   // Every preset is heard, nothing is missing, and nothing on the page moves.
   const places = () => page.evaluate(() => [...document.querySelectorAll(".desk *, #presets label, summary")]
-    .filter((part) => !part.closest("svg, select") && part.tagName !== "SPAN")
+    .filter((part) => !part.closest("svg, select, .track") && part.tagName !== "SPAN")
     .map((part) => ["x", "y", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
   let count = 0;
   for (const instrument of await page.locator("#instruments input").evaluateAll((all) => all.map(({ value }) => value))) {
@@ -146,6 +146,40 @@ async function test(browser, name) {
   await choose("Warm pad");
   await page.waitForTimeout(500);
   assert(new Set((await pictures(page, 30)).map(String)).size > 5, "the picture stands still for everything");
+
+  // The indicators show what the melody moves, and none of them goes away or moves another.
+  const around = await places();
+  const indicators = (melody) => page.evaluate(async (melody) => {
+    const select = document.querySelector("#melody");
+    select.value = melody;
+    select.dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const rows = [...document.querySelectorAll("#moves li")].map((row) => ({ row, seen: new Set(), most: 0 }));
+    const start = performance.now();
+    while (performance.now() - start < 8000) {
+      await new Promise(requestAnimationFrame);
+      for (const one of rows) {
+        const marks = [...one.row.querySelectorAll("i")];
+        one.most = Math.max(one.most, marks.length);
+        for (const mark of marks) one.seen.add(mark.style.getPropertyValue("--at"));
+      }
+    }
+    return rows.map(({ row, seen, most }) => ({ isIdle: row.classList.contains("idle"), text: row.textContent, places: seen.size, most }));
+  }, melody);
+  const bent = await indicators("Bends and pressure");
+  assert.deepEqual(bent.map(({ isIdle }) => isIdle), [false, false, false, true]);
+  assert(bent.slice(0, 3).every(({ places }) => places > 10) && bent[3].most === 0, JSON.stringify(bent));
+  const pressed = await indicators("Broken chords");
+  assert.deepEqual(pressed.map(({ isIdle }) => isIdle), [true, true, true, false]);
+  assert(pressed[3].places > 3 && pressed[3].text.includes("moves in this melody"), JSON.stringify(pressed));
+  assert.deepEqual(await places(), around, "the indicators move something");
+  // When something else stops the output, the pedal is up.
+  await page.evaluate(() => globalThis.heard.context.suspend());
+  await page.getByRole("button", { name: "Play" }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".filled i").style.getPropertyValue("--at") === "0.000", undefined, { timeout: 2000 });
+  await page.getByRole("button", { name: "Play" }).click();
+  await page.getByRole("button", { name: "Stop" }).waitFor();
+  await page.waitForTimeout(500);
 
   // The melody moves by whole semitones, also with the keys, and back to 0. Drums have nothing to move.
   const transpose = page.getByRole("spinbutton", { name: "Transpose" });
@@ -296,7 +330,8 @@ async function take(browser, name) {
       await page.addInitScript(silence);
       await page.goto(address);
       await page.getByRole("button", { name: "Play" }).click();
-      await page.locator('#presets label:has(input[value="Round bass"])').click();
+      await page.locator('#presets label:has(input[value="Singing lead"])').click();
+      await page.locator("#melody").selectOption("Bends and pressure");
       await page.waitForTimeout(1500);
       await page.screenshot({ path: `${process.env.PICTURES}/${name}-${size}-${colorScheme}.png` });
       await page.close();

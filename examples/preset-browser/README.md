@@ -27,6 +27,7 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 | `src/state.rs`, `src/json.rs` | What the page is told |
 | `page/worker.ts`, `page/speaker.ts`, `page/player.ts` | The way of the sound: computed ahead in a worker, taken on the thread of the device, controlled by the page |
 | `page/scope.ts` | Which part of the sound the picture shows, so that a steady note stands still |
+| `page/moves.ts` | The indicators below the picture: bend, pressure, timbre and pedal, as the melody moves them |
 | `page/changes.ts` | The order in which changes happen |
 | `page/settings.ts` | The panel, built from what the engine says about its parameters |
 
@@ -37,7 +38,7 @@ Fonts, colors, sliders and the few system calls for the program are those of the
 - **A preset** or **a parameter** of an instrument needs nothing here. Both appear by themselves.
 - **An instrument** needs an entry in the list in `src/instruments.rs`: its type, what it plays, and headings for its parameters.
 - **A melody that suits** a category, a preset or the defaults can be named in the same entry. Without one, the page suggests nothing.
-- **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre.
+- **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre, and it can press the sustain pedal. An instrument that has such a pedal needs to name it in its entry. For all others, `src/engine.rs` holds the notes.
 
 ## From a text to a preset
 

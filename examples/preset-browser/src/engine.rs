@@ -18,14 +18,14 @@ use tonemill::nodes::{compressor, sink, synthesizer};
 use tonemill::parameter::Value;
 use tonemill::preset::Preset;
 use tonemill::registry::Registry;
-use tonemill::unit::{Decibels, Plain, Seconds};
+use tonemill::unit::{Decibels, Plain, Seconds, Unit};
 use tonemill::{
     Amount, Audio, Flicks, Meter, NoteAction, NoteChange, NoteId, Pitch, Position, SampleRate,
     Tempo, Transport,
 };
 
 use crate::instruments::{INSTRUMENTS, Instrument};
-use crate::melodies::{Melody, Move, To};
+use crate::melodies::{Melody, Move, PARTS, Press, To};
 use crate::text::{self, At, Described, Sound};
 
 const INSTRUMENT: NodeId = NodeId::from_name("instrument");
@@ -45,6 +45,8 @@ pub(crate) const TEMPOS: [u32; 2] = [40, 200];
 pub(crate) const TRANSPOSITIONS: [i32; 2] = [-36, 36];
 /// The keys of MIDI.
 const KEYS: RangeInclusive<i32> = 0..=127;
+/// From here on, the pedal holds notes in an instrument that has none, as with a keyboard for MIDI.
+const CATCHES: f64 = 0.5;
 /// What counts as silence, as a peak: -100 dB.
 const SILENT: f32 = 1e-5;
 
@@ -81,30 +83,34 @@ pub(crate) struct Engine {
 
 /// The way through a melody that is repeated.
 struct Playing {
-    /// What happens, in the order of time. At one time, ends come before starts and moves after them.
+    /// What happens, in the order of time. At one time, the pedal comes first, then ends,
+    /// starts and moves.
     steps: Vec<Step>,
     /// How often the melody was played to its end, and the next step.
     rounds: i64,
     next: usize,
-    /// The length of the loop in sixteenths.
+    /// The length of the loop in parts of a sixteenth.
     length: u32,
+    /// The notes whose keys are down, and those that only the pedal holds.
     held: Vec<Held>,
+    /// Where the pedal of the melody is, from 0, which is up, to 1.
+    pedal: Way,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Step {
-    /// In sixteenths from the start of the loop.
+    /// In parts of a sixteenth from the start of the loop.
     at: u32,
-    /// The place of the note in the melody.
-    note: usize,
     what: What,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum What {
-    End,
-    /// A note of this key begins.
-    Start(i32, Amount),
+    Pedal(Press),
+    /// The key of the note at this place in the melody goes up.
+    End(usize),
+    /// The note at this place begins, with this key.
+    Start(usize, i32, Amount),
     Move(Move),
 }
 
@@ -112,8 +118,10 @@ enum What {
 #[derive(Debug, Clone, Copy)]
 struct Held {
     id: NoteId,
-    /// Where its key is, after transposing.
-    key: f64,
+    /// Its key, after transposing.
+    key: i32,
+    /// Whether the key is up again, and only the pedal holds the note.
+    is_up: bool,
     velocity: Amount,
     /// In semitones from the key.
     bend: Way,
@@ -145,10 +153,22 @@ pub(crate) struct Reach {
 pub(crate) struct Event {
     /// The sample from which on it holds.
     pub(crate) sample: u64,
-    /// The frequencies of all notes that are held, in hertz.
-    pub(crate) held: Vec<f64>,
+    /// All notes that are held, by a hand or by the pedal.
+    pub(crate) held: Vec<Heard>,
+    /// Where the melody has the pedal.
+    pub(crate) pedal: f64,
     /// Whether a note starts here.
     pub(crate) is_strike: bool,
+}
+
+/// Where the melody has a note at one moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Heard {
+    pub(crate) hertz: f64,
+    /// In semitones from its key.
+    pub(crate) bend: f64,
+    pub(crate) pressure: f64,
+    pub(crate) timbre: f64,
 }
 
 /// Some sound, and what belongs to it.
@@ -353,12 +373,21 @@ impl Engine {
             self.exchange(sound)?;
             return Ok(lost);
         }
+        let time = self.now();
+        if sound
+            .instrument
+            .pedal
+            .is_some_and(|key| key.name() == at.name)
+        {
+            self.sound = sound;
+            self.send_pedal(time)?;
+            return Ok(Vec::new());
+        }
         let one = described
             .parameters
             .get(&at.name)
             .ok_or("the parameter is gone")?;
         let value = sound.value(at).or_else(|| one.default_value(at.place));
-        let time = self.now();
         match value {
             Some(&Value::Number { number, unit }) if one.kind().numbers().count() == 1 => {
                 let point = Point::new(time + GLIDE, number, Shape::Linear);
@@ -386,7 +415,8 @@ impl Engine {
     }
 
     /// Puts another node in the place of the instrument. What sounds fades out within milliseconds,
-    /// and the notes that are held start again on the other one, so the melody goes on.
+    /// and the notes whose keys are down start again on the other one, so the melody goes on. Those that
+    /// only the pedal holds are over: a bar of them would start all at once.
     fn exchange(&mut self, sound: Sound) -> Result<(), String> {
         // Each node holds the data that it reads, and these handles only bring it there.
         let mut handles = Vec::new();
@@ -419,6 +449,11 @@ impl Engine {
         self.sound = sound;
         let instrument = self.sound.instrument;
         if instrument.melody(self.melody.name).is_some() {
+            if let Some(playing) = &mut self.playing {
+                playing.held.retain(|note| !note.is_up);
+                self.tell(time, false);
+            }
+            self.send_pedal(time)?;
             return self.strike_again(time);
         }
         // Another kind of instrument has melodies of its own.
@@ -430,10 +465,32 @@ impl Engine {
         }
     }
 
-    /// Starts the notes that are held once more. As they keep their ids, those before them end.
+    /// Brings the pedal of an instrument that has one to where the melody or the listener holds it down
+    /// further, now and on the way of the melody. The value of the listener stays what it is.
+    fn send_pedal(&mut self, time: Flicks) -> Result<(), String> {
+        let Some(key) = self.sound.instrument.pedal else {
+            return Ok(());
+        };
+        let own = match self.sound.values.values.by_name(key.name(), 0) {
+            Some(Value::Number { number, .. }) => *number,
+            _ => 0.0,
+        };
+        let playing = self.playing.as_ref();
+        let way = playing.map_or(Way::at_rest(0.0), |playing| playing.pedal);
+        let start = time + GLIDE;
+        let ends = Some(way.end).filter(|end| *end > start);
+        let times = [Some(start), ends].into_iter().flatten();
+        let points = times.map(|time| Point::new(time, way.at(time).max(own), Shape::Linear));
+        let points: Vec<_> = points.collect();
+        let curve = Curve::new_in(Unit::Ratio, time, points).map_err(told)?;
+        let sent = self.control.send_curve(INSTRUMENT, key, &curve);
+        sent.map_err(told)
+    }
+
+    /// Starts the notes whose keys are down once more. As they keep their ids, those before them end.
     fn strike_again(&mut self, time: Flicks) -> Result<(), String> {
         let held = self.playing.iter().flat_map(|playing| playing.held.clone());
-        let held: Vec<_> = held.collect();
+        let held: Vec<_> = held.filter(|note| !note.is_up).collect();
         for note in &held {
             for action in note.again(time) {
                 self.control
@@ -457,13 +514,14 @@ impl Engine {
         self.transport = self.transport.moved_to(time, Position::ZERO).started(time);
         self.control.send_transport(self.transport).map_err(told)?;
         self.playing = Some(Playing::new(self.melody));
-        Ok(())
+        self.send_pedal(time)
     }
 
-    /// Lets go of all notes, which ring out.
+    /// Lets go of all notes and of the pedal. What sounds rings out.
     pub(crate) fn stop(&mut self) -> Result<(), String> {
         self.end_all()?;
         self.playing = None;
+        self.send_pedal(self.now())?;
         self.transport = self.transport.stopped(self.now());
         self.control.send_transport(self.transport).map_err(told)
     }
@@ -472,6 +530,7 @@ impl Engine {
         let time = self.now();
         if let Some(playing) = &mut self.playing {
             playing.held.clear();
+            playing.pedal = Way::at_rest(0.0);
             self.control
                 .send_note(INSTRUMENT, time, NoteAction::AllEnd)
                 .map_err(told)?;
@@ -543,10 +602,13 @@ impl Engine {
         let is_kit = self.sound.instrument.is_kit;
         let transposition = if is_kit { 0 } else { self.transposition };
         let now = self.now();
-        // The eye follows a bend from piece to piece, and a little longer, to where it ends.
-        let held = self.playing.iter().flat_map(|playing| &playing.held);
-        let mut bends = held.map(|note| note.bend.start..note.bend.end + GLIDE);
-        if bends.any(|bend| bend.contains(&now)) {
+        let has_pedal = self.sound.instrument.pedal.is_some();
+        // The eye follows what moves from piece to piece, and for one piece more, to where it ends.
+        let longer = GLIDE.max(end.max(now) - now);
+        if self.playing.as_ref().is_some_and(|playing| {
+            let mut ways = playing.ways();
+            ways.any(|way| (way.start..way.end + longer).contains(&now))
+        }) {
             self.tell(now, false);
         }
         while let Some(playing) = &mut self.playing {
@@ -555,38 +617,52 @@ impl Engine {
             let Some(time) = time else { break };
             // It may lie within the reach of an edit that was sent before it.
             let time = time.max(now);
-            let until = match step.what {
-                What::Move(one) => {
-                    let end = self
-                        .transport
-                        .time(playing.position(one.start + one.length));
-                    end.map_or(time, |end| end.max(time))
-                }
-                _ => time,
+            let length = match step.what {
+                What::Move(one) => PARTS * one.length,
+                What::Pedal(one) => one.length,
+                _ => 0,
             };
-            if let Some(action) = playing.take(step, transposition, time..until) {
+            let until = self.transport.time(playing.position(step.at + length));
+            let until = until.map_or(time, |until| until.max(time));
+            let actions = playing.take(step, transposition, has_pedal, time..until);
+            let is_strike = !actions.is_empty() && matches!(step.what, What::Start(..));
+            for action in actions {
                 self.control
                     .send_note(INSTRUMENT, time, action)
                     .map_err(told)?;
-                self.tell(time, matches!(step.what, What::Start(..)));
             }
+            if matches!(step.what, What::Pedal(_)) {
+                self.send_pedal(time)?;
+            }
+            self.tell(time, is_strike);
         }
         Ok(())
     }
 
-    /// Notes for the page which notes are held from a time on.
+    /// Notes for the page which notes are held from a time on, and where the melody has them.
     fn tell(&mut self, time: Flicks, is_strike: bool) {
         let sample = time.sample(self.session().rate());
-        let held = self.playing.iter().flat_map(|playing| &playing.held);
-        let held: Vec<_> = held.map(|note| note.pitch(time).hertz()).collect();
+        let playing = self.playing.as_ref();
+        let held = playing.into_iter().flat_map(|playing| &playing.held);
+        let held: Vec<_> = held
+            .map(|note| Heard {
+                hertz: note.pitch(time).hertz(),
+                bend: note.bend.at(time),
+                pressure: note.pressure.at(time),
+                timbre: note.timbre.at(time),
+            })
+            .collect();
+        let pedal = playing.map_or(0.0, |playing| playing.pedal.at(time));
         match self.events.last_mut() {
             Some(last) if last.sample == sample => {
                 last.held = held;
+                last.pedal = pedal;
                 last.is_strike |= is_strike;
             }
             _ => self.events.push(Event {
                 sample,
                 held,
+                pedal,
                 is_strike,
             }),
         }
@@ -629,7 +705,8 @@ impl Held {
     fn new(id: NoteId, key: i32, velocity: Amount) -> Self {
         Self {
             id,
-            key: f64::from(key),
+            key,
+            is_up: false,
             velocity,
             bend: Way::at_rest(0.0),
             pressure: Way::at_rest(0.0),
@@ -642,7 +719,30 @@ impl Held {
     }
 
     fn bent(&self, bend: f64) -> Pitch {
-        Pitch::new(self.key + bend).expect("a bend of a few octaves at most")
+        Pitch::new(f64::from(self.key) + bend).expect("a bend of a few octaves at most")
+    }
+
+    /// Lets something about it go elsewhere over some time.
+    fn go(&mut self, to: To, over: &Range<Flicks>) -> NoteAction {
+        let to = match to {
+            To::Bend(to) => {
+                self.bend.go(to, over);
+                NoteChange::Pitch(self.bent(to))
+            }
+            To::Pressure(to) => {
+                self.pressure.go(to, over);
+                NoteChange::Pressure(Amount::clamped(to))
+            }
+            To::Timbre(to) => {
+                self.timbre.go(to, over);
+                NoteChange::Timbre(Amount::clamped(to))
+            }
+        };
+        NoteAction::Change {
+            id: self.id,
+            to,
+            over: over.end - over.start,
+        }
     }
 
     /// What starts it at this time, with everything where it is by then and on its way.
@@ -676,21 +776,30 @@ impl Playing {
     fn new(melody: &Melody) -> Self {
         let notes = (melody.notes)();
         let steps = notes.iter().enumerate().flat_map(|(note, written)| {
-            let start = What::Start(written.pitch.into(), Amount::clamped(written.velocity));
+            let velocity = Amount::clamped(written.velocity);
+            let start = What::Start(note, written.pitch.into(), velocity);
             let end = written.start + written.length;
-            [(written.start, start), (end, What::End)].map(|(at, what)| Step { at, note, what })
+            [(written.start, start), (end, What::End(note))].map(|(at, what)| Step {
+                at: PARTS * at,
+                what,
+            })
         });
         let moves = melody.moves.iter().map(|one| Step {
-            at: one.start,
-            note: one.note,
+            at: PARTS * one.start,
             what: What::Move(*one),
         });
-        let mut steps: Vec<_> = steps.chain(moves).collect();
+        let presses = (melody.pedal)().into_iter().map(|one| Step {
+            at: one.start,
+            what: What::Pedal(one),
+        });
+        let mut steps: Vec<_> = steps.chain(moves).chain(presses).collect();
         steps.sort_by_key(|step| {
             let order = match step.what {
-                What::End => 0,
-                What::Start(..) => 1,
-                What::Move(_) => 2,
+                // It catches a note whose key goes up at the same time.
+                What::Pedal(_) => 0,
+                What::End(_) => 1,
+                What::Start(..) => 2,
+                What::Move(_) => 3,
             };
             (step.at, order)
         });
@@ -698,9 +807,17 @@ impl Playing {
             steps,
             rounds: 0,
             next: 0,
-            length: melody.length,
+            length: PARTS * melody.length,
             held: Vec::new(),
+            pedal: Way::at_rest(0.0),
         }
+    }
+
+    /// All that can be on its way.
+    fn ways(&self) -> impl Iterator<Item = &Way> {
+        let notes = self.held.iter();
+        let notes = notes.flat_map(|note| [&note.bend, &note.pressure, &note.timbre]);
+        notes.chain([&self.pedal])
     }
 
     /// The step that comes next, and its place in the music.
@@ -709,61 +826,117 @@ impl Playing {
         (step, self.position(step.at))
     }
 
-    /// The place of a sixteenth of this round.
-    fn position(&self, sixteenth: u32) -> Position {
-        const QUARTER: NonZeroU32 = NonZeroU32::new(4).expect("not 0");
-        let sixteenths = self.rounds * i64::from(self.length) + i64::from(sixteenth);
-        Position::from_ticks(sixteenths, QUARTER).unwrap_or(Position::MAX)
+    /// The place of a part of a sixteenth of this round.
+    fn position(&self, part: u32) -> Position {
+        const QUARTER: NonZeroU32 = NonZeroU32::new(4 * PARTS).expect("not 0");
+        let parts = self.rounds * i64::from(self.length) + i64::from(part);
+        Position::from_ticks(parts, QUARTER).unwrap_or(Position::MAX)
     }
 
-    /// Does the next step, a move over some time and everything else at its beginning. There is
-    /// nothing to do for a note that is left out. The id of a note says which one of the melody it is,
-    /// as chance in the instrument follows from it.
-    fn take(&mut self, step: Step, transposition: i32, over: Range<Flicks>) -> Option<NoteAction> {
+    /// Does the next step, a move over some time and everything else at its beginning, and says what the
+    /// instrument has to do. There is nothing to do for a note that is left out. The id of a note says
+    /// which one of the melody it is, as chance in the instrument follows from it.
+    ///
+    /// An instrument that has a pedal hears of each key that goes up, and does the rest. For any other
+    /// one, the notes go on until the pedal goes up.
+    fn take(
+        &mut self,
+        step: Step,
+        transposition: i32,
+        has_pedal: bool,
+        over: Range<Flicks>,
+    ) -> Vec<NoteAction> {
         self.next += 1;
         if self.next == self.steps.len() {
             self.next = 0;
             self.rounds += 1;
         }
-        let id = NoteId(step.note as u64);
-        if let What::Start(key, velocity) = step.what {
-            let key = key + transposition;
-            if !KEYS.contains(&key) {
-                return None;
+        let end = |id| NoteAction::End {
+            id,
+            velocity: Amount::HALF,
+        };
+        let id = |note: usize| NoteId(note as u64);
+        match step.what {
+            What::Pedal(press) => {
+                self.pedal.go(press.to, &over);
+                if self.is_caught() {
+                    return Vec::new();
+                }
+                let over = self.let_go(|note| note.is_up);
+                if has_pedal {
+                    Vec::new()
+                } else {
+                    over.into_iter().map(end).collect()
+                }
             }
-            let note = Held::new(id, key, velocity);
-            self.held.push(note);
-            return Some(NoteAction::Start {
-                id,
-                pitch: note.pitch(over.start),
-                velocity,
-            });
+            What::Start(note, key, velocity) => {
+                let key = key + transposition;
+                if !KEYS.contains(&key) {
+                    return Vec::new();
+                }
+                let id = id(note);
+                // The same key again, or the same note of the round before: the pedal does not hold
+                // two of them.
+                let before = self.let_go(|note| note.is_up && (note.key == key || note.id == id));
+                let mut actions: Vec<_> = before.into_iter().map(end).collect();
+                if has_pedal {
+                    actions.clear();
+                }
+                let note = Held::new(id, key, velocity);
+                self.held.push(note);
+                actions.push(NoteAction::Start {
+                    id,
+                    pitch: note.pitch(over.start),
+                    velocity,
+                });
+                actions
+            }
+            What::End(note) => {
+                let id = id(note);
+                let is_caught = self.is_caught();
+                let Some(place) = self.place(id) else {
+                    return Vec::new();
+                };
+                if is_caught {
+                    self.held[place].is_up = true;
+                } else {
+                    self.held.remove(place);
+                }
+                if is_caught && !has_pedal {
+                    Vec::new()
+                } else {
+                    vec![end(id)]
+                }
+            }
+            What::Move(one) => {
+                let place = self.place(id(one.note));
+                let action = place.map(|place| self.held[place].go(one.to, &over));
+                action.into_iter().collect()
+            }
         }
-        let place = self.held.iter().position(|note| note.id == id)?;
-        let What::Move(one) = step.what else {
-            self.held.remove(place);
-            return Some(NoteAction::End {
-                id,
-                velocity: Amount::HALF,
-            });
-        };
-        let note = &mut self.held[place];
-        let to = match one.to {
-            To::Bend(to) => {
-                note.bend.go(to, &over);
-                NoteChange::Pitch(note.bent(to))
-            }
-            To::Pressure(to) => {
-                note.pressure.go(to, &over);
-                NoteChange::Pressure(Amount::clamped(to))
-            }
-            To::Timbre(to) => {
-                note.timbre.go(to, &over);
-                NoteChange::Timbre(Amount::clamped(to))
-            }
-        };
-        let over = over.end - over.start;
-        Some(NoteAction::Change { id, to, over })
+    }
+
+    /// Forgets some of the notes, and says which.
+    fn let_go(&mut self, which: impl Fn(&Held) -> bool) -> Vec<NoteId> {
+        let ids = self
+            .held
+            .iter()
+            .filter(|note| which(note))
+            .map(|note| note.id);
+        let ids = ids.collect();
+        self.held.retain(|note| !which(note));
+        ids
+    }
+
+    /// Whether the pedal holds the notes whose keys go up.
+    fn is_caught(&self) -> bool {
+        self.pedal.to >= CATCHES
+    }
+
+    /// Where a note is whose key is down.
+    fn place(&self, id: NoteId) -> Option<usize> {
+        let mut held = self.held.iter();
+        held.position(|note| note.id == id && !note.is_up)
     }
 }
 
@@ -828,6 +1001,13 @@ mod tests {
         engine
     }
 
+    fn piano(melody: &str) -> Engine {
+        let mut engine = engine("", melody);
+        let piano = instruments::find("piano").expect("it is there");
+        engine.select(piano, "").expect("the defaults");
+        engine
+    }
+
     /// Computes as the page does, in small pieces.
     fn run(engine: &mut Engine, milliseconds: u32) -> Computed {
         let mut all = Computed::default();
@@ -845,12 +1025,13 @@ mod tests {
     }
 
     /// With the melody that suits it, and with the two that are the loudest for most: chords that are
-    /// struck again and again, and notes that pile up. The defaults play all.
+    /// struck again and again, and notes that pile up, under the pedal too. The defaults play all.
     #[test]
     fn every_preset_is_heard_and_stays_below_the_guard() {
-        const LOUD: [&str; 4] = [
+        const LOUD: [&str; 5] = [
             "Short chords",
             "Rising arpeggio",
+            "Broken chords",
             "Plain beat",
             "Rolls and cymbals",
         ];
@@ -972,10 +1153,279 @@ mod tests {
         engine.select(drums, "").expect("the defaults");
         assert_eq!(engine.melody().name, "Plain beat");
         run(&mut engine, 1_000);
+        falls_silent(&mut engine);
+    }
+
+    /// Stops, and waits until nothing sounds.
+    fn falls_silent(engine: &mut Engine) {
         engine.stop().expect("it plays");
-        let end = run(&mut engine, 15_000);
+        let end = run(engine, 15_000);
         assert!(end.is_silent);
-        assert_eq!(end.events.last().map(|event| event.held.len()), Some(0));
+        let last = end.events.last().expect("the notes ended");
+        assert!(last.held.is_empty() && last.pedal == 0.0);
+    }
+
+    /// With an instrument that has a pedal of its own, and with one that has none.
+    #[test]
+    fn nothing_hangs_after_changes_under_the_pedal() {
+        for name in ["synthesizer", "piano"] {
+            let instrument = instruments::find(name).expect("it is there");
+            let changes: [fn(&mut Engine); 6] = [
+                |_| {},
+                |engine| engine.transpose(5).expect("a valid step"),
+                |engine| {
+                    engine
+                        .choose("Slow line")
+                        .expect("a melody without a pedal");
+                },
+                |engine| engine.choose("Broken chords").expect("the same once more"),
+                |engine| {
+                    engine.set("voices", "8").expect("a valid value");
+                },
+                |engine| {
+                    let other = ["synthesizer", "piano"];
+                    let other = other
+                        .iter()
+                        .find(|name| **name != engine.sound().instrument.name);
+                    let other = instruments::find(other.expect("two names")).expect("it is there");
+                    engine.select(other, "").expect("the defaults");
+                },
+            ];
+            for change in changes {
+                let mut engine = engine("Sub bass", "Broken chords");
+                engine.select(instrument, "").expect("the defaults");
+                engine.play().expect("a valid melody");
+                // The pedal is down, and holds notes whose keys are up.
+                let before = run(&mut engine, 1_500);
+                let last = before.events.last().expect("it plays");
+                assert!(last.pedal > 0.99 && last.held.len() > 3);
+                change(&mut engine);
+                run(&mut engine, 700);
+                falls_silent(&mut engine);
+            }
+        }
+    }
+
+    /// What an instrument without a pedal was told to play is what the page says is held, at each step
+    /// of each melody, also when the keys move meanwhile. With a pedal, it hears of each key.
+    #[test]
+    fn an_instrument_hears_of_the_end_of_each_note() {
+        for melody in crate::melodies::TUNES {
+            for has_pedal in [false, true] {
+                let mut playing = Playing::new(melody);
+                let mut sounding: Vec<NoteId> = Vec::new();
+                for count in 0..3 * playing.steps.len() {
+                    let (step, _) = playing.next();
+                    let transposition = if count % 7 < 3 { 5 } else { 0 };
+                    let over = Flicks::ZERO..Flicks::ZERO;
+                    for action in playing.take(step, transposition, has_pedal, over) {
+                        match action {
+                            NoteAction::Start { id, .. } => {
+                                assert!(!sounding.contains(&id), "{}: {id:?}", melody.name);
+                                sounding.push(id);
+                            }
+                            NoteAction::End { id, .. } => {
+                                let before = sounding.len();
+                                sounding.retain(|other| *other != id);
+                                assert_eq!(sounding.len() + 1, before, "{}", melody.name);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let held = playing.held.iter();
+                    let held = held.filter(|note| !(has_pedal && note.is_up));
+                    let mut held: Vec<_> = held.map(|note| note.id).collect();
+                    held.sort_unstable_by_key(|id| id.0);
+                    sounding.sort_unstable_by_key(|id| id.0);
+                    assert_eq!(held, sounding, "{}", melody.name);
+                }
+            }
+        }
+    }
+
+    /// After a change under the pedal, the melody plays on to where it goes without one, and there is
+    /// silence between its short notes.
+    #[test]
+    fn no_note_goes_on_after_changes_under_the_pedal() {
+        let organ = |engine: &mut Engine| {
+            let organ = engine.select(&INSTRUMENTS[0], "Simple organ");
+            organ.expect("a preset that is there");
+        };
+        for change in 0..4 {
+            let mut engine = engine("Simple organ", "Without and with");
+            engine.set_tempo(200).expect("the fastest");
+            engine.play().expect("a valid melody");
+            // Into the bars with the pedal, and then to the first one of the next round.
+            let before = run(&mut engine, 5_800).events;
+            assert!(before.last().is_some_and(|event| event.held.len() > 3));
+            match change {
+                0 => engine.transpose(5).expect("a valid step"),
+                1 => drop(engine.set("voices", "9").expect("a valid value")),
+                2 => organ(&mut engine),
+                _ => {
+                    let piano = instruments::find("piano").expect("it is there");
+                    engine.select(piano, "").expect("the defaults");
+                    run(&mut engine, 100);
+                    organ(&mut engine);
+                }
+            }
+            // Another sound does not take over what only the pedal holds.
+            let after = run(&mut engine, 10).events;
+            let held = after.last().map(|event| event.held.len());
+            assert!(
+                change == 0 || held.is_some_and(|held| held <= 1),
+                "{change}: {held:?}"
+            );
+            run(&mut engine, 5_000);
+            engine.set_tempo(60).expect("a slow one");
+            let heard = run(&mut engine, 2_000);
+            let parts = heard.channels[0].chunks(RATE as usize / 100);
+            let parts: Vec<_> = parts.map(peak).collect();
+            let least = parts.iter().copied().fold(1.0, f32::min);
+            assert!(least < 0.01 * peak(&parts), "{change}: {least}");
+        }
+    }
+
+    fn peak(sound: &[f32]) -> f32 {
+        sound.iter().fold(0.0, |most, x| most.max(x.abs()))
+    }
+
+    /// The pedal of the melody reaches the strings: struck briefly, they ring on for a bar.
+    #[test]
+    fn a_piano_gets_the_pedal_of_the_melody() {
+        let mut engine = piano("High bells");
+        engine.set_tempo(200).expect("the fastest");
+        engine.play().expect("a valid melody");
+        let struck = peak(&run(&mut engine, 1_200).channels[0]);
+        run(&mut engine, 800);
+        let ringing = peak(&run(&mut engine, 100).channels[0]);
+        assert!(ringing > 0.05 * struck, "{ringing} {struck}");
+    }
+
+    /// Notes sound on under the pedal, end with it, and are not held twice, over the end of the loop too.
+    #[test]
+    fn the_pedal_holds_notes_whose_keys_are_up() {
+        let mut engine = engine("Sub bass", "Without and with");
+        engine.set_tempo(200).expect("the fastest");
+        engine.play().expect("a valid melody");
+        // Two rounds of eight bars of 1.2 seconds.
+        let events = run(&mut engine, 19_200).events;
+        let dry = |event: &&Event| event.pedal == 0.0;
+        assert!(events.iter().filter(dry).all(|event| event.held.len() <= 1));
+        let most = events.iter().map(|event| event.held.len()).max();
+        // A bar has six pitches, and those of the bar before end just after the next one has begun.
+        assert_eq!(most, Some(7));
+        for event in &events {
+            let mut keys: Vec<_> = event.held.iter().map(|note| note.hertz).collect();
+            keys.sort_by(f64::total_cmp);
+            keys.dedup();
+            assert_eq!(keys.len(), event.held.len());
+        }
+        falls_silent(&mut engine);
+    }
+
+    /// The listener's own value of the pedal stays what it is, and nobody else gets the melody's.
+    #[test]
+    fn the_pedal_of_a_melody_is_no_value_of_the_sound() {
+        let mut engine = piano("Broken chords");
+        let text = |engine: &Engine| {
+            let described = engine.described().expect("a valid sound");
+            engine.sound().write(&described)
+        };
+        let before = text(&engine);
+        engine.play().expect("a valid melody");
+        run(&mut engine, 1_500);
+        assert_eq!(text(&engine), before);
+        engine.set("sustain pedal", "0.7").expect("a valid value");
+        let own = engine.sound().values.clone();
+        run(&mut engine, 5_000);
+        assert_eq!(engine.sound().values, own);
+    }
+
+    /// The higher one counts, so it still holds what sounds after the melody lets go of its own.
+    #[test]
+    fn the_pedal_of_the_listener_stays_down_without_that_of_the_melody() {
+        let level = |own: &str| {
+            let mut engine = piano("Broken chords");
+            engine.set("sustain pedal", own).expect("a valid value");
+            engine.play().expect("a valid melody");
+            run(&mut engine, 1_500);
+            engine.stop().expect("it plays");
+            run(&mut engine, 1_000);
+            peak(&run(&mut engine, 500).channels[0])
+        };
+        let [held, damped] = ["0.7", "0"].map(level);
+        assert!(held > 20.0 * damped, "{held} {damped}");
+    }
+
+    /// A change that comes while the pedal is down.
+    #[test]
+    fn a_piano_has_the_pedal_where_the_melody_has_it() {
+        let level = |engine: &mut Engine| {
+            let heard = run(engine, 300);
+            let squares = heard.channels[0].iter().map(|x| f64::from(x * x));
+            squares.sum::<f64>().sqrt()
+        };
+        // To a melody without a pedal.
+        let mut changed = piano("Broken chords");
+        let mut steady = piano("Fast notes");
+        changed.play().expect("a valid melody");
+        run(&mut changed, 1_500);
+        changed.choose("Fast notes").expect("it is there");
+        steady.play().expect("a valid melody");
+        let [other, usual] = [&mut changed, &mut steady].map(|engine| {
+            run(engine, 2_000);
+            level(engine)
+        });
+        assert!((other / usual - 1.0).abs() < 0.1, "{other} {usual}");
+        // From an instrument that has none, just before a chord whose keys go up at once.
+        let mut changed = engine("", "High bells");
+        let mut steady = piano("High bells");
+        for engine in [&mut changed, &mut steady] {
+            engine.play().expect("a valid melody");
+            run(engine, 1_600);
+        }
+        let piano = steady.sound().instrument;
+        changed.select(piano, "").expect("the defaults");
+        let [other, usual] = [&mut changed, &mut steady].map(|engine| {
+            run(engine, 1_600);
+            level(engine)
+        });
+        assert!(other > 0.3 * usual, "{other} {usual}");
+    }
+
+    /// A choice strikes the notes again that keys hold, and not a bar of others all at once.
+    #[test]
+    fn notes_that_only_the_pedal_holds_are_not_struck_again() {
+        let mut engine = engine("", "High bells");
+        engine.play().expect("a valid melody");
+        let last = run(&mut engine, 3_000).events;
+        let last = last.last().expect("it plays");
+        assert!(last.held.len() > 3);
+        engine.set("wave 1", "pulse").expect("a valid value");
+        let after = run(&mut engine, 100).events;
+        assert!(after.iter().all(|event| !event.is_strike), "{after:?}");
+    }
+
+    /// Pieces of 512 samples are long at a low rate, and the pedal can arrive between two of them.
+    #[test]
+    fn the_page_hears_where_the_pedal_arrives() {
+        for rate in [16_000, RATE] {
+            let mut engine = Engine::new(SampleRate::new(rate).expect("a valid rate"));
+            let engine = engine.as_mut().expect("a graph that fits");
+            engine.choose("Broken chords").expect("it is there");
+            engine.play().expect("a valid melody");
+            let mut told = 0.0;
+            for _ in 0..30 * rate / 512 {
+                let start = engine.now();
+                let events = engine.compute(512).expect("a valid melody").events;
+                told = events.last().map_or(told, |event| event.pedal);
+                let pedal = engine.playing.as_ref().expect("it plays").pedal;
+                if pedal.end <= start {
+                    assert!((told - pedal.to).abs() < 1e-9, "{rate}: {told}, {pedal:?}");
+                }
+            }
+        }
     }
 
     /// Notes that sound end in their old pitch, and only later ones are moved.
@@ -988,14 +1438,19 @@ mod tests {
             run(engine, 500);
         }
         moved.transpose(12).expect("a valid step");
-        let [steady, moved] = [&mut steady, &mut moved].map(|engine| run(engine, 4_000).events);
+        let [steady, moved] = [&mut steady, &mut moved].map(|engine| {
+            let events = run(engine, 4_000).events.into_iter();
+            let held =
+                events.map(|event| event.held.iter().map(|note| note.hertz).collect::<Vec<_>>());
+            held.collect::<Vec<_>>()
+        });
         assert_eq!(steady.len(), moved.len());
         // The first note is held for a while beside the second one.
-        let old = steady[0].held[0];
-        assert_eq!(moved[0].held[0], old);
-        assert!(moved[1..].iter().all(|event| !event.held.contains(&old)));
+        let old = steady[0][0];
+        assert_eq!(moved[0][0], old);
+        assert!(moved[1..].iter().all(|held| !held.contains(&old)));
         for (steady, moved) in steady.iter().zip(&moved) {
-            for (one, other) in steady.held.iter().zip(&moved.held) {
+            for (one, other) in steady.iter().zip(moved) {
                 assert!((other / one - 2.0).abs() < 1e-9 || (*one, *other) == (old, old));
             }
         }
@@ -1062,7 +1517,7 @@ mod tests {
         let last = |events: &[Event]| events.last().map(|event| event.held.clone());
         assert_eq!(last(&steady), last(&changed));
         for events in [steady, changed] {
-            let heard: Vec<_> = events.iter().map(|event| event.held[0]).collect();
+            let heard: Vec<_> = events.iter().map(|event| event.held[0].hertz).collect();
             assert!(heard.is_sorted() && heard.len() > 15, "{heard:?}");
             assert!(heard[0] < 415.0 && (heard[heard.len() - 1] - 440.0).abs() < 1e-9);
         }

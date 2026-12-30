@@ -23,6 +23,13 @@
           <span id="span"></span>
           <span id="full"></span>
         </div>
+        <p class="moved" id="moved">Moved by the melody</p>
+        <ul class="moves" id="moves" role="list" aria-labelledby="moved">
+          <li class="idle">Pitch bend <span class="unseen"></span><span class="track middle" aria-hidden="true"></span></li>
+          <li class="idle">Pressure <span class="unseen"></span><span class="track" aria-hidden="true"></span></li>
+          <li class="idle">Timbre <span class="unseen"></span><span class="track" aria-hidden="true"></span></li>
+          <li class="idle">Pedal <span class="unseen"></span><span class="track filled" aria-hidden="true"></span></li>
+        </ul>
         <div class="transport">
           <button type="button" class="play" id="play" disabled>Play</button>
           <p id="message" role="status">The engine is loading.</p>

@@ -1,6 +1,6 @@
 /// Brings the sound of the engine to the loudspeaker, and tells the page what is heard.
 
-import type { FromWorker, Taken, ToWorker } from "./messages.ts";
+import type { FromWorker, Moves, Taken, ToWorker } from "./messages.ts";
 import { Height, Memory, Scope, type View, drawn } from "./scope.ts";
 import speakerAddress from "./speaker.ts?worker&url";
 
@@ -27,6 +27,7 @@ export interface Picture {
   /// The sample value at the upper edge.
   full: number;
   view: View;
+  moves: Moves;
 }
 
 export class Player {
@@ -139,7 +140,7 @@ export class Player {
       points.fill(0, seen);
     }
     const peak = points.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
-    return { points, full: this.#height.fit(peak, heard / this.#context.sampleRate), view };
+    return { points, full: this.#height.fit(peak, heard / this.#context.sampleRate), view, moves: this.#scope.moves };
   }
 
   /// Whether what is heard at this moment is held down.
@@ -185,6 +186,7 @@ export class Player {
 
   #take(taken: Taken) {
     this.#taken = taken;
+    this.#scope.pass(this.#heard());
     if (this.#isOn && !this.#isPlaying && taken.frames > this.#loud + REST * this.#context.sampleRate) {
       this.#switch(false);
       this.#context.suspend().catch((error) => console.warn(error));

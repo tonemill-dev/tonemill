@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { start } from "../../../docs/reports/page/wasi.ts";
 import { Changes } from "./changes.ts";
 import { Queue, bounded } from "./queue.ts";
+import { marks, placed } from "./moves.ts";
 import { Height, Memory, Scope, drawn } from "./scope.ts";
 import { linkTo, textOf } from "./share.ts";
 
@@ -60,12 +61,15 @@ test("changes run in the order in which they were asked for, and only the last o
   assert.deepEqual(lasts, [false, false, true, true]);
 });
 
+/// Notes that the melody holds without moving them.
+const still = (...frequencies) => frequencies.map((frequency) => [frequency, 0, 0, 0.5]);
+
 /// A second of a sound with these notes, and pictures from its second half at uneven times.
 function seen(sound, held) {
   const memory = new Memory(2 * RATE);
   const scope = new Scope(memory, RATE);
   memory.add({ frame: 0, mono: Float32Array.from({ length: RATE }, (_, frame) => sound(frame / RATE)) });
-  scope.add([{ frame: 0, held, isStrike: true }]);
+  scope.add([{ frame: 0, held: still(...held), pedal: 0, isStrike: true }]);
   const pictures = [];
   for (let heard = RATE / 4; heard < RATE; heard += 797.3) {
     const view = scope.view(heard, false);
@@ -120,18 +124,37 @@ test("a stroke stays where it begins", () => {
   const memory = new Memory(RATE);
   const scope = new Scope(memory, RATE);
   assert.equal(scope.view(100, true), undefined);
-  scope.add([{ frame: 1000, held: [50], isStrike: true }, { frame: 5000, held: [], isStrike: false }]);
+  scope.add([{ frame: 1000, held: still(50), pedal: 0, isStrike: true }, { frame: 5000, held: [], pedal: 0, isStrike: false }]);
   for (const heard of [1000, 3000, 9000]) assert.equal(scope.view(heard, true).start, 1000);
 });
 
 test("a night in a hidden tab does not stop the page", () => {
   const scope = new Scope(new Memory(RATE), RATE);
-  for (let index = 0; index < 300_000; index += 1) scope.add([{ frame: 100 * index, held: [50], isStrike: true }]);
+  for (let index = 0; index < 300_000; index += 1) scope.add([{ frame: 100 * index, held: still(50), pedal: 0, isStrike: true }]);
   const start = performance.now();
   assert.equal(scope.view(2e7 + 50, true).start, 2e7);
   assert.equal(scope.view(1e9, true).start, 29_999_900);
   // It takes some milliseconds, and one after the other would take many seconds.
   assert(performance.now() - start < 2000);
+});
+
+test("the indicators show what the melody does when it is heard", () => {
+  const scope = new Scope(new Memory(RATE), RATE);
+  const held = [[440, 2, 0.5, 0.75], [220, 0, 0, 0.5]];
+  scope.add([{ frame: 1000, held, pedal: 0.5, isStrike: true }, { frame: 5000, held: [], pedal: 0, isStrike: false }]);
+  const shown = (heard, uses) => {
+    scope.view(heard, false);
+    return marks(scope.moves, uses);
+  };
+  const all = [true, true, true, true];
+  assert.deepEqual(shown(999, all), [[], [], [], [0]]);
+  // Each note has its own mark.
+  assert.deepEqual(shown(1000, all), [[placed(2), 0.5], [0.5, 0], [0.75, 0.5], [0.5]]);
+  assert.deepEqual(shown(1000, [true, false, false, false]), [[placed(2), 0.5], [], [], []]);
+  assert.deepEqual(shown(5000, all), [[], [], [], [0]]);
+  const bends = [-24, -12, -2, 0, 2, 12, 24].map(placed);
+  assert.deepEqual([bends[0], bends[1], bends[3], bends[5], bends[6]], [0, 0, 0.5, 1, 1]);
+  assert(bends[2] > 0.2 && bends[2] < 0.4 && Math.abs(bends[2] + bends[4] - 1) < 1e-9);
 });
 
 test("the height does not jump about", () => {

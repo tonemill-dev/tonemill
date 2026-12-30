@@ -65,7 +65,8 @@ export interface Instrument {
   /// The melody that suits it without a preset.
   melody: string | null;
   presets: Preset[];
-  melodies: { name: string; group: string; text: string }[];
+  /// `uses` says whether bend, pressure, timbre and the pedal move in it.
+  melodies: { name: string; group: string; text: string; uses: boolean[] }[];
 }
 
 export interface Catalog {
@@ -79,17 +80,24 @@ export interface Catalog {
 
 /// What the program says about some sound.
 export interface Heading {
-  events: { sample: number; held: number[]; isStrike: boolean }[];
+  events: ({ sample: number; isStrike: boolean } & Moves)[];
   isHeldDown: boolean;
   isSilent: boolean;
   reports: string[];
 }
 
-/// From when on which notes are held. All frames count from the start of the output.
-export interface NoteEvent {
+/// Where the melody has a note. The bend is in semitones, and the last two go from 0 to 1.
+export type Held = [hertz: number, bend: number, pressure: number, timbre: number];
+
+/// The notes that are held, by a hand or by the pedal, and the pedal itself, from 0 to 1.
+export interface Moves {
+  held: Held[];
+  pedal: number;
+}
+
+/// From when on this holds. All frames count from the start of the output.
+export interface NoteEvent extends Moves {
   frame: number;
-  /// In hertz.
-  held: number[];
   isStrike: boolean;
 }
 

@@ -15,6 +15,9 @@ pub(crate) struct Melody {
     pub(crate) notes: fn() -> Vec<Written>,
     /// What changes while they are held, in the order of time.
     pub(crate) moves: &'static [Move],
+    /// What the foot does on the sustain pedal, in the order of time. The pedal is up when the melody
+    /// begins, and stays where it is from the end of the loop to its start.
+    pub(crate) pedal: fn() -> Vec<Press>,
 }
 
 /// A note. All times are in sixteenths from the start of the loop.
@@ -51,13 +54,42 @@ pub(crate) enum To {
     Timbre(f64),
 }
 
+/// The pedal goes somewhere in a straight line. Times are in parts of a sixteenth, as the foot is a
+/// little later than the hands: it changes the pedal just after a new harmony, and not on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Press {
+    pub(crate) start: u32,
+    pub(crate) length: u32,
+    /// From 0, which is up, to 1. In between, the dampers only touch the strings.
+    pub(crate) to: f64,
+}
+
+impl Melody {
+    /// What moves in it: bend, pressure, timbre and the pedal.
+    pub(crate) fn uses(&self) -> [bool; 4] {
+        let moves = |kind: fn(&To) -> bool| self.moves.iter().any(|one| kind(&one.to));
+        [
+            moves(|to| matches!(to, To::Bend(_))),
+            moves(|to| matches!(to, To::Pressure(_))),
+            moves(|to| matches!(to, To::Timbre(_))),
+            !(self.pedal)().is_empty(),
+        ]
+    }
+}
+
+/// So many parts of a sixteenth are the unit of the pedal.
+pub(crate) const PARTS: u32 = 4;
+
 /// Sixteenths in a bar of 4/4.
 const BAR: u32 = 16;
+/// Of 3/4.
+const THREE_FOUR: u32 = 12;
 /// And of 6/8.
 const SIX_EIGHTHS: u32 = 12;
 
 const LINES: &str = "Melodies";
 const HARMONY: &str = "Chords";
+const PEDAL: &str = "With the sustain pedal";
 const BASS: &str = "Bass";
 const COMPARING: &str = "To compare sounds";
 const RHYTHM: &str = "Beats";
@@ -87,6 +119,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Low line",
@@ -107,6 +140,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Bends and pressure",
@@ -147,6 +181,7 @@ pub(crate) const TUNES: &[Melody] = &[
             moved(9, 113, 5, To::Pressure(0.8)),
             moved(9, 119, 5, To::Bend(-12.0)),
         ],
+        pedal: Vec::new,
     },
     Melody {
         name: "Call and answer",
@@ -170,6 +205,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Two hands",
@@ -208,6 +244,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Chords",
@@ -216,6 +253,7 @@ pub(crate) const TUNES: &[Melody] = &[
         length: 8 * BAR,
         notes: || chords(&PROGRESSION, &[(0, 15)], 0.6),
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Short chords",
@@ -224,6 +262,7 @@ pub(crate) const TUNES: &[Melody] = &[
         length: 8 * BAR,
         notes: || chords(&PROGRESSION, &[(2, 2), (6, 1), (10, 2), (13, 1)], 0.75),
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Slow chords",
@@ -249,6 +288,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Rising arpeggio",
@@ -277,6 +317,7 @@ pub(crate) const TUNES: &[Melody] = &[
             notes.collect()
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Fast notes",
@@ -303,6 +344,219 @@ pub(crate) const TUNES: &[Melody] = &[
             notes.collect()
         },
         moves: &[],
+        pedal: Vec::new,
+    },
+    Melody {
+        name: "Broken chords",
+        group: PEDAL,
+        text: "A melody over a slow broken left hand. The pedal is changed with each harmony.",
+        length: 8 * BAR,
+        notes: || {
+            let left = (0..).step_by(BAR as usize).zip([
+                [41, 48, 52, 57],
+                [40, 47, 50, 55],
+                [38, 45, 48, 53],
+                [36, 43, 48, 52],
+                [34, 41, 50, 57],
+                [33, 40, 48, 55],
+                [31, 38, 46, 53],
+                [36, 43, 46, 52],
+            ]);
+            let left = left.flat_map(|(bar, [low, second, third, high])| {
+                let keys = [low, second, third, high, third, second, third, second];
+                (bar..).step_by(2).zip(keys).map(move |(start, pitch)| {
+                    // The hand waits on the first one until the pedal is down.
+                    if start == bar {
+                        (start, 3, pitch, 0.5)
+                    } else {
+                        (start, 2, pitch, 0.35)
+                    }
+                })
+            });
+            let mut notes = written(&left.collect::<Vec<_>>());
+            notes.extend(written(&[
+                (0, 12, 69, 0.65),
+                (12, 4, 72, 0.6),
+                (16, 8, 71, 0.65),
+                (24, 8, 67, 0.55),
+                (32, 4, 69, 0.55),
+                (36, 4, 65, 0.5),
+                (40, 8, 64, 0.55),
+                (48, 16, 67, 0.55),
+                (64, 6, 74, 0.7),
+                (70, 2, 72, 0.6),
+                (72, 8, 69, 0.6),
+                (80, 12, 72, 0.7),
+                (92, 4, 71, 0.55),
+                (96, 8, 70, 0.6),
+                (104, 4, 69, 0.55),
+                (108, 4, 67, 0.5),
+                (112, 8, 67, 0.55),
+                (120, 4, 70, 0.55),
+                (124, 4, 72, 0.6),
+            ]));
+            notes
+        },
+        moves: &[],
+        pedal: || changed((0..8).map(|bar| bar * BAR), 3),
+    },
+    Melody {
+        name: "Low note and chords",
+        group: PEDAL,
+        text: "A slow waltz. The pedal holds the low note while the hand goes up to the chords.",
+        length: 8 * THREE_FOUR,
+        notes: || {
+            let left = (0..).step_by(THREE_FOUR as usize).zip([
+                (33, [57, 60, 64]),
+                (38, [57, 62, 65]),
+                (31, [59, 62, 65]),
+                (36, [55, 60, 64]),
+                (29, [57, 60, 65]),
+                (35, [57, 62, 65]),
+                (40, [56, 62, 64]),
+                (33, [57, 60, 64]),
+            ]);
+            let left = left.flat_map(|(bar, (low, chord))| {
+                let chords = [4, 8].into_iter().flat_map(move |beat| {
+                    chord
+                        .into_iter()
+                        .map(move |pitch| (bar + beat, 2, pitch, 0.35))
+                });
+                std::iter::once((bar, 3, low, 0.55)).chain(chords)
+            });
+            let mut notes = written(&left.collect::<Vec<_>>());
+            notes.extend(written(&[
+                (0, 8, 76, 0.65),
+                (8, 4, 72, 0.55),
+                (12, 8, 77, 0.7),
+                (20, 2, 76, 0.55),
+                (22, 2, 74, 0.55),
+                (24, 8, 74, 0.65),
+                (32, 4, 71, 0.55),
+                (36, 12, 72, 0.6),
+                (48, 6, 81, 0.75),
+                (54, 2, 79, 0.6),
+                (56, 4, 77, 0.6),
+                (60, 8, 77, 0.65),
+                (68, 4, 74, 0.55),
+                (72, 4, 71, 0.6),
+                (76, 4, 74, 0.6),
+                (80, 4, 68, 0.55),
+                (84, 12, 69, 0.6),
+            ]));
+            notes
+        },
+        moves: &[],
+        pedal: || changed((0..8).map(|bar| bar * THREE_FOUR), 3),
+    },
+    Melody {
+        name: "High bells",
+        group: PEDAL,
+        text: "High chords that are struck briefly, and ring into each other for two bars at a time.",
+        length: 8 * BAR,
+        notes: || {
+            let chords: [(u32, &[u8], f64); 16] = [
+                (0, &[43], 0.45),
+                (0, &[74, 79, 83], 0.55),
+                (6, &[81, 86], 0.45),
+                (12, &[78, 83, 90], 0.6),
+                (32, &[36], 0.45),
+                (32, &[76, 79, 83], 0.55),
+                (38, &[86, 91], 0.45),
+                (44, &[83, 88], 0.55),
+                (64, &[45], 0.45),
+                (64, &[72, 76, 83], 0.55),
+                (70, &[79, 84], 0.45),
+                (76, &[81, 88], 0.6),
+                (96, &[38], 0.45),
+                (96, &[74, 79, 81], 0.5),
+                (102, &[81, 86], 0.45),
+                (108, &[78, 84, 90], 0.55),
+            ];
+            let notes = chords.iter().flat_map(|&(start, chord, velocity)| {
+                chord.iter().map(move |&pitch| (start, 3, pitch, velocity))
+            });
+            written(&notes.collect::<Vec<_>>())
+        },
+        moves: &[],
+        pedal: || changed((0..4).map(|harmony| harmony * 2 * BAR), 3),
+    },
+    Melody {
+        name: "Long wash",
+        group: PEDAL,
+        text: "Slow notes over a low one that rings for four bars. On a piano, half a pedal thins them out.",
+        length: 8 * BAR,
+        notes: || {
+            written(&[
+                (0, 6, 26, 0.55),
+                (0, 6, 38, 0.65),
+                (4, 4, 65, 0.45),
+                (8, 4, 69, 0.5),
+                (12, 4, 72, 0.5),
+                (16, 6, 76, 0.6),
+                (22, 2, 74, 0.45),
+                (24, 8, 72, 0.5),
+                (32, 4, 67, 0.45),
+                (36, 4, 71, 0.5),
+                (40, 4, 74, 0.5),
+                (44, 4, 76, 0.5),
+                (48, 8, 77, 0.6),
+                (56, 8, 76, 0.5),
+                (64, 6, 31, 0.55),
+                (64, 6, 43, 0.65),
+                (68, 4, 65, 0.45),
+                (72, 4, 71, 0.5),
+                (76, 4, 74, 0.5),
+                (80, 6, 77, 0.6),
+                (86, 2, 76, 0.45),
+                (88, 8, 74, 0.5),
+                (96, 4, 64, 0.45),
+                (100, 4, 67, 0.5),
+                (104, 4, 72, 0.5),
+                (108, 4, 74, 0.5),
+                (112, 8, 76, 0.6),
+                (120, 8, 69, 0.45),
+            ])
+        },
+        moves: &[],
+        pedal: || {
+            let presses = (0..8).flat_map(|bar| {
+                let up = if bar % 4 == 0 { 0.0 } else { 0.5 };
+                change(bar * BAR, 4, up)
+            });
+            presses.collect()
+        },
+    },
+    Melody {
+        name: "Without and with",
+        group: PEDAL,
+        text: "The same short notes twice: first without the pedal, and then with it.",
+        length: 8 * BAR,
+        notes: || {
+            let bars = [
+                [45, 52, 57, 60, 64, 69, 64, 60],
+                [41, 48, 53, 57, 60, 65, 60, 57],
+                [36, 43, 52, 55, 60, 64, 60, 55],
+                [43, 50, 55, 59, 62, 67, 62, 59],
+            ];
+            let keys = bars.iter().chain(&bars).flatten();
+            let notes = (0..).step_by(2).zip(keys).map(|(start, &pitch)| {
+                // The hand waits on the first one until the pedal is down.
+                if start % BAR == 0 {
+                    (start, 2, pitch, 0.7)
+                } else {
+                    (start, 1, pitch, 0.5)
+                }
+            });
+            written(&notes.collect::<Vec<_>>())
+        },
+        moves: &[],
+        pedal: || {
+            // It goes up a moment after the loop has begun again.
+            let mut presses = vec![pressed(1, 2, 0.0)];
+            presses.extend(changed((4..8).map(|bar| bar * BAR), 2));
+            presses
+        },
     },
     Melody {
         name: "Bass line",
@@ -337,6 +591,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Leaping bass",
@@ -368,6 +623,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Long note",
@@ -376,6 +632,7 @@ pub(crate) const TUNES: &[Melody] = &[
         length: 4 * BAR,
         notes: || written(&[(0, 3 * BAR, 45, 0.8)]),
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Five octaves",
@@ -392,6 +649,7 @@ pub(crate) const TUNES: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Rising strength",
@@ -410,6 +668,7 @@ pub(crate) const TUNES: &[Melody] = &[
             notes.collect()
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Whole range",
@@ -429,6 +688,7 @@ pub(crate) const TUNES: &[Melody] = &[
                 .collect()
         },
         moves: &[],
+        pedal: Vec::new,
     },
 ];
 
@@ -452,6 +712,7 @@ pub(crate) const BEATS: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Sparse beat",
@@ -469,6 +730,7 @@ pub(crate) const BEATS: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Busy beat",
@@ -494,6 +756,7 @@ pub(crate) const BEATS: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Beat in six",
@@ -517,6 +780,7 @@ pub(crate) const BEATS: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Hand drums",
@@ -537,6 +801,7 @@ pub(crate) const BEATS: &[Melody] = &[
             ])
         },
         moves: &[],
+        pedal: Vec::new,
     },
     Melody {
         name: "Rolls and cymbals",
@@ -564,6 +829,7 @@ pub(crate) const BEATS: &[Melody] = &[
             moved(0, 22, 1, To::Pressure(1.0)),
             moved(1, 50, 8, To::Timbre(0.0)),
         ],
+        pedal: Vec::new,
     },
     Melody {
         name: "One after the other",
@@ -581,8 +847,28 @@ pub(crate) const BEATS: &[Melody] = &[
             notes.collect()
         },
         moves: &[],
+        pedal: Vec::new,
     },
 ];
+
+/// The pedal is changed at each of these sixteenths: it goes up a moment after the new harmony is struck,
+/// so that the old one ends, and is down again when the hand leaves the first keys, this many sixteenths
+/// later. The dampers of a piano need that time for the low strings.
+fn changed(harmonies: impl Iterator<Item = u32>, first: u32) -> Vec<Press> {
+    harmonies
+        .flat_map(|start| change(start, first, 0.0))
+        .collect()
+}
+
+/// One of these changes, which goes up only as far as this.
+fn change(start: u32, first: u32, up: f64) -> [Press; 2] {
+    let [start, end] = [start, start + first].map(|sixteenth| PARTS * sixteenth);
+    [pressed(start + 1, 1, up), pressed(end - 2, 2, 1.0)]
+}
+
+const fn pressed(start: u32, length: u32, to: f64) -> Press {
+    Press { start, length, to }
+}
 
 /// One chord for each bar, from the lowest note to the highest.
 const PROGRESSION: [[u8; 4]; 8] = [
@@ -667,6 +953,33 @@ mod tests {
                 });
                 assert!(next.is_none_or(|next| next.start >= end), "{one:?}");
             }
+        }
+    }
+
+    /// The foot does one thing at a time. What only holds notes or lets go of them, as in most
+    /// instruments, does so at the start of a way, so a way through the middle has to be short.
+    #[test]
+    fn the_foot_does_one_thing_at_a_time() {
+        for melody in TUNES.iter().chain(BEATS) {
+            let presses = (melody.pedal)();
+            let mut from = presses.last().map_or(0.0, |last| last.to);
+            for (index, one) in presses.iter().enumerate() {
+                let end = one.start + one.length;
+                let next = presses.get(index + 1);
+                assert!(next.is_none_or(|next| next.start >= end), "{one:?}");
+                assert!(end <= PARTS * melody.length && (0.0..=1.0).contains(&one.to));
+                assert!((from >= 0.5) == (one.to >= 0.5) || one.length <= PARTS);
+                from = one.to;
+            }
+            // A note whose key goes up while the pedal is on its way down would be cut in a piano.
+            for note in (melody.notes)() {
+                let up = PARTS * (note.start + note.length);
+                let is_cut =
+                    |one: &Press| one.to >= 0.5 && one.start <= up && up < one.start + one.length;
+                assert!(!presses.iter().any(is_cut), "{}: {note:?}", melody.name);
+            }
+            // Otherwise all notes would pile up.
+            assert!(presses.is_empty() || presses.iter().any(|one| one.to == 0.0));
         }
     }
 
