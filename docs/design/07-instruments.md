@@ -180,6 +180,8 @@ Each partial is a pair of tones that lose their sound to the bridge, fast and sl
 
 With the sustain pedal, a second bank stands for the other strings. They belong to the same piano, so the tuning, the decay and the dampers hold for them as well. The highest keys have no dampers. How loud these strings ring along is a parameter in decibels, where 0 is usual. It acts behind them, so what rings already follows it at once.
 
+Switches and notation programs change the pedal in a few hundredths of a second, in which dampers hardly begin. So a pedal that jumps from fully down to fully up is a change, whatever follows. What only the pedal held fades until it is silent, with all that rings along. So do notes whose keys go up before the pedal is down again, while dampers would still be at work. This belongs to each note: one whose key is held until then is caught, and rings on. Everything else is followed as it is, half a pedal too, and any way through the places between, as pianists lift the pedal a little or briefly to thin a sound. A parameter turns it off.
+
 The hardness of the felt, the noise of the hammer and the depth of velocity act at the strike. Timbre begins when the hammer has left the strings, and gets to where it is to be within some milliseconds.
 
 The C in the middle is in the middle, in the attack and after it. Seat, distance and width say from where one hears the piano, and in mono nothing is lost.

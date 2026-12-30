@@ -61,6 +61,18 @@ impl Motion {
     }
 }
 
+/// What the dampers of a note do once its key is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dampers {
+    /// They go up and down with the pedal.
+    WithPedal,
+    /// The pedal has jumped up while the key was down. If the key goes up as well within so many samples,
+    /// and the pedal is still up, they end the note.
+    Changing { left: usize },
+    /// They end the note, wherever the pedal goes.
+    Ending,
+}
+
 /// Tones that ring side by side.
 #[derive(Debug, Clone, Copy)]
 struct Group<S> {
@@ -249,6 +261,7 @@ pub(super) struct Sound<S> {
     pub(super) pitch: f64,
     struck: f64,
     is_released: bool,
+    dampers: Dampers,
     /// The sample until which the hammer touches the strings again.
     touched_until: u64,
 }
@@ -284,6 +297,7 @@ impl<S: Sample> Sound<S> {
             pitch: 0.0,
             struck: 0.0,
             is_released: false,
+            dampers: Dampers::WithPedal,
             touched_until: 0,
         }
     }
@@ -294,7 +308,33 @@ impl<S: Sample> Sound<S> {
 
     pub(super) fn release(&mut self) {
         self.is_released = true;
+        if matches!(self.dampers, Dampers::Changing { .. }) {
+            self.dampers = Dampers::Ending;
+        }
         self.is_stale = true;
+    }
+
+    /// Whether a change of pedal ends the note.
+    pub(super) fn is_ending(&self) -> bool {
+        self.dampers == Dampers::Ending
+    }
+
+    /// The pedal jumps up from fully down, so the dampers fall on the strings of all keys that are up.
+    pub(super) fn pedal_up(&mut self, now: &Now) {
+        self.dampers = if self.is_released {
+            Dampers::Ending
+        } else {
+            let seconds = TIMES / (now.damps() * self.key().damper());
+            let left = whole(seconds * f64::from(self.rate.hz()));
+            Dampers::Changing { left }
+        };
+    }
+
+    /// The pedal is down again, at least in part.
+    pub(super) fn pedal_down(&mut self) {
+        if self.dampers != Dampers::Ending {
+            self.dampers = Dampers::WithPedal;
+        }
     }
 
     /// The hammer strikes its strings for another note, and touches them until a sample.
@@ -308,6 +348,7 @@ impl<S: Sample> Sound<S> {
         self.pitch = note.pitch(sample).semitones();
         self.key = Grand::<S>::nearest(self.pitch + now.tuning);
         self.is_released = false;
+        self.dampers = Dampers::WithPedal;
         self.touched_until = 0;
         self.passed = 0;
         self.knock = now.noise;
@@ -363,8 +404,13 @@ impl<S: Sample> Sound<S> {
     }
 
     fn causes(&self, note: &Note, now: &Now, sample: u64) -> Causes {
+        let now = if self.is_ending() {
+            now.with_dampers()
+        } else {
+            *now
+        };
         Causes {
-            now: *now,
+            now,
             pitch: note.pitch(sample).semitones(),
             pressure: note.pressure(sample).get(),
             timbre: note.timbre(sample).get(),
@@ -465,6 +511,7 @@ impl<S: Sample> Sound<S> {
 impl<S: Sample> Strike<S> for Sound<S> {
     /// Adds the next samples of the force to the first channel, and what of it belongs to the sides to
     /// the second one.
+    /// Leaves its force alone in the first memory.
     fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], [force, ..]: [&mut [S]; 3]) {
         let force = &mut force[..middle.len()];
         force.fill(S::ZERO);
@@ -514,6 +561,12 @@ impl<S: Sample> Strike<S> for Sound<S> {
             self.settle();
         }
         self.lean_on();
+        if let Dampers::Changing { left } = &mut self.dampers {
+            *left = left.saturating_sub(self.step);
+            if *left == 0 {
+                self.dampers = Dampers::WithPedal;
+            }
+        }
         self.steps = self.steps.wrapping_add(1);
         if self.steps % CHECKS != 0 {
             return self.used == 0 && self.stroke.is_none();

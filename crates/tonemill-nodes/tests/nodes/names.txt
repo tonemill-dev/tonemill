@@ -223,6 +223,7 @@ piano, late by 0
   setting "voices": 1 to 64; 32
   setting "computing rate": by quality | half | whole; by quality
   parameter "sustain pedal": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "whole pedal changes": off | on; on
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1

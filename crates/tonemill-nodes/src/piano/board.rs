@@ -112,6 +112,23 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         self.kept = [kept, kept - 1.0].map(S::from_f64);
     }
 
+    /// Takes over all that rings in a bank of the same tones, which is silent then.
+    pub(super) fn take(&mut self, from: &mut Self) {
+        if from.is_silent {
+            return;
+        }
+        for (group, from) in self.groups.iter_mut().zip(&from.groups) {
+            for (tones, from) in group.fours.iter_mut().zip(&from.fours) {
+                for (place, from) in tones.places.iter_mut().zip(&from.places) {
+                    place.across += from.across;
+                    place.up += from.up;
+                }
+            }
+        }
+        self.is_silent = false;
+        from.reset();
+    }
+
     /// Lets sounds move the tones, and adds what they give to the middle and to the sides, with a gain
     /// for each sample.
     pub(super) fn add(
