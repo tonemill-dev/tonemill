@@ -534,6 +534,9 @@ impl Case {
     ) -> (Option<(Sounds<S>, u64)>, Vec<Sent>) {
         let core = Core::new(self.session.clone(), registry::<S>());
         let (control, audio) = core.start(&self.graph).expect("a graph that makes sense");
+        // The sinks fade in with the first sound.
+        let rate = self.session.rate();
+        let over = control.latency().sample(rate) + u64::from(rate.hz()).div_ceil(100);
         let mut player = Player {
             case: self,
             control,
@@ -543,6 +546,7 @@ impl Case {
                 first: 0,
                 asked: 0,
                 applies: 0,
+                over,
                 number: None,
                 graph: self.graph.clone(),
             }],
@@ -755,6 +759,8 @@ struct Known {
     asked: u64,
     /// The control step in which its edit applies.
     applies: usize,
+    /// The first sample from which on nothing fades any more.
+    over: u64,
     number: Option<EditNumber>,
     graph: Graph,
 }
@@ -801,7 +807,7 @@ impl<S: Sample> Player<'_, S> {
         let accepted = match what {
             What::Edit(edit) => {
                 let last = self.graphs.last().expect("there is a first one");
-                let (mut graph, last_edit) = (last.graph.clone(), last.first);
+                let (mut graph, last_edit, last_over) = (last.graph.clone(), last.first, last.over);
                 let (types, session) = (self.control.types(), self.control.session());
                 let expected = edit.apply(&mut graph, types, session);
                 let ready = self.control.preparer().expect("all has come back");
@@ -821,11 +827,17 @@ impl<S: Sample> Player<'_, S> {
                 let sent = self.control.send_edit(prepared, time).expect("in order");
                 assert_eq!(*sent.graph, graph);
                 assert!(known.iter().all(|id| sent.renewed.contains(id)));
+                // What still fades can go the other way, and is gone at the beginning of a control step.
+                let step = self.case.session.step().samples() as u64;
+                if last_over <= self.sample(sent.at) / step * step {
+                    assert_eq!(known, sent.renewed, "{edit:?}");
+                }
                 exchanged = sent.renewed;
                 self.graphs.push(Known {
                     first: self.sample(time).max(last_edit),
                     asked: self.sample(time),
                     applies: self.step_of(sent.at),
+                    over: self.sample(sent.ends).max(last_over),
                     number: Some(sent.number),
                     graph,
                 });

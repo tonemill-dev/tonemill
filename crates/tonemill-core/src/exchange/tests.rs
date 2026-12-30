@@ -262,7 +262,7 @@ fn play(all: &[Next]) -> Result<(), TestCaseError> {
             graph: Arc::new(after.clone()),
             touched,
             renewed: Vec::new(),
-            checked,
+            checked: Arc::new(checked),
         };
         sample += if is_first { 0 } else { next.after };
         let fade = Fade {

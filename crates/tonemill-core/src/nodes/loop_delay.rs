@@ -61,11 +61,6 @@ pub const LENGTH: Key<u32> = Key::new("length");
 /// The setting for what the CV counts.
 pub const UNIT: Key<Unit> = Key::new("unit");
 
-/// Whether a node of the type with this name is a loop delay.
-pub(crate) fn is_one(name: &str) -> bool {
-    [NAME, CV_NAME].contains(&name)
-}
-
 /// The most samples, hours at any usual rate.
 const LONGEST: u32 = i32::MAX as u32;
 

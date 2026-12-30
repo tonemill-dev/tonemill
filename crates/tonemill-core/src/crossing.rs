@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use crate::edit::{Change, Checked, CheckedEdge, CheckedNode, Edit, EditNumber};
 use crate::fade::length;
-use crate::graph::{EdgeId, EndKind, Graph, Index, NodeId, Target};
+use crate::graph::{EdgeId, Graph, NodeId};
 use crate::node::{Session, Signal};
-use crate::nodes::{loop_delay, sink, source};
+use crate::nodes::{sink, source};
 use crate::parts::{
     Accounts, Coming, Entrance, Fade, Gain, Lag, LinkPlace, Part, PartKey, PartKind, Parts, Reach,
     Storing, Way,
@@ -114,7 +114,7 @@ pub(crate) const fn step_of(session: &Session) -> u64 {
 #[derive(Debug)]
 pub(crate) struct Fitted {
     pub(crate) graph: Arc<Graph>,
-    pub(crate) checked: Checked,
+    pub(crate) checked: Arc<Checked>,
     pub(crate) touched: Touched,
     /// Which nodes are not there yet, by their places in the graph.
     pub(crate) is_fresh: Vec<bool>,
@@ -141,46 +141,34 @@ impl Fitted {
 
     /// The nodes that have to be exchanged as well because effects have changed places, if the edit is
     /// made for this graph and nothing else fades.
-    pub(crate) fn between_places(&self, before: &Graph, session: &Session) -> Vec<NodeId> {
+    pub(crate) fn between_places(&self, before: &Checked, session: &Session) -> Vec<NodeId> {
         let step = step_of(session);
-        if !self.touched.leads_elsewhere && self.short_loop_delays(step).next().is_none() {
+        let key = |place: usize| before.nodes[place].key();
+        let short = before.short_loop_delays(step);
+        let short: Vec<_> = short.map(|delay| delay.map(key)).collect();
+        if !self.can_close_loops(&short, step) {
             return Vec::new();
         }
-        let index = Index::new(before);
-        // One that stays has the inputs that it had.
-        let nodes = self.checked.nodes.iter().map(|node| (node.id, node));
-        let nodes: BTreeMap<_, _> = nodes.collect();
-        let edges = index.edges.values().filter_map(|edge| {
-            let (from, _) = index.resolve(&edge.from, EndKind::Output)?;
-            let (to, input) = index.resolve(edge.to.end(), edge.to.kind())?;
-            let hears = matches!(edge.to, Target::Input { .. });
-            let node = nodes.get(&to).filter(|node| node.description.hears_notes());
-            let mut inputs = node.into_iter().flat_map(|node| node.description.inputs());
-            let brings_sound =
-                hears && inputs.any(|own| own.name == input && own.signal == Signal::Audio);
-            let stores = hears && loop_delay::is_one(&index.nodes[&to].type_name);
-            Some(OldEdge {
-                from: PartKey::from(from),
-                to: PartKey { id: to, stores },
-                brings_sound,
-            })
+        let edges = before.edges.iter().map(|edge| OldEdge {
+            from: key(edge.from),
+            to: key(edge.to),
+            brings_sound: edge.signal == Signal::Audio,
         });
+        let whole_steps = before.nodes.iter();
+        let whole_steps = whole_steps.filter(|node| node.description.needs_whole_steps());
         let old = Old {
             edges: edges.collect(),
-            short: Vec::new(),
-            whole_steps: Vec::new(),
+            short,
+            whole_steps: whole_steps.map(CheckedNode::key).collect(),
         };
         self.on_both_ways(Some, old, step)
     }
 
-    fn short_loop_delays(&self, step: u64) -> impl Iterator<Item = ShortDelay<usize>> {
-        let delays = self.checked.loop_delays.iter();
-        let delays = delays.map(|(delay, holding)| ShortDelay {
-            storer: delay.storer,
-            giver: delay.giver,
-            samples: holding.samples,
-        });
-        delays.filter(move |delay| delay.samples < step)
+    /// Whether there can be loops that are in neither graph, if these loop delays were short before.
+    /// Without a new way that is so only if one gets shorter or longer.
+    fn can_close_loops<K>(&self, short: &[ShortDelay<K>], step: u64) -> bool {
+        let has_short = || self.checked.short_loop_delays(step).next().is_some();
+        self.touched.leads_elsewhere || !short.is_empty() || has_short()
     }
 
     /// The nodes that stay so far, but are on a loop if these old edges and those of the graph are taken
@@ -227,7 +215,7 @@ impl Fitted {
 
         let short = old.short.into_iter();
         let mut short: Vec<_> = short.map(|delay| delay.map(&mut place_of)).collect();
-        short.extend(self.short_loop_delays(step));
+        short.extend(self.checked.short_loop_delays(step));
         let mut whole_steps: Vec<_> = old.whole_steps.into_iter().map(&mut place_of).collect();
         let nodes = self.checked.nodes.iter().zip(0..);
         let own = nodes.filter(|(node, _)| node.description.needs_whole_steps());
@@ -393,9 +381,7 @@ impl Parts {
     ) -> Vec<NodeId> {
         let step = step_of(session);
         let short: Vec<_> = self.all.short_loop_delays(step).collect();
-        // Without a new way there can be a new loop only if a loop delay got shorter.
-        let has_short = !short.is_empty() || fitted.short_loop_delays(step).next().is_some();
-        if !fitted.touched.leads_elsewhere && !has_short {
+        if !fitted.can_close_loops(&short, step) {
             return Vec::new();
         }
         let (start, length) = (sample - sample % step, length(session));
