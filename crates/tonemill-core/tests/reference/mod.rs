@@ -2188,7 +2188,9 @@ impl<S: Sample> Reference<'_, S> {
     /// The same for CV at the end of a control step. What is stored later takes the place of what was
     /// stored before, and where there is nothing, it stays as it was.
     fn held_cv(&self, world: &World<S>, player: usize, step: usize, before: S) -> S {
-        let mut value = before;
+        // The core keeps no more for one control step. It makes one of the two oldest, and rounds.
+        const KEPT: usize = 4;
+        let (mut value, mut count) = (before, 0);
         for (storer, samples) in stored_for(world, player) {
             let own = &world.players[storer];
             let Some(sample) = ((step + 1) * self.step() - 1).checked_sub(samples) else {
@@ -2205,6 +2207,7 @@ impl<S: Sample> Reference<'_, S> {
             if share == S::ZERO || is_gone {
                 continue;
             }
+            count += 1;
             let [from, to] = given.cv["cv"];
             let next = self.way(from, to, sample % self.step());
             let (from, to): (f64, f64) = (value.into(), next.into());
@@ -2213,6 +2216,9 @@ impl<S: Sample> Reference<'_, S> {
             } else {
                 S::from_f64(from + (to - from) * share.into())
             };
+        }
+        if count > KEPT {
+            world.is_rounded.set(true);
         }
         value
     }
