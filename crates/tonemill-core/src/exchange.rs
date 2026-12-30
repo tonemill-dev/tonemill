@@ -22,7 +22,8 @@ use crate::queue::Rank;
 use crate::schedule::loops::{Arranged, ShortDelay, arrange};
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, LiveValues, NodePast, Output, Outputs,
-    Plan, Playing, Pool, Role, Running, Schedule, Slot, Storer, Timed, Turn, Wiring, describe_gain,
+    Plan, Playing, Pool, Role, Running, Schedule, Segment, Slot, Storer, Timed, Turn, Wiring,
+    describe_gain,
 };
 use crate::{AudioBuffer, Flicks, Layout, Sample, Transport};
 
@@ -276,11 +277,14 @@ impl<S: Sample> Memories<S> {
     /// number on.
     fn release(&mut self, schedule: &mut Schedule<S>, number: u64) {
         let memory = &mut schedule.memory;
+        // Whoever has a place by now only gives away what nobody needs of its own memory.
         for (slot, past) in &mut self.nodes {
-            memory.pasts[*slot].release(past, number);
+            let slot = memory.pasts.present(*slot);
+            memory.pasts[slot].release(past, number);
         }
         for (slot, past) in &mut self.values {
-            memory.values.all[*slot].past.release(past);
+            let slot = memory.values.all.present(*slot);
+            memory.values.all[slot].past.release(past);
         }
     }
 
@@ -421,10 +425,10 @@ impl<S: Sample> Pasts<S> {
 
 /// Places that the audio side takes in as soon as an edit arrives, long before it needs them.
 pub(crate) struct Growth<S> {
-    pub(crate) nodes: Vec<Vec<Running<S>>>,
-    pub(crate) outputs: Vec<Vec<Outputs<S>>>,
-    pub(crate) pasts: Vec<Vec<NodePast<S>>>,
-    pub(crate) values: Vec<Vec<Playing>>,
+    pub(crate) nodes: Vec<Segment<Running<S>>>,
+    pub(crate) outputs: Vec<Segment<Outputs<S>>>,
+    pub(crate) pasts: Vec<Segment<NodePast<S>>>,
+    pub(crate) values: Vec<Segment<Playing>>,
     /// Longer lists for the values that move, for those that wait for another tempo and for those that
     /// are kept.
     pub(crate) waiting: Option<[Vec<Slot>; 3]>,
@@ -703,9 +707,8 @@ impl<S: Sample> Growth<S> {
 }
 
 /// Segments of these sizes, with nothing in their places.
-fn segments<T: Default>(sizes: &[u32]) -> Vec<Vec<T>> {
-    let segment = |&size| (0..size).map(|_| T::default()).collect();
-    sizes.iter().map(segment).collect()
+fn segments<T: Default>(sizes: &[u32]) -> Vec<Segment<T>> {
+    sizes.iter().map(|size| Segment::new(*size)).collect()
 }
 
 fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Running<S> {
@@ -740,7 +743,8 @@ impl<S: Sample> Exchange<S> {
         std::mem::swap(&mut schedule.plan, &mut self.plan);
         let memory = &mut schedule.memory;
         for (slot, wiring) in &mut self.wiring {
-            let node = &mut schedule.nodes[*slot];
+            let slot = schedule.nodes.present(*slot);
+            let node = &mut schedule.nodes[slot];
             // The one for whom this is can have faded out. Then nobody has its place, or a node that comes
             // with a later edit. Its parameters can have made room for others as well.
             if node.waits || matches!(node.role, Role::Vacant) {
@@ -764,6 +768,10 @@ impl<S: Sample> Filling<S> {
     fn exchange(&mut self, schedule: &mut Schedule<S>) {
         let memory = &mut schedule.memory;
         schedule.nodes.exchange(&mut self.nodes);
+        for (slot, _) in &self.nodes {
+            // What it keeps comes with the memory of the edit.
+            memory.pasts.hand_to(*slot);
+        }
         memory.values.exchange(&mut self.values);
         memory.values.exchange(&mut self.gains);
         memory.outputs.exchange(&mut self.outputs);

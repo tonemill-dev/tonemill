@@ -204,6 +204,7 @@ impl<S: Sample> AudioSide<S> {
                 ..
             } = &mut self.schedule;
             for &source in &plan.sources {
+                let source = nodes.present(source);
                 if nodes[source].plays(&memory.fades) {
                     nodes[source].gather(done, part.clone(), io);
                 }
@@ -212,7 +213,8 @@ impl<S: Sample> AudioSide<S> {
                 nodes[turn.node].gather(done, part.clone(), io);
             }
             for &sink in &self.schedule.plan.sinks {
-                let node = &self.schedule.nodes[sink];
+                let nodes = &self.schedule.nodes;
+                let node = &nodes[nodes.present(sink)];
                 if !node.plays(&self.schedule.memory.fades) {
                     continue;
                 }
@@ -294,7 +296,9 @@ fn run_all<S: Sample, const WHOLE: bool>(
         rest = after;
         match *next {
             Planned::Turn(turn) => {
-                let node = &mut nodes[turn.node];
+                // A plan can name the place of a node that has gone. Then nobody is there, or one that waits.
+                let place = nodes.present(turn.node);
+                let node = &mut nodes[place];
                 if node.plays(&memory.fades) {
                     let buffers = &buffers[turn.buffers..];
                     node.run(turn.node, step, buffers, memory, hands, queue);
@@ -625,7 +629,9 @@ impl LiveValues {
 
     /// Tells the nodes whose parameters may move in a control step, as they have to look at them.
     fn stir<S>(&self, nodes: &mut Places<Running<S>>, number: u64) {
+        // A list is of places, whatever is in them by now.
         for &place in self.moving.iter().chain(&self.kept) {
+            let place = self.all.present(place);
             if let Some(owner) = self.all[place].owner {
                 nodes[owner].stirred = number;
             }
@@ -641,6 +647,7 @@ impl LiveValues {
             ..
         } = self;
         kept.retain(|&place| {
+            let place = all.present(place);
             let playing = &mut all[place];
             if !playing.past.is_empty() {
                 playing
@@ -687,6 +694,7 @@ impl LiveValues {
             ..
         } = self;
         moving.retain(|&place| {
+            let place = all.present(place);
             let playing = &mut all[place];
             playing.is_moving = if playing.is_steered {
                 // Its node computes it. It is here for a withdrawal of everything.
