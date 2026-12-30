@@ -500,7 +500,7 @@ const DIGESTS: [&str; 27] = [
     "convert: 600074D4739EF0C0",
     "split: 90D29610D6373C2E",
     "combine: 425301F193BF9371",
-    "noise: E3AA01CEEF42C3B5",
+    "noise: D3B0DC4175F07FF9",
 ];
 
 /// FNV-1a of all bits.

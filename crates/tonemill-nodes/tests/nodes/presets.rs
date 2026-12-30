@@ -15,6 +15,7 @@ use tonemill_nodes::delay::{self, Delay};
 use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
+use tonemill_nodes::noise::Noise;
 use tonemill_nodes::piano::{Piano, SUSTAIN_PEDAL};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
@@ -232,6 +233,47 @@ fn sounds_of_tuned_noise_are_about_equally_loud() {
         // Noise has rare peaks far above its level, and more so in gusts.
         assert!(peak < -3.0, "{name} has a peak of {peak} dB");
         assert!((-29.0..-20.0).contains(&mean), "{name} has {mean} dB");
+    }
+}
+
+/// In the mean over many gusts. The deeper they are, the lower it has to be for the strongest ones to stay
+/// below full scale.
+#[test]
+fn sounds_of_noise_are_about_equally_loud() {
+    let loud = |sound: &[Vec<f32>]| {
+        let power: f64 = sound.iter().flatten().map(|one| f64::from(one * one)).sum();
+        db((power / number(2 * sound[0].len())).sqrt())
+    };
+    let usual = loud(
+        &Rig::<f32>::new::<Noise>(HZ, Layout::stereo())
+            .steps(1_500)
+            .run(&[])
+            .sound,
+    );
+    let mut powers = [0.0; 3].map(|_| Vec::new());
+    for (seed, powers) in (0..).zip(&mut powers) {
+        for (name, rig) in rigs::<f32, Noise>() {
+            let sound = rig.seed(seed).steps(120 * 1_500).run(&[]).sound;
+            let (peak, _) = levels(&sound);
+            assert!(peak < 0.0, "{name} has a peak of {peak} dB");
+            let course = sound[0].chunks_exact(12_000).map(|part| {
+                let power: f64 = part.iter().map(|one| f64::from(one * one)).sum();
+                0.5 * db(power / 12_000.0)
+            });
+            let course: Vec<_> = course.collect();
+            let rises = course.windows(5).map(|second| second[4] - second[0]);
+            let rise = rises.fold(0.0, math::max);
+            assert!(rise < 25.0, "{name} startles by {rise} dB in a second");
+            let gain = math::db_to_gain(loud(&sound));
+            powers.push((name, gain * gain));
+        }
+    }
+    // Chance can leave out the strong gusts for two minutes, but hardly in all three.
+    for which in 0..powers[0].len() {
+        let name = &powers[0][which].0;
+        let mean = powers.iter().map(|powers| powers[which].1).sum::<f64>() / 3.0;
+        let differs = 0.5 * db(mean) - usual;
+        assert!((-10.0..2.0).contains(&differs), "{name}: {differs} dB");
     }
 }
 

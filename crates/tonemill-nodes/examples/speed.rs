@@ -238,6 +238,11 @@ fn cases() -> Result<Vec<Case>, CurveError> {
         Case::new("limiter", limiter),
         Case::new("delay", NodeSpec::new(delay::NAME)),
         Case::new("noise", NodeSpec::new(noise::NAME)).without_input(),
+        Case::new(
+            "noise in gusts",
+            NodeSpec::new(noise::NAME).with_value(noise::GUST_DEPTH, Decibels(15.0)),
+        )
+        .without_input(),
     ]);
     Ok(cases)
 }

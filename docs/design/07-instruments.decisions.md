@@ -37,7 +37,7 @@
 | 33 | The node `noise` keeps its loudness whatever its parameters say | noise | Otherwise each of them would be a volume as well, and movement would swell and fade |
 | 34 | The bends down of the node `noise` stay where they are, and only the shares of a sum move | noise | Filters whose frequencies move can leap or ring. Shares go in lines from one end of a control step to the other |
 | 35 | Left and right share the lows of the node `noise` below 200 Hz | noise | Lows that differ get lost in mono, and brown noise is nearly all lows. Two simple filters that add up to the whole keep the power at any width |
-| 36 | The node `noise` has no presets | noise | An application that shows presets plays them with notes, which it does not hear. The documentation shows one use |
+| 36 | The node `noise` has presets | noise | It has more than ten parameters, and nobody finds a wind or a shore among them by chance. It hears no notes, so an application plays them without |
 | 37 | The cuts of the node `noise` glide, and the level acts behind them | noise | A high cut that opened at once would let out white noise with the gain that suited what little was left before |
 | 38 | Two simple low-passes in a row shape a band of tuned noise | tuned noise | With one, the skirts of low bands reach far into the highs and hiss. More would cost as much again for what nobody hears |
 | 39 | A band is never wider than its pitch in hertz | tuned noise | Around a low note it would reach below 0 Hz and rumble |
@@ -68,3 +68,8 @@
 | 68 | A note that a key holds over a change goes on with the pedal once its dampers would have finished | piano | Such a key goes up for a reason of its own. A note that begins after the jump belongs to the new harmony |
 | 69 | What rings along when the pedal is down again goes on in a bank of its own | piano | All strings that are not struck share one bank, with one loss. The new harmony needs one with the dampers up, and the old one needs them down. Notes that a change ends give neither of them any more. While nothing changes, the third bank is silent and costs next to nothing |
 | 70 | Whole pedal changes are a parameter and not a setting | piano | A setting makes the node anew, which cuts what rings |
+| 71 | One strength moves the level and the high cut of the node `noise` | noise | The speed of the wind makes trees louder and brighter at once. Two movements by chance would now and then make a strong gust dark. How far each follows is a parameter, as dry leaves only get louder |
+| 72 | Waves on a shore are a parameter of the node `noise` | noise | They need the same strength with another course. One noise has no boom, roar and wash side by side, so a surf close by is to be a node of its own |
+| 73 | Gusts and waves come everywhere at once, unless a parameter of their own lets them differ between left and right | noise | Wind is all around, and one that moves from side to side takes the attention. The width of the noise is another thing: it only says how much both sides have in common |
+| 74 | How bright a wave breaks follows from chance, beside its height | noise | With height alone, two waves that are as loud sound the same |
+| 75 | How many gusts come at once is a parameter | noise | The four swells rise as slowly as they fall, at any depth, so no other value makes a gust sudden |
