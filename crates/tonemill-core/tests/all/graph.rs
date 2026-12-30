@@ -1272,14 +1272,18 @@ fn a_group_comes_and_goes_with_all_ids_in_it() {
         group: outer.clone(),
     };
     assert_eq!(edited(&graph, [same]), graph);
-    let mut other = outer.clone();
+    let mut other = Group::default();
     other.graph.nodes.insert(node(3), spec("mix"));
     let taken = Change::ReplaceGroup {
         id: group(21),
         group: other,
     };
+    // The one before is still there for the changes after it.
+    let clear = |id| Change::ClearNode { id };
+    let mut changes = vec![taken];
+    changes.extend(outer.graph.all_nodes().into_keys().map(clear));
     assert_eq!(
-        refused(&graph, [taken]),
+        refused(&graph, changes),
         [Refusal::IdInUse(Id::Node(node(3)))]
     );
 

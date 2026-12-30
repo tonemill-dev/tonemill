@@ -391,9 +391,15 @@ impl Change {
             }
             Self::ReplaceGroup { id, group } => {
                 // It goes first, as its ids can come back in the other one.
-                *group_mut(graph, *id)? = Group::default();
-                check_unused(graph, group.graph.ids())?;
-                *group_mut(graph, *id)? = group.clone();
+                let before = std::mem::take(group_mut(graph, *id)?);
+                let unused = check_unused(graph, group.graph.ids());
+                // If it is refused, what comes after it in the edit still finds the one before.
+                *group_mut(graph, *id)? = if unused.is_ok() {
+                    group.clone()
+                } else {
+                    before
+                };
+                unused?;
             }
             Self::ChangeNames {
                 id,
