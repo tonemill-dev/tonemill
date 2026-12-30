@@ -2545,12 +2545,6 @@ fn the_reference_knows_where_the_music_is_as_a_node_comes_and_goes() {
     let third = [Change::ClearNode { id: swing }];
     let edits = [Edit::new(first), Edit::new(second), Edit::new(third)];
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    // What is refused would not be sent, and nothing would be compared.
-    let (session, mut edited) = (Session::new(rate), graph.clone());
-    for edit in &edits {
-        let accepted = edit.apply(&mut edited, &registry::<f32>(), &session);
-        accepted.expect("an edit that makes sense");
-    }
     let playing = at_the_start(rate).started(Flicks::ZERO);
     for sample in [959, 960, 961] {
         let time = Flicks::from_sample(sample, rate);
@@ -2560,8 +2554,9 @@ fn the_reference_knows_where_the_music_is_as_a_node_comes_and_goes() {
     }
 }
 
-/// Plays a graph with what is sent at these times, and compares it with the reference. With samples of 32
-/// bits something is no number or not, and with samples of 64 bits everything is one.
+/// Plays a graph with what is sent at these times, all of which has to be accepted, and compares it with the
+/// reference. With samples of 32 bits something is no number or not, and with samples of 64 bits everything
+/// is one.
 fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool) {
     let planned = planned.into_iter().map(|(time, what)| Planned {
         time,
@@ -2580,10 +2575,13 @@ fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool)
     };
     let (heard, sent) = case.play::<f32>(&[SAMPLES], 0);
     let story = || case.story(&sent);
+    // What is refused is not sent, and then the case would be another one than it says.
+    assert_eq!(sent.len(), case.planned.len(), "{}", story());
     assert_eq!(heard.is_none(), is_beyond, "{}", story());
     let agree = same(heard.as_ref(), case.reference(&sent).as_ref(), &story);
     agree.expect("they agree");
     let (heard, sent) = case.play::<f64>(&[SAMPLES], 0);
+    assert_eq!(sent.len(), case.planned.len(), "{}", story());
     assert!(heard.is_some(), "{}", story());
     let agree = same(heard.as_ref(), case.reference(&sent).as_ref(), &story);
     agree.expect("they agree in 64 bits");
