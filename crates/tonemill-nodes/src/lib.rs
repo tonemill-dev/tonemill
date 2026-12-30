@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+pub mod additive;
 pub mod basic;
 mod choices;
 mod common;
@@ -40,6 +41,7 @@ pub fn registry<S: Sample>() -> Registry<S> {
 
 fn fill<S: Sample>() -> Result<Registry<S>, RegistryError> {
     let mut types = Registry::new();
+    types.insert(additive::Additive)?;
     types.insert(basic::Combine)?;
     types.insert(basic::Convert)?;
     types.insert(basic::Gain)?;

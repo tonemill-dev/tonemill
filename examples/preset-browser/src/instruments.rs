@@ -1,12 +1,13 @@
 //! The instruments of the page. To add one, add it to the list: everything else, such as its presets
 //! and its controls, comes from what the engine says about it.
 
+use tonemill::nodes::additive::Additive;
 use tonemill::nodes::drums::Drums;
 use tonemill::nodes::piano::Piano;
 use tonemill::nodes::struck::Struck;
 use tonemill::nodes::synthesizer::Synthesizer;
 use tonemill::nodes::tuned_noise::TunedNoise;
-use tonemill::nodes::{drums, piano, struck, synthesizer, tuned_noise};
+use tonemill::nodes::{additive, drums, piano, struck, synthesizer, tuned_noise};
 use tonemill::parameter::Key;
 use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
@@ -183,6 +184,41 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         headings: &[
             ("voices", "Notes and level"),
             ("band tuning", "Bands"),
+            ("movement", "Movement"),
+            ("width", "Notes and level"),
+            ("attack", "Envelope"),
+            ("velocity to level", "Notes and level"),
+            ("pressure to level", PRESSED_KEYS),
+            ("level", "Notes and level"),
+        ],
+    },
+    Instrument {
+        name: additive::NAME,
+        add: |types| types.insert(Additive),
+        melodies: TUNES,
+        is_kit: false,
+        pedal: None,
+        suggestions: &[
+            ("", "Chords"),
+            ("drawbars", "Chords"),
+            ("chapel", "Slow chords"),
+            ("small-harmonium", "Chords"),
+            ("bottle-choir", "Low line"),
+            ("warm-floor", "Low line"),
+            ("springy-bass", "Bass line"),
+            ("resting-finger", "Bass line"),
+            ("paper-lute", "Rising arpeggio"),
+            ("sleepy-chimes", "Slow line"),
+            ("pads", "Slow chords"),
+            ("winds", "Slow line"),
+        ],
+        headings: &[
+            ("voices", "Notes and level"),
+            ("partial pitch", "Partials"),
+            ("partial tuning", "Agreement"),
+            ("start phase", "Partials"),
+            ("detune", "Sway"),
+            ("breath", "Tone"),
             ("movement", "Movement"),
             ("width", "Notes and level"),
             ("attack", "Envelope"),

@@ -13,6 +13,7 @@ use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Va
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::Unit;
 use tonemill_core::{Layout, SampleRate};
+use tonemill_nodes::additive::Additive;
 use tonemill_nodes::basic::{
     Combine, Convert, Gain, Meter, Mix, Multiply, Pan, PureDelay, Split, Width, split,
 };
@@ -216,6 +217,7 @@ fn every_type() -> Vec<Shown> {
         show::<Struck>(&first),
         show::<Synthesizer>(&first),
         show::<TunedNoise>(&first),
+        show::<Additive>(&first),
         show::<SlowOscillator>(&first),
         show::<Envelope>(&first),
         show::<Follower>(&first),

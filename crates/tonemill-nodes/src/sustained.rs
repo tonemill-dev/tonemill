@@ -27,6 +27,14 @@ pub(crate) trait Tones<S> {
 
     /// Lets one of them give way.
     fn give_way(&mut self, place: usize);
+
+    /// Adds the next samples of what sounds beside the envelope.
+    fn add_beside(&mut self, _: [&mut [S]; 2]) {}
+
+    /// Whether nothing of that is left at the end of a control step.
+    fn end_step(&mut self) -> bool {
+        true
+    }
 }
 
 /// The sound of one note.
@@ -37,6 +45,8 @@ pub(crate) struct Sound<T, S> {
     blocks: Blocks<S>,
     /// For a note that has just started, how many samples of the control step came before it.
     unheard: Option<usize>,
+    /// Whether the envelope was over at the end of the last control step.
+    has_ended: bool,
 }
 
 impl<S: Sample, T: Tones<S>> Sound<T, S> {
@@ -46,6 +56,7 @@ impl<S: Sample, T: Tones<S>> Sound<T, S> {
             blocks: Blocks::new(tones.block()),
             tones,
             unheard: None,
+            has_ended: false,
         }
     }
 
@@ -55,6 +66,7 @@ impl<S: Sample, T: Tones<S>> Sound<T, S> {
         self.envelope = Envelope::default();
         self.envelope.start();
         self.unheard = Some(first);
+        self.has_ended = false;
     }
 
     /// Whether nothing of the note has been computed yet.
@@ -63,13 +75,17 @@ impl<S: Sample, T: Tones<S>> Sound<T, S> {
     }
 
     /// Adds the next samples, each with a level.
-    pub(crate) fn add_to(&mut self, sum: [&mut [S]; 2], levels: &[S]) {
+    pub(crate) fn add_to(&mut self, [left, right]: [&mut [S]; 2], levels: &[S]) {
         let tones = &mut self.tones;
+        tones.add_beside([&mut *left, &mut *right]);
+        if self.has_ended {
+            return;
+        }
         if let Some(first) = self.unheard.take() {
             self.blocks.skip(first, |block| tones.next_block(block));
         }
         self.blocks
-            .add_to(sum, levels, |block| tones.next_block(block));
+            .add_to([left, right], levels, |block| tones.next_block(block));
     }
 }
 
@@ -85,7 +101,9 @@ impl<S: Sample, T: Tones<S>> Strike<S> for Sound<T, S> {
     }
 
     fn end_step(&mut self) -> bool {
-        self.envelope.end_step() && self.envelope.is_over()
+        let is_over = self.envelope.end_step() && self.envelope.is_over();
+        self.has_ended = is_over;
+        self.tones.end_step() && is_over
     }
 }
 
