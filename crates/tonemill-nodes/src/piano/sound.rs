@@ -297,10 +297,9 @@ impl<S: Sample> Sound<S> {
         self.is_stale = true;
     }
 
-    /// The hammer strikes its strings at a sample, for another note.
-    pub(super) fn strike_again(&mut self, sample: u64) {
-        let touch = whole(grand::TOUCH * f64::from(self.rate.hz())) as u64;
-        self.touched_until = sample + touch;
+    /// The hammer strikes its strings for another note, and touches them until a sample.
+    pub(super) fn strike_again(&mut self, until: u64) {
+        self.touched_until = until;
         self.is_stale = true;
     }
 

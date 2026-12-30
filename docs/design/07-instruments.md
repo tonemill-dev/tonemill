@@ -13,7 +13,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 **Done when**
 
 - With the profile *render*, a saw at any pitch from 20 Hz to 10 kHz has no false tone above -120 dB, and all its harmonics up to 0.9 of Nyquist within 0.1 dB.
-- A note starts at the exact sample at every block size, and its attack is the same every time.
+- A note starts at the exact sample at every block size, or at the next one where a piano has half the rate, and its attack is the same every time.
 - Taking a voice never clicks.
 - Each note can bend, press and change its timbre on its own.
 - The owner has listened to each of them, and to eight sounds made with them.
@@ -180,7 +180,9 @@ The hardness of the felt, the noise of the hammer and the depth of velocity act 
 
 The C in the middle is in the middle, in the attack and after it. Seat, distance and width say from where one hears the piano, and in mono nothing is lost.
 
-What is computed of the keys follows from the sample rate and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables.
+What is computed of the keys follows from the rate at which the piano is computed and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables.
+
+A piano has nothing to give above 9.5 kHz, so it can be computed at half the rate of the session, for much less work, and a filter raises its sound to the whole rate. The setting *computing rate* follows the quality unless somebody fixes it at half or whole: *render* takes the whole rate, and *draft* takes half, as does any profile with reduced fidelity. Half of 96 kHz is 48 kHz, and half of 44.1 kHz just holds all partials. Half of 32 kHz would not, so there the piano keeps the whole rate, as it does where a rate or a control step cannot be halved. At half the rate the highs are a trace louder, and notes begin at every other sample. The filter has minimum phase, as that of the synthesizer has: at the usual rates the sound comes about a tenth of a millisecond later, and the highest partials two to four times as late. The piano gives 0 as its latency, as this is no single number of samples, and too little to be heard. All parameters act in front of the filter, so a curve still meets the notes that it is drawn for. A higher rate than that of the session would change next to nothing, so there is none.
 
 ### Drum kit
 

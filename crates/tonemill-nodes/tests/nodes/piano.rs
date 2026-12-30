@@ -3,13 +3,16 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use tonemill_core::node::Session;
+use tonemill_core::profile::{Fidelity, Profile};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, math};
-use tonemill_nodes::piano::{self, Piano, Seat};
-use tonemill_nodes::tools::FilterKind;
+use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, SampleRate, math};
+use tonemill_nodes::piano::{self, ComputingRate, Piano, Seat};
+use tonemill_nodes::tools::{Factor, FilterKind, PhaseResponse, Raiser};
 
-use crate::every_instrument::{amount, change, end, start};
-use crate::rig::{NODE, Rig};
+use crate::every_instrument::{amount, at, change, end, start};
+use crate::every_node::{bits, differs};
+use crate::rig::{NODE, Rig, Way};
 use crate::struck::{brightness, cut, level_at, mean, mono, part, play, sides};
 use crate::support::{db, number};
 
@@ -22,6 +25,14 @@ fn with_knock() -> Rig<f64> {
 }
 
 fn at_rate<S: Sample>(hz: u32) -> Rig<S> {
+    in_session(session(hz))
+}
+
+fn session(hz: u32) -> Session {
+    Session::new(SampleRate::new(hz).expect("a valid rate"))
+}
+
+fn in_session<S: Sample>(session: Session) -> Rig<S> {
     /// All tests play one piano, as it takes a while to make one. It is there for as long as a graph has
     /// it, and this one is never given back.
     static PIANO: LazyLock<Piano> = LazyLock::new(|| {
@@ -30,7 +41,7 @@ fn at_rate<S: Sample>(hz: u32) -> Rig<S> {
         std::mem::forget(rig.sharing(&piano).keep());
         piano
     });
-    Rig::new::<Piano>(hz, Layout::stereo()).sharing(&*PIANO)
+    Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO)
 }
 
 /// Without the knock of the hammer, so that only strings are heard.
@@ -100,10 +111,14 @@ fn hertz(pitch: f64, partial: usize) -> f64 {
 
 /// The levels of the first partials in a part of a sound.
 fn partials(sound: &[f64], pitch: f64, count: usize) -> Vec<f64> {
+    partials_at(HZ, sound, pitch, count)
+}
+
+fn partials_at(hz: u32, sound: &[f64], pitch: f64, count: usize) -> Vec<f64> {
     let level = |partial| {
         // They are up to some hertz too high.
         let here = hertz(pitch, partial);
-        let near = (0..12).map(|step| level_at(sound, HZ, here * (1.0 + 0.001 * f64::from(step))));
+        let near = (0..12).map(|step| level_at(sound, hz, here * (1.0 + 0.001 * f64::from(step))));
         near.fold(-300.0, math::max)
     };
     (1..=count).map(level).collect()
@@ -983,4 +998,122 @@ fn notes_ring_as_exactly_in_f32() {
         let differs = mean(&without(&sound, &exact)) - mean(&exact);
         assert!(differs < -68.0, "key {pitch}: {differs}");
     }
+}
+
+/// At half the rate, the piano is that of a session with half the rate behind a filter, whatever moves it.
+/// Against the whole rate, the partials of a chord are as loud, and it comes a few samples later.
+#[test]
+fn half_the_rate_sounds_alike_and_hardly_later() {
+    const CHORD: [f64; 4] = [36.0, 55.0, 64.0, 84.0];
+
+    // With four voices, a note of the chord gives way to the fifth one.
+    for (hz, fidelity, voices) in [
+        (44_100, Fidelity::Full, 32),
+        (48_000, Fidelity::Reduced, 4),
+        (96_000, Fidelity::Full, 32),
+    ] {
+        let what = format!("{hz} Hz, {fidelity:?}");
+        let rig = |hz: u32, rate| {
+            let profile = Profile::render().with_fidelity(fidelity);
+            let rig = in_session::<f64>(session(hz).with_profile(profile));
+            let rig = rig.set(piano::COMPUTING_RATE, rate);
+            rig.set(piano::VOICES, voices).steps(SECOND)
+        };
+        let heard = |rig: &Rig<f64>| {
+            let rate = session(rig.hz()).rate();
+            let samples = rig.step();
+            let mut heard = rig.run_with(&[], |step, time, control| {
+                let mut play = |sample, action| {
+                    let sent = control.send_note(NODE, at(time, sample, rate), action);
+                    sent.expect("room");
+                };
+                match step {
+                    0 => {
+                        for (pitch, id) in CHORD.into_iter().zip(1..) {
+                            play(0, start(id, pitch, 0.8));
+                        }
+                    }
+                    // Within a control step, and while that key rings, so that the hammer touches it.
+                    500 => play(samples / 4, start(9, CHORD[1], 0.8)),
+                    700 => play(samples / 4, change(2, NoteChange::Timbre(amount(1.0)))),
+                    1_250 => play(samples / 4, end(3)),
+                    _ => {}
+                }
+                let sent = match step {
+                    600 => control.send_value(NODE, piano::SUSTAIN_PEDAL, time, Ratio(1.0)),
+                    800 => control.send_value(NODE, piano::DISTANCE, time, Ratio(0.9)),
+                    900 => control.send_value(NODE, piano::WIDTH, time, Ratio(0.4)),
+                    1_000 => control.send_value(NODE, piano::LEVEL, time, Decibels(-9.0)),
+                    1_100 => control.send_value(NODE, piano::RINGING_ALONG, time, Decibels(12.0)),
+                    1_200 => control.send_value(NODE, piano::STRETCH, time, Semitones(0.3)),
+                    1_300 => control.send_value(NODE, piano::SUSTAIN_PEDAL, time, Ratio(0.0)),
+                    _ => return,
+                };
+                sent.expect("room");
+            });
+            heard.sound.swap_remove(0)
+        };
+        let half = heard(&rig(hz, ComputingRate::Half));
+        let lower = heard(&rig(hz / 2, ComputingRate::Whole));
+        let usual = heard(&rig(hz, ComputingRate::Whole));
+
+        let mut raised = vec![0.0; half.len()];
+        Raiser::new(Factor::X2, fidelity, PhaseResponse::Minimum).process(&lower, &mut raised);
+        let differs = mean(&without(&half, &raised)) - mean(&half);
+        assert!(differs < -200.0, "{what}: {differs}");
+
+        let alike = |late: usize| -> f64 {
+            let pairs = half[late..].iter().zip(&usual);
+            pairs.map(|(half, usual)| half * usual).sum()
+        };
+        let late = (0..50).max_by(|one, other| alike(*one).total_cmp(&alike(*other)));
+        let late = late.expect("there are some");
+        assert!((3..=6).contains(&late), "{what}: {late} samples later");
+
+        for pitch in CHORD {
+            // Up to 8 kHz. Above that, they are too weak to tell them from the others.
+            let levels = [&half, &usual].map(|sound| partials_at(hz, sound, pitch, 7));
+            for (number, (half, usual)) in (1..).zip(levels[0].iter().zip(&levels[1])) {
+                let differs = half - usual;
+                assert!(
+                    differs.abs() < 1.5,
+                    "{what}, key {pitch}, partial {number}: {differs}"
+                );
+            }
+        }
+    }
+}
+
+/// At half the rate, a piano that has come to rest can wake between two samples that it computes. Nothing
+/// of what it played before is left then.
+#[test]
+fn half_the_rate_wakes_at_any_sample() {
+    const LATER: usize = 3 * SECOND;
+
+    let heard = |way| {
+        let rig = in_session::<f64>(session(HZ))
+            .set(piano::COMPUTING_RATE, ComputingRate::Half)
+            .with(piano::DECAY, Plain(0.1))
+            .with(piano::DAMPING, Ratio(1.0))
+            .way(way)
+            .steps(4 * SECOND);
+        let rate = session(HZ).rate();
+        let heard = rig.run_with(&[], |step, time, control| {
+            let (sample, action) = match step {
+                0 => (0, start(1, 60.0, 0.8)),
+                100 => (0, end(1)),
+                // Long after the end of the first one, when nothing is left of it.
+                LATER => (17, start(2, 72.0, 0.8)),
+                _ => return,
+            };
+            let sent = control.send_note(NODE, at(time, sample, rate), action);
+            sent.expect("room");
+        });
+        let before = &heard.sound[0][..LATER * rig.step()];
+        assert_eq!(before.last(), Some(&0.0), "it rests");
+        assert!(heard.awake > before.len(), "it wakes again");
+        bits(&heard)
+    };
+    let first = differs(&heard(Way::Whole), &heard(Way::CutAndSkipped));
+    assert_eq!(first, None, "the first sample that differs");
 }
