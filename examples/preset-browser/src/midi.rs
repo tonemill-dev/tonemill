@@ -229,27 +229,21 @@ impl File {
         changes
     }
 
-    /// When the notes end. Those that began since the pedal went up, and whose keys go up when the file
-    /// has it down again, wait for it. Otherwise they would miss it.
+    /// When the notes end. Those whose keys go up when the file has the pedal down again wait for it.
+    /// Otherwise it would not catch them, as it does in the file.
     fn ends(&self, changes: &[[i64; 3]]) -> Vec<i64> {
-        let mut ends: Vec<_> = self.notes.iter().map(|note| note.end).collect();
-        for &[up, file_down, down] in changes {
-            let first = self.notes.partition_point(|note| note.start < up);
-            let end = self.notes.partition_point(|note| note.start < down);
-            // They end at the latest when their key goes down again.
-            let mut again = [down; 128];
-            for (note, end) in self.notes[first..end]
-                .iter()
-                .zip(&mut ends[first..end])
-                .rev()
-            {
-                let again = &mut again[usize::from(note.strike.key)];
-                if note.end >= file_down {
-                    *end = note.end.max(*again);
-                }
-                *again = note.start;
-            }
-        }
+        // When each key of each part goes down again. The pedal does not hold a note for longer.
+        let mut again = vec![[i64::MAX; 128]; self.parts.len()];
+        let ends = self.notes.iter().rev().map(|note| {
+            let Strike { part, key, .. } = note.strike;
+            let again = &mut again[usize::from(part)][usize::from(key)];
+            let again = std::mem::replace(again, note.start);
+            let before = changes.partition_point(|[_, file_down, _]| *file_down <= note.end);
+            let down = changes[..before].last().map_or(0, |[.., down]| *down);
+            note.end.max(down.min(again))
+        });
+        let mut ends: Vec<_> = ends.collect();
+        ends.reverse();
         ends
     }
 }
@@ -1073,19 +1067,48 @@ mod tests {
         assert_eq!(played(&[(300, 127)]), [(300, 1.0), (3840, 0.0)]);
         assert_eq!(played(&[(0, 127), (3835, 0)]), [(187, 1.0), (3835, 0.0)]);
 
-        // The old note ends. The other keys go up while the file has the pedal down, so they wait for it.
-        let mut track = presses(&[(0, 127), (960, 0), (10, 127)]);
-        track.insert(1, (0, key(1, 50, 9)));
-        track.insert(3, (0, key(1, 60, 9)));
-        track.extend([(20, key(1, 50, 0)), (0, key(1, 60, 0)), (10, key(1, 60, 9))]);
-        track.extend([(20, key(1, 60, 0)), (2820, control(1, 64, 0))]);
-        let file = read(&[track]);
-        let steps = file.score(&[true]).steps;
-        let ends = steps.iter().filter_map(|step| match step.what {
-            What::End(note) => Some((note, step.at)),
-            _ => None,
-        });
-        assert_eq!(ends.collect::<Vec<_>>(), [(0, 990), (1, 1000), (2, 1152)]);
+    }
+
+    /// What the pedal of the file catches, a later one catches as well.
+    #[test]
+    fn a_change_of_pedal_takes_no_note_away() {
+        // The pedal is up from 960 to 970 in the file, and to 1152 here.
+        let track = vec![
+            (0, control(1, 64, 127)),
+            // One key goes up with the pedal, one before it is down again, and one after that.
+            (0, key(1, 40, 9)),
+            (0, key(1, 45, 9)),
+            (0, key(1, 50, 9)),
+            (960, control(1, 64, 0)),
+            (0, key(1, 40, 0)),
+            (0, key(1, 60, 9)),
+            (5, key(1, 45, 0)),
+            (5, control(1, 64, 127)),
+            (20, key(1, 50, 0)),
+            // This one is struck again before the pedal is there.
+            (0, key(1, 60, 0)),
+            (10, key(1, 60, 9)),
+            (20, key(1, 60, 0)),
+            (2820, control(1, 64, 0)),
+        ];
+        // The same keys in another part are nothing to these, whether it is chosen or not.
+        let other = [40, 45, 50, 60].map(|one| [(245, key(2, one, 9)), (0, key(2, one, 0))]);
+        let file = read(&[track, other.into_iter().flatten().collect()]);
+        for is_other in [false, true] {
+            let score = file.score(&[true, is_other]);
+            let ends = score.steps.iter().filter_map(|step| match step.what {
+                What::End(note) if file.notes[note].strike.part == 0 => {
+                    Some((file.notes[note].strike.key, step.at))
+                }
+                _ => None,
+            });
+            let mut ends: Vec<_> = ends.collect();
+            ends.sort_unstable();
+            assert_eq!(
+                ends,
+                [(40, 960), (45, 965), (50, 1152), (60, 1000), (60, 1152)]
+            );
+        }
     }
 
     #[test]
