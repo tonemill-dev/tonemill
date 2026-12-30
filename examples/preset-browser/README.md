@@ -1,6 +1,6 @@
 # The preset browser
 
-A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody runs, transposed if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
+A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
 
 ## Build and open
 
@@ -28,6 +28,7 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 | `page/worker.ts`, `page/speaker.ts`, `page/player.ts` | The way of the sound: computed ahead in a worker, taken on the thread of the device, controlled by the page |
 | `page/scope.ts` | Which part of the sound the picture shows, so that a steady note stands still |
 | `page/moves.ts` | The indicators below the picture: bend, pressure, timbre and pedal, as the melody moves them |
+| `page/place.ts` | The slider for the place in the melody |
 | `page/changes.ts` | The order in which changes happen |
 | `page/settings.ts` | The panel, built from what the engine says about its parameters |
 

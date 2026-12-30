@@ -43,6 +43,8 @@ const GLIDE: Flicks = Flicks::new(Flicks::PER_SECOND / 50);
 pub(crate) const TEMPOS: [u32; 2] = [40, 200];
 /// How far a melody can be moved down and up, in semitones.
 pub(crate) const TRANSPOSITIONS: [i32; 2] = [-36, 36];
+/// Parts of a sixteenth in a quarter note.
+const QUARTER: f64 = 4.0 * PARTS as f64;
 /// The keys of MIDI.
 const KEYS: RangeInclusive<i32> = 0..=127;
 /// From here on, the pedal holds notes in an instrument that has none, as with a keyboard for MIDI.
@@ -73,6 +75,8 @@ pub(crate) struct Engine {
     /// How far notes with a pitch are moved, in semitones.
     transposition: i32,
     playing: Option<Playing>,
+    /// Where the melody begins when it is played, in parts of a sixteenth from the start of its loop.
+    first: u32,
     /// When the present node comes in. What is sent for an earlier time would go to the one before.
     since: Flicks,
     /// What the page has not been told yet.
@@ -177,6 +181,8 @@ pub(crate) struct Computed {
     /// The left channel, and then the right one.
     pub(crate) channels: [Vec<f32>; 2],
     pub(crate) events: Vec<Event>,
+    /// Where the melody is at the first sample, in seconds from the start of its loop, if it plays.
+    pub(crate) place: Option<f64>,
     /// Whether the guard holds it down.
     pub(crate) is_held_down: bool,
     pub(crate) is_silent: bool,
@@ -213,6 +219,7 @@ impl Engine {
             melody: &instrument.melodies[0],
             transposition: 0,
             playing: None,
+            first: 0,
             since: Flicks::ZERO,
             events: Vec::new(),
             kept: Vec::new(),
@@ -414,10 +421,32 @@ impl Engine {
         Ok(Vec::new())
     }
 
-    /// Puts another node in the place of the instrument. What sounds fades out within milliseconds,
-    /// and the notes whose keys are down start again on the other one, so the melody goes on. Those that
-    /// only the pedal holds are over: a bar of them would start all at once.
+    /// Goes to another sound. The notes whose keys are down start again there, so the melody goes on.
+    /// Those that only the pedal holds are over: a bar of them would start all at once.
     fn exchange(&mut self, sound: Sound) -> Result<(), String> {
+        let time = self.replace(sound)?;
+        let instrument = self.sound.instrument;
+        if instrument.melody(self.melody.name).is_some() {
+            if let Some(playing) = &mut self.playing {
+                playing.held.retain(|note| !note.is_up);
+                self.tell(time, false);
+            }
+            self.send_pedal(time)?;
+            return self.strike_again(time);
+        }
+        // Another kind of instrument has melodies of its own.
+        self.melody = &instrument.melodies[0];
+        self.first = 0;
+        if self.playing.is_some() {
+            self.begin(time)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Puts another node in the place of the instrument, and says from when on it is there. What sounds
+    /// fades out within milliseconds.
+    fn replace(&mut self, sound: Sound) -> Result<Flicks, String> {
         // Each node holds the data that it reads, and these handles only bring it there.
         let mut handles = Vec::new();
         let store = self.control.data_mut();
@@ -447,22 +476,7 @@ impl Engine {
         self.since = time;
         self.control.data_mut().free_unused();
         self.sound = sound;
-        let instrument = self.sound.instrument;
-        if instrument.melody(self.melody.name).is_some() {
-            if let Some(playing) = &mut self.playing {
-                playing.held.retain(|note| !note.is_up);
-                self.tell(time, false);
-            }
-            self.send_pedal(time)?;
-            return self.strike_again(time);
-        }
-        // Another kind of instrument has melodies of its own.
-        self.melody = &instrument.melodies[0];
-        if self.playing.is_some() {
-            self.begin(time)
-        } else {
-            Ok(())
-        }
+        Ok(time)
     }
 
     /// Brings the pedal of an instrument that has one to where the melody or the listener holds it down
@@ -504,17 +518,65 @@ impl Engine {
         Ok(())
     }
 
-    /// Plays the melody from its beginning.
+    /// Plays the melody from its beginning, or from where somebody wants it to begin.
     pub(crate) fn play(&mut self) -> Result<(), String> {
         self.end_all()?;
         self.begin(self.now())
     }
 
     fn begin(&mut self, time: Flicks) -> Result<(), String> {
-        self.transport = self.transport.moved_to(time, Position::ZERO).started(time);
+        let first = std::mem::take(&mut self.first);
+        self.transport = self
+            .transport
+            .moved_to(time, position(first.into()))
+            .started(time);
         self.control.send_transport(self.transport).map_err(told)?;
-        self.playing = Some(Playing::new(self.melody));
+        self.playing = Some(Playing::new(self.melody, first));
         self.send_pedal(time)
+    }
+
+    /// The length of the melody in seconds, and where it is or will begin.
+    pub(crate) fn place(&self) -> (f64, f64) {
+        let at = match &self.playing {
+            Some(playing) => {
+                let position = self.transport.position(self.now()).as_quarter_notes_f64();
+                (position * QUARTER).rem_euclid(playing.length.into())
+            }
+            None => self.first.into(),
+        };
+        let seconds = 60.0 / (QUARTER * f64::from(self.tempo.milli_bpm()) / 1000.0);
+        (
+            seconds * f64::from(PARTS * self.melody.length),
+            seconds * at,
+        )
+    }
+
+    /// Goes on from another place, given in seconds from the start of the loop. If nothing plays, it
+    /// begins there the next time.
+    ///
+    /// The instrument is replaced by one of the same kind, as strings under a pedal would ring on into
+    /// what comes now. Notes that began before that place are not heard.
+    pub(crate) fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        let (length, _) = self.place();
+        if !(0.0..=length).contains(&seconds) {
+            return Err(format!("{seconds} is not from 0 to {length} seconds."));
+        }
+        let parts = PARTS * self.melody.length;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a part of the loop"
+        )]
+        let part = (seconds / length * f64::from(parts)).round() as u32;
+        // The end of a loop is its beginning.
+        self.first = part % parts;
+        if self.playing.take().is_none() {
+            return Ok(());
+        }
+        let time = self.replace(self.sound.clone())?;
+        self.begin(time)?;
+        self.tell(time, false);
+        Ok(())
     }
 
     /// Lets go of all notes and of the pedal. What sounds rings out.
@@ -543,6 +605,7 @@ impl Engine {
     pub(crate) fn choose(&mut self, name: &str) -> Result<(), String> {
         let melody = self.sound.instrument.melody(name);
         self.melody = melody.ok_or_else(|| format!("There is no melody “{name}”."))?;
+        self.first = 0;
         if self.playing.is_some() {
             self.play()
         } else {
@@ -573,8 +636,11 @@ impl Engine {
     pub(crate) fn compute(&mut self, frames: u32) -> Result<Computed, String> {
         let rate = self.session().rate();
         let end = self.audio.time().sample(rate) + u64::from(frames);
+        let mut computed = Computed {
+            place: self.playing.is_some().then(|| self.place().1),
+            ..Computed::default()
+        };
         self.play_until(Flicks::from_sample(end, rate))?;
-        let mut computed = Computed::default();
         self.audio.compute(frames as usize, &mut computed);
         computed.events = std::mem::take(&mut self.events);
         let samples = || computed.channels.iter().flatten().copied();
@@ -773,7 +839,9 @@ impl Held {
 }
 
 impl Playing {
-    fn new(melody: &Melody) -> Self {
+    /// Begins at a part of a sixteenth, with the pedal where the melody has it there. Notes come with
+    /// all that is theirs, and what is left of earlier ones is not played.
+    fn new(melody: &Melody, first: u32) -> Self {
         let notes = (melody.notes)();
         let steps = notes.iter().enumerate().flat_map(|(note, written)| {
             let velocity = Amount::clamped(written.velocity);
@@ -803,13 +871,21 @@ impl Playing {
             };
             (step.at, order)
         });
+        let next = steps.partition_point(|step| step.at < first);
+        // A foot on its way at that place has arrived.
+        let pedal = steps[..next].iter().rev().find_map(|step| match step.what {
+            What::Pedal(press) => Some(press.to),
+            _ => None,
+        });
+        // There may be nothing left of this round.
+        let is_over = next == steps.len();
         Self {
-            steps,
-            rounds: 0,
-            next: 0,
+            rounds: is_over.into(),
+            next: if is_over { 0 } else { next },
             length: PARTS * melody.length,
             held: Vec::new(),
-            pedal: Way::at_rest(0.0),
+            pedal: Way::at_rest(pedal.unwrap_or(0.0)),
+            steps,
         }
     }
 
@@ -828,9 +904,7 @@ impl Playing {
 
     /// The place of a part of a sixteenth of this round.
     fn position(&self, part: u32) -> Position {
-        const QUARTER: NonZeroU32 = NonZeroU32::new(4 * PARTS).expect("not 0");
-        let parts = self.rounds * i64::from(self.length) + i64::from(part);
-        Position::from_ticks(parts, QUARTER).unwrap_or(Position::MAX)
+        position(self.rounds * i64::from(self.length) + i64::from(part))
     }
 
     /// Does the next step, a move over some time and everything else at its beginning, and says what the
@@ -938,6 +1012,12 @@ impl Playing {
         let mut held = self.held.iter();
         held.position(|note| note.id == id && !note.is_up)
     }
+}
+
+/// The place in the music that is so many parts of a sixteenth after its start.
+fn position(parts: i64) -> Position {
+    const QUARTER: NonZeroU32 = NonZeroU32::new(4 * PARTS).expect("not 0");
+    Position::from_ticks(parts, QUARTER).unwrap_or(Position::MAX)
 }
 
 /// The instrument, the guard behind it, and the way out.
@@ -1128,6 +1208,8 @@ mod tests {
             around.push(steepest(&run(&mut engine, 100).channels[0]));
             steady = steady.max(steepest(&run(&mut engine, 300).channels[0]));
         }
+        engine.seek(9.0).expect("a place within the loop");
+        around.push(steepest(&run(&mut engine, 100).channels[0]));
         assert!(
             around.iter().all(|step| *step < 1.5 * steady),
             "{steady}: {around:?}"
@@ -1212,7 +1294,7 @@ mod tests {
     fn an_instrument_hears_of_the_end_of_each_note() {
         for melody in crate::melodies::TUNES {
             for has_pedal in [false, true] {
-                let mut playing = Playing::new(melody);
+                let mut playing = Playing::new(melody, 0);
                 let mut sounding: Vec<NoteId> = Vec::new();
                 for count in 0..3 * playing.steps.len() {
                     let (step, _) = playing.next();
@@ -1340,6 +1422,80 @@ mod tests {
         let own = engine.sound().values.clone();
         run(&mut engine, 5_000);
         assert_eq!(engine.sound().values, own);
+    }
+
+    /// Whatever begins after a jump is the same as without one, and so are the pedal and what moves, into
+    /// the next round too.
+    #[test]
+    fn a_jump_goes_on_as_the_melody_does_there() {
+        for (melody, at) in [
+            ("Slow line", 5_100),
+            ("Bends and pressure", 3_700),
+            ("Broken chords", 6_100),
+            ("Without and with", 11_100),
+            ("Long note", 9_100),
+        ] {
+            let strikes = |jumps: bool| {
+                let mut engine = engine("sub-bass", melody);
+                engine.play().expect("a valid melody");
+                run(&mut engine, 700);
+                if jumps {
+                    let seconds = f64::from(at) / 1000.0;
+                    engine.seek(seconds).expect("a place within the loop");
+                    let (_, place) = engine.place();
+                    assert!((place - seconds).abs() < 0.03, "{melody}: {place}");
+                }
+                // To the end of the next round. What begins before the place does not count.
+                let events = run(&mut engine, 40_000).events;
+                let start = u64::from(RATE / 1000 * if jumps { 700 } else { at });
+                let strikes = events.into_iter().filter(|event| event.is_strike);
+                let strikes = strikes.filter(|event| event.sample > start);
+                let told =
+                    strikes.map(|event| (event.sample, event.held.last().copied(), event.pedal));
+                told.take(12).collect::<Vec<_>>()
+            };
+            let [steady, jumped] = [false, true].map(strikes);
+            assert_eq!(steady.len(), jumped.len());
+            for (one, other) in steady.iter().zip(&jumped) {
+                let [since, other_since] = [one.0 - steady[0].0, other.0 - jumped[0].0];
+                assert!(
+                    since.abs_diff(other_since) <= 2,
+                    "{melody}: {one:?} {other:?}"
+                );
+                assert_eq!((one.1, one.2), (other.1, other.2), "{melody}");
+            }
+        }
+    }
+
+    /// The strings that ring under the pedal are silent after a jump, and nothing is left of them.
+    #[test]
+    fn a_jump_leaves_nothing_behind() {
+        for engine in [
+            &mut piano("Broken chords"),
+            &mut engine("warm-pad", "Chords"),
+        ] {
+            engine.seek(3.0).expect("a place within the loop");
+            engine.play().expect("a valid melody");
+            assert!((engine.place().1 - 3.0).abs() < 0.03);
+            for step in 0..20 {
+                engine
+                    .seek(f64::from(step * 7 % 10))
+                    .expect("a place within the loop");
+                run(engine, 10 * (step % 4));
+            }
+            // Just before the end of the loop, nothing begins any more.
+            let (length, _) = engine.place();
+            engine.seek(length).expect("the end is the beginning");
+            assert!(engine.place().1 < 0.03);
+            engine.seek(length - 0.1).expect("a place within the loop");
+            run(engine, 60);
+            assert!(run(engine, 20).channels[0].iter().all(|x| x.abs() < 1e-3));
+            falls_silent(engine);
+            assert_eq!(engine.place().1, 0.0);
+            for wrong in [-1.0, length + 1.0, f64::NAN, f64::INFINITY] {
+                engine.seek(wrong).expect_err("no place in the loop");
+            }
+        }
     }
 
     /// The higher one counts, so it still holds what sounds after the melody lets go of its own.

@@ -191,9 +191,18 @@ h1 {
   width: 100%;
 }
 
-#suits {
-  height: 1.6em;
-  margin: 0.3rem 0 0.7rem;
+#placed {
+  margin: 0.7rem 0 0.5rem;
+}
+
+#suits,
+#passed {
+  color: var(--quiet-ink);
+  font: 0.72rem/1.4 var(--label);
+}
+
+#passed {
+  font-variant-numeric: tabular-nums;
 }
 
 .chosen .controls {
@@ -514,7 +523,7 @@ footer {
 
 /* What does not fit into a low window can be scrolled there. The room at the side is for the frames
    around what has the focus. */
-@media (width >= 62rem) and (height < 51rem) {
+@media (width >= 62rem) and (height < 54.5rem) {
   .desk {
     max-height: calc(100vh - 3.2rem);
     margin: -0.3rem;

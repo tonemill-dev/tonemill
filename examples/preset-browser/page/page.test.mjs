@@ -7,6 +7,7 @@ import { start } from "../../../docs/reports/page/wasi.ts";
 import { Changes } from "./changes.ts";
 import { Queue, bounded } from "./queue.ts";
 import { marks, placed } from "./moves.ts";
+import { clock } from "./place.ts";
 import { Height, Memory, Scope, drawn } from "./scope.ts";
 import { linkTo, textOf } from "./share.ts";
 
@@ -27,7 +28,7 @@ test("the program answers commands, and goes on after a wrong one", async () => 
   assert(instruments.length >= 3 && instruments[0].presets.length >= 39);
   const [preset] = instruments[0].presets;
   assert.equal(json(ask(`select ${instruments[0].name}\n${preset.id}`)).preset, preset.id);
-  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "compute x", "load\n{}"]) {
+  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "seek", "seek -1", "seek NaN", "seek 1e9", "compute x", "load\n{}"]) {
     assert(json(ask(wrong)).error, wrong);
   }
   ask("play");
@@ -155,6 +156,11 @@ test("the indicators show what the melody does when it is heard", () => {
   const bends = [-24, -12, -2, 0, 2, 12, 24].map(placed);
   assert.deepEqual([bends[0], bends[1], bends[3], bends[5], bends[6]], [0, 0, 0.5, 1, 1]);
   assert(bends[2] > 0.2 && bends[2] < 0.4 && Math.abs(bends[2] + bends[4] - 1) < 1e-9);
+});
+
+test("a time is short, and has hours only when it needs them", () => {
+  assert.deepEqual([0, 9.99, 59.9999999, 61, 3599, 3600, 45_296].map(clock),
+    ["0:00", "0:09", "1:00", "1:01", "59:59", "1:00:00", "12:34:56"]);
 });
 
 test("the height does not jump about", () => {

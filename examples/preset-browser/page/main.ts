@@ -6,6 +6,7 @@ import { Changes } from "./changes.ts";
 import type { Catalog, Reach, State } from "./messages.ts";
 import { Indicators } from "./moves.ts";
 import { capital, part } from "./parts.ts";
+import { Place } from "./place.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
 import { Settings } from "./settings.ts";
@@ -85,13 +86,15 @@ async function play() {
   isPlaying = true;
   say("error", "");
   part("play").textContent = "Stop";
-  await player.play();
+  state = await player.play();
+  if (changes.isLast) show(state);
 }
 
 async function stop() {
   isPlaying = false;
   part("play").textContent = "Play";
-  await player.stop();
+  state = await player.stop();
+  if (changes.isLast) show(state);
 }
 
 /// Radio buttons that look like a row or a field of keys.
@@ -125,6 +128,7 @@ async function begin() {
   });
 
   const drawing = new Drawing(part("picture"), part("full"), part("span"));
+  const place = new Place(part("place"), part("passed"), (seconds) => change("place", `seek ${seconds}`));
   const indicators = new Indicators(part("moves"));
   const settings = new Settings(part("groups"), part("none"), notes, (key, value) =>
     change(`value ${key}`, value === undefined ? `reset ${key}` : `set ${key} = ${value}`));
@@ -189,6 +193,7 @@ async function begin() {
     const played = instrument?.melodies.find(({ name }) => name === state.melody);
     say("usual", played?.text ?? "");
     indicators.use(played?.uses ?? []);
+    place.show(state.length, state.place, player.computed);
     void share.show();
   };
 
@@ -265,6 +270,7 @@ async function begin() {
       indicators.draw(picture?.moves ?? { held: [], pedal: 0 });
       return picture;
     });
+    place.follow(player.place());
     say("loud", player.isHeldDown() ? "This is very loud, so it is held down." : "");
     if (messages.missing !== "" && time - missingAt > SHORTLY) say("missing", "");
     requestAnimationFrame(frame);

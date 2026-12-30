@@ -40,6 +40,9 @@ export interface State {
   instrument: string;
   preset: string;
   melody: string;
+  /// How long the melody is, and where it is or will begin, in seconds.
+  length: number;
+  place: number;
   /// Where the notes of the melody lie after transposing.
   reach: Reach;
   controls: Control[];
@@ -83,6 +86,8 @@ export interface Catalog {
 /// What the program says about some sound.
 export interface Heading {
   events: ({ sample: number; isStrike: boolean } & Moves)[];
+  /// Where the melody is at the first sample, in seconds, if it plays.
+  place: number | null;
   isHeldDown: boolean;
   isSilent: boolean;
   reports: string[];
@@ -108,6 +113,7 @@ export interface Piece {
   frame: number;
   mono: Float32Array<ArrayBuffer>;
   events: NoteEvent[];
+  place: number | null;
   isHeldDown: boolean;
   isSilent: boolean;
 }

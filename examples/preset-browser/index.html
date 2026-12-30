@@ -40,9 +40,14 @@
         <p id="about"></p>
         <div class="control">
           <label for="melody">Melody</label>
+          <span id="suits"></span>
           <select id="melody"></select>
         </div>
-        <p class="note" id="suits"></p>
+        <div class="control" id="placed">
+          <label for="place">Place</label>
+          <span class="unit" id="passed"></span>
+          <input type="range" id="place" min="0" max="1" value="0" aria-label="Place in the melody" />
+        </div>
         <div class="controls" id="playback"></div>
         <p class="note" id="reach"></p>
       </section>

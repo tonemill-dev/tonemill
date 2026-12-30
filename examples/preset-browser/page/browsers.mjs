@@ -181,6 +181,50 @@ async function test(browser, name) {
   await page.getByRole("button", { name: "Stop" }).waitFor();
   await page.waitForTimeout(500);
 
+  // The place runs along with the melody. The keys take it elsewhere, and so does a hand once it lets go.
+  const place = page.getByRole("slider", { name: "Place in the melody" });
+  const second = async () => Number(await place.inputValue());
+  await page.locator("#melody").selectOption("Broken chords");
+  await page.waitForTimeout(1500);
+  const early = await second();
+  assert(early > 0.5 && early < 3, `the place is ${early} after 1.5 seconds`);
+  const quiet = await places();
+  // Of 20 seconds, these are 80 steps of a tenth.
+  const seen = await place.evaluate(async (slider) => {
+    slider.focus();
+    slider.value = "12";
+    slider.dispatchEvent(new Event("input"));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const held = slider.valueAsNumber;
+    slider.dispatchEvent(new Event("change"));
+    const after = [];
+    for (const start = performance.now(); performance.now() - start < 1000;) {
+      await new Promise(requestAnimationFrame);
+      after.push(slider.valueAsNumber);
+    }
+    return { held, after, text: document.querySelector("#passed").textContent };
+  });
+  assert.equal(seen.held, 12, "the melody takes the slider out of the hand");
+  assert(seen.after.every((place, index) => place >= (seen.after[index - 1] ?? 12)), `the slider goes back: ${seen.after}`);
+  assert(seen.after.at(-1) > 12.4 && seen.after.at(-1) < 13.5, `after a second it is at ${seen.after.at(-1)}`);
+  assert.equal(seen.text, "0:12 of 0:20".replace("12", String(Math.floor(seen.after.at(-1)))));
+  for (const _ of [1, 2, 3]) await page.keyboard.press("PageDown");
+  await page.waitForTimeout(500);
+  assert(await second() < 10, "the keys do not move the place");
+  assert(await peak(page) > 0.001, "silence after a jump");
+  // Without playing, it says where the melody will begin.
+  await page.getByRole("button", { name: "Stop" }).click();
+  await page.waitForFunction(() => document.querySelector("#place").value === "0");
+  await place.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  const [chosen] = [await second()];
+  assert(chosen > 0, "the place does not wait for the melody");
+  await page.getByRole("button", { name: "Play" }).click();
+  await page.waitForTimeout(700);
+  assert(await second() > chosen);
+  assert.deepEqual(await places(), quiet, "the place moves something");
+
   // The melody moves by whole semitones, also with the keys, and back to 0. Drums have nothing to move.
   const transpose = page.getByRole("spinbutton", { name: "Transpose" });
   const back = page.getByRole("button", { name: "Back to 0" });

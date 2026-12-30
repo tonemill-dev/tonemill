@@ -73,6 +73,7 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
         instrument,
         values: engine.origin().clone(),
     };
+    let (length, place) = engine.place();
     let mut heading = "";
     let (mut controls, mut values) = (Vec::new(), Vec::new());
     for (descriptions, is_setting) in [(&described.settings, true), (&described.parameters, false)]
@@ -99,6 +100,8 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
         ("instrument", Json::text(instrument.name)),
         ("preset", Json::text(&*engine.sound().values.id)),
         ("melody", Json::text(engine.melody().name)),
+        ("length", Json::Number(length)),
+        ("place", Json::Number(place)),
         ("reach", reach(engine.reach())),
         ("controls", Json::List(controls)),
         ("values", Json::List(values)),
@@ -199,6 +202,7 @@ pub(crate) fn computed(computed: &Computed) -> Json {
     });
     Json::Object(vec![
         ("events", Json::list(events)),
+        ("place", computed.place.map_or(Json::Null, Json::Number)),
         ("isHeldDown", Json::Bool(computed.is_held_down)),
         ("isSilent", Json::Bool(computed.is_silent)),
         (

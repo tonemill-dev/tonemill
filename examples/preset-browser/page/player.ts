@@ -1,6 +1,7 @@
 /// Brings the sound of the engine to the loudspeaker, and tells the page what is heard.
 
-import type { FromWorker, Moves, Taken, ToWorker } from "./messages.ts";
+import type { FromWorker, Moves, State, Taken, ToWorker } from "./messages.ts";
+import type { Passed } from "./place.ts";
 import { Height, Memory, Scope, type View, drawn } from "./scope.ts";
 import speakerAddress from "./speaker.ts?worker&url";
 
@@ -51,6 +52,8 @@ export class Player {
   #loud = 0;
   /// The pieces that the guard holds down, by their first frame.
   #heldDown: number[] = [];
+  /// Where the melody is at the beginning of each piece that can be heard.
+  #places: Passed[] = [];
 
   constructor(listener: Listener) {
     this.#listener = listener;
@@ -94,7 +97,7 @@ export class Player {
   }
 
   /// Has to be called while a click or a key is handled, or the browser keeps the page silent.
-  async play(): Promise<void> {
+  async play(): Promise<State> {
     // A phone would otherwise silence it with the switch for the ring tone.
     const { audioSession } = navigator as { audioSession?: { type: string } };
     if (audioSession) audioSession.type = "playback";
@@ -109,12 +112,12 @@ export class Player {
     });
     this.#switch(true);
     this.#isPlaying = true;
-    await this.ask("play");
+    return this.ask("play");
   }
 
-  async stop(): Promise<void> {
+  async stop(): Promise<State> {
     this.#isPlaying = false;
-    await this.ask("stop");
+    return this.ask("stop");
   }
 
   /// In decibels.
@@ -151,6 +154,20 @@ export class Player {
     return this.#heldDown.some((frame) => frame <= heard);
   }
 
+  /// How many frames are computed. What the engine has answered by now holds from there on.
+  get computed(): number {
+    return this.#memory.end;
+  }
+
+  /// Where the melody is that is heard at this moment.
+  place(): Passed | undefined {
+    const heard = this.#heard();
+    const next = this.#places.findIndex(({ frame }) => frame > heard);
+    this.#places.splice(0, (next < 0 ? this.#places.length : next) - 1);
+    const [first] = this.#places;
+    return first && first.frame <= heard ? first : undefined;
+  }
+
   #heard(): number {
     const { currentTime, sampleRate, outputLatency } = this.#context;
     let time = currentTime - (outputLatency || 0);
@@ -171,6 +188,7 @@ export class Player {
       const { piece } = message;
       this.#memory.add(piece);
       this.#scope.add(piece.events);
+      this.#places.push({ frame: piece.frame, place: piece.place });
       if (!piece.isSilent) this.#loud = piece.frame + piece.mono.length;
       if (piece.isHeldDown) this.#heldDown.push(piece.frame);
     } else if (message.kind === "missing") {
@@ -187,6 +205,8 @@ export class Player {
   #take(taken: Taken) {
     this.#taken = taken;
     this.#scope.pass(this.#heard());
+    // Nobody asks for it while the page is hidden, and the list would grow all night.
+    this.place();
     if (this.#isOn && !this.#isPlaying && taken.frames > this.#loud + REST * this.#context.sampleRate) {
       this.#switch(false);
       this.#context.suspend().catch((error) => console.warn(error));

@@ -47,12 +47,12 @@ function fill() {
   const pieces: Sound[] = [];
   while (isRunning && sent - taken < Math.max(wanted, needed) * rate) {
     const { heading, left, right } = compute();
-    const { isHeldDown, isSilent } = heading;
+    const { place, isHeldDown, isSilent } = heading;
     // From the samples of the engine to the frames of the output.
     const offset = sent - computed;
     const events = heading.events.map(({ sample, ...event }) => ({ ...event, frame: sample + offset }));
     const mono = left.map((sample, index) => (sample + (right[index] ?? 0)) / 2);
-    say({ kind: "piece", piece: { frame: sent, mono, events, isHeldDown, isSilent } }, [mono.buffer]);
+    say({ kind: "piece", piece: { frame: sent, mono, events, place, isHeldDown, isSilent } }, [mono.buffer]);
     pieces.push([left, right]);
     sent += FRAMES;
     computed += FRAMES;

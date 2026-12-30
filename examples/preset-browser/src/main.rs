@@ -15,6 +15,7 @@
 //! | `reset <name>` | The state |
 //! | `text` | The sound as a text |
 //! | `play`, `stop`, `melody <name>`, `tempo <number>`, `transpose <number>` | The state |
+//! | `seek <seconds>` | The state, with the melody at this place |
 //! | `compute <samples>` | A line of JSON, and the sound: 32-bit floats, first left and then right |
 //!
 //! All answers are JSON. That to a command which fails has a field `error`.
@@ -113,6 +114,7 @@ fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
         "stop" => engine.stop()?,
         "melody" => engine.choose(argument)?,
         "tempo" => engine.set_tempo(number()?)?,
+        "seek" => engine.seek(argument.parse().map_err(|_| no_number())?)?,
         "transpose" => engine.transpose(argument.parse().map_err(|_| no_number())?)?,
         _ => return Err(format!("There is no command “{word}”.")),
     }
