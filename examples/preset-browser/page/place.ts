@@ -33,7 +33,7 @@ export class Place {
     this.#text = text;
     slider.addEventListener("input", () => {
       this.#isMoved = true;
-      this.#say();
+      this.#say(true);
     });
     // With a mouse, this comes when it is let go.
     slider.addEventListener("change", () => {
@@ -41,6 +41,9 @@ export class Place {
       this.#isAsked = true;
       jump(slider.valueAsNumber);
     });
+    // A hand that lets go where it began has changed nothing, so nothing else says that it is gone.
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, () => this.#isMoved = false);
+    slider.addEventListener("focus", () => this.#say(true));
   }
 
   /// What the engine says, after everything that it was asked for.
@@ -51,24 +54,24 @@ export class Place {
     this.#length = length;
     this.#slider.max = String(length);
     this.#slider.step = length < LONG ? "0.1" : "1";
-    this.#set(place);
+    this.#set(place, true);
   }
 
   /// What is heard.
   follow(heard: Passed | undefined) {
     if (this.#isMoved || this.#isAsked || !heard || heard.frame < this.#since || heard.place === null) return;
-    this.#set(heard.place);
+    // A screen reader would read each second to whoever is on the slider.
+    this.#set(heard.place, document.activeElement !== this.#slider);
   }
 
-  #set(place: number) {
+  #set(place: number, isRead: boolean) {
     this.#slider.value = String(place);
-    this.#say();
+    this.#say(isRead);
   }
 
-  #say() {
+  #say(isRead: boolean) {
     const text = `${clock(this.#slider.valueAsNumber)} of ${clock(this.#length)}`;
-    if (this.#text.textContent === text) return;
-    this.#text.textContent = text;
-    this.#slider.setAttribute("aria-valuetext", text);
+    if (this.#text.textContent !== text) this.#text.textContent = text;
+    if (isRead && this.#slider.ariaValueText !== text) this.#slider.ariaValueText = text;
   }
 }

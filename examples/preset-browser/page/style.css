@@ -193,14 +193,16 @@ h1 {
 
 .files {
   display: grid;
-  grid-template-columns: 9fr 9fr 5fr;
+  grid-template-columns: minmax(0, 9fr) minmax(0, 9fr) minmax(0, 5fr);
   gap: 0.4rem;
   margin-top: 0.5rem;
 }
 
 .files button {
   padding: 0.3rem 0.2rem;
+  overflow: hidden;
   font-size: 0.75rem;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

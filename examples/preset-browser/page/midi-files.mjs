@@ -22,7 +22,7 @@ export const tempo = (bpm) => [0, 0xff, 0x51, 3, ...number(Math.round(60_000_000
 
 /// Eight bars for bass, chords and drums on their own channels, at two tempos, with the pedal, a bend and
 /// pressure.
-export function song() {
+export function song(bass = "Bass") {
   const beats = Array.from({ length: 32 }, (_, beat) => beat);
   const notes = (channel, keys, velocity) => [
     ...keys.map((key) => [0, 0x90 + channel, key, velocity]),
@@ -30,7 +30,7 @@ export function song() {
   ];
   return midiFile([
     [named("A song"), tempo(120), [16 * 480, ...tempo(90).slice(1)]],
-    [named("Bass"), ...beats.flatMap((beat) => [
+    [named(bass), ...beats.flatMap((beat) => [
       ...(beat === 4 ? [[0, 0xe0, 0, 0x60], [0, 0xd0, 90]] : []),
       ...notes(0, [36 + (beat % 4) * 2], 100),
     ])],

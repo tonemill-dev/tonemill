@@ -23,6 +23,11 @@ export interface MidiFile extends Kept {
   key: Promise<IDBValidKey | undefined>;
 }
 
+function isSame(one: Kept, other: Kept): boolean {
+  return one.name === other.name && one.bytes.length === other.bytes.length
+    && one.bytes.every((byte, at) => byte === other.bytes[at]);
+}
+
 /// How the list calls a file.
 export function shownName(name: string): string {
   const short = name.replace(/\.(midi?|kar)$/i, "").trim();
@@ -112,7 +117,7 @@ export class MidiFiles {
     return this.#files.find((file) => file.value === value);
   }
 
-  /// Checks files, puts them into the list, and chooses the first of them. The browser keeps them behind
+  /// Checks files, puts them into the list, and chooses the first good one. The browser keeps them behind
   /// that, so none of them waits for the disk.
   async add(files: File[]) {
     const [added, problems]: [MidiFile[], string[]] = [[], []];
@@ -121,17 +126,20 @@ export class MidiFiles {
     const waiting = setTimeout(() => this.#say(`Reading ${names(files)}…`), SOON);
     for (const file of files) {
       try {
-        added.push(await this.#read(file));
+        const read = await this.#read(file);
+        added.push(read);
+        if (added.length > 1) continue;
+        // The others need not be read before it plays.
+        this.#page.listed();
+        this.#page.choose(read);
       } catch (error) {
         problems.push(`“${shownName(file.name)}”: ${error instanceof Error ? error.message : error}`);
       }
     }
     clearTimeout(waiting);
     this.#say(problems.length > 0 ? problems.join(" ") : PRIVATE, problems.length > 0);
-    const [first] = added;
-    if (!first) return;
+    if (added.length === 0) return;
     this.#page.listed();
-    this.#page.choose(first);
     const said = this.#said;
     const keys = await Promise.all(added.map(({ key }) => key));
     const lost = added.filter((_, index) => keys[index] === undefined);
@@ -191,10 +199,9 @@ export class MidiFiles {
     const bytes = new Uint8Array(buffer);
     await this.#page.check(bytes);
     const name = file.name.slice(-LONGEST_NAME);
-    const same = this.#files.find((other) =>
-      other.name === name && other.bytes.length === bytes.length && other.bytes.every((byte, at) => byte === bytes[at]));
-    if (same) return same;
     const kept: Kept = { name, bytes };
+    const same = this.#files.find((other) => isSame(other, kept));
+    if (same) return same;
     const key = keep(kept).catch((error) => {
       console.warn(error);
       return undefined;
@@ -214,8 +221,13 @@ export class MidiFiles {
       const kept = await allKept();
       // One that was opened in this moment may be there already.
       const known = new Set(await Promise.all(this.#files.map(({ key }) => key)));
-      const others = kept.filter(([key]) => !known.has(key));
-      this.#files.unshift(...others.map(([key, file]) => this.#numbered(file, Promise.resolve(key))));
+      const others: MidiFile[] = [];
+      for (const [key, file] of kept.filter(([key]) => !known.has(key))) {
+        // Somebody may have opened it in two windows of this page.
+        if ([...this.#files, ...others].some((other) => isSame(other, file))) void forget(key).catch(console.warn);
+        else others.push(this.#numbered(file, Promise.resolve(key)));
+      }
+      this.#files.unshift(...others);
     } catch (error) {
       // Somebody who opens a file is told.
       console.warn(error);

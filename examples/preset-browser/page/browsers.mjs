@@ -204,12 +204,14 @@ async function test(browser, name) {
       await new Promise(requestAnimationFrame);
       after.push(slider.valueAsNumber);
     }
-    return { held, after, text: document.querySelector("#passed").textContent };
+    return { held, after, text: document.querySelector("#passed").textContent, read: slider.ariaValueText };
   });
   assert.equal(seen.held, 12, "the melody takes the slider out of the hand");
   assert(seen.after.every((place, index) => place >= (seen.after[index - 1] ?? 12)), `the slider goes back: ${seen.after}`);
   assert(seen.after.at(-1) > 12.4 && seen.after.at(-1) < 13.5, `after a second it is at ${seen.after.at(-1)}`);
   assert.equal(seen.text, "0:12 of 0:20".replace("12", String(Math.floor(seen.after.at(-1)))));
+  // With the focus there, a screen reader would read each second.
+  assert.equal(seen.read, "0:12 of 0:20");
   for (const _ of [1, 2, 3]) await page.keyboard.press("PageDown");
   await page.waitForTimeout(500);
   assert(await second() < 10, "the keys do not move the place");
@@ -404,7 +406,7 @@ async function testFiles(browser, name) {
   // Several files at once: the first good one is chosen, and the others say what is wrong with them. A
   // name is only a text.
   const evil = "<img src=x onerror=alert(1)>";
-  await open(["Song.mid", song()], [`${evil}.mid`, song().slice(0, -30)], [`${evil}.txt`, [60, 33]], ["empty.mid", midiFile([[named("Nothing")]])], ["huge.mid", new Uint8Array(2_000_001)]);
+  await open(["Song.mid", song()], [`${evil}.mid`, song(evil).slice(0, -30)], [`${evil}.txt`, [60, 33]], ["empty.mid", midiFile([[named("Nothing")]])], ["huge.mid", new Uint8Array(2_000_001)]);
   await said("too large");
   const problems = await page.locator("#filed").textContent();
   for (const text of [`“${evil}.txt”: This is no MIDI file.`, "“empty”: There are no notes", "“huge”: Files of more than 2 MB"]) {
@@ -461,9 +463,26 @@ async function testFiles(browser, name) {
   await page.waitForFunction(() => document.querySelector("#remove").disabled);
   assert.equal(await tempo.inputValue(), "96");
 
+  // A hand that brings the slider back to where it was lets go of it as well.
+  await page.getByRole("button", { name: "Stop" }).click();
+  const track = await page.locator("#place").boundingBox();
+  const across = await page.locator("#place").evaluate((slider) => slider.valueAsNumber / slider.max);
+  const [x, y] = [track.x + 10 + across * (track.width - 20), track.y + track.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y, { steps: 5 });
+  await page.mouse.move(x, y, { steps: 5 });
+  await page.mouse.up();
+  await page.locator("#melody").selectOption({ label: "Song" });
+  await page.locator("#passed").filter({ hasText: "0:00 of 0:09" }).waitFor();
+
   // The damaged one plays as far as it goes, and what is shared has nothing of it.
   await page.locator("#melody").selectOption({ label: evil });
   await message("damaged or cut off");
+  await parts.click();
+  await page.getByRole("checkbox", { name: `${evil}, 32 notes` }).waitFor();
+  assert.equal(await page.locator("#parts img").count(), 0);
+  await page.keyboard.press("Escape");
   await page.locator("#share > summary").click();
   await page.waitForFunction(() => document.querySelector("#text").value.includes("piano"));
   assert(!(await page.locator("#text").inputValue()).includes("img"));
@@ -478,6 +497,7 @@ async function testFiles(browser, name) {
   await remove.click();
   await said("is removed");
   assert.deepEqual(await listed(), ["Song"]);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "melody");
   await page.waitForFunction(() => document.querySelector("#remove").disabled && document.querySelector("#melody").value !== "");
   await page.reload();
   await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
@@ -495,10 +515,10 @@ async function testFiles(browser, name) {
   const undropped = await places();
   assert.deepEqual(await drag("dragover"), [true, true]);
   assert.deepEqual(await places(), undropped, "a file over the page moves something");
-  assert.deepEqual(await drag("drop"), [true, false]);
+  await Promise.all([drag("drop"), drag("drop")]);
   await said("Kept in this browser");
   assert.equal(await chosen(), "Dropped");
-  await drag("drop");
+  assert.deepEqual(await drag("drop"), [true, false]);
   await page.waitForTimeout(500);
   assert.deepEqual(await listed(), ["Song", "Dropped"]);
   assert.deepEqual(told, [], "messages");
@@ -525,6 +545,9 @@ async function testFiles(browser, name) {
     await other.getByRole("button", { name: "Remove", exact: true }).click();
     await said("is removed");
     assert.deepEqual(await listed(), []);
+    await open(...Array.from({ length: 101 }, (_, index) => [`${index}.mid`, song()]));
+    await said("“100”: There are 100 files already.");
+    assert.equal((await listed()).length, 100);
     await other.close();
   }
 
