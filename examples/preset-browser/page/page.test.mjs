@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { start } from "../../../docs/reports/page/wasi.ts";
 import { Changes } from "./changes.ts";
-import { about, partName, shownName } from "./midi.ts";
+import { about, apart, partName, shownName } from "./midi.ts";
 import { midiFile, named, song } from "./midi-files.mjs";
 import { Queue, bounded } from "./queue.ts";
 import { marks, placed } from "./moves.ts";
@@ -77,6 +77,7 @@ test("the program reads a file, chooses its parts, and goes back to a melody", a
 test("the page says what a file has, and what is played of it", () => {
   assert.equal(shownName("Moon.river.MID"), "Moon.river");
   assert.equal(shownName(".mid"), ".mid");
+  assert.deepEqual(apart(["Song", "Moon", "Song", "Song (2)", "Song"]), ["Song", "Moon", "Song (2)", "Song (2) (2)", "Song (3)"]);
   const part = (name, track, channel, isDrums, isChosen) => ({ name, track, channel, isDrums, notes: 9, isChosen });
   const [piano, drums] = [part("Piano", 2, 1, false, true), part("", 3, 10, true, false)];
   const both = [part("Band", 1, 1, false, true), part("Band", 1, 2, false, true)];
