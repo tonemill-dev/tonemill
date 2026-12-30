@@ -1531,9 +1531,6 @@ impl<S: Sample> Wiring<S> {
         for edge in self.inputs.cv.iter_mut().flatten() {
             was_there(&mut edge.arrival.coming);
         }
-        for edge in &mut self.inputs.notes {
-            was_there(&mut edge.coming);
-        }
         // The node has never heard the music by those before it.
         let mut lags = self.lags.iter_mut();
         if let Some(first) = lags.rposition(|lag| was_there(&mut lag.arrival.coming)) {

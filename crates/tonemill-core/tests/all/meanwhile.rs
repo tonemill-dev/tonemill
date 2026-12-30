@@ -777,7 +777,7 @@ fn play_turns(
         .control
         .send_transport(playing)
         .expect("there is room");
-    let (first, begin) = (device.waiting[0].0, times[0]);
+    let begin = times[0];
     let play = move |control: &mut ControlSide<f32>| {
         for (number, time) in (0..12u8).zip((begin..).step_by(97)) {
             let start = NoteAction::Start {
@@ -793,7 +793,10 @@ fn play_turns(
         let sent = control.send_curve(NodeId::new(WITNESS), LEVEL, &falls);
         sent.expect("there is room");
     };
-    device.waiting.insert(1, (first, Box::new(play)));
+    // After all edits that are sent now, as one of them brings the nodes.
+    device
+        .waiting
+        .insert(edits.len() - late, (0, Box::new(play)));
     device.send_due();
     for until in [900, arrive, 5000] {
         let frames = until - device.heard.len();
@@ -829,6 +832,9 @@ proptest! {
         prop_assert_eq!(differs, None, "for {:?}, at {:?}", times, applied);
     }
 
+    /// This holds for a node that comes behind latency, and for a place that something leads to from then on.
+    /// A node that comes without latency hears the music as it is until a later edit brings some, also at the
+    /// same moment, and the first CV or sound that a later edit leads to a place fades in.
     #[test]
     fn edits_that_apply_with_the_one_that_brings_a_node_are_like_one_edit(
         first in select(By::ALL),
@@ -865,7 +871,9 @@ proptest! {
 
 #[test]
 fn a_new_node_forgets_latency_that_goes_and_comes_back_before_it_is_heard() {
-    let turns = [Some(By::Twenty), None, Some(By::One)].map(|late| {
+    // The last one leaves it as it is.
+    let turns = [Some(By::Twenty), None, Some(By::One), Some(By::One)];
+    let turns = turns.map(|late| {
         let (amount, after) = (0.1, 0);
         Turn {
             late,
@@ -874,12 +882,13 @@ fn a_new_node_forgets_latency_that_goes_and_comes_back_before_it_is_heard() {
         }
     });
     let play = |turns: &[Turn]| {
-        let edits = turned(turns, false);
-        play_turns(&edits, &vec![1000; turns.len()], (0, 901))
+        // One that has nothing to do with them comes first.
+        let edits = [vec![vec![add(99, spec(None))]], turned(turns, false)].concat();
+        play_turns(&edits, &vec![1000; edits.len()], (0, 901))
     };
     let (many, applied) = play(&turns);
-    assert_eq!(applied, [1000; 3]);
-    let (one, _) = play(&turns[2..]);
+    assert_eq!(applied, [1000; 5]);
+    let (one, _) = play(&turns[3..]);
     // Until then the sink, which was there before, fades from one latency to the next.
     let [many, one] = [many, one].map(|heard| heard[1000 + 2 * FADE..].to_vec());
     assert!(one.iter().any(|sample| *sample > 1.0));

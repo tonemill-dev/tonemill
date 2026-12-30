@@ -15,7 +15,8 @@ use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
 use tonemill_core::graph::{
-    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Owner, Target,
+    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Owner,
+    Target,
 };
 use tonemill_core::math;
 use tonemill_core::node::{NodeDescription, Session, Signal};
@@ -1162,9 +1163,8 @@ impl<'a> Meanwhile<'a> {
             let sample = sent.at.sample(self.control.session().rate());
             let latencies = latencies(&self.control, &sent.graph);
             let shortens = self.empty.iter().any(|to| {
-                let is_less = |(node, latency): (&NodeId, &Flicks)| {
-                    Some(latency) < self.latencies.get(node)
-                };
+                let is_less =
+                    |(node, latency): (&NodeId, &Flicks)| Some(latency) < self.latencies.get(node);
                 match to.end().of {
                     Owner::Node(node) => latencies.get_key_value(&node).is_some_and(is_less),
                     // It leads on to one of its nodes.
@@ -2441,6 +2441,52 @@ fn the_reference_knows_a_cycle_that_never_ends() {
     }]);
     let time = Flicks::from_sample(960, SampleRate::new(48_000).expect("a valid rate"));
     check_beyond(graph, vec![(time, What::Edit(edit))], false);
+}
+
+/// Three edits for one moment: the first one brings a node behind latency, the second one takes that away, and
+/// the third one brings other latency. The node has the last one from the beginning.
+#[test]
+fn the_reference_knows_latency_that_goes_and_comes_back_as_a_node_comes() {
+    let [sink, beats, late, later] = [1, 2, 3, 4].map(NodeId::new);
+    let mono = NodeSpec::new(sink::NAME).with_setting(simple::LAYOUT, Layout::mono());
+    let mut graph = Graph::default();
+    graph.nodes.insert(sink, mono);
+    let add = |id, node| Change::AddNode {
+        id,
+        node,
+        group: None,
+    };
+    let connect = |id, edge| Change::AddEdge {
+        id: EdgeId::new(id),
+        edge,
+        group: None,
+    };
+    // It hears notes, so nothing but where the music is changes for it.
+    let behind = |id: NodeId, by| {
+        let edge = Edge::new((id, simple::NOTES_OUT), (beats, simple::NOTES));
+        let node = NodeSpec::new("late").with_setting(simple::BY, by);
+        [add(id, node), connect(20 + id.get(), edge)]
+    };
+    let heard = Edge::new((beats, simple::OUT), (sink, simple::IN));
+    let mut first = vec![add(beats, NodeSpec::new("beats")), connect(10, heard)];
+    first.extend(behind(late, By::Twenty));
+    let second = [
+        Change::RemoveEdge {
+            id: EdgeId::new(20 + late.get()),
+        },
+        Change::RemoveNode { id: late },
+    ];
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let time = Flicks::from_sample(960, rate);
+    let edits = [
+        Edit::new(first),
+        Edit::new(second),
+        Edit::new(behind(later, By::Hundred)),
+    ];
+    let playing = at_the_start(rate).started(Flicks::ZERO);
+    let mut planned = vec![(Flicks::ZERO, What::Transport(playing))];
+    planned.extend(edits.map(|edit| (time, What::Edit(edit))));
+    check_beyond(graph, planned, false);
 }
 
 /// Plays a graph with what is sent at these times, and compares it with the reference. With samples of 32
