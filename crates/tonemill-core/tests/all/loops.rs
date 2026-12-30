@@ -8,7 +8,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::{Condition, Lengthening, Phase};
-use tonemill_core::control::{Core, EditErrorReason};
+use tonemill_core::control::{ControlSide, Core, EditErrorReason};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{Edge, EdgeId, End, Graph, NodeId, NodeSpec};
 use tonemill_core::node::{
@@ -1399,6 +1399,101 @@ fn an_echo_goes_on_while_effects_in_its_loop_change_places() {
         let heard = |edits| play(&session(32), graph.clone(), &noise, edits, (147, END)).0;
         assert_close(&heard(edits), &heard(vec![]), &format!("{by:?}"));
     }
+}
+
+/// An edge that goes still fades out, and only the loop delay kept what comes through it from going around at
+/// once. So the loop delay can go with it, or at any time after it, and the nodes on that loop are exchanged.
+#[test]
+fn a_loop_delay_can_go_while_its_loop_still_fades_out() {
+    const END: usize = 12_000;
+    const TIME: usize = 3000;
+    let opened = || Change::RemoveEdge {
+        id: EdgeId::new(12),
+    };
+    let around = || {
+        let gone = Change::RemoveNode {
+            id: NodeId::new(DELAY),
+        };
+        vec![gone, edge(20, into_mix(EFFECT, MIX, 1, 0.5))]
+    };
+    let whole = NodeSpec::new("late").with_setting(BY, By::One);
+    let ways = [
+        vec![replace(DELAY, NodeSpec::new("level"))],
+        vec![replace(DELAY, behind(By::MoreThanAFade))],
+        vec![replace(DELAY, whole)],
+        around(),
+    ];
+    for by in [By::One, By::MoreThanAFade] {
+        let graph = vec![
+            mono(SOURCE, source::NAME),
+            mono(SINK, sink::NAME),
+            plain(MIX, "mix"),
+            node(EFFECT, behind(by)),
+            node(DELAY, lasting(1000)),
+            edge(10, into_mix(SOURCE, MIX, 0, 1.0)),
+            edge(11, into_mix(DELAY, MIX, 1, 0.5)),
+            edge(12, way(MIX, EFFECT)),
+            edge(13, way(EFFECT, DELAY)),
+            edge(14, way(MIX, SINK)),
+        ];
+        let heard = |edits| play(&session(32), graph.clone(), &noise, edits, (147, END)).0;
+        let before = heard(vec![]);
+        for way in &ways {
+            let together = [vec![opened()], way.clone()].concat();
+            let nodes = [MIX, EFFECT];
+            assert_eq!(
+                renewed(graph.clone(), vec![(TIME, together.clone())]),
+                [nodes]
+            );
+            let after = heard(vec![(100, together.clone())]);
+            let mut all = vec![vec![(TIME, together)]];
+            all.extend(
+                [0, 40, 470].map(|apart| vec![(TIME, vec![opened()]), (TIME + apart, way.clone())]),
+            );
+            for edits in all {
+                let what = format!("{by:?}: {edits:?}");
+                if edits.len() == 2 {
+                    assert_eq!(renewed(graph.clone(), edits.clone())[1], nodes, "{what}");
+                }
+                let heard = heard(edits);
+                assert_close(&heard[..TIME], &before[..TIME], &what);
+                let over = TIME + 6000;
+                assert_close(&heard[over..], &after[over..], &what);
+            }
+        }
+    }
+}
+
+/// The same if the edit has been withdrawn and is sent once more, while the one before it stays.
+#[test]
+fn a_loop_delay_can_go_also_after_the_edit_was_withdrawn() {
+    let session = session(32);
+    let graph = graph(&session, echo(NodeSpec::new("level"), lasting(1000)));
+    let core = Core::new(session.clone(), registry());
+    let (mut control, mut audio) = core.start(&graph).expect("a right graph");
+    let send = |control: &mut ControlSide<f64>, sample, change| {
+        let ready = control.preparer().expect("nothing is withdrawn");
+        let edit = ready
+            .prepare(Edit::new(vec![change]))
+            .expect("it makes sense");
+        let sent = control.send_edit(edit, Flicks::from_sample(sample, session.rate()));
+        sent.expect("there is room")
+    };
+    let id = EdgeId::new(12);
+    send(&mut control, 3000, Change::RemoveEdge { id });
+    let ordinary = || replace(DELAY, NodeSpec::new("level"));
+    let first = send(&mut control, 3040, ordinary());
+    control.withdraw_edits(first.number).expect("there is room");
+    let mut device = Device {
+        sound: &noise,
+        first: 0,
+        heard: vec![0.0; 6000],
+    };
+    audio.compute(0, &mut device);
+    let again = send(&mut control, 3040, ordinary());
+    assert_eq!(first.renewed, [MIX, EFFECT].map(NodeId::new));
+    assert_eq!(again.renewed, first.renewed);
+    audio.compute(6000, &mut device);
 }
 
 /// A node that needs whole control steps cannot be on a loop with a loop delay that is shorter, also not

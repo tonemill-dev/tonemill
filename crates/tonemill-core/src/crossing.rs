@@ -30,7 +30,8 @@ pub(crate) struct Touched {
     /// Parameters and gains that move, unless they are those of something new.
     values: BTreeSet<(NodeId, String, u32)>,
     gains: BTreeSet<EdgeId>,
-    /// Whether an edge can lead from another node than before, or to another one.
+    /// Whether an edge can lead from another node than before, or to another one, or what comes into a node leads
+    /// on that did not before.
     leads_elsewhere: bool,
 }
 
@@ -77,6 +78,17 @@ impl Touched {
             }
         }
         touched
+    }
+
+    /// Looks for loop delays that go. What comes into the node in the place of one can lead on from then, which is
+    /// a new way although no edge is new.
+    pub(crate) fn find_ways_through(&mut self, before: &Checked, checked: &Checked) {
+        let [before, after] = [before, checked].map(|checked| {
+            let delays = checked.loop_delays.iter();
+            let ids = delays.map(|(delay, _)| checked.nodes[delay.giver].id);
+            ids.collect::<BTreeSet<_>>()
+        });
+        self.leads_elsewhere |= !before.is_subset(&after);
     }
 
     /// Adds nodes that the edit does not name. They keep their values.
