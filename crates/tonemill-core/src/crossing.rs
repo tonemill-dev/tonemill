@@ -678,16 +678,8 @@ impl Edited {
             let stores = self.parts.all[slot].kind == PartKind::Storer;
             let part = self.parts.all.get_mut(slot).expect("it is in the graph");
             let lags = &mut Arc::make_mut(part).lags;
-            // If the node came with another edit at the same time, it is as if it came with this one.
-            let sample = self.fade.sample;
             let came = lags.last().and_then(|last| last.coming);
-            let is_twin = came.is_some_and(|coming| {
-                coming.entrance == Entrance::WasThere && coming.fade.sample == sample
-            });
-            if is_twin {
-                lags.pop();
-            }
-            let is_new = old.is_none() || is_twin;
+            let is_new = old.is_none();
             // Without latency, a new node hears the music as it is from its first step on. But what a loop
             // delay stores counts from the edit on.
             let coming = (!is_new || lag > 0 || stores).then_some(Coming {
@@ -696,7 +688,7 @@ impl Edited {
                 entrance: if is_new {
                     Entrance::WasThere
                 } else {
-                    Entrance::Fades
+                    Entrance::Fades.after(came)
                 },
             });
             lags.push(Lag {
@@ -793,16 +785,8 @@ impl Edited {
         let part = self.parts.all.get_mut(new.reader);
         let part = Arc::make_mut(part.expect("it was found before"));
         let link = part.link_mut(new.place);
-        // A node that comes with another edit at the same time has always heard this as well.
         let last = link.layers.last().and_then(|last| last.coming);
-        let was_there = last.is_some_and(|last| {
-            last.entrance == Entrance::WasThere && last.fade.sample == fade.sample
-        });
-        let entrance = if was_there {
-            Entrance::WasThere
-        } else {
-            new.entrance
-        };
+        let entrance = new.entrance.after(last);
         let delay = new.delay;
         let coming = Coming {
             fade,

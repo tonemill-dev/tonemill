@@ -50,10 +50,10 @@ pub(crate) struct Fades<S> {
 /// What the next edit has to know of the last one, also when its fades are over.
 #[derive(Debug, Clone, Copy)]
 struct Joined {
-    /// The sample at which it was to apply, and the one at which it does.
-    sample: u64,
+    /// The sample at which it applies.
     moment: u64,
-    is_behind: bool,
+    /// The first of all edits that apply there.
+    first: EditNumber,
 }
 
 /// What new nodes need to run before their edit applies.
@@ -196,15 +196,11 @@ impl<S: Sample> Fades<S> {
 
     /// Lets an edit wait whose nodes are there, until it applies in the next control step.
     pub(crate) fn wait(&mut self, mut edit: Box<Transition<S>>) {
-        let (sample, moment) = (edit.sample, edit.moment);
-        let last = self.last.filter(|last| last.sample == sample);
-        let is_behind = last.is_some_and(|last| last.is_behind || last.moment != moment);
-        edit.is_behind = is_behind;
-        self.last = Some(Joined {
-            sample,
-            moment,
-            is_behind,
-        });
+        let moment = edit.moment;
+        let last = self.last.filter(|last| last.moment == moment);
+        let first = last.map_or(edit.number, |last| last.first);
+        edit.applies_with = first;
+        self.last = Some(Joined { moment, first });
         self.coming.push_back(edit);
     }
 
@@ -336,6 +332,13 @@ impl<S: Sample> Fades<S> {
         Some(self.find(edit)?.moment)
     }
 
+    /// Whether an edit applies at the same moment as one before it. If its own fades are over, that makes
+    /// no difference any more.
+    pub(crate) fn applies_with(&self, edit: EditNumber, before: EditNumber) -> bool {
+        let edit = self.find(edit);
+        edit.is_none_or(|edit| edit.applies_with <= before)
+    }
+
     fn find(&self, edit: EditNumber) -> Option<&Transition<S>> {
         let mut parts = [&self.edits, &self.coming].into_iter();
         parts.find_map(|edits| {
@@ -404,18 +407,9 @@ impl<S: Sample> Fades<S> {
             let begin = self.first(edge.coming);
             (edge, begin)
         });
-        let is_behind = |coming: Coming| Some(self.find(coming.fade.edit)?.is_behind);
-        let mut edges = spans(edges).peekable();
-        while let Some((edge, span)) = edges.next() {
+        for (edge, span) in spans(edges) {
             edge.stage = Stage::of(&span, &step, self.length);
-            // What comes to a new node with another edit at the same time has always been there as well.
-            // If that edit has applied earlier, the node has heard something else before.
-            let is_first = edges.peek().is_none() || edge.coming.and_then(is_behind) != Some(true);
-            let was_there = match edge.enters() {
-                None => true,
-                Some(Entrance::WasThere) => is_first,
-                Some(_) => false,
-            };
+            let was_there = matches!(edge.enters(), None | Some(Entrance::WasThere));
             if edge.stage != Stage::Gone && was_there {
                 edge.stage = Stage::Whole;
             }

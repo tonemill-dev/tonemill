@@ -1503,8 +1503,9 @@ impl<S: Sample> Reference<'_, S> {
             if !is_new && before.lags[player] == own.lag {
                 continue;
             }
-            // Another edit at the same time counts as one with that which brought the node.
-            let first = own.clocks.last();
+            // Another edit at the same time counts as one with that which brought the node, if that has
+            // let it hear the music later. Otherwise it hears it as it is from its first step on.
+            let first = own.first_clock.as_ref();
             if own.comes.0 == moment.sample
                 && first.is_some_and(|clock| clock.stands_from.is_some())
             {
