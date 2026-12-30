@@ -3,10 +3,12 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use tonemill_core::graph::NodeSpec;
 use tonemill_core::node::Session;
 use tonemill_core::profile::{Fidelity, Profile};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, SampleRate, math};
+use tonemill_nodes::control::slow_oscillator;
 use tonemill_nodes::piano::{self, ComputingRate, Piano, Seat};
 use tonemill_nodes::tools::{Factor, FilterKind, PhaseResponse, Raiser};
 
@@ -435,6 +437,225 @@ fn the_pedal_can_move_while_a_note_rings() {
     // They have the same dampers as the strings that are struck.
     assert!(none > down - 6.0, "{down}, {none}");
     assert!(usual < down - 20.0 && firm < usual - 6.0, "{usual}, {firm}");
+}
+
+/// Three seconds of a rig while the pedal goes to some places at some control steps.
+fn change_pedal(
+    rig: fn() -> Rig<f64>,
+    is_whole: bool,
+    notes: &[(usize, NoteAction)],
+    pedal: &[(usize, f64)],
+) -> Vec<f64> {
+    let rig = rig().with(piano::WHOLE_PEDAL_CHANGES, is_whole);
+    play_with_pedal(rig, 3.0, notes, pedal)
+}
+
+/// Notation programs and switches let the pedal up for some hundredths of a second, in which dampers
+/// hardly begin.
+#[test]
+fn a_change_of_pedal_ends_what_only_the_pedal_held() {
+    for key in [29.0, 48.0, 72.0] {
+        let notes = [(0, start(1, key, 0.7)), (SECOND / 5, end(1))];
+        let left = |is_whole, pedal: &[(usize, f64)]| {
+            let sound = change_pedal(with_knock, is_whole, &notes, pedal);
+            mean(part(&sound, 2.3, 0.2))
+        };
+        let never = left(true, &[(0, 1.0)]);
+        // With 10 and 60 ms, and a pedal that does not get to its ends.
+        for (lift, [down, up]) in [(15, [1.0, 0.0]), (90, [1.0, 0.0]), (15, [0.92, 0.05])] {
+            let pedal = [(0, down), (SECOND, up), (SECOND + lift, down)];
+            let changed = left(true, &pedal);
+            assert!(
+                changed < never - 50.0,
+                "key {key}, {lift}: {never}, {changed}"
+            );
+            // Without the parameter, a short lift only thins the sound.
+            let followed = left(false, &pedal);
+            assert!(
+                followed > never - 14.0,
+                "key {key}, {lift}: {never}, {followed}"
+            );
+        }
+    }
+}
+
+/// Neither the strings of a note nor those that ring along are heard for longer than with a pedal that
+/// stays up.
+#[test]
+fn after_a_change_the_old_notes_do_not_hear_the_pedal() {
+    let rigs: [fn() -> Rig<f64>; 4] = [
+        with_knock,
+        || with_knock().with(piano::DAMPING, Ratio(1.0)),
+        || with_knock().set(piano::COMPUTING_RATE, ComputingRate::Half),
+        || {
+            let slow = NodeSpec::new(slow_oscillator::NAME);
+            with_knock()
+                .way(Way::CutAndSkipped)
+                .swing(slow, piano::TUNING, Semitones(1.0))
+        },
+    ];
+    let jump = [(0, 1.0), (SECOND, 0.0)];
+    // Behind another node with latency, a jump can take two control steps.
+    let slower = [(0, 1.0), (SECOND, 0.4), (SECOND + 1, 0.0)];
+    for (which, rig) in rigs.into_iter().enumerate() {
+        // Some keys go up long before the change, and others in the lift.
+        for (up, lift, down) in [(3, 5, 1.0), (3, 15, 0.5), (80, 90, 1.0)] {
+            let up = SECOND + up;
+            let notes = [
+                (0, start(1, 36.0, 0.8)),
+                (0, start(2, 55.0, 0.8)),
+                (0, start(3, 84.0, 0.8)),
+                (SECOND / 2, end(1)),
+                (up, end(2)),
+                (up, end(3)),
+            ];
+            let sound = |pedal: &[(usize, f64)]| change_pedal(rig, true, &notes, pedal);
+            let press = (SECOND + lift, down);
+            // Another change finds what still fades from the first one.
+            let again = [press, (SECOND + 150, 0.0), (SECOND + 165, 1.0)];
+            for (way, then) in [
+                (&jump[..], &[press][..]),
+                (&slower, &[press]),
+                (&jump, &again),
+            ] {
+                let differs = without(&sound(&[way, then].concat()), &sound(way));
+                let differs = mean(&differs);
+                assert!(differs < -200.0, "{which}, {up}, {lift}, {down}: {differs}");
+            }
+        }
+    }
+}
+
+/// Only the strings that are struck.
+fn no_others() -> Rig<f64> {
+    rig().with(piano::RINGING_ALONG, Decibels(f64::NEG_INFINITY))
+}
+
+/// It is the business of each note, and not of the pedal alone.
+#[test]
+fn a_change_of_pedal_leaves_what_a_key_holds() {
+    let change = [(0, 1.0), (SECOND, 0.0), (SECOND + 15, 1.0)];
+    let struck = (0, start(1, 48.0, 0.7));
+    let sound = |is_whole, notes: &[(usize, NoteAction)], pedal: &[(usize, f64)]| {
+        change_pedal(no_others, is_whole, notes, pedal)
+    };
+    let held = sound(true, &[struck], &change);
+    // The key goes up with the pedal, or within the lift.
+    for step in [SECOND, SECOND + 8] {
+        let left = sound(true, &[struck, (step, end(1))], &change);
+        let lost = mean(part(&held, 2.0, 0.3)) - mean(part(&left, 2.0, 0.3));
+        assert!(lost > 40.0, "{step}: {lost}");
+    }
+    // It goes up when the pedal is down again, at once or later.
+    for step in [SECOND + 15, SECOND + 20, 2 * SECOND] {
+        let caught = sound(true, &[struck, (step, end(1))], &change);
+        assert!(caught == held, "{step}");
+    }
+    // A note that begins in the lift is new, however short it is.
+    let short = [(SECOND + 2, start(1, 48.0, 0.7)), (SECOND + 10, end(1))];
+    let [whole, followed] = [true, false].map(|is_whole| sound(is_whole, &short, &change));
+    assert!(whole == followed, "a new note");
+    // A key that goes up when dampers would have finished has nothing to do with the change.
+    for (damping, after) in [(0.5, SECOND), (1.0, SECOND / 4)] {
+        let notes = [struck, (SECOND + after, end(1))];
+        let pedal = [(0, 1.0), (SECOND, 0.0), (SECOND + after + 15, 1.0)];
+        let [whole, followed] = [true, false].map(|is_whole| {
+            let rig = no_others()
+                .with(piano::DAMPING, Ratio(damping))
+                .with(piano::WHOLE_PEDAL_CHANGES, is_whole);
+            play_with_pedal(rig, 2.5, &notes, &pedal)
+        });
+        assert!(whole == followed, "a key that goes up late, {damping}");
+    }
+    // A note that comes later, in the place of one that a change has ended.
+    let later = 2 * SECOND + SECOND / 2;
+    let new = [(later, start(2, 84.0, 0.7)), (later + SECOND / 10, end(2))];
+    let old = [(0, start(1, 84.0, 0.7)), (SECOND / 2, end(1))];
+    let [after, alone] = [&[old, new].concat()[..], &new].map(|notes| {
+        let sound = sound(true, notes, &change);
+        mean(part(&sound, 2.8, 0.2))
+    });
+    assert!((after - alone).abs() < 0.5, "{after}, {alone}");
+}
+
+/// What comes after a change does not hear the old notes, and they do not hear it.
+#[test]
+fn after_a_change_of_pedal_the_old_harmony_is_gone() {
+    let old = [40.0, 47.0, 56.0].into_iter().zip(1..);
+    let old = old.flat_map(|(key, id)| [(0, start(id, key, 0.8)), (SECOND / 2, end(id))]);
+    let old: Vec<_> = old.collect();
+    // Its key is down over the second change.
+    let new = [(SECOND + 25, start(9, 57.0, 0.5)), (SECOND + 200, end(9))];
+    let once = [(0, 1.0), (SECOND, 0.0), (SECOND + 15, 1.0)];
+    let twice = [&once[..], &[(SECOND + 60, 0.0), (SECOND + 75, 1.0)]].concat();
+    let stays = change_pedal(with_knock, true, &old, &once[..2]);
+    for pedal in [&once[..], &twice] {
+        let both = [&old[..], &new].concat();
+        let [whole, followed] = [true, false].map(|is_whole| {
+            let [both, new] =
+                [&both, &new[..]].map(|notes| change_pedal(with_knock, is_whole, notes, pedal));
+            without(&both, &new)
+        });
+        let differs = mean(&without(&whole, &stays));
+        // Alone, what fades is forgotten a little earlier, when nobody hears it any more.
+        assert!(differs < -120.0, "{differs}");
+        let [whole, followed] = [whole, followed].map(|sound| mean(part(&sound, 2.4, 0.6)));
+        assert!(whole < followed - 40.0, "{whole}, {followed}");
+    }
+}
+
+/// Pianists lift the pedal a little or slowly to thin a sound, and that is followed as it is.
+#[test]
+fn only_a_jump_from_down_to_up_changes_the_pedal() {
+    let notes = [
+        (0, start(1, 41.0, 0.7)),
+        (SECOND / 2, end(1)),
+        (SECOND + 40, start(2, 60.0, 0.6)),
+        (2 * SECOND, end(2)),
+    ];
+    // A foot goes up and down, and its pedal tells some of 128 places.
+    let foot = |every: usize, by: usize| {
+        let up = (0..=127_u8).rev().step_by(by);
+        let way: Vec<_> = up.clone().chain(up.rev()).collect();
+        let places = (SECOND..).step_by(every).zip(way);
+        let places = places.map(|(step, place)| (step, f64::from(place) / 127.0));
+        std::iter::once((0, 1.0)).chain(places).collect::<Vec<_>>()
+    };
+    let to = |from: f64, up: f64, down: f64| vec![(0, from), (SECOND, up), (SECOND + 15, down)];
+    for (name, pedal) in [
+        ("down, half, down", to(1.0, 0.5, 1.0)),
+        ("half, up, half", to(0.5, 0.0, 0.5)),
+        ("half, up, down", to(0.5, 0.0, 1.0)),
+        ("not quite down", to(0.85, 0.0, 0.85)),
+        ("not quite up", to(1.0, 0.15, 1.0)),
+        ("a foot in a third of a second", foot(4, 1)),
+        ("a foot in 20 ms, told every 2 ms", foot(3, 12)),
+    ] {
+        let [whole, followed] =
+            [true, false].map(|is_whole| change_pedal(with_knock, is_whole, &notes, &pedal));
+        assert!(whole == followed, "{name}");
+    }
+}
+
+/// The old notes go, and later ones are held as far as the pedal says.
+#[test]
+fn after_a_change_the_pedal_can_be_down_by_half() {
+    let to = |down: f64| [(0, 1.0), (SECOND, 0.0), (SECOND + 15, down)];
+    let left = |notes: &[(usize, NoteAction)], pedal: &[(usize, f64)]| {
+        mean(part(&change_pedal(rig, true, notes, pedal), 2.3, 0.2))
+    };
+    let old = [(0, start(1, 41.0, 0.7)), (SECOND / 2, end(1))];
+    let gone = left(&old, &to(0.5));
+
+    let new = [(SECOND + 40, start(1, 41.0, 0.7)), (SECOND + 400, end(1))];
+    let always = left(&new, &[(0, 0.5)]);
+    let after = left(&new, &to(0.5));
+    assert!((always - after).abs() < 0.1, "{always}, {after}");
+    let down = left(&new, &to(1.0));
+    assert!(
+        always < down - 6.0 && always > gone + 12.0,
+        "{gone}, {always}, {down}"
+    );
 }
 
 /// The hammer damps the strings for as long as it touches them, and no longer.

@@ -43,6 +43,17 @@ pub const COMPUTING_RATE: Key<ComputingRate> = Key::new("computing rate");
 /// The parameter for the pedal that lifts all dampers, from 0 to 1. It begins at 0. In between, the
 /// dampers only touch the strings.
 pub const SUSTAIN_PEDAL: Key<Ratio> = Key::new("sustain pedal");
+/// The parameter for whether the dampers finish what a change of pedal begins. It begins on.
+///
+/// A change is a jump of the [`SUSTAIN_PEDAL`] from fully down to fully up, within two control steps at
+/// most, as switches and notation programs make it. They are often down again long before dampers can have
+/// done anything. What only the pedal held then fades until it is silent. So do notes whose keys go up
+/// before the pedal is down again, as long as dampers would still be at work. A note that a key holds until
+/// then rings on. Half a pedal, and any way through the places between, are no change and are followed as
+/// they are.
+///
+/// Off, a short lift of the pedal thins the sound and no more, also as a jump.
+pub const WHOLE_PEDAL_CHANGES: Key<bool> = Key::new("whole pedal changes");
 /// The parameter for how hard the felt of the hammers is, from 0 to 1, for the notes that start from then
 /// on. It begins at 0.5. Soft notes are dark as they are, and change little below half.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
@@ -240,7 +251,7 @@ impl NodeType for Piano {
 }
 
 /// The descriptions of all parameters.
-fn parameters() -> Result<[Description; 15], NodeError> {
+fn parameters() -> Result<[Description; 16], NodeError> {
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         share(
@@ -248,6 +259,11 @@ fn parameters() -> Result<[Description; 15], NodeError> {
             "Lifts the dampers, so that notes ring on after their end.",
             0.0,
         )?,
+        Description::switch(
+            WHOLE_PEDAL_CHANGES,
+            "When on, a pedal that jumps up and is soon down again still ends all notes that only it held.",
+            true,
+        ),
         share(
             HARDNESS,
             "How hard the felt of the hammers is, where more is brighter and half is usual, for notes \
@@ -340,10 +356,12 @@ impl<S: Sample> MakeNode<S> for Piano {
         let (rate, step) = half.unwrap_or((rate, step));
         let grand = self.grands.get(rate, || Grand::<S>::new(rate));
         let along = Along::new();
+        let along_banks = along.banks(Tuned::USUAL, rate);
         Ok(Running {
             output: start.place(OUT)?,
             places: Places {
                 pedal: start.place(SUSTAIN_PEDAL)?,
+                has_whole_changes: start.place(WHOLE_PEDAL_CHANGES)?,
                 hardness: start.place(HARDNESS)?,
                 noise: start.place(NOISE)?,
                 decay: start.place(DECAY)?,
@@ -364,7 +382,11 @@ impl<S: Sample> MakeNode<S> for Piano {
             }),
             crossing: Crossing::new(rate),
             board: grand.bank.clone(),
-            along_banks: along.banks(Tuned::USUAL, rate),
+            ended: along_banks[0].clone(),
+            is_changing: false,
+            pedal_before: 0.0,
+            ending: memory(step),
+            along_banks,
             along,
             tuned: Tuned::USUAL,
             air: Air::new(rate),
@@ -385,6 +407,7 @@ impl<S: Sample> MakeNode<S> for Piano {
 #[derive(Debug)]
 struct Places {
     pedal: Place<Ratio>,
+    has_whole_changes: Place<bool>,
     hardness: Place<Ratio>,
     noise: Place<Decibels>,
     decay: Place<Plain>,
@@ -445,6 +468,16 @@ impl Now {
         }
     }
 
+    /// The same for what a change of pedal ends: the pedal does not lift its dampers again.
+    fn with_dampers(self) -> Self {
+        let pedal = if self.pedal > PEDAL_UP {
+            0.0
+        } else {
+            self.pedal
+        };
+        Self { pedal, ..self }
+    }
+
     /// How much the dampers do, against what is usual without the pedal.
     fn damps(&self) -> f64 {
         let twice = 2.0 * self.damping;
@@ -457,6 +490,11 @@ impl Now {
         firm * lifted * lifted
     }
 }
+
+/// From here on the pedal is fully down, as the dampers do next to nothing.
+const PEDAL_DOWN: f64 = 0.9;
+/// Up to here it is fully up.
+const PEDAL_UP: f64 = 0.1;
 
 /// The distance at which it begins, and for which all keys are equally loud.
 const USUAL_DISTANCE: f64 = 0.25;
@@ -601,11 +639,19 @@ struct Running<S> {
     /// The strings that ring along, with dampers and without, and how they are tuned.
     along: Along,
     along_banks: [Bank<S, 1>; 2],
+    /// What a change of pedal ends of those with dampers.
+    ended: Bank<S, 1>,
+    /// The pedal has jumped up, and is not down again.
+    is_changing: bool,
+    /// Where the pedal was before the last control step, or 0 if that belongs to a change already.
+    pedal_before: f64,
     tuned: Tuned,
     air: Air<S>,
     /// Memory for a control step: what is heard in the middle and at the sides, and what comes in.
     heard: [Box<[S]>; 2],
     input: Box<[S]>,
+    /// The part of the force that is of notes which a change of pedal ends.
+    ending: Box<[S]>,
 }
 
 impl<S: Sample> Running<S> {
@@ -617,6 +663,29 @@ impl<S: Sample> Running<S> {
     /// The first sample to compute that is not before a sample of the session, both in the control step.
     const fn place(&self, sample: usize) -> usize {
         sample.div_ceil(self.ratio())
+    }
+
+    /// Finds out whether the pedal [changes](WHOLE_PEDAL_CHANGES) in a control step.
+    fn change_pedal(&mut self, controls: &Controls<'_, S>) {
+        let pedal = controls.parameter(self.places.pedal);
+        let has_whole_changes = controls.parameter(self.places.has_whole_changes).now;
+        let is_up = pedal.now.0 <= PEDAL_UP;
+        // Behind a latency that is no whole number of control steps, a jump takes two of them.
+        let was_down = math::max(self.pedal_before, pedal.before.0) >= PEDAL_DOWN;
+        self.pedal_before = pedal.before.0;
+        if has_whole_changes && is_up && was_down {
+            self.pedal_before = 0.0;
+            self.is_changing = true;
+            for (place, _) in self.voices.sounding() {
+                self.sounds.get(place).pedal_up(&self.now);
+            }
+        } else if self.is_changing && !is_up {
+            self.is_changing = false;
+            for (place, _) in self.voices.sounding() {
+                self.sounds.get(place).pedal_down();
+            }
+            self.ended.take(&mut self.along_banks[0]);
+        }
     }
 
     /// Does what the events of a sample lead to.
@@ -667,14 +736,22 @@ impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls);
         self.offset = 0;
+        self.change_pedal(controls);
         let tuned = self.now.tuned();
         if tuned != self.tuned {
             self.tuned = tuned;
             for (index, bank) in self.along_banks.iter_mut().enumerate() {
                 bank.turn_by(self.along.turns(index, tuned, self.rate));
             }
+            self.ended.turn_by(self.along.turns(0, tuned, self.rate));
         }
-        self.along_banks[0].damp(self.now.damps() * grand::ALONG_DAMPED, self.rate);
+        let damped = [
+            (&mut self.along_banks[0], self.now),
+            (&mut self.ended, self.now.with_dampers()),
+        ];
+        for (bank, now) in damped {
+            bank.damp(now.damps() * grand::ALONG_DAMPED, self.rate);
+        }
         self.follow(controls.sample(), true);
     }
 
@@ -688,16 +765,28 @@ impl<S: Sample> Node<S> for Running<S> {
             let here = self.offset..self.offset + piece.frames();
             let [from, to] = [here.start, here.end].map(|sample| self.place(sample));
             let (frames, step) = (to - from, self.step);
-            let ([force, aside], [first, second, _]) =
+            let ending = &mut self.ending[..frames];
+            ending.fill(S::ZERO);
+            let ([force, aside], [first, second, silence]) =
                 self.sounds
-                    .compute(&self.voices, frames, |sound, _, sum, memory| {
-                        sound.add_rest(sum, memory);
+                    .compute(&self.voices, frames, |sound, _, sum, [one, more, most]| {
+                        sound.add_rest(sum, [&mut *one, more, most]);
+                        if sound.is_ending() {
+                            for (ending, one) in ending.iter_mut().zip(&*one) {
+                                *ending += *one;
+                            }
+                        }
                     });
             let input = &mut self.input[..frames];
             let pedal = piece.parameter(self.places.pedal).line(step);
             pedal.write(from, first);
-            for ((input, force), pedal) in input.iter_mut().zip(&*force).zip(&*first) {
-                *input = *force * *pedal;
+            // What a change ends would otherwise set the strings in motion that ring for the new harmony.
+            let lasting = force
+                .iter()
+                .zip(&*ending)
+                .map(|(force, ending)| *force - *ending);
+            for ((input, force), pedal) in input.iter_mut().zip(lasting).zip(&*first) {
+                *input = force * *pedal;
             }
             let [damped, open] = &mut self.along_banks;
             first.copy_from_slice(force);
@@ -706,6 +795,9 @@ impl<S: Sample> Node<S> for Running<S> {
             ringing_along.write(from, second);
             damped.add([&*input], |at| second[at], [&mut *force, &mut *aside]);
             open.add([&*first], |at| second[at], [&mut *force, &mut *aside]);
+            silence.fill(S::ZERO);
+            self.ended
+                .add([&*silence], |at| second[at], [&mut *force, &mut *aside]);
             // What is heard of the strings themselves does not cross the soundboard.
             input.copy_from_slice(force);
             self.crossing.process([&mut *force, &mut *aside]);
@@ -742,10 +834,12 @@ impl<S: Sample> Node<S> for Running<S> {
     fn end_step(&mut self) -> Activity {
         let sounds = self.sounds.end_step(&mut self.voices);
         let [damped, open] = &mut self.along_banks;
-        let banks: &mut [&mut dyn Memory] = &mut [damped, open, &mut self.board];
+        let banks: &mut [&mut dyn Memory] = &mut [damped, open, &mut self.ended, &mut self.board];
         let is_silent = banks.end_step() && (sounds == Activity::Resting);
         if is_silent {
             self.crossing.rest();
+            // There is nothing that a change could end.
+            (self.is_changing, self.pedal_before) = (false, 0.0);
         }
         self.air.end_step(self.now.seat, is_silent);
         let is_raised = self.raised.as_mut().is_none_or(Raised::end_step);
