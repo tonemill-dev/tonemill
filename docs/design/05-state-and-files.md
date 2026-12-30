@@ -74,8 +74,9 @@ From 0.1.0 on, each release adds one saved graph, written by that release, which
 ### Bounces
 
 - **Beginning.** A bounce begins at a clock time. The first sample of the result belongs to that time: the latency is already taken off. So files from different outputs lie exactly over each other.
-- **Changing latency.** In a bounce every tapped output is delayed to the highest latency in the graph. If an edit changes that, all files move together by the same amount, and the core reports it.
-- **End.** The application gives an end, or a length after which the sound may ring out until it stays below a level, and a longest time for that. At an end that was given, the file simply ends, so that parts can be joined or looped. Where the longest time cuts off what still rings, or the application stops early, audio fades out within about 10 ms. CV and notes never fade.
+- **One delay.** A bounce fixes at its start by how much all its files are delayed: by the highest latency that the application names, or by that of the first graph if it names none. Every tapped output waits until it is as late as that. So an edit that changes the latency and stays below moves nothing in the files. If an edit goes beyond it, all files are late together from there on by the rest, and the core reports by how much. An application that knows its edits prepares them first and names the highest latency that they bring.
+- **As much at the end.** The end is a time of the music, as the beginning is. So the core computes as many samples more at the end as it leaves out at the beginning, and asks the sources for them as well.
+- **End.** The application gives an end, or a length after which the sound may ring out until it stays below a level, and a longest time for that. The level is that of the files, which means after the delay is taken off. At an end that was given, the file simply ends, so that parts can be joined or looped. Where the longest time cuts off what still rings, or the application stops early, audio fades out within about 10 ms. CV and notes never fade.
 - **From the middle.** A bounce that does not begin at the start of the music needs a snapshot of the same profile or has to compute from the start. The application decides.
 - **Sound from outside.** What sources need is given for each block, as during playback.
 - **Progress.** It returns after each block, so the application can show progress, and stop.
@@ -142,7 +143,7 @@ Smaller choices: [decisions file](05-state-and-files.decisions.md).
 |---|---|
 | Random graph, random messages, snapshot at a random moment, also during fades and with messages waiting; the rest is compared sample by sample | Exact state |
 | The same on two threads in real time, counting allocations and frees on the audio side | Taking it during playback |
-| A click on every beat is bounced from outputs with different latencies, while an edit changes one of them, and the files are compared with the beats and with each other | Beginning of a bounce, changing latency |
+| A click on every beat is bounced from outputs with different latencies, while edits change one of them, first below the delay of the bounce and then beyond it, and the files are compared with the beats and with each other | Beginning and end of a bounce, one delay |
 | All channel strips bounced at once and added up, against a mix without effects on the sum | Taps, one result |
 | The saved graphs of all releases are opened, every value in the file is found in the graph, and a core starts with it | Graphs last |
 | Audio, CV and notes of the same run opened by two independent programs in CI | Files |
