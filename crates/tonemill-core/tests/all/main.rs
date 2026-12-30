@@ -5,6 +5,7 @@ mod chance;
 mod control;
 mod curve;
 mod data;
+mod difference;
 mod edits;
 mod errors;
 mod graph;

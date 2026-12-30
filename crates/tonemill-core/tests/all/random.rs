@@ -14,7 +14,9 @@ use tonemill_core::condition::{Condition, Recipient};
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
-use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
+use tonemill_core::graph::{
+    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Target,
+};
 use tonemill_core::math;
 use tonemill_core::node::{NodeDescription, Session, Signal};
 use tonemill_core::nodes::{loop_delay, sink, source};
@@ -26,7 +28,9 @@ use tonemill_core::{
     NoteId, Pitch, Position, Sample, SampleRate, Tempo, TempoLine, Transport,
 };
 
-use crate::reference::{Computed, Reference, Sent, Sounds, Stopped, What, layouts_of};
+use crate::reference::{
+    Computed, Reference, Sent, Sounds, Stopped, What, layouts_of, without_groups,
+};
 use crate::simple;
 use crate::simple::{By, Carried, Supported, registry};
 
@@ -102,7 +106,6 @@ struct Event {
 }
 
 #[derive(Debug, Clone)]
-#[expect(clippy::large_enum_variant, reason = "there are only a few")]
 enum Happening {
     Note(NoteAction),
     Value(f64),
@@ -110,6 +113,27 @@ enum Happening {
     Curve(Vec<(u64, f64, bool)>),
     Transport(Turn),
     Edit(Vec<Step>),
+    /// Back to one of the graphs that were there before.
+    Return(Index),
+    /// Some of all that there is comes into a group, or out of all. It can be a new one with this number.
+    Group(Vec<Index>, Index, u64),
+    /// Two names of a group change what they lead to.
+    Rename(Index),
+    /// An edit moves a value or a gain, or takes a value away.
+    Move(Option<f64>, Vec<Around>),
+}
+
+/// Something that is sent for the same value or gain as an edit moves.
+#[derive(Debug, Clone)]
+struct Around {
+    /// For so many samples after 20 before the time of the edit.
+    after: u64,
+    /// Whether it comes before the edit if both are for the same time.
+    is_first: bool,
+    value: f64,
+    is_curve: bool,
+    /// It is sent together with the edit, but for so many samples earlier.
+    back: Option<u64>,
 }
 
 /// A change of the graph, or some that belong together.
@@ -304,6 +328,70 @@ fn event() -> impl Strategy<Value = Event> {
         2 => change().prop_map(Happening::Transport),
         edits => vec(step(), 1..5).prop_map(Happening::Edit),
     ];
+    at_some_time(kind)
+}
+
+/// Edits that lead back to an earlier graph, or change groups. They come after all other numbers, so
+/// that a case which was kept stays what it is.
+fn more_events() -> impl Strategy<Value = Vec<Event>> {
+    let kind = prop_oneof![
+        3 => any::<Index>().prop_map(Happening::Return),
+        2 => (vec(any::<Index>(), 1..5), any::<Index>(), id()).prop_map(|(moved, to, id)| Happening::Group(moved, to, id)),
+        1 => any::<Index>().prop_map(Happening::Rename),
+    ];
+    let most = if mostly_edits() { 20 } else { 8 };
+    let events = proptest::option::weighted(0.5, vec(at_some_time(kind), 1..most));
+    events.prop_map(Option::unwrap_or_default)
+}
+
+/// Edits that move values and gains, with what is sent for the same around them. They come last, for the same
+/// reason.
+fn moves() -> impl Strategy<Value = Vec<Event>> {
+    let after = prop_oneof![1 => Just(20), 2 => 0..150u64];
+    let around = (after, any::<bool>(), -1.0..1.0, prop::bool::weighted(0.3));
+    let around = around.prop_map(|(after, is_first, value, is_curve)| Around {
+        after,
+        is_first,
+        value,
+        is_curve,
+        back: None,
+    });
+    let to = proptest::option::weighted(0.9, -1.0..1.0);
+    let kind = (to, vec(around, 0..4)).prop_map(|(to, around)| Happening::Move(to, around));
+    let event = (at_some_time(kind), any::<bool>(), 0..100u64);
+    // Many of them are late, as then something can be sent for a time before they apply.
+    let event = event.prop_map(|(mut event, is_late, late)| {
+        event.late = is_late.then_some(late);
+        event
+    });
+    let events = proptest::option::weighted(0.5, vec(event, 1..12));
+    events.prop_map(Option::unwrap_or_default)
+}
+
+/// The same, but all that is sent around an edit comes with it, for times that run backwards. That comes
+/// last as well.
+fn backwards() -> impl Strategy<Value = Vec<Event>> {
+    let back = prop_oneof![1 => Just(0), 2 => 0..70u64];
+    let around = (back, any::<bool>(), -1.0..1.0, prop::bool::weighted(0.3));
+    let around = around.prop_map(|(back, is_first, value, is_curve)| Around {
+        after: 20,
+        is_first,
+        value,
+        is_curve,
+        back: Some(back),
+    });
+    let to = proptest::option::weighted(0.9, -1.0..1.0);
+    let kind = (to, vec(around, 1..5)).prop_map(|(to, around)| Happening::Move(to, around));
+    let event = (at_some_time(kind), prop::bool::weighted(0.7), 0..100u64);
+    let event = event.prop_map(|(mut event, is_late, late)| {
+        event.late = is_late.then_some(late);
+        event
+    });
+    let events = proptest::option::weighted(0.3, vec(event, 1..8));
+    events.prop_map(Option::unwrap_or_default)
+}
+
+fn at_some_time(kind: impl Strategy<Value = Happening>) -> impl Strategy<Value = Event> {
     // Now and then at the same time as others, or in the same control step.
     let whole = SAMPLES as u64 * 10;
     let meetings = || select(vec![0, whole / 4 + 70, whole / 2]);
@@ -423,11 +511,13 @@ struct Case {
 struct Planned {
     time: Flicks,
     late: Option<u64>,
+    /// It is sent as if it were for so much later.
+    back: Flicks,
     what: What,
 }
 
 impl Case {
-    fn new(recipe: &Recipe) -> Self {
+    fn new(recipe: &Recipe, more: &[Event]) -> Self {
         let rate = SampleRate::new(recipe.rate).expect("a valid rate");
         let step = ControlStep::new(recipe.step).expect("a power of two");
         let shortest = if recipe.is_exact {
@@ -513,7 +603,7 @@ impl Case {
         close_loops(&mut graph, &nodes, picks, &session);
         let held = Edit::default().apply(&mut graph, &types, &session);
         held.expect("a graph that makes sense");
-        let planned = plan(&recipe.events, &graph, &session);
+        let planned = plan(&[&recipe.events, more].concat(), &graph, &session);
         Self {
             session,
             graph,
@@ -547,6 +637,7 @@ impl Case {
                 applies: 0,
                 over,
                 number: None,
+                grouped: self.graph.clone(),
                 graph: self.graph.clone(),
             }],
             sent: Vec::new(),
@@ -761,6 +852,8 @@ struct Known {
     /// The first sample from which on nothing fades any more.
     over: u64,
     number: Option<EditNumber>,
+    grouped: Graph,
+    /// The same without groups.
     graph: Graph,
 }
 
@@ -806,17 +899,19 @@ impl<S: Sample> Player<'_, S> {
         let accepted = match what {
             What::Edit(edit) => {
                 let last = self.graphs.last().expect("there is a first one");
-                let (mut graph, last_edit, last_over) = (last.graph.clone(), last.first, last.over);
+                let (mut graph, last_edit, last_over) =
+                    (last.grouped.clone(), last.first, last.over);
                 let (types, session) = (self.control.types(), self.control.session());
                 let expected = edit.apply(&mut graph, types, session);
                 let ready = self.control.preparer().expect("all has come back");
+                assert_eq!(**ready.graph(), last.grouped);
                 let prepared = ready.prepare(edit.clone());
                 assert_eq!(
                     prepared.as_ref().map(drop).map_err(|e| &e.refusals),
                     expected.as_ref().map(drop)
                 );
                 let Ok(prepared) = prepared else { return };
-                let by_layout = renewed(edit, &last.graph, &graph);
+                let by_layout = renewed(edit, &last.grouped, &graph);
                 let known = prepared.renewed().to_vec();
                 assert!(by_layout.iter().all(|id| known.contains(id)));
                 let mut loaded = graph.clone();
@@ -838,7 +933,8 @@ impl<S: Sample> Player<'_, S> {
                     applies: self.step_of(sent.at),
                     over: self.sample(sent.ends).max(last_over),
                     number: Some(sent.number),
-                    graph,
+                    graph: without_groups(&graph),
+                    grouped: graph,
                 });
                 Ok(())
             }
@@ -1033,8 +1129,8 @@ struct Meanwhile<'a> {
 }
 
 fn latencies(control: &ControlSide<f32>, graph: &Graph) -> BTreeMap<NodeId, Flicks> {
-    let nodes = graph.nodes.keys();
-    let latencies = nodes.filter_map(|id| Some((*id, control.latency_of(*id)?)));
+    let nodes = graph.all_nodes().into_keys();
+    let latencies = nodes.filter_map(|id| Some((id, control.latency_of(id)?)));
     latencies.collect()
 }
 
@@ -1129,11 +1225,9 @@ fn renewed(edit: &Edit, before: &Graph, after: &Graph) -> Vec<NodeId> {
             _ => false,
         })
     };
-    let changed = after
-        .nodes
-        .iter()
-        .filter(|(id, node)| !is_named(id) && before.nodes[id].layouts != node.layouts);
-    changed.map(|(id, _)| *id).collect()
+    let (before, after) = (before.all_nodes(), after.all_nodes().into_iter());
+    let changed = after.filter(|(id, node)| !is_named(id) && before[id].layouts != node.layouts);
+    changed.map(|(id, _)| id).collect()
 }
 
 /// What an application with a sound card does, which here has all of its sound in memory.
@@ -1664,6 +1758,133 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
     Some(changes)
 }
 
+/// The kind of an end, with the names that a group gives to those of this kind.
+type Names = (EndKind, fn(&mut Group) -> &mut BTreeMap<String, End>);
+const NAMES: [Names; 3] = [
+    (EndKind::Input, |group| &mut group.inputs),
+    (EndKind::Output, |group| &mut group.outputs),
+    (EndKind::Parameter, |group| &mut group.parameters),
+];
+
+/// Every second edge leads through the names of the groups that hold its nodes, if they have some.
+fn through_names(id: EdgeId, mut edge: Edge, graph: &Graph) -> Edge {
+    let to = match &mut edge.to {
+        Target::Input { end, .. } => (end, EndKind::Input),
+        Target::Parameter { end, .. } => (end, EndKind::Parameter),
+    };
+    for (own, kind) in [(&mut edge.from, EndKind::Output), to] {
+        let named = graph.all_groups().into_iter().find_map(|(id, group)| {
+            let mut group = group.clone();
+            let (_, names) = NAMES.iter().find(|(other, _)| *other == kind)?;
+            let (name, _) = names(&mut group).iter().find(|(_, end)| *end == own)?;
+            Some(End::new(id, name.clone()))
+        });
+        *own = named.filter(|_| id.get() % 2 == 0).unwrap_or(own.clone());
+    }
+    edge
+}
+
+fn names_of(groups: impl IntoIterator<Item = (GroupId, Group)>) -> impl Iterator<Item = Change> {
+    groups.into_iter().map(|(id, group)| Change::ChangeNames {
+        id,
+        inputs: group.inputs,
+        outputs: group.outputs,
+        parameters: group.parameters,
+    })
+}
+
+/// These come into another group or out of all. The ends of nodes get names there, and the edges at them
+/// lead through these names or not.
+fn regrouped(
+    (moved, to): (&[Index], Index),
+    new: GroupId,
+    graph: &Graph,
+    session: &Session,
+) -> Option<Vec<Change>> {
+    let nodes = || graph.all_nodes().into_keys().map(Id::Node);
+    let edges = graph.all_edges().into_keys().map(Id::Edge);
+    let groups = graph.all_groups().into_keys().map(Id::Group);
+    // Mostly nodes.
+    let all = nodes().chain(nodes()).chain(edges).chain(groups);
+    let all: Vec<_> = all.collect();
+    let moved = moved.iter().filter_map(|place| pick(*place, &all));
+    let moved: BTreeSet<_> = moved.collect();
+    let groups = graph.all_groups().into_iter();
+    let mut groups: BTreeMap<_, _> = groups.map(|(id, group)| (id, group.clone())).collect();
+    let known = groups.keys().copied().map(Some);
+    let to = pick(to, &known.chain([None, Some(new)]).collect::<Vec<_>>())?;
+    let mut changes = Vec::new();
+    if to == Some(new) {
+        let group = Group::default();
+        groups.insert(new, group.clone());
+        changes.push(Change::AddGroup {
+            id: new,
+            group,
+            parent: None,
+        });
+    }
+    changes.extend(moved.iter().map(|&id| Change::Move { id, group: to }));
+
+    let direct = without_groups(graph);
+    let mut nodes = describe(&direct, session);
+    nodes.retain(|(id, _)| moved.contains(&Id::Node(*id)));
+    let is_at = |end: &End| nodes.iter().any(|(id, _)| end.of == (*id).into());
+    for group in groups.values_mut() {
+        for (_, names) in NAMES {
+            names(group).retain(|_, end| !is_at(end));
+        }
+    }
+    if let Some(group) = to.and_then(|to| groups.get_mut(&to)) {
+        for (id, node) in &nodes {
+            let name = |end: &str| (format!("{end} of {id}"), End::new(*id, end));
+            let inputs = node.inputs().map(|input| name(&input.name));
+            group.inputs.extend(inputs);
+            let outputs = node.outputs().map(|output| name(&output.name));
+            group.outputs.extend(outputs);
+            let parameters = node.parameters().iter();
+            let parameters = parameters.map(|parameter| name(parameter.name()));
+            group.parameters.extend(parameters);
+        }
+    }
+    let mut others = groups.clone();
+    let before = graph.all_groups();
+    others.retain(|id, group| before.get(id) != Some(&&*group));
+    changes.extend(names_of(others));
+
+    // What the edges find in the new groups.
+    let mut named = Graph::default();
+    named.groups.extend(groups);
+    let edges = direct.edges.into_iter();
+    let edges = edges.filter(|(_, edge)| is_at(&edge.from) || is_at(edge.to.end()));
+    let edges = edges.map(|(id, edge)| (id, through_names(id, edge, &named)));
+    let before = graph.all_edges();
+    let edges = edges.filter(|(id, edge)| before[id] != edge);
+    changes.extend(edges.map(|(id, edge)| Change::ReplaceEdge { id, edge }));
+    Some(changes)
+}
+
+/// Two names of a group for the same end of two nodes change places, and with them what leads through
+/// them.
+fn renamed(which: Index, graph: &Graph) -> Option<Vec<Change>> {
+    let mut swapped = Vec::new();
+    for (id, group) in graph.all_groups() {
+        for (_, names) in NAMES {
+            let own: Vec<_> = names(&mut group.clone()).clone().into_iter().collect();
+            for (place, (name, end)) in own.iter().enumerate() {
+                let others = own[place + 1..].iter();
+                for (other, other_end) in others.filter(|(_, other)| other.name == end.name) {
+                    let mut group = group.clone();
+                    names(&mut group).insert(name.clone(), other_end.clone());
+                    names(&mut group).insert(other.clone(), end.clone());
+                    swapped.push((id, group));
+                }
+            }
+        }
+    }
+    let swapped = pick(which, &swapped)?;
+    Some(names_of([swapped]).collect())
+}
+
 /// If the core refused a graph for its layouts alone, the reference must find none for it either.
 fn check_layouts(refusals: &Refusals, graph: &Graph, session: &Session) {
     let mut refusals = refusals.reasons().iter();
@@ -1674,9 +1895,9 @@ fn check_layouts(refusals: &Refusals, graph: &Graph, session: &Session) {
 }
 
 /// What an edit makes of a graph, whether that makes sense or not.
-fn attempted(graph: &Graph, edit: &Edit) -> Graph {
+fn attempted(graph: &Graph, changes: &[Change]) -> Graph {
     let mut graph = graph.clone();
-    for change in edit.changes.clone() {
+    for change in changes.iter().cloned() {
         match change {
             Change::AddNode { id, node, .. } | Change::ReplaceNode { id, node } => {
                 graph.nodes.insert(id, node);
@@ -1704,6 +1925,103 @@ fn attempted(graph: &Graph, edit: &Edit) -> Graph {
     graph
 }
 
+/// A parameter, or the gain of an edge.
+type Movable = Result<(NodeId, String), EdgeId>;
+
+/// Everything with a value that can move, and how it is described.
+fn movable(graph: &Graph, nodes: &Described) -> Vec<(Movable, Kind)> {
+    let mut all = Vec::new();
+    for (id, node) in nodes {
+        let parameters = node.parameters().iter().map(|parameter| {
+            let name = parameter.name().to_owned();
+            (Ok((*id, name)), parameter.kind().clone())
+        });
+        all.extend(parameters);
+    }
+    for (id, edge) in &graph.edges {
+        let unit = unit_of_gain(edge, nodes);
+        let most = if leads_around(graph, edge) {
+            2.0 * AROUND
+        } else {
+            2.0
+        };
+        let (range, first) = (-most..=most, most / 2.0);
+        let gain = Description::number_in(unit, Name("gain"), "What it does.", range, first);
+        all.push((Err(*id), gain.expect("a valid range").kind().clone()));
+    }
+    all
+}
+
+fn value_for(to: &Movable, value: Value) -> What {
+    match to {
+        Ok((id, name)) => What::Value(*id, name.clone(), value),
+        Err(id) => What::Gain(*id, value),
+    }
+}
+
+fn curve_for(to: &Movable, curve: Curve) -> What {
+    match to {
+        Ok((id, name)) => What::Curve(*id, name.clone(), curve),
+        Err(id) => What::GainCurve(*id, curve),
+    }
+}
+
+/// The edit that moves something, and what is sent for the same around the edit: first what comes before
+/// the edit if both are for the same time.
+fn moved(
+    (time, event): (Flicks, &Event),
+    graph: &Graph,
+    session: &Session,
+) -> Option<(Edit, [Vec<Planned>; 2])> {
+    let Happening::Move(to, around) = &event.kind else {
+        return None;
+    };
+    let direct = without_groups(graph);
+    let all = movable(&direct, &describe(&direct, session));
+    let (moved, kind) = pick(event.place, &all)?;
+    let change = match &moved {
+        Ok((id, name)) => Change::ChangeValue {
+            id: *id,
+            name: name.clone(),
+            place: 0,
+            value: to.map(|to| within(&kind, to)),
+        },
+        Err(id) => Change::ChangeGain {
+            id: *id,
+            gain: within(&kind, to.unwrap_or(0.5)),
+        },
+    };
+    let rate = session.rate();
+    let mut sent = [vec![], vec![]];
+    for own in around {
+        let sample = (time.sample(rate) + own.after).saturating_sub(20);
+        let back = own.back.unwrap_or(0).min(sample);
+        let asked = Flicks::from_sample(sample - back, rate);
+        let later = own.back.map_or(Flicks::new(0), |_| time - asked);
+        let time = asked;
+        let number = one_number(&kind, own.value).filter(|_| own.is_curve);
+        let what = if let Some(number) = number {
+            let end = time + Flicks::new(FIVE_MS);
+            let point = Point::new(end, in_range(number, own.value), Shape::Linear);
+            let curve = Curve::new_in(number.unit, time, [point]);
+            curve_for(&moved, curve.expect("a possible curve"))
+        } else {
+            value_for(&moved, within(&kind, own.value))
+        };
+        sent[usize::from(!own.is_first)].push(Planned {
+            time,
+            // The edit is made to come later by as much again.
+            late: event
+                .late
+                .filter(|_| own.back.is_some())
+                .map(|late| late + back),
+            back: later,
+            what,
+        });
+    }
+    Some((Edit::new([change]), sent))
+}
+
 /// What the events of a recipe are for this graph, in the order of time.
 #[expect(clippy::too_many_lines, reason = "one case for each kind of event")]
 fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
@@ -1719,17 +2037,72 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
     // First all edits, as what is sent can be for something that is there only for a while.
     let mut graphs = vec![graph.clone()];
     let mut edits = Vec::new();
+    let (mut before, mut after) = (Vec::new(), Vec::new());
     for (time, event) in &events {
-        let Happening::Edit(steps) = &event.kind else {
-            continue;
+        let planned = |edit| Planned {
+            time: *time,
+            late: event.late,
+            back: Flicks::new(0),
+            what: What::Edit(edit),
         };
-        let mut graph = graphs.last().expect("there is a first one").clone();
+        let last = graphs.len() - 1;
+        let mut graph = graphs[last].clone();
+        if let Some((edit, [first, second])) = moved((*time, event), &graph, session) {
+            let applied = edit.apply(&mut graph, &types, session);
+            applied.expect("the graph makes sense");
+            edits.push(planned(edit));
+            graphs.push(graph);
+            before.extend(first);
+            after.extend(second);
+            continue;
+        }
+        let changes_of_groups = match &event.kind {
+            Happening::Group(moved, to, id) => {
+                regrouped((moved, *to), GroupId::new(*id), &graph, session)
+            }
+            Happening::Rename(which) => renamed(*which, &graph),
+            _ => None,
+        };
+        let steps = match &event.kind {
+            Happening::Edit(steps) => steps,
+            Happening::Return(which) => {
+                // Mostly the one before.
+                let back = [1, 1, 1, 2, 3][which.index(5)].min(last);
+                let edit = graph.edit_to(&graphs[last - back]);
+                let applied = edit.apply(&mut graph, &types, session);
+                applied.expect("the graph makes sense");
+                assert_eq!(graph, graphs[last - back]);
+                edits.push(planned(edit));
+                graphs.push(graph);
+                continue;
+            }
+            _ => {
+                let Some(changes) = changes_of_groups else {
+                    continue;
+                };
+                // It can be refused, as when a group comes into itself, and is sent all the same.
+                let edit = Edit::new(changes);
+                if edit.apply(&mut graph, &types, session).is_ok() {
+                    graphs.push(graph);
+                }
+                edits.push(planned(edit));
+                continue;
+            }
+        };
         let mut edit = Edit::default();
         let mut refused = Vec::new();
         for step in steps {
-            let Some(changes) = changes(step, &graph, session) else {
+            let direct = without_groups(&graph);
+            let Some(mut changes) = changes(step, &direct, session) else {
                 continue;
             };
+            let direct = attempted(&direct, &changes);
+            for change in &mut changes {
+                if let Change::AddEdge { id, edge, .. } | Change::ReplaceEdge { id, edge } = change
+                {
+                    *edge = through_names(*id, edge.clone(), &graph);
+                }
+            }
             let next = Edit::new(changes);
             let mut edited = graph.clone();
             match next.apply(&mut edited, &types, session) {
@@ -1738,16 +2111,11 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
                     graph = edited;
                 }
                 Err(refusals) => {
-                    check_layouts(&refusals, &attempted(&graph, &next), session);
+                    check_layouts(&refusals, &direct, session);
                     refused.push(next);
                 }
             }
         }
-        let planned = |edit| Planned {
-            time: *time,
-            late: event.late,
-            what: What::Edit(edit),
-        };
         edits.extend(refused.into_iter().take(1).map(planned));
         edits.push(planned(edit));
         graphs.push(graph);
@@ -1755,34 +2123,23 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
 
     let mut known = BTreeSet::new();
     let (mut listeners, mut values) = (Vec::new(), Vec::new());
-    for graph in &graphs {
-        let nodes = describe(graph, session);
+    for graph in graphs.iter().map(without_groups) {
+        let nodes = describe(&graph, session);
         let is_new = |(id, _): &&(NodeId, NodeDescription)| !known.contains(&id.get());
         for (id, node) in nodes.iter().filter(is_new) {
             if node.inputs().any(|input| input.signal == Signal::Notes) {
                 listeners.push(*id);
             }
-            // Everything with a value that can move, and how it is described.
-            let parameters = node.parameters().iter().map(|parameter| {
-                let name = parameter.name().to_owned();
-                (Ok((*id, name)), parameter.kind().clone())
-            });
-            values.extend(parameters);
         }
-        for (id, edge) in &graph.edges {
-            if !known.contains(&id.get()) {
-                let unit = unit_of_gain(edge, &nodes);
-                let most = if leads_around(graph, edge) {
-                    2.0 * AROUND
-                } else {
-                    2.0
-                };
-                let (range, first) = (-most..=most, most / 2.0);
-                let gain =
-                    Description::number_in(unit, Name("gain"), "What it does.", range, first);
-                values.push((Err(*id), gain.expect("a valid range").kind().clone()));
-            }
-        }
+        let mut new = movable(&graph, &nodes);
+        new.retain(|(to, _)| {
+            let id = match to {
+                Ok((id, _)) => id.get(),
+                Err(id) => id.get(),
+            };
+            !known.contains(&id)
+        });
+        values.extend(new);
         known.extend(graph.nodes.keys().map(|id| id.get()));
         known.extend(graph.edges.keys().map(|id| id.get()));
     }
@@ -1791,18 +2148,18 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
     let sent = events.into_iter().filter_map(|(time, event)| {
         let what = match &event.kind {
             // These are there already.
-            Happening::Edit(_) => return None,
+            Happening::Edit(_)
+            | Happening::Return(_)
+            | Happening::Group(..)
+            | Happening::Rename(_)
+            | Happening::Move(..) => return None,
             Happening::Note(action) => {
                 let to = (!listeners.is_empty()).then(|| *event.place.get(&listeners))?;
                 What::Note(to, *action)
             }
             Happening::Value(value) => {
                 let (to, kind) = (!values.is_empty()).then(|| event.place.get(&values))?;
-                let value = within(kind, *value);
-                match to {
-                    Ok((id, name)) => What::Value(*id, name.clone(), value),
-                    Err(id) => What::Gain(*id, value),
-                }
+                value_for(to, within(kind, *value))
             }
             Happening::Curve(points) => {
                 let (to, kind) = (!values.is_empty()).then(|| event.place.get(&values))?;
@@ -1818,11 +2175,8 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
                     Point::new(at, in_range(number, *value), shape)
                 });
                 let points: Vec<_> = points.collect();
-                let curve = Curve::new_in(number.unit, time, points).expect("a possible curve");
-                match to {
-                    Ok((id, name)) => What::Curve(*id, name.clone(), curve),
-                    Err(id) => What::GainCurve(*id, curve),
-                }
+                let curve = Curve::new_in(number.unit, time, points);
+                curve_for(to, curve.expect("a possible curve"))
             }
             Happening::Transport(change) => {
                 transport = match *change {
@@ -1850,10 +2204,16 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
         };
         // The transport stays in time: when a jump that is late shows is no matter of the graph.
         let late = event.late.filter(|_| !matches!(what, What::Transport(_)));
-        Some(Planned { time, late, what })
+        Some(Planned {
+            time,
+            late,
+            back: Flicks::new(0),
+            what,
+        })
     });
-    let mut planned: Vec<_> = sent.chain(edits).collect();
-    planned.sort_by_key(|planned| planned.time);
+    let sent = sent.chain(before).chain(edits).chain(after);
+    let mut planned: Vec<_> = sent.collect();
+    planned.sort_by_key(|planned| planned.time + planned.back);
     // An edit that is late can have an earlier time than one that has applied.
     for planned in &mut planned {
         if let (What::Edit(_), Some(late)) = (&planned.what, &mut planned.late) {
@@ -2080,6 +2440,7 @@ fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool)
     let planned = planned.into_iter().map(|(time, what)| Planned {
         time,
         late: None,
+        back: Flicks::new(0),
         what,
     });
     let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
@@ -2111,8 +2472,11 @@ proptest! {
         odd in vec(1usize..150, 1..6),
         // Much of what is sent long before its time can be withdrawn.
         ahead in prop_oneof![0u64..100, 100..800u64, 800..3000u64],
+        more in more_events(),
+        moves in moves(),
+        backwards in backwards(),
     ) {
-        let case = Case::new(&recipe);
+        let case = Case::new(&recipe, &[more, moves, backwards].concat());
         let mut known: Vec<(Vec<Sent>, _, _)> = Vec::new();
         for calls in [&[SAMPLES][..], &[32], &odd] {
             let (heard, sent) = case.play::<f32>(calls, ahead);
@@ -2138,8 +2502,11 @@ proptest! {
         recipe in recipe(),
         calls in vec(1usize..1500, 1..6),
         lates in vec((prop_oneof![0usize..150, 0usize..700], any::<bool>()), 40),
+        more in more_events(),
+        moves in moves(),
+        backwards in backwards(),
     ) {
-        let case = Case::new(&recipe);
+        let case = Case::new(&recipe, &[more, moves, backwards].concat());
         let edits = case.late_edits(&lates);
         let difference = case.difference_to_in_time(&edits, &calls);
         let story = || format!("{edits:?}, in calls of {calls:?}, {}", case.story(&[]));

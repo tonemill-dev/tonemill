@@ -1,6 +1,6 @@
 //! The control side: it checks, makes and frees, and sends to the audio side what is to be heard.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, PoisonError};
@@ -172,7 +172,19 @@ impl<S: Sample> Workshop<S> {
     ) -> Result<Fitted, Refusals> {
         let mut graph = edit.applied(base)?;
         let (checked, makes) = self.check(&graph)?;
+        edit.check_values_taken_away(base, &checked)?;
         let mut renewed = checked.keep_layouts(&mut graph);
+        let given: BTreeSet<_> = edit.given_layouts().collect();
+        if !given.is_empty() {
+            // The graph has these already, and what counts is whether the node had others.
+            let (before, after) = (base.all_nodes(), graph.all_nodes());
+            let is_other = |id: &NodeId| {
+                let [before, after] = [&before, &after].map(|nodes| nodes.get(id));
+                before.map(|node| &node.layouts) != after.map(|node| &node.layouts)
+            };
+            renewed.retain(|id| !given.contains(id));
+            renewed.extend(given.into_iter().filter(is_other));
+        }
         let mut touched = Touched::by(edit);
         renewed.retain(|id| !touched.node(*id));
         if !renewed.is_empty() {
@@ -184,7 +196,7 @@ impl<S: Sample> Workshop<S> {
             graph: Arc::new(graph),
             checked: Arc::new(checked),
             touched,
-            renewed,
+            renewed: renewed.into_iter().collect(),
         };
         let between = fitted.between_places(before, &self.session);
         if !between.is_empty() {
@@ -418,7 +430,8 @@ const MOST_ON_THEIR_WAY: usize = 4;
 ///
 /// What is sent applies [now or at a time](When) on the clock. A curve and a transport say
 /// themselves when they begin. At the same sample, everything applies in the order in which it was
-/// sent.
+/// sent, and so do values, gains and curves that come too late, whatever their times were. Only a note
+/// finds the nodes that an edit brings at its sample even if it was sent before the edit.
 ///
 /// The graph changes with [edits](Self::send_edit) while it plays. The time decides which graph
 /// something reaches, and not the order of sending: notes that were sent ahead play on an
@@ -823,8 +836,15 @@ impl<S: Sample> ControlSide<S> {
     /// or gets other settings goes on with its values, and the old one and the new one follow what is
     /// sent for them together. CV reaches what it leads to at the end of the control step.
     ///
+    /// A node that has gone and comes back is a new one, which knows nothing of the sound before. That is
+    /// so even if both edits are for the same time. If the one that takes it away still waits, it can be
+    /// [withdrawn](Self::withdraw_edits) instead.
+    ///
     /// The new nodes run for a whole control step before anybody hears them. So an edit that arrives
-    /// later than that is late, and applies at the end of the control step that is computed next.
+    /// later than that is late, and applies at the end of the control step that is computed next. A value or
+    /// a gain that it moves stays as it is by then if something was sent for that after the edit, for the
+    /// edit's time or a later one. What comes too late counts as if it was for the beginning of that control
+    /// step.
     ///
     /// Behind [latency](Self::latency), each place of the graph changes when the sound of the edit's time
     /// comes there. Until then the old nodes play on.
@@ -970,7 +990,6 @@ impl<S: Sample> ControlSide<S> {
             edit: Some(self.state_at(when))
                 .filter(|state| self.is_for(state, when))
                 .map(|state| state.edit),
-            held: 0,
             content,
         };
         let sent = self.queue.send(message);
@@ -1204,6 +1223,7 @@ impl<S: Sample> ControlSide<S> {
         let ingredients = Ingredients {
             session,
             checked: &fitted.checked,
+            since: moment.sample,
             transport: standing(session),
             made: nodes.collect(),
             hands,
@@ -1293,6 +1313,12 @@ impl<S: Sample> Preparer<S> {
         self.graph = Arc::clone(&edit.fitted.graph);
         self.checked = Arc::clone(&edit.fitted.checked);
         self
+    }
+
+    /// The graph that the edits which this prepares change, with the layouts of its nodes.
+    #[must_use]
+    pub const fn graph(&self) -> &Arc<Graph> {
+        &self.graph
     }
 
     /// Checks an edit and makes its nodes. One that is not sent can be dropped.

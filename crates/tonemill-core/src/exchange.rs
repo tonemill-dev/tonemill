@@ -14,10 +14,11 @@ use crate::fade::length;
 use crate::graph::NodeId;
 use crate::live::{LiveValue, Stand};
 use crate::node::{AnyNode, Session, Signal};
-use crate::parameter::Kind;
+use crate::parameter::{CheckedValue, Kind};
 use crate::parts::{Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms, Storing};
 use crate::past::held::{Held, StoredValues, steps_to_hold};
 use crate::past::{NotePast, Past, Taken, events_for, steps_for};
+use crate::queue::Rank;
 use crate::schedule::loops::{Arranged, ShortDelay, arrange};
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, LiveValues, NodePast, Output, Outputs,
@@ -433,10 +434,14 @@ pub(crate) struct Growth<S> {
 /// Everything that an edit brings to the audio side. It comes back with what was there before.
 pub(crate) struct Transition<S> {
     pub(crate) number: EditNumber,
+    /// The first sample for which it holds. That is earlier than the one at which it applies if it is late.
+    pub(crate) since: u64,
     /// The sample at which it is to apply, as the control side has planned.
     pub(crate) sample: u64,
     /// The sample at which it does. If it came too late, that is a later one.
     pub(crate) moment: u64,
+    /// How many messages and edits were sent before it, which the audio side counts.
+    pub(crate) order: u64,
     /// Whether its plans leave out what other edits have brought and should be gone by then. So that
     /// this is so, it applies later by at least as much as they do.
     pub(crate) relies: bool,
@@ -451,8 +456,11 @@ pub(crate) struct Transition<S> {
     pub(crate) turns: Vec<Turn>,
     pub(crate) book: Book,
     pub(crate) buffers: Vec<AudioBuffer<S>>,
-    /// The values of old nodes and those of new ones under the same ids that go on from there.
+    /// The values of old nodes and those of new ones under the same ids that go on from there. In the
+    /// order of the old ones.
     pub(crate) kept: Vec<(Slot, Slot)>,
+    /// Parameters and gains that it moves, in their order. `None` once something else counts instead.
+    pub(crate) moved: Vec<(Slot, Option<CheckedValue>)>,
     /// The new nodes that go on from others.
     pub(crate) heirs: Vec<Heir>,
     /// Without it, the edit has come back before its memory.
@@ -465,6 +473,8 @@ pub(crate) struct Transition<S> {
 pub(crate) struct Ingredients<'a, S> {
     pub(crate) session: &'a Session,
     pub(crate) checked: &'a Checked,
+    /// The first sample for which the edit holds.
+    pub(crate) since: u64,
     /// Any one, as the audio side knows which.
     pub(crate) transport: Transport,
     /// The nodes that were made for this edit.
@@ -524,10 +534,17 @@ impl<S: Sample> Transition<S> {
         let after = Exchange::between(&to, &settled, plan, &mut pool);
         let before = std::slice::from_ref(&to.reach);
         let rest = Memories::between(before, (&settled, &to.rest), session);
+        let mut kept = edited.kept;
+        kept.sort_unstable();
+        let moved = edited.moved.into_iter();
+        let mut moved: Vec<_> = moved.map(|(slot, value)| (slot, Some(value))).collect();
+        moved.sort_unstable_by_key(|(slot, _)| *slot);
         let transition = Self {
             number: fade.edit,
+            since: ingredients.since,
             sample: fade.sample,
             moment: 0,
+            order: 0,
             relies,
             is_behind: false,
             length: edited.fades.end,
@@ -536,7 +553,8 @@ impl<S: Sample> Transition<S> {
             turns,
             book: Book::new(&to),
             buffers: pool.buffers,
-            kept: edited.kept,
+            kept,
+            moved,
             heirs: edited.heirs,
             pasts: Some(Box::new(Pasts {
                 edit: fade.edit,
@@ -553,6 +571,24 @@ impl<S: Sample> Transition<S> {
 
 /// What the audio side does with it. Nothing here allocates or frees.
 impl<S: Sample> Transition<S> {
+    /// When it applies, compared with messages.
+    pub(crate) const fn rank(&self) -> Rank {
+        Rank {
+            sample: self.moment,
+            order: self.order,
+        }
+    }
+
+    /// Leaves a value as it is that it was to move. Gives the place where the value is after it.
+    pub(crate) fn leave(&mut self, place: Slot) -> Slot {
+        let kept = self.kept.binary_search_by_key(&place, |(from, _)| *from);
+        let place = kept.map_or(place, |kept| self.kept[kept].1);
+        if let Ok(moved) = self.moved.binary_search_by_key(&place, |(own, _)| *own) {
+            self.moved[moved].1 = None;
+        }
+        place
+    }
+
     /// Takes in the places that it brings.
     pub(crate) fn arrive(&mut self, schedule: &mut Schedule<S>, hands: &mut Hands<S>) {
         let (growth, memory) = (&mut self.growth, &mut schedule.memory);

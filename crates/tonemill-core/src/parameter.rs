@@ -578,6 +578,22 @@ impl Values {
             .insert(place, value)
     }
 
+    /// Removes a value, and returns it. Two lists with the same values are equal, whatever was removed from
+    /// them.
+    pub fn remove<T: ValueType>(&mut self, key: Key<T>) -> Option<Value> {
+        self.remove_by_name(key.name, key.place)
+    }
+
+    /// Removes a value by name, and returns it.
+    pub fn remove_by_name(&mut self, name: &str, place: u32) -> Option<Value> {
+        let places = self.0.get_mut(name)?;
+        let value = places.remove(&place);
+        if places.is_empty() {
+            self.0.remove(name);
+        }
+        value
+    }
+
     /// The value for a key.
     ///
     /// # Errors
@@ -1454,6 +1470,12 @@ impl Descriptions {
         self.find(name, place)
             .and_then(|one| one.kind.base(value))
             .map_err(|kind| ValueError::new(name, place, kind))
+    }
+
+    /// The error for a value whose parameter is not there.
+    pub(crate) fn missing(&self, name: &str, place: u32) -> Option<ValuesError> {
+        let kind = self.find(name, place).err()?;
+        Some(ValuesError(vec![ValueError::new(name, place, kind)]))
     }
 
     /// Checks a curve that is sent for a parameter while its node plays.

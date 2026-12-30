@@ -163,6 +163,6 @@ Steps 1 and 2 belong to step 1 of the overview, the others to its step 6.
 
 ## Out of scope
 
-- Project files, and undo, which applications make from graphs and edits.
+- Project files, and undo, which applications make from graphs and edits. The core finds the edit between two graphs.
 - Reading audio and MIDI files, which belongs to applications as long as no node needs it.
 - Compressing snapshots.
