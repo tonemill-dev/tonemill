@@ -1,0 +1,114 @@
+name: Daily
+
+# All tests on every platform, when main has changed. A pull request runs all of them on x86 only.
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  # Without a change since the tests have succeeded, the other jobs are skipped. Such a run counts as a
+  # success too. But there is one only after a success on the same commit, and nothing has failed there
+  # since. So the latest run on a commit says enough.
+  changes:
+    name: Look for changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      are_there: ${{ steps.look.outputs.are_there }}
+    steps:
+      - name: Compare with the latest run
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          are_there=true
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "Somebody has started the tests."
+          elif ! latest=$(gh run list --workflow daily.yml --branch main --commit "$COMMIT" --status completed --limit 1 --json conclusion --jq '.[0].conclusion // "none"'); then
+            echo "::warning::The latest run cannot be read, so the tests run."
+          elif [ "$latest" = success ]; then
+            are_there=false
+            echo "The tests have succeeded on $COMMIT."
+          else
+            echo "The latest run on $COMMIT: $latest."
+          fi
+          echo "are_there=$are_there" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: All tests on ${{ matrix.runner }}
+    needs: changes
+    if: needs.changes.outputs.are_there == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask check tests
+
+  wasm:
+    name: All tests in WASM
+    needs: changes
+    if: needs.changes.outputs.are_there == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: wasmtime
+      - run: cargo xtask check all-wasm-tests
+
+  # Nobody looks at a run that nobody started. A job that takes too long counts as cancelled.
+  issue:
+    name: Open an issue
+    needs: [changes, tests, wasm]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The daily tests fail
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          text="They failed at $COMMIT: $RUN"
+          open=$(gh issue list --state open --limit 500 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$text"
+          else
+            gh issue create --title "$TITLE" --body "$text"
+          fi

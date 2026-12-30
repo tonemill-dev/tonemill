@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 
-use parts::{PARTS, Part};
+use parts::{OTHERS, PARTS, Part, find};
 
 const USAGE: &str = "\
 cargo xtask check                    all checks of a pull request
@@ -51,7 +51,7 @@ fn read(arguments: &[String]) -> Result<Request, String> {
                 .filter(|count| *count > 0)
                 .ok_or("--at-once needs a count")?;
         } else {
-            let part = PARTS.iter().find(|part| part.name == argument);
+            let part = find(argument);
             chosen.push(part.ok_or_else(|| format!("there is no part {argument:?}"))?);
         }
     }
@@ -85,6 +85,10 @@ fn main() -> ExitCode {
             for part in &PARTS {
                 eprintln!("  {:16} {}", part.name, part.about);
             }
+            eprintln!("\nOnly by name:");
+            for part in &OTHERS {
+                eprintln!("  {:16} {}", part.name, part.about);
+            }
             ExitCode::FAILURE
         }
     }
@@ -105,6 +109,10 @@ mod tests {
         assert_eq!(
             names(&["check", "--at-once", "1", "tests", "format"]),
             Ok(vec!["tests", "format"])
+        );
+        assert_eq!(
+            names(&["check", "all-wasm-tests"]),
+            Ok(vec!["all-wasm-tests"])
         );
     }
 

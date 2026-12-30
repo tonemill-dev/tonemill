@@ -35,7 +35,7 @@ Each names what enforces it. The tests are in `crates/tonemill-core/tests` and `
 cargo xtask check
 ```
 
-It runs what CI runs and says at the end what failed. `cargo xtask check <part>` runs a single part, and `--at-once 1` one after the other, for a small computer. It needs Rust in the version that `.github/workflows/ci.yml` names, with the targets `wasm32-wasip1` and `wasm32-unknown-unknown`, and `wasmtime`, Node.js 22.18 or later, and `actionlint`. CI also tests on ARM, and does not run `actionlint`.
+It runs what CI runs and says at the end what failed. `cargo xtask check <part>` runs a single part, and `--at-once 1` one after the other, for a small computer. It needs Rust in the version that `.github/workflows/ci.yml` names, with the targets `wasm32-wasip1` and `wasm32-unknown-unknown`, and `wasmtime`, Node.js 22.18 or later, and `actionlint`. CI also tests on ARM, does not run `actionlint`, and runs all tests on every platform once a day when `main` has changed. `cargo xtask check all-wasm-tests` runs those of WASM.
 
 Then have the change reviewed. The reviewers are skills: `review-rust` for every change, and `review-real-time`, `review-sound`, `review-speed`, `review-tests` and `review-logging` when it touches their subject. The description at the top of each says when that is:
 

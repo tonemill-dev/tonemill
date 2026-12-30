@@ -49,6 +49,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 | `.claude/skills` | A link to `.agents/skills`, where Claude Code looks for them |
 | `.claude/agents-trial/` | Planted faults, and the script that tries reviewers on them |
 | `.github/workflows/ci.yml` | Checks of each pull request |
+| `.github/workflows/daily.yml` | All tests on every platform, when `main` has changed |
 | `.github/workflows/weekly.yml` | Checks that take long |
 | `.github/workflows/pages.yml` | Builds the reports and the preset browser and publishes them with GitHub Pages, when they or the engine change on `main`, or by hand |
 | `.github/workflows/release.yml`, `release-plz.toml` | Releases |
@@ -104,9 +105,13 @@ They run on Sonnet. An agent moves to Opus when Sonnet misses planted faults tha
 
 ### Checks of a pull request
 
-Formatting; lints; tests on x86, ARM and in WASM; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; whether READMEs, `AGENTS.md` and skills name only files, commands and skills that exist; the size of the WASM programs of the pages; and whether a change breaks users although its title does not say so.
+Formatting; lints; all tests on x86, and on ARM and in WASM those that a platform could change; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; whether READMEs, `AGENTS.md` and skills name only files, commands and skills that exist; the size of the WASM programs of the pages; and whether a change breaks users although its title does not say so.
 
 **Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there?
+
+**What runs where.** The engine has no code for a single platform, and all of its mathematics is in one module. So what could differ is what a compiler makes of it. On ARM and in WASM, a pull request runs the tests of the core, those of the tools, and `every_node.rs`, `every_instrument.rs` and `control.rs`, which compare digests of what every node computes. The digests hold samples in `f32` at one rate, and other rates and sample types go through the same code. So a compiler that treats them alike there will hardly treat them otherwise elsewhere, but nothing proves it.
+
+**Daily:** all tests on every platform, also those of the reports, if `main` has changed since they last succeeded. After a failure they run again the next day in any case, so that a fault of a runner does not hide. A failure opens an issue or adds to the open one. Somebody can start them at any time, for any branch. On one computer, `cargo xtask check tests all-wasm-tests` runs them.
 
 **Weekly:** changed code that no test notices, the sanitizer, the lowest versions of dependencies, known weaknesses, long random tests, and speed. For speed, the last release and `main` are measured in turns on the same machine, and 10% slower is a failure.
 
