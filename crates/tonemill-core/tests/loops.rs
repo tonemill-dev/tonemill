@@ -1338,18 +1338,24 @@ fn what_is_in_a_loop_delay_comes_out_at_its_time() {
     }
 }
 
-/// Which nodes each of these edits exchanges without naming them.
+/// Which nodes each of these edits exchanges without naming them. For the first one, where nothing fades
+/// yet, this is known before it is sent.
 fn renewed(changes: Vec<Change>, edits: Vec<(usize, Vec<Change>)>) -> Vec<Vec<u64>> {
     let session = session(32);
     let core = Core::<f64>::new(session.clone(), registry());
     let graph = graph(&session, changes);
     let (mut control, _audio) = core.start(&graph).expect("a right graph");
-    let edits = edits.into_iter().map(|(time, changes)| {
+    let edits = edits.into_iter().enumerate();
+    let edits = edits.map(|(number, (time, changes))| {
         let ready = control.preparer().expect("nothing is withdrawn");
         let edit = ready.prepare(Edit::new(changes)).expect("it makes sense");
+        let known = edit.renewed().to_vec();
         let time = Flicks::from_sample(time as u64, session.rate());
         let sent = control.send_edit(edit, time).expect("there is room");
         assert_eq!(sent.at, time);
+        if number == 0 {
+            assert_eq!(known, sent.renewed);
+        }
         sent.renewed.into_iter().map(NodeId::get).collect()
     });
     edits.collect()
@@ -1573,6 +1579,41 @@ fn a_loop_that_an_edit_takes_away_is_exchanged_if_its_loop_delay_gets_shorter() 
     }
 }
 
+/// Before the edit there is no node that needs whole control steps, or afterwards.
+#[test]
+fn a_loop_delay_can_get_long_as_such_a_node_comes_and_short_as_it_goes() {
+    let whole = || NodeSpec::new("late").with_setting(BY, By::One);
+    let plain = || NodeSpec::new("level");
+    let comes = vec![lasts(DELAY, 700), replace(EFFECT, whole())];
+    let goes = vec![lasts(DELAY, 5), replace(EFFECT, plain())];
+    for (graph, edit) in [
+        (echo(plain(), lasting(5)), comes),
+        (echo(whole(), lasting(700)), goes),
+    ] {
+        assert_eq!(renewed(graph, vec![(1000, edit)]), [[MIX]]);
+    }
+}
+
+#[test]
+fn what_an_edit_exchanges_follows_from_the_one_on_which_it_builds() {
+    let whole = NodeSpec::new("late").with_setting(BY, By::One);
+    let session = session(32);
+    let graph = graph(&session, echo(NodeSpec::new("level"), lasting(700)));
+    let core = Core::<f64>::new(session.clone(), registry());
+    let (mut control, _audio) = core.start(&graph).expect("a right graph");
+    let ready = control.preparer().expect("nothing is withdrawn");
+    let first = ready.prepare(Edit::new(vec![lasts(DELAY, 5)]));
+    let first = first.expect("it makes sense");
+    let second = Edit::new(vec![lasts(DELAY, 700), replace(EFFECT, whole)]);
+    let second = ready.after(&first).prepare(second).expect("so does this");
+    assert_eq!(second.renewed(), [NodeId::new(MIX)]);
+    for (edit, sample) in [(first, 1000), (second, 3000)] {
+        let known = edit.renewed().to_vec();
+        let sent = control.send_edit(edit, Flicks::from_sample(sample, session.rate()));
+        assert_eq!(sent.expect("there is room").renewed, known);
+    }
+}
+
 /// Of two loop delays in a row, one is long enough for a node that needs whole control steps, and after
 /// the edit the other one is.
 #[test]
@@ -1653,6 +1694,43 @@ fn a_loop_delay_that_begins_anew_holds_nothing() {
         let (heard, _) = play(&session(32), graph, &click, edits, (147, END));
         assert_eq!(peaks(&heard).len(), count, "{change:?}");
     }
+}
+
+/// What a loop delay for CV hears with much latency still goes in after the edit that takes it away. The
+/// edit is over only after that.
+#[test]
+fn an_edit_is_over_only_when_a_cv_loop_delay_that_goes_has_heard_the_last() {
+    const EDIT: u64 = 1000;
+    let session = session(32);
+    let to_delay = Edge::new(
+        End::new(NodeId::new(EFFECT), CV_OUT.name()),
+        (NodeId::new(DELAY), loop_delay::CV_IN),
+    );
+    let graph = graph(
+        &session,
+        vec![
+            mono(SOURCE, source::NAME),
+            mono(SINK, sink::NAME),
+            node(20, behind(By::MoreThanAFade)),
+            plain(EFFECT, "follower"),
+            node(DELAY, cv_lasting(100)),
+            edge(10, way(SOURCE, SINK)),
+            edge(11, way(SOURCE, 20)),
+            edge(12, way(20, EFFECT)),
+            edge(13, to_delay),
+        ],
+    );
+    let core = Core::<f64>::new(session.clone(), registry());
+    let (mut control, _audio) = core.start(&graph).expect("a right graph");
+    let ready = control.preparer().expect("nothing is withdrawn");
+    let id = NodeId::new(DELAY);
+    let edit = ready.prepare(Edit::new(vec![Change::RemoveNode { id }]));
+    let time = Flicks::from_sample(EDIT, session.rate());
+    let sent = control.send_edit(edit.expect("it makes sense"), time);
+    let ends = sent.expect("there is room").ends.sample(session.rate());
+    // It hears the source a control step later.
+    let lag = 32 + By::MoreThanAFade.samples() + FADE;
+    assert_eq!(ends, EDIT + lag as u64);
 }
 
 /// A pulse of CV that goes around in a loop and is heard as sound.

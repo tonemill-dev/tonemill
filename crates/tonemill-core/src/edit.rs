@@ -24,7 +24,7 @@ use crate::past::held::{Held, StoredValues, steps_to_hold};
 use crate::past::{Taken, events_for, steps_for};
 use crate::profile::ShortestLoopDelay;
 use crate::registry::{Make, Registry, TypeError};
-use crate::schedule::loops::{self, Halves, Holding, LinedUp, LoopRules};
+use crate::schedule::loops::{self, Halves, Holding, LinedUp, LoopRules, ShortDelay};
 use crate::schedule::{self, GAIN, NotePlace};
 use crate::unit::Unit;
 use crate::{ControlStep, Flicks, Layout, Layouts, NoteEvent, Sample};
@@ -930,6 +930,17 @@ impl Checked {
             sum = sum.checked_add(values.checked_mul(size_of::<Stand>())?)?;
         }
         Some(sum)
+    }
+
+    /// The loop delays that hold everything for less than a control step, between the places of nodes.
+    pub(crate) fn short_loop_delays(&self, step: u64) -> impl Iterator<Item = ShortDelay<usize>> {
+        let delays = self.loop_delays.iter();
+        let delays = delays.map(|(delay, holding)| ShortDelay {
+            storer: delay.storer,
+            giver: delay.giver,
+            samples: holding.samples,
+        });
+        delays.filter(move |delay| delay.samples < step)
     }
 
     /// What the application may want to know of the loops, for as long as the graph plays.

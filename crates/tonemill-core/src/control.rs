@@ -163,11 +163,11 @@ impl<S: Sample> Workshop<S> {
         Ok(())
     }
 
-    /// Makes an edit fit a graph, and those of its nodes that are not made yet.
+    /// Makes an edit fit a graph that was checked, and those of its nodes that are not made yet.
     fn fit(
         &self,
         edit: &Edit,
-        base: &Graph,
+        (base, before): (&Graph, &Checked),
         made: &mut BTreeMap<NodeId, Made<S>>,
     ) -> Result<Fitted, Refusals> {
         let mut graph = edit.applied(base)?;
@@ -182,11 +182,11 @@ impl<S: Sample> Workshop<S> {
         let mut fitted = Fitted {
             is_fresh: touched.fresh(base, &checked),
             graph: Arc::new(graph),
-            checked,
+            checked: Arc::new(checked),
             touched,
             renewed,
         };
-        let between = fitted.between_places(base, &self.session);
+        let between = fitted.between_places(before, &self.session);
         if !between.is_empty() {
             debug!(nodes = ?between, "places change");
             fitted.renew(&between);
@@ -326,7 +326,7 @@ impl<S: Sample> Core<S> {
         let fitted = Fitted {
             is_fresh: vec![true; checked.nodes.len()],
             graph: Arc::new(graph),
-            checked,
+            checked: Arc::new(checked),
             touched: Touched::default(),
             renewed: Vec::new(),
         };
@@ -453,6 +453,8 @@ struct State {
     /// The sample at which the edit applies, once the audio side has said so.
     applies: Option<u64>,
     graph: Arc<Graph>,
+    /// What the check of the graph has found.
+    checked: Arc<Checked>,
     parts: Parts,
     /// That of the graph.
     latency: Flicks,
@@ -802,6 +804,7 @@ impl<S: Sample> ControlSide<S> {
                 data: self.workshop.data.share(),
             },
             graph: Arc::clone(&self.last().graph),
+            checked: Arc::clone(&self.last().checked),
         })
     }
 
@@ -1125,7 +1128,8 @@ impl<S: Sample> ControlSide<S> {
         let sample = asked.max(last.moment.sample);
         if !Arc::ptr_eq(&edit.base, &last.graph) {
             debug!("another edit was sent since this one was prepared");
-            let fitted = self.workshop.fit(&edit.edit, &last.graph, &mut edit.made);
+            let base = (&*last.graph, &*last.checked);
+            let fitted = self.workshop.fit(&edit.edit, base, &mut edit.made);
             edit.fitted = fitted.map_err(EditErrorReason::Refused)?;
             edit.base = Arc::clone(&last.graph);
         }
@@ -1219,6 +1223,7 @@ impl<S: Sample> ControlSide<S> {
             moment,
             applies: None,
             graph: Arc::clone(&fitted.graph),
+            checked: Arc::clone(&fitted.checked),
             parts,
             latency,
             lasting: fitted.checked.loop_conditions(&self.workshop.session),
@@ -1276,6 +1281,8 @@ impl Part {
 pub struct Preparer<S> {
     workshop: Workshop<S>,
     graph: Arc<Graph>,
+    /// What the check of the graph has found.
+    checked: Arc<Checked>,
 }
 
 impl<S: Sample> Preparer<S> {
@@ -1284,6 +1291,7 @@ impl<S: Sample> Preparer<S> {
     #[must_use]
     pub fn after(mut self, edit: &PreparedEdit<S>) -> Self {
         self.graph = Arc::clone(&edit.fitted.graph);
+        self.checked = Arc::clone(&edit.fitted.checked);
         self
     }
 
@@ -1295,7 +1303,8 @@ impl<S: Sample> Preparer<S> {
     /// made, with all reasons. The error gives the edit back.
     pub fn prepare(&self, edit: Edit) -> Result<PreparedEdit<S>, PrepareError> {
         let mut made = BTreeMap::new();
-        match self.workshop.fit(&edit, &self.graph, &mut made) {
+        let base = (&*self.graph, &*self.checked);
+        match self.workshop.fit(&edit, base, &mut made) {
             Ok(fitted) => Ok(PreparedEdit {
                 core: Arc::clone(&self.workshop.core),
                 edit,
@@ -1369,7 +1378,7 @@ impl<S> PreparedEdit<S> {
     /// If another edit is sent before this one, it can change, and the [answer](SentEdit::latency) has
     /// the right one.
     #[must_use]
-    pub const fn latency(&self) -> Flicks {
+    pub fn latency(&self) -> Flicks {
         self.fitted.checked.latency
     }
 
@@ -1432,7 +1441,9 @@ pub enum EditErrorReason {
     Full,
     /// Those before it have brought more memory for delays than can be on its way at once, which is four
     /// times what the session [allows](Session::with_delay_memory). There is room again when some of it
-    /// has come back, which takes up to twice as long as the longest of these delays.
+    /// has come back, which takes up to twice as long as the longest of these delays. An edit that waits
+    /// for its time keeps its memory until it has applied. [Withdrawing](ControlSide::withdraw_edits)
+    /// the edit frees that.
     #[non_exhaustive]
     DelayMemory {
         /// How much is on its way.

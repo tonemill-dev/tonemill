@@ -58,6 +58,8 @@ struct Seen {
     is_still: bool,
     /// The first one of those that it has just gone on from, through others.
     goes_on_from: Option<usize>,
+    /// How many changes of the transport it heard in the control step before.
+    changes: usize,
     stand: Stand,
 }
 
@@ -124,6 +126,7 @@ impl<S: Sample> MakeNode<S> for Ear {
             origin: None,
             goes_on_from: None,
             is_still: false,
+            changes: 0,
         })
     }
 }
@@ -140,6 +143,7 @@ struct EarNode {
     origin: Option<usize>,
     goes_on_from: Option<usize>,
     is_still: bool,
+    changes: usize,
 }
 
 impl<S: Sample> Node<S> for EarNode {
@@ -149,6 +153,7 @@ impl<S: Sample> Node<S> for EarNode {
             step: usize::try_from(controls.sample()).expect("small") / STEP,
             is_still: controls.are_still(),
             goes_on_from: self.goes_on_from.take(),
+            changes: std::mem::take(&mut self.changes),
             stand: Stand {
                 level: controls.parameter(self.level),
                 time: self.time.map(|time| controls.parameter(time)),
@@ -163,6 +168,7 @@ impl<S: Sample> Node<S> for EarNode {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         // In a short loop a step has several stretches, and it is told the same in all of them.
         assert_eq!(stretch.controls().are_still(), self.is_still);
+        self.changes += stretch.transports().changes.len();
         if let Some(cv) = self.cv_out {
             stretch.set_cv(cv, Plain(0.25));
         }
@@ -467,10 +473,8 @@ fn a_value_arrives_while_the_latency_of_its_node_changes() {
     }
 }
 
-/// It is told at the beginning of the control step, although it computes that in several stretches and the
-/// change comes in one of the last.
-#[test]
-fn a_change_of_the_transport_moves_a_node_in_a_short_loop() {
+/// One that computes each control step in several stretches.
+fn short_loop() -> Graph {
     let mut graph = Graph::default();
     let delay = NodeSpec::new(loop_delay::NAME).with_setting(loop_delay::LENGTH, 5);
     let sink = in_mono(NodeSpec::new(sink::NAME));
@@ -484,14 +488,42 @@ fn a_change_of_the_transport_moves_a_node_in_a_short_loop() {
     ];
     let edges = ways.map(|(id, from, to)| (id, Edge::new(from, to)));
     graph.edges.extend(edges);
+    graph
+}
+
+/// It is told at the beginning of the control step, although the change comes in one of the last
+/// stretches.
+#[test]
+fn a_change_of_the_transport_moves_a_node_in_a_short_loop() {
     for sample in [0, 1, 20, 31] {
-        let seen = told_in(&graph, Activity::Sounding, false, |control| {
+        let seen = told_in(&short_loop(), Activity::Sounding, false, |control| {
             let time = Flicks::from_sample((THEN * STEP + sample) as u64, rate());
             let tempo = Tempo::from_bpm(90).expect("not 0");
             let faster = music().with_tempo(time, tempo);
             control.send_transport(faster).expect("room");
         });
         assert_eq!(check("a short loop", &seen).first(), Some(&THEN));
+    }
+}
+
+/// For a node that goes, the music stands still from the edit on, and not earlier.
+#[test]
+fn a_node_that_goes_from_a_short_loop_hears_the_transport_until_the_edit() {
+    let time = |sample| Flicks::from_sample((THEN * STEP + sample) as u64, rate());
+    // The other change is the stop.
+    for (sample, expected) in [(1, 2), (20, 2), (29, 2), (31, 1)] {
+        let seen = told_in(&short_loop(), Activity::Sounding, false, |control| {
+            let tempo = Tempo::from_bpm(90).expect("not 0");
+            let faster = music().with_tempo(time(sample), tempo);
+            control.send_transport(faster).expect("room");
+            let ready = control.preparer().expect("nothing is withdrawn");
+            let edit = ready.prepare(Edit::new(vec![Change::RemoveNode { id: EAR }]));
+            let edit = edit.expect("it makes sense");
+            control.send_edit(edit, time(30)).expect("room");
+        });
+        let after = seen.iter().filter(|seen| seen.step > THEN);
+        let heard: usize = after.map(|seen| seen.changes).sum();
+        assert_eq!(heard, expected, "a change at {sample}");
     }
 }
 

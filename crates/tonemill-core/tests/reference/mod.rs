@@ -1043,15 +1043,13 @@ impl<S: Sample> Reference<'_, S> {
         let short = held.filter(|(_, samples)| **samples < self.step());
         let short = short.map(|(id, _)| (nodes[&twin(*id)], nodes[id]));
         let mut short: Vec<_> = short.collect();
-        short.extend(
-            start
-                .into_iter()
-                .flat_map(|start| self.short_loop_delays(world, start)),
-        );
-        let old = world.players.iter().zip(0..);
-        let old = old.filter(|(own, _)| {
-            start.is_some_and(|start| !own.is_over(start)) && needs_whole_steps(own)
-        });
+        let there = || world.players.iter().zip(0..);
+        let there = || there().filter(|(own, player)| is_there(old, start, *player, own));
+        short.extend(there().filter_map(|(own, player)| {
+            let (giver, samples) = own.stores?;
+            (samples < self.step()).then_some((player, giver))
+        }));
+        let old = there().filter(|(own, _)| needs_whole_steps(own));
         let new = descriptions.iter();
         let new = new.filter(|(_, description)| description.needs_whole_steps());
         let whole = old.map(|(_, player)| player);
@@ -1112,14 +1110,10 @@ impl<S: Sample> Reference<'_, S> {
         old: &BTreeMap<NodeId, usize>,
         start: Option<usize>,
     ) -> (Vec<(usize, usize)>, BTreeSet<usize>) {
-        let is_there = |player: usize, own: &Player<S>| match start {
-            Some(start) => !own.is_over(start),
-            None => old.values().any(|old| *old == player),
-        };
         let mut old_pairs = Vec::new();
         let mut led_there = BTreeSet::new();
         for (player, own) in world.players.iter().enumerate() {
-            if !is_there(player, own) {
+            if !is_there(old, start, player, own) {
                 continue;
             }
             for (place, layers) in &own.links {
@@ -1460,17 +1454,6 @@ impl<S: Sample> Reference<'_, S> {
         // Notes do not fade.
         let is_note = signal_at(own, &place.0) == Some(Signal::Notes);
         if is_note { 0 } else { self.fade() }
-    }
-
-    /// Those that store something for less than a control step, with those that give it.
-    fn short_loop_delays(&self, world: &World<S>, start: usize) -> Vec<(usize, usize)> {
-        let players = world.players.iter().enumerate();
-        let players = players.filter(|(_, own)| !own.is_over(start));
-        let short = players.filter_map(|(player, own)| {
-            let (giver, samples) = own.stores?;
-            (samples < self.step()).then_some((player, giver))
-        });
-        short.collect()
     }
 
     // Fades.
@@ -2771,6 +2754,20 @@ fn stored_for<S>(world: &World<S>, giver: usize) -> impl Iterator<Item = (usize,
 /// Whether it stores CV for a loop delay.
 fn stores_cv<S>(own: &Player<S>) -> bool {
     own.type_name == STORER && signal_at(own, "in").is_none()
+}
+
+/// Whether a player is there before an edit: one that still sounds at the beginning of a control step.
+/// Without one, only the graph counts, whose players are given.
+fn is_there<S>(
+    graph: &BTreeMap<NodeId, usize>,
+    start: Option<usize>,
+    player: usize,
+    own: &Player<S>,
+) -> bool {
+    match start {
+        Some(start) => !own.is_over(start),
+        None => graph.values().any(|there| *there == player),
+    }
 }
 
 fn needs_whole_steps<S>(own: &Player<S>) -> bool {
