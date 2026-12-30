@@ -336,16 +336,25 @@ fn nothing_rests_before_all_is_forgotten() {
         } else {
             1_800
         };
-        for (level, pause) in [(0.02, 9), (0.02, 90), (1.0, 40), (1.0, 300), (1.0, longest)] {
+        // After the longest pause, sound begins within a control step. A node that rests hears nothing
+        // of what was before it.
+        for (level, pause, later) in [
+            (0.02, 9, 0),
+            (0.02, 90, 0),
+            (1.0, 40, 0),
+            (1.0, 300, 0),
+            (1.0, longest, 19),
+        ] {
             let rig = |way| slowly(name, make(session.clone(), Layout::mono())).way(way);
             let step = rig(Way::Whole).step();
-            let mut sound = noise::<f64>((40 + pause) * step);
+            // A room answers after its pre-delay.
+            let mut sound = noise::<f64>((100 + pause) * step);
             for sample in &mut sound[..20 * step] {
                 *sample *= level;
             }
-            sound[20 * step..(20 + pause) * step].fill(0.0);
+            sound[20 * step..(20 + pause) * step + later].fill(0.0);
             check_rest(
-                &format!("{name}, {level}, after {pause} steps"),
+                &format!("{name}, {level}, after {pause} steps and {later} samples"),
                 rig,
                 &sound,
             );

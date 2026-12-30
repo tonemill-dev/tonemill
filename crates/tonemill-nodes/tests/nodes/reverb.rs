@@ -12,7 +12,7 @@ use tonemill_nodes::reverb::{self, EchoLines, Reverb};
 use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
 
 use crate::measure::{far_tones, pad, tick};
-use crate::rig::{NODE, Rig, Way};
+use crate::rig::{NODE, Rig, Way, chance};
 use crate::support::{bin, db, noise, number, rate, sine, spectrum};
 
 /// A room without pre-delay, in which all pitches last equally long and enter.
@@ -1156,6 +1156,39 @@ fn a_room_rests_after_its_decay() {
     sound[0][0] = 1.0;
     let awake = rig.run(&[&sound]).awake;
     assert!((48_000..64_000).contains(&awake), "{awake}");
+}
+
+/// The core leaves out a room that rests, and calls it again with the part of a control step in which
+/// sound begins. Nobody may hear how sound is cut into parts, so the room has to be as far as if it had
+/// computed all of the step.
+#[test]
+fn a_room_wakes_within_a_step_as_if_it_had_never_rested() {
+    for case in 0..18 {
+        let hz = [8_000, 48_000][case % 2];
+        let step = [32, 256, 4_096][case / 2 % 3];
+        let lines = [
+            EchoLines::Sixteen,
+            EchoLines::ThirtyTwo,
+            EchoLines::SixtyFour,
+        ][case / 6];
+        let rig = |way| {
+            plain(in_long_steps(hz, step), 0.2, 0.1)
+                .set(reverb::ECHO_LINES, lines)
+                .way(way)
+        };
+        let pause = samples(hz, 2.0 + 0.2 * chance(case, 0));
+        let mut sound = noise::<f64>((pause + samples(hz, 0.2)).next_multiple_of(step));
+        sound[samples(hz, 0.05)..pause].fill(0.0);
+
+        let before = sound[..pause / step * step].to_vec();
+        let rests = rig(Way::Whole).run(&[&[before.clone(), before]]).awake;
+        assert!(rests + step < pause, "case {case} does not rest");
+        let sound = [sound.clone(), sound];
+        let [awake, rested] =
+            [Way::Awake, Way::CutAndSkipped].map(|way| rig(way).run(&[&sound]).sound);
+        let differs = awake.iter().zip(&rested).any(|(one, other)| one != other);
+        assert!(!differs, "case {case}: {hz} Hz, steps of {step}, {lines:?}");
+    }
 }
 
 /// Once a room rests, nothing is left of what sounded before, however loud it was. And no sound is so

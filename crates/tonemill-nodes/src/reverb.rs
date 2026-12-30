@@ -859,6 +859,8 @@ struct Room<S, const LINES: usize> {
     /// With this movement the pairs turn.
     movement: f64,
     pairs: Box<[Pair<S>]>,
+    /// The chunks of this control step for which they have turned.
+    turned: usize,
 
     /// The shares of the mixture that a channel has alone, and of the one that all have. One of them
     /// changes fast where the other hardly does, so each goes at its own speed.
@@ -953,6 +955,7 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
                 LINES / 2
             ]
             .into(),
+            turned: 0,
             widths: [Gliding::default(); 2],
             memory: LineScratch {
                 entering: vec![[S::ZERO; STRETCH]; LINES].into(),
@@ -1223,8 +1226,11 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         while done < frames {
             let place = (first + done) % self.chunk;
             let end = frames.min(done + self.chunk - place);
-            if place == 0 {
+            // After a rest, the first sound can come late in a step. The pairs have to be where they
+            // would be if the room had computed all of it.
+            while self.turned * self.chunk <= first + done {
                 self.pairs.iter_mut().for_each(Pair::go_on);
+                self.turned += 1;
             }
             let shares: [S; CHUNK] = std::array::from_fn(|frame| {
                 S::from_f64(number(place + frame + 1) / number(self.chunk))
@@ -1278,6 +1284,7 @@ impl<S: Sample, const LINES: usize> AnyRoom<S> for Room<S, LINES> {
             share.begin(wanted, pace.map(|pace| pace.share));
         }
 
+        self.turned = 0;
         let before = pace.map_or(to.character, |_| self.character);
         self.character = pace.map_or(before, |pace| before.toward(to.character, pace));
         self.is_moving = before != self.character;
