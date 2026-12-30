@@ -859,6 +859,35 @@ fn what_an_edit_changes_reaches_nodes_that_rest() {
     }
 }
 
+/// What is on its way to a node still arrives if an edit that has nothing to do with it applies meanwhile,
+/// also in the very step in which who gave it has stopped.
+#[test]
+fn what_is_on_its_way_arrives_after_an_edit() {
+    const NOTE: u64 = 8000;
+    let add = |id| Change::AddNode {
+        id: NodeId::new(id),
+        node: NodeSpec::new("knob"),
+        group: None,
+    };
+    for strip in [PLAYER, FIRST, SECOND] {
+        for later in 0..=8 {
+            check_at_rest(
+                &format!("{strip}, {later} steps later"),
+                400,
+                |control, time| {
+                    // The first edit reaches everybody, as it takes away how the graph has begun.
+                    change(control, after(time, WITHIN), vec![add(900)]);
+                    control
+                        .send_note(strip, after(time, NOTE), note())
+                        .expect("room");
+                    let meanwhile = after(time, NOTE + later * STEP as u64);
+                    change(control, meanwhile, vec![add(901)]);
+                },
+            );
+        }
+    }
+}
+
 /// A new node runs a control step before its edit applies. What it gives then is not heard, also not once the
 /// node has rested and takes a turn again.
 #[test]
