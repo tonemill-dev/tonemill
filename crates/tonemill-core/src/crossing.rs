@@ -762,8 +762,9 @@ impl Edited {
         }
         // Those that earlier edits have replaced fade out by this one as well. Together with what comes,
         // they would be too loud otherwise.
-        let replaced = gone.iter().map(|slot| self.parts.all[*slot].key());
-        let replaced: BTreeSet<_> = replaced.collect();
+        let replaced = gone.iter().map(|slot| &*self.parts.all[*slot]);
+        let replaced = replaced.filter(|part| gives_away(part));
+        let replaced: BTreeSet<_> = replaced.map(Part::key).collect();
         for (reader, part) in self.parts.all.iter() {
             let leaves = part.leaves.is_some() && replaced.contains(&part.key());
             if leaves && gives_away(part) {

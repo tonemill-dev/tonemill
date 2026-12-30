@@ -1151,6 +1151,16 @@ fn nothing_is_heard_of_what_the_next_edit_at_the_same_time_takes_back() {
     }
 }
 
+/// What comes in its place has nothing to do with it, and can be exchanged as well before the sink is silent.
+#[test]
+fn a_sink_fades_out_once_whatever_takes_its_place() {
+    let first = (1000, vec![replace(SINK, NodeSpec::new("damp"))]);
+    let next = (1200, vec![replace(SINK, NodeSpec::new("damp"))]);
+    let once = play_with(&studio(), 2600, vec![first.clone()]);
+    let twice = play_with(&studio(), 2600, vec![first, next]);
+    assert_eq!(differing(once.of(SINK), twice.of(SINK)), []);
+}
+
 #[test]
 fn what_takes_a_place_that_was_cleared_at_the_same_time_fades_in() {
     let graph = graph([
