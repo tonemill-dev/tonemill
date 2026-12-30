@@ -33,7 +33,7 @@ mod modes;
 #[cfg(feature = "presets")]
 mod presets;
 
-use self::modes::{Harmony, Mode, Modes, OneByOne, Own};
+use self::modes::{Harmony, Mode, Modes, OneByOne, Own, Second};
 use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
@@ -86,6 +86,13 @@ pub const PARTIAL_TUNING: Key<PartialTuning> = Key::new("partial tuning");
 /// This is about how often the note sways in a second, in every register alike, and each partial has a pace
 /// of its own. From 1 Hz on it trembles. The partials of bells are such pairs already, and stay as they are.
 pub const DETUNE: Key<Hertz> = Key::new("detune");
+/// The parameter for the time in which the second tones of [`DETUNE`] come after the strike, from 0, where it
+/// begins and they are there at once, to 30 seconds, for the notes that start from then on. By then 63% of
+/// them are there, so a note begins still and opens.
+pub const DETUNE_TIME: Key<Seconds> = Key::new("detune time");
+/// The parameter for how the second tones of [`DETUNE`] sway a note, from louder and softer at 0, where it
+/// begins, to left and right at 1, for the notes that start from then on. It takes some [`WIDTH`] to hear that.
+pub const DETUNE_WIDTH: Key<Ratio> = Key::new("detune width");
 /// The parameter for how hard the mallet is, from something like felt at 0 to metal at 1, for the notes
 /// that start from then on. It begins at 0.5, as is usual for the material.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
@@ -166,8 +173,10 @@ const MOST: usize = 80;
 const MOVING: usize = 16;
 /// How many partials [`DETUNE`] gives a second tone.
 const DETUNED: usize = 4;
-/// The most sines of a note, but for the opposites of those that build up.
+/// The most sines of a note, but for the opposites of those that build up or lean to a side.
 const ROOM: usize = MOST + MOVING + DETUNED;
+/// How many opposites each second tone may have in each half of a note.
+const OPPOSITES: usize = 3;
 /// The highest [`HIGH_CUT`], at which nothing is cut.
 const OPEN: f64 = 40_000.0;
 /// The mean level of a note at full velocity. It moves the whole instrument, so that chords have room
@@ -388,6 +397,19 @@ fn body(settings: &Settings) -> Described {
             Hertz(0.0),
         )?
         .in_steps_of(Hertz(0.01))?,
+        Description::number(
+            DETUNE_TIME,
+            "How long after the strike a note takes to sway, for notes that start from then on.",
+            Seconds(0.0)..=Seconds(30.0),
+            Seconds(0.0),
+        )?
+        .in_steps_of(Seconds(0.01))?,
+        share(
+            DETUNE_WIDTH,
+            "Whether the detune sways notes in their level or from side to side, for notes that start from \
+             then on.",
+            0.0,
+        )?,
     ])
 }
 
@@ -518,6 +540,7 @@ impl<S: Sample> MakeNode<S> for Struck {
         } else {
             ROOM
         };
+        let most = most + 2 * OPPOSITES * DETUNED;
         let voices = Voices::new(settings.voices as usize, rate, step);
         Ok(Running {
             output: start.place(OUT)?,
@@ -528,6 +551,8 @@ impl<S: Sample> MakeNode<S> for Struck {
                 decays: places(start, PARTIAL_DECAY)?,
                 partial_tuning: start.place(PARTIAL_TUNING)?,
                 detune: start.place(DETUNE)?,
+                detune_time: start.place(DETUNE_TIME)?,
+                detune_width: start.place(DETUNE_WIDTH)?,
                 hardness: start.place(HARDNESS)?,
                 place: start.place(PLACE)?,
                 noise: start.place(NOISE)?,
@@ -545,7 +570,7 @@ impl<S: Sample> MakeNode<S> for Struck {
                 width: start.place(WIDTH)?,
                 level: start.place(LEVEL)?,
             },
-            sounds: Strikes::new(&voices, rate, step, || Sound::new(most, rate, step)),
+            sounds: Strikes::new(&voices, rate, step, || Sound::new(most, session)),
             own,
             moving: [SILENT; MOVING],
             chords: None,
@@ -634,6 +659,8 @@ struct Places {
     decays: [Place<Seconds>; MOVING],
     partial_tuning: Place<PartialTuning>,
     detune: Place<Hertz>,
+    detune_time: Place<Seconds>,
+    detune_width: Place<Ratio>,
     hardness: Place<Ratio>,
     place: Place<Ratio>,
     noise: Place<Decibels>,
@@ -658,6 +685,8 @@ struct Now {
     material: Material,
     partial_tuning: PartialTuning,
     detune: f64,
+    detune_time: f64,
+    detune_width: f64,
     hardness: f64,
     place: f64,
     noise: f64,
@@ -683,6 +712,8 @@ impl Places {
             material: controls.parameter(self.material).now,
             partial_tuning: controls.parameter(self.partial_tuning).now,
             detune: controls.parameter(self.detune).now.0,
+            detune_time: controls.parameter(self.detune_time).now.0,
+            detune_width: share(self.detune_width),
             hardness: share(self.hardness),
             place: share(self.place),
             noise: math::db_to_gain(controls.parameter(self.noise).now.0),
@@ -714,20 +745,19 @@ impl Places {
     }
 }
 
-/// A sine of a mode. One that builds up is two that begin as opposites, of which one falls faster.
+/// A sine of a mode. One that builds up is two that begin as opposites, of which one falls faster. One that
+/// leans to a side has an opposite in the other half of the note.
 #[derive(Debug, Clone, Copy)]
 struct Part<'a> {
     mode: &'a Mode,
-    is_opposite: bool,
+    /// Its share of the level of the mode.
+    share: f64,
+    falls_faster: bool,
 }
 
 impl Part<'_> {
     fn level(&self) -> f64 {
-        if self.is_opposite {
-            -self.mode.level
-        } else {
-            self.mode.level
-        }
+        self.share * self.mode.level
     }
 }
 
@@ -750,10 +780,10 @@ impl Motion {
         /// lower number makes them softer.
         const FELT: f64 = 4_000.0;
 
-        let Part { mode, is_opposite } = part;
+        let mode = part.mode;
         let hertz = mode.ratio * self.hertz;
         let mut damped = self.damped * (1.0 + hertz / FELT);
-        if is_opposite {
+        if part.falls_faster {
             damped += 1.0 / (TIMES * mode.rise);
         }
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
@@ -852,11 +882,14 @@ struct Sound<S> {
 
 impl<S: Sample> Sound<S> {
     /// One with room for so many sines.
-    fn new(most: usize, rate: SampleRate, step: ControlStep) -> Self {
+    fn new(most: usize, session: &Session) -> Self {
+        let (rate, step) = (session.rate(), session.step());
+        let rest_level = session.profile().rest_level();
+        let half = |()| Partials::new(most / 2, rate, step).with_rest_level(rest_level);
         Self {
             rate,
             modes: Modes::new(),
-            halves: [(); 2].map(|()| Partials::new(most / 2, rate, step)),
+            halves: [(); 2].map(half),
             sides: [0.0; 2],
             burst: Burst::new(rate, step),
             push: Push::default(),
@@ -905,7 +938,7 @@ impl<S: Sample> Sound<S> {
         let mut swell = Swell::default();
         for mode in self.modes.get_mut() {
             // A step is heard the more the nearer it is to 0, so the square makes those smaller.
-            mode.rise *= now.swell * now.swell;
+            mode.rise = math::max(mode.rise * (now.swell * now.swell), mode.comes);
             let place = mode.ratio * motion.hertz;
             let audible = audible(place);
             let hertz = mode.ratio * hertz;
@@ -920,7 +953,7 @@ impl<S: Sample> Sound<S> {
                 // Its levels already are those of the usual mallet.
                 mode.level /= excited(hertz, usual);
             }
-            let loud = mode.level * heard;
+            let loud = mode.middle() * heard;
             // With what this mallet excites. A soft one leaves out the highs, so what builds up slowly is
             // little of the note, and there is little to make up for.
             swell.add(loud, mode, now.decay);
@@ -1000,7 +1033,11 @@ impl<S: Sample> Sound<S> {
             self.modes.agree(&harmony, 69.0 + 12.0 * octaves, now.decay);
         }
         if now.detune > 0.0 {
-            self.modes.pair(now.detune / hertz);
+            self.modes.pair(Second {
+                apart: now.detune / hertz,
+                comes: now.detune_time,
+                leans: now.detune_width,
+            });
         }
     }
 
@@ -1017,7 +1054,7 @@ impl<S: Sample> Sound<S> {
         let place = wide * math::clamp(semitones / 36.0, -1.0, 1.0);
         let mut energies = [0.0; 2];
         for (mode, half) in self.modes.get().iter().zip([0, 1].into_iter().cycle()) {
-            let level = mode.level * self.motion.uncut(mode.ratio * self.motion.hertz);
+            let level = mode.middle() * self.motion.uncut(mode.ratio * self.motion.hertz);
             let energy = level * level * math::min(mode.seconds, LONG);
             energies[half] += energy * mode.built_up(longer);
         }
@@ -1073,13 +1110,24 @@ impl<S: Sample> Sound<S> {
     }
 }
 
-/// The sines of every other partial, from the first or the second one on. Opposites come last, as the end
-/// of a list costs nothing once it is silent.
+/// The sines of every other partial, from the first or the second one on, and the opposites of those of the
+/// other half that lean to a side. What falls faster comes last, as the end of a list costs nothing once it is
+/// silent.
 fn parts(modes: &Modes, half: usize) -> impl Iterator<Item = Part<'_>> {
-    let part = |is_opposite| move |mode| Part { mode, is_opposite };
-    let modes = modes.get().iter().skip(half).step_by(2);
-    let rising = modes.clone().filter(|mode| mode.rise > 0.0);
-    modes.map(part(false)).chain(rising.map(part(true)))
+    let every_other = |first| modes.get().iter().skip(first).step_by(2);
+    let own = every_other(half).map(|mode| (mode, 1.0));
+    let leaning = every_other(1 - half).filter(|mode| mode.leans > 0.0);
+    let all = own.chain(leaning.map(|mode| (mode, -mode.leans)));
+    let part = |sign: f64, falls_faster| {
+        move |(mode, share)| Part {
+            mode,
+            share: sign * share,
+            falls_faster,
+        }
+    };
+    let rising = all.clone().filter(|(mode, _)| mode.rise > 0.0);
+    all.map(part(1.0, false))
+        .chain(rising.map(part(-1.0, true)))
 }
 
 impl<S: Sample> Strike<S> for Sound<S> {

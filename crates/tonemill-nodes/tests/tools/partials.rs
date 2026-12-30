@@ -3,6 +3,7 @@
 use std::any::type_name;
 use std::f64::consts::TAU;
 
+use tonemill_core::unit::Decibels;
 use tonemill_core::{Sample, math};
 use tonemill_nodes::tools::{Memory, Partial, Partials, Restrike, Tone};
 
@@ -234,6 +235,74 @@ fn nothing_folds_back() {
     assert!((highest(1_000.0) - 1.0).abs() < 0.01);
     // Below 0 a pitch stands still.
     assert!(highest(-100.0) <= 1.0);
+}
+
+/// Until then nothing is different.
+#[test]
+fn a_rest_level_ends_a_partial_once_it_is_below_it() {
+    let samples = |level: Option<Decibels>| {
+        let new = Partials::<f64>::new(2, rate(48_000), step());
+        let mut tool = match level {
+            Some(level) => new.with_rest_level(level),
+            None => new,
+        };
+        // A gain below 1 does not count, as it can come back.
+        let quiet = Tone::new(700.0, 0.6).with_gain(1e-6);
+        tool.strike([
+            partial(500.0, 0.3, 1.0, 0.0),
+            Partial {
+                tone: quiet,
+                ..partial(0.0, 0.0, 1.0, 0.0)
+            },
+        ]);
+        let mut sound = Vec::new();
+        loop {
+            let start = sound.len();
+            sound.resize(start + STEP, 0.0);
+            tool.add_to(&mut sound[start..]);
+            if tool.end_step() {
+                return sound;
+            }
+        }
+    };
+    let seconds = |sound: &[f64]| number(sound.len()) / 48_000.0;
+    let whole = samples(None);
+    let short = samples(Some(Decibels(-100.0)));
+    // At 60 dB in 0.6 seconds.
+    assert!((seconds(&short) - 1.0).abs() < 0.01, "{}", seconds(&short));
+    assert!((seconds(&whole) - 3.0).abs() < 0.01, "{}", seconds(&whole));
+    // The louder one is over after half a second.
+    assert_eq!(short[..23_900], whole[..23_900]);
+    let differences = short
+        .iter()
+        .zip(&whole)
+        .map(|(one, other)| (one - other).abs());
+    assert!(differences.fold(0.0, math::max) < 1.1e-5);
+    assert_eq!(samples(Some(Decibels(f64::NEG_INFINITY))), whole);
+}
+
+/// What makes a partial louder than its level lets it be heard for longer.
+#[test]
+fn a_gain_above_one_counts_at_the_rest_level() {
+    let samples = |gain: f64| {
+        let new = Partials::<f64>::new(1, rate(48_000), step());
+        let mut tool = new.with_rest_level(Decibels(-100.0));
+        let tone = Tone::new(500.0, 0.6).with_gain(gain);
+        tool.strike([Partial {
+            tone,
+            ..partial(0.0, 0.0, 1.0, 0.0)
+        }]);
+        let mut sound = [0.0; STEP];
+        let steps = (1..10_000).find(|_| {
+            tool.add_to(&mut sound);
+            tool.end_step()
+        });
+        number(steps.expect("an end") * STEP)
+    };
+    let later = |gain| (samples(gain) - samples(1.0)) / 48_000.0;
+    assert_eq!(later(0.1), 0.0);
+    // 20 dB more take a third of the time in which it falls by 60.
+    assert!((later(10.0) - 0.2).abs() < 0.01, "{}", later(10.0));
 }
 
 #[test]

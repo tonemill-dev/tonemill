@@ -2,6 +2,7 @@
 
 use std::f64::consts::{PI, TAU};
 
+use tonemill_core::unit::Decibels;
 use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
 use super::memory::{Memory, QUIETEST};
@@ -108,6 +109,8 @@ pub struct Partials<S> {
     passed: usize,
     /// How many samples of the way to other tones are left.
     left: usize,
+    /// The level at a gain of 1 below which a partial is over.
+    quietest: f64,
 }
 
 /// One partial. While tones stay, it is computed in blocks, and otherwise sample by sample.
@@ -395,6 +398,18 @@ impl<S: Sample> Partials<S> {
             used: 0,
             passed: 0,
             left: 0,
+            quietest: QUIETEST,
+        }
+    }
+
+    /// The same with another level below which a partial is over, such as the
+    /// [rest level](tonemill_core::profile::Profile::rest_level) of a profile. A gain of its
+    /// [`Tone`] below 1 does not count, as it can come back. The level is never below [`QUIETEST`].
+    #[must_use]
+    pub fn with_rest_level(self, level: Decibels) -> Self {
+        Self {
+            quietest: math::max(math::db_to_gain(level.0), QUIETEST),
+            ..self
         }
     }
 
@@ -590,9 +605,11 @@ impl<S: Sample> Memory for Partials<S> {
 
     /// Silent once every partial has faded.
     fn end_step(&mut self) -> bool {
+        let least = self.quietest * self.quietest;
         let mut used = 0;
         for (line, number) in self.lines[..self.used].iter_mut().zip(1..) {
-            if line.state.power() < QUIETEST * QUIETEST {
+            let gain = math::max(line.now.gain, 1.0);
+            if line.state.power() * gain * gain < least {
                 line.state = Point::ZERO;
             } else {
                 used = number;
