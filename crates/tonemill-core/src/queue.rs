@@ -35,17 +35,10 @@ pub(crate) struct Message {
     pub(crate) time: Option<Flicks>,
     /// The edit after which there is whom it is for. `None` if that does not matter.
     pub(crate) edit: Option<EditNumber>,
-    /// The first sample of that edit, once the audio side has seen that the message comes before it.
-    pub(crate) held: u64,
     pub(crate) content: Content,
 }
 
 impl Message {
-    /// The sample at which it applies, unless it comes too late.
-    pub(crate) fn applies(&self) -> u64 {
-        self.sample.max(self.held)
-    }
-
     /// When it has to be there at the latest. `None` if it applies whenever it comes.
     pub(crate) fn due(&self) -> Option<Flicks> {
         match &self.content {
@@ -75,6 +68,19 @@ impl Content {
             Self::Transport(_) => Recipient::Transport,
         }
     }
+
+    /// Whether it moves a parameter or a gain.
+    const fn is_for_value(&self) -> bool {
+        matches!(self, Self::Value(..) | Self::Curve(..))
+    }
+}
+
+/// Where something comes among all that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Rank {
+    pub(crate) sample: u64,
+    /// At the same sample, what was sent first comes first: how many were sent before it.
+    pub(crate) order: u64,
 }
 
 /// Something that has a value.
@@ -154,17 +160,41 @@ pub(crate) enum Back<S> {
 #[derive(Debug)]
 pub(crate) struct Waiting {
     /// How many were sent before it.
-    order: u64,
+    pub(crate) order: u64,
+    /// The rank of the edit that brings its recipient, once the audio side has seen that the message
+    /// would come before it.
+    pub(crate) held: Option<Rank>,
     pub(crate) message: Message,
+}
+
+impl Waiting {
+    /// From when on it counts. That is also when it applies, unless it waits for an edit.
+    pub(crate) const fn own_rank(&self) -> Rank {
+        Rank {
+            sample: self.message.sample,
+            order: self.order,
+        }
+    }
+
+    /// When it applies, unless it is a note that comes too late.
+    pub(crate) fn rank(&self) -> Rank {
+        let own = self.own_rank();
+        let rank = self.held.map_or(own, |held| held.max(own));
+        match self.message.content {
+            // A note is for the nodes that there are at its sample, whether it was sent before them or not.
+            Content::Note(..) => Rank {
+                order: u64::MAX,
+                ..rank
+            },
+            _ => rank,
+        }
+    }
 }
 
 /// The one that applies first is the greatest, as a heap gives that one.
 impl Ord for Waiting {
     fn cmp(&self, other: &Self) -> Ordering {
-        let key = |waiting: &Self| {
-            let message = &waiting.message;
-            (message.applies(), message.sample, waiting.order)
-        };
+        let key = |waiting: &Self| (waiting.rank(), waiting.message.sample, waiting.order);
         key(other).cmp(&key(self))
     }
 }
@@ -338,7 +368,7 @@ pub(crate) struct AudioEnd<S> {
     back: Producer<Back<S>>,
     conditions: Producer<Condition>,
     shared: Arc<Shared>,
-    /// Messages.
+    /// Messages and edits.
     received: u64,
     /// The last edit that has applied.
     applied: Option<EditNumber>,
@@ -364,12 +394,14 @@ impl<S: Sample> AudioEnd<S> {
         while let Ok(sent) = self.sent.pop() {
             match sent {
                 Sent::Message(mut message) => {
-                    if message.time.is_none() {
+                    let is_late = message.content.is_for_value() && message.sample < now;
+                    if message.time.is_none() || is_late {
                         message.sample = now;
                     }
                     self.wait(message);
                 }
                 Sent::Edit(mut edit) => {
+                    edit.order = self.next_order();
                     look_at(Arrival::Edit(&mut edit));
                     self.edits.push_back(edit);
                 }
@@ -385,9 +417,17 @@ impl<S: Sample> AudioEnd<S> {
     }
 
     fn wait(&mut self, message: Message) {
-        let order = self.received;
+        let order = self.next_order();
+        self.waiting.push(Waiting {
+            order,
+            held: None,
+            message,
+        });
+    }
+
+    const fn next_order(&mut self) -> u64 {
         self.received += 1;
-        self.waiting.push(Waiting { order, message });
+        self.received - 1
     }
 
     /// Takes messages from a time on out of those that wait. Curves that begin before it are going
@@ -434,6 +474,11 @@ impl<S: Sample> AudioEnd<S> {
         self.edits.iter().map(|edit| &**edit)
     }
 
+    /// The same, to take something out of them.
+    pub(crate) fn edits_mut(&mut self) -> impl Iterator<Item = &mut Transition<S>> {
+        self.edits.iter_mut().map(|edit| &mut **edit)
+    }
+
     /// The next edit if it applies before a sample, and the sample at which it does. From here on it
     /// cannot be withdrawn.
     pub(crate) fn next_edit(
@@ -447,32 +492,28 @@ impl<S: Sample> AudioEnd<S> {
         Some((edit, moment))
     }
 
-    /// The next message that applies before a sample. Of several at the same sample, that is the one
-    /// that was sent first. It is taken [out](Self::take_out) or put [back](Self::hold).
-    pub(crate) fn next_message(&mut self, before: u64) -> Option<Waiting> {
+    /// The next message that comes before this rank. It is taken [out](Self::take_out) or put
+    /// [back](Self::hold).
+    pub(crate) fn next_message(&mut self, before: Rank) -> Option<Waiting> {
         let next = self.waiting.peek()?;
-        if next.message.applies() >= before {
+        if next.rank() >= before {
             return None;
         }
         self.waiting.pop()
     }
 
-    /// Lets a message wait for an edit that begins at a sample.
-    pub(crate) fn hold(&mut self, mut waiting: Waiting, sample: u64) {
-        waiting.message.held = sample;
+    /// Lets a message wait for an edit.
+    pub(crate) fn hold(&mut self, mut waiting: Waiting, edit: Rank) {
+        waiting.held = Some(edit);
         self.waiting.push(waiting);
     }
 
     /// Makes room for another message, unless this one goes on to need its own: the memory of a curve
     /// has to come back first, and a note has to be [heard](Self::make_room).
-    pub(crate) fn take_out(&self, waiting: Waiting) -> Message {
-        if !matches!(
-            waiting.message.content,
-            Content::Curve(..) | Content::Note(..)
-        ) {
+    pub(crate) fn take_out(&self, message: &Message) {
+        if !matches!(message.content, Content::Curve(..) | Content::Note(..)) {
             self.make_room();
         }
-        waiting.message
     }
 
     /// Makes room for another message, as one has done its work.

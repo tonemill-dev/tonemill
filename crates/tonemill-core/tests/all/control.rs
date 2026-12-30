@@ -330,9 +330,8 @@ fn what_comes_late_is_told_later_if_there_is_no_room() {
         sent.expect("room");
     }
     // It applies after all others, and so nobody hears of it.
-    control
-        .send_transport(transport(rate()).started(at(41)))
-        .expect("room");
+    let sent = control.send_value(VOICE, PITCH, at(41), Hertz(220.0));
+    sent.expect("room");
     play(&mut audio, 32);
 
     let to = Recipient::Edge(WAY);

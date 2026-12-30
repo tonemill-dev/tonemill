@@ -9,6 +9,7 @@ pub mod control;
 mod crossing;
 pub mod curve;
 pub mod data;
+mod difference;
 pub mod edit;
 mod exchange;
 mod fade;

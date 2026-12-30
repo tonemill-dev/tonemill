@@ -18,7 +18,7 @@ use crate::live::Stand;
 use crate::node::{
     Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
-use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
+use crate::parameter::{CheckedValue, Key, Value, ValueError, ValueType, Values, ValuesError};
 use crate::parts::{LinkPlace, PartKey, PartKind};
 use crate::past::held::{Held, StoredValues, steps_to_hold};
 use crate::past::{Taken, events_for, steps_for};
@@ -114,6 +114,19 @@ pub enum Change {
         /// All its settings. What is missing takes its default.
         settings: Values,
     },
+    /// Moves a parameter to a value at the time of the edit, as if it was
+    /// [sent](crate::control::ControlSide::send_value) for that time. The graph holds it as the first
+    /// value from here on. The node stays.
+    ChangeValue {
+        /// The node.
+        id: NodeId,
+        /// The name of the parameter.
+        name: String,
+        /// Its [place](crate::parameter::Key::at), if it repeats.
+        place: u32,
+        /// The value. With `None` it takes its default, and the graph holds none.
+        value: Option<Value>,
+    },
     /// Lets a node start again from silence. It keeps its settings and the present values of its
     /// parameters.
     ///
@@ -139,6 +152,15 @@ pub enum Change {
         /// What it is from here on.
         edge: Edge,
     },
+    /// Moves the gain of an edge at the time of the edit, as if it was
+    /// [sent](crate::control::ControlSide::send_gain) for that time. The graph holds it as the first
+    /// gain from here on. The edge stays.
+    ChangeGain {
+        /// The edge.
+        id: EdgeId,
+        /// The gain.
+        gain: Value,
+    },
     /// Removes an edge.
     RemoveEdge {
         /// Its id.
@@ -160,10 +182,39 @@ pub enum Change {
         /// What it is from here on.
         group: Group,
     },
+    /// Gives a group these names instead of all that it had. What it holds stays.
+    ChangeNames {
+        /// The group.
+        id: GroupId,
+        /// All its inputs.
+        inputs: BTreeMap<String, End>,
+        /// All its outputs.
+        outputs: BTreeMap<String, End>,
+        /// All its parameters.
+        parameters: BTreeMap<String, End>,
+    },
     /// Removes a group with all that it holds, and what leads there as for a node.
     RemoveGroup {
         /// Its id.
         id: GroupId,
+    },
+    /// Brings a node, an edge or a group with all that it holds into another group, or out of all of
+    /// them. It stays what it is, and nobody hears anything of that.
+    ///
+    /// Unlike a removal, a move leaves a group's name for it in place. The edit is refused unless it also
+    /// gives that group [other names](Self::ChangeNames).
+    Move {
+        /// What is moved.
+        id: Id,
+        /// The group that is to hold it, if any.
+        group: Option<GroupId>,
+    },
+    /// Gives a node, an edge or a group another text.
+    ChangeText {
+        /// What it is about.
+        id: Id,
+        /// The text.
+        text: String,
     },
 }
 
@@ -193,6 +244,7 @@ impl Edit {
     ) -> Result<(), Refusals> {
         let mut edited = self.applied(graph)?;
         let (checked, _) = Checked::new(&edited, types, session)?;
+        self.check_values_taken_away(graph, &checked)?;
         checked.keep_layouts(&mut edited);
         *graph = edited;
         Ok(())
@@ -209,16 +261,60 @@ impl Edit {
                 change.apply(&mut edited)
             } else {
                 let ids: Vec<_> = run.iter().filter_map(Change::removed).collect();
-                remove(&mut edited, &ids)
+                refuse(remove(&mut edited, &ids).into_iter().map(Refusal::NotThere))
             };
             done.err().into_iter().flatten()
         });
         Refusals::unless_empty(refusals.collect())?;
         Ok(edited)
     }
+
+    /// Whether each value that it takes away was in the graph before, or is at least one that the node has.
+    pub(crate) fn check_values_taken_away(
+        &self,
+        before: &Graph,
+        after: &Checked,
+    ) -> Result<(), Refusals> {
+        let taken = self.changes.iter().filter_map(|change| match change {
+            Change::ChangeValue {
+                id,
+                name,
+                place,
+                value: None,
+            } => Some((*id, name, *place)),
+            _ => None,
+        });
+        let mut taken = taken.peekable();
+        if taken.peek().is_none() {
+            return Ok(());
+        }
+        let before = before.all_nodes();
+        let refusals = taken.filter_map(|(id, name, place)| {
+            // Another setting can take a parameter away, and with it goes the value.
+            let known = before
+                .get(&id)
+                .and_then(|node| node.values.by_name(name, place));
+            let parameters = after.node(id)?.description.parameters();
+            let error = parameters
+                .missing(name, place)
+                .filter(|_| known.is_none())?;
+            Some(Refusal::Values { id, error })
+        });
+        Refusals::unless_empty(refusals.collect())
+    }
 }
 
 impl Change {
+    /// Moves a parameter to a value, or to its default.
+    pub fn value<T: ValueType>(id: NodeId, key: Key<T>, value: Option<T>) -> Self {
+        Self::ChangeValue {
+            id,
+            name: key.name().to_owned(),
+            place: key.place(),
+            value: value.map(Into::into),
+        }
+    }
+
     /// What it removes, if that is all that it does.
     fn removed(&self) -> Option<Id> {
         match self {
@@ -229,7 +325,7 @@ impl Change {
         }
     }
 
-    fn apply(&self, graph: &mut Graph) -> Result<(), Vec<Refusal>> {
+    pub(crate) fn apply(&self, graph: &mut Graph) -> Result<(), Vec<Refusal>> {
         match self {
             Self::AddNode { id, node, group } => {
                 check_unused(graph, [Id::Node(*id)])?;
@@ -239,12 +335,25 @@ impl Change {
             Self::ChangeSettings { id, settings } => {
                 node_mut(graph, *id)?.settings = settings.clone();
             }
+            Self::ChangeValue {
+                id,
+                name,
+                place,
+                value,
+            } => {
+                let values = &mut node_mut(graph, *id)?.values;
+                match value {
+                    Some(value) => values.insert_by_name(name, *place, value.clone()),
+                    None => values.remove_by_name(name, *place),
+                };
+            }
             // The graph says nothing of what a node holds while it plays.
             Self::ClearNode { id } => {
                 node_mut(graph, *id)?;
             }
             Self::RemoveNode { .. } | Self::RemoveEdge { .. } | Self::RemoveGroup { .. } => {
-                remove(graph, self.removed().as_slice())?;
+                let missing = remove(graph, self.removed().as_slice());
+                refuse(missing.into_iter().map(Refusal::NotThere))?;
             }
             Self::AddEdge { id, edge, group } => {
                 check_unused(graph, [Id::Edge(*id)])?;
@@ -255,6 +364,7 @@ impl Change {
                     .edges
                     .insert(*id, edge.clone());
             }
+            Self::ChangeGain { id, gain } => edge_mut(graph, *id)?.gain = gain.clone(),
             Self::AddGroup { id, group, parent } => {
                 check_unused(graph, group.graph.ids().chain([Id::Group(*id)]))?;
                 inside(graph, *parent)?.groups.insert(*id, group.clone());
@@ -265,6 +375,26 @@ impl Change {
                 check_unused(graph, group.graph.ids())?;
                 *group_mut(graph, *id)? = group.clone();
             }
+            Self::ChangeNames {
+                id,
+                inputs,
+                outputs,
+                parameters,
+            } => {
+                let group = group_mut(graph, *id)?;
+                group.inputs.clone_from(inputs);
+                group.outputs.clone_from(outputs);
+                group.parameters.clone_from(parameters);
+            }
+            Self::Move { id, group } => relocate(graph, *id, *group)?,
+            Self::ChangeText { id, text } => {
+                let own = match *id {
+                    Id::Node(id) => &mut node_mut(graph, id)?.text,
+                    Id::Edge(id) => &mut edge_mut(graph, id)?.text,
+                    Id::Group(id) => &mut group_mut(graph, id)?.text,
+                };
+                own.clone_from(text);
+            }
         }
         Ok(())
     }
@@ -272,7 +402,12 @@ impl Change {
 
 fn check_unused(graph: &Graph, ids: impl IntoIterator<Item = Id>) -> Result<(), Vec<Refusal>> {
     let used = ids.into_iter().filter(|id| graph.uses(id.get()));
-    let refusals: Vec<_> = used.map(Refusal::IdInUse).collect();
+    refuse(used.map(Refusal::IdInUse))
+}
+
+/// An error if there is a reason.
+fn refuse(refusals: impl Iterator<Item = Refusal>) -> Result<(), Vec<Refusal>> {
+    let refusals: Vec<_> = refusals.collect();
     if refusals.is_empty() {
         Ok(())
     } else {
@@ -296,6 +431,35 @@ fn group_mut(graph: &mut Graph, id: GroupId) -> Result<&mut Group, Vec<Refusal>>
     Ok(group.expect("this is the graph that holds it"))
 }
 
+fn edge_mut(graph: &mut Graph, id: EdgeId) -> Result<&mut Edge, Vec<Refusal>> {
+    let edge = holder(graph, Id::Edge(id))?.edges.get_mut(&id);
+    Ok(edge.expect("this is the graph that holds it"))
+}
+
+/// Brings something into another group.
+fn relocate(graph: &mut Graph, id: Id, group: Option<GroupId>) -> Result<(), Vec<Refusal>> {
+    let from = holder(graph, id)?;
+    if let (Id::Group(id), Some(group)) = (id, group) {
+        if id == group || from.groups[&id].graph.all_groups().contains_key(&group) {
+            return Err(vec![Refusal::IntoItself { id, group }]);
+        }
+    }
+    // Nothing is taken out before it is known where it goes.
+    inside(graph, group)?;
+    let from = holder(graph, id)?;
+    let mut moved = Graph::default();
+    match id {
+        Id::Node(id) => moved.nodes.extend(from.nodes.remove_entry(&id)),
+        Id::Edge(id) => moved.edges.extend(from.edges.remove_entry(&id)),
+        Id::Group(id) => moved.groups.extend(from.groups.remove_entry(&id)),
+    }
+    let to = inside(graph, group)?;
+    to.nodes.append(&mut moved.nodes);
+    to.edges.append(&mut moved.edges);
+    to.groups.append(&mut moved.groups);
+    Ok(())
+}
+
 /// The graph of a group, or the whole graph.
 fn inside(graph: &mut Graph, group: Option<GroupId>) -> Result<&mut Graph, Vec<Refusal>> {
     match group {
@@ -305,8 +469,8 @@ fn inside(graph: &mut Graph, group: Option<GroupId>) -> Result<&mut Graph, Vec<R
 }
 
 /// Removes these, one after the other, with the edges that lead to them and the names that lead nowhere
-/// then. What has gone with another one before it is refused.
-fn remove(graph: &mut Graph, ids: &[Id]) -> Result<(), Vec<Refusal>> {
+/// then. Gives those that are not there, also because they have gone with another one before them.
+pub(crate) fn remove(graph: &mut Graph, ids: &[Id]) -> Vec<Id> {
     let nodes_of_edges = if ids.iter().all(|id| matches!(id, Id::Edge(_))) {
         // Nothing goes with an edge.
         BTreeMap::new()
@@ -318,14 +482,14 @@ fn remove(graph: &mut Graph, ids: &[Id]) -> Result<(), Vec<Refusal>> {
         let nodes = nodes_of_edges.get(id).into_iter().flatten();
         nodes.flatten().any(|node| gone.contains(node))
     };
-    let mut refusals = Vec::new();
+    let mut missing = Vec::new();
     for &id in ids {
         let holder = match id {
             Id::Edge(id) if is_gone(&id, &gone) => None,
             _ => graph.holder_mut(id),
         };
         let Some(holder) = holder else {
-            refusals.push(Refusal::NotThere(id));
+            missing.push(id);
             continue;
         };
         match id {
@@ -351,11 +515,7 @@ fn remove(graph: &mut Graph, ids: &[Id]) -> Result<(), Vec<Refusal>> {
             }
         });
     }
-    if refusals.is_empty() {
-        Ok(())
-    } else {
-        Err(refusals)
-    }
+    missing
 }
 
 /// The nodes from which each edge leads and to which, also through the names of groups.
@@ -424,6 +584,14 @@ pub enum Refusal {
     IdInUse(Id),
     /// Nothing with this id is there to be changed.
     NotThere(Id),
+    /// A group is to come into itself, or into one that it holds.
+    #[non_exhaustive]
+    IntoItself {
+        /// The group.
+        id: GroupId,
+        /// Where it is to go.
+        group: GroupId,
+    },
     /// There can be no such node.
     #[non_exhaustive]
     Node {
@@ -551,6 +719,12 @@ impl fmt::Display for Refusal {
         match self {
             Self::IdInUse(id) => write!(f, "the id of {id} is in use"),
             Self::NotThere(id) => write!(f, "there is no {id}"),
+            Self::IntoItself { id, group } => {
+                write!(
+                    f,
+                    "group {id} cannot come into itself, where group {group} is"
+                )
+            }
             Self::Node { id, .. } => write!(f, "node {id} is not possible"),
             Self::Values { id, .. } => write!(f, "first values do not fit node {id}"),
             Self::Name { id, end } => write!(
@@ -739,6 +913,13 @@ fn loops_too_short<S>(
 }
 
 impl Checked {
+    /// What the graph has under an id.
+    pub(crate) fn node(&self, id: NodeId) -> Option<&CheckedNode> {
+        let nodes = &self.nodes[..self.nodes.len() - self.loop_delays.len()];
+        let place = nodes.binary_search_by_key(&id, |node| node.id).ok()?;
+        Some(&nodes[place])
+    }
+
     /// Checks a graph, and says how to make each of its nodes.
     pub(crate) fn new<S: Sample>(
         graph: &Graph,

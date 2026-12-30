@@ -12,8 +12,8 @@ use crate::exchange::Transition;
 use crate::node::Session;
 use crate::parts::{Coming, Entrance};
 use crate::profile::Profile;
-use crate::queue::Message;
-use crate::schedule::{Book, LiveValues, Turn};
+use crate::queue::{Message, Rank};
+use crate::schedule::{Book, LiveValues, Slot, Turn};
 use crate::unit::Decibels;
 use crate::{AudioBuffer, Flicks, Sample, math};
 
@@ -212,10 +212,10 @@ impl<S: Sample> Fades<S> {
         self.edits.push_back(edit);
     }
 
-    /// The first sample of the next edit that waits, if it is before this one.
-    pub(crate) fn next_moment(&self, before: u64) -> Option<u64> {
-        let moment = self.coming.front()?.moment;
-        (moment < before).then_some(moment)
+    /// The rank of the next edit that waits, if it applies before this sample.
+    pub(crate) fn next_rank(&self, before: u64) -> Option<Rank> {
+        let rank = self.coming.front()?.rank();
+        (rank.sample < before).then_some(rank)
     }
 
     pub(crate) fn next_coming(&mut self) -> Option<Box<Transition<S>>> {
@@ -254,15 +254,15 @@ impl<S: Sample> Fades<S> {
         edit.sample + late.next_multiple_of(self.step)
     }
 
-    /// The first sample of the edit for which a message has to wait, as before that its recipient is
-    /// another one, or none. `queued` are the edits whose nodes are not there yet, each with a sample
-    /// before which it does not apply.
+    /// The rank of the edit for which a message has to wait, as before that its recipient is another
+    /// one, or none. `queued` are the edits whose nodes are not there yet, each with a sample before
+    /// which it does not apply.
     pub(crate) fn first_with<'a>(
         &'a self,
         message: &Message,
         book: &Book,
         queued: impl Iterator<Item = (&'a Transition<S>, u64)> + Clone,
-    ) -> Option<u64> {
+    ) -> Option<Rank> {
         let (edit, to) = (message.edit?, message.content.recipient());
         let coming = self.coming.iter().map(|coming| (&**coming, coming.moment));
         let coming = coming.chain(queued);
@@ -272,7 +272,27 @@ impl<S: Sample> Fades<S> {
             return None;
         }
         let first = coming.find(|(coming, _)| coming.book.place(to) == place);
-        first.map(|(_, moment)| moment)
+        first.map(|(coming, sample)| Rank {
+            sample,
+            order: coming.order,
+        })
+    }
+
+    /// Something was sent for a value and applies with this rank. Edits that were sent before it, for this
+    /// sample or an earlier one, and still wait do not move that value any more.
+    pub(crate) fn overtake<'a>(
+        &'a mut self,
+        mut place: Slot,
+        by: Rank,
+        queued: impl Iterator<Item = &'a mut Transition<S>>,
+    ) {
+        let coming = self.coming.iter_mut().map(|coming| &mut **coming);
+        for edit in coming.chain(queued) {
+            if edit.order > by.order || edit.since > by.sample {
+                break;
+            }
+            place = edit.leave(place);
+        }
     }
 
     /// Lets the values of nodes under the same id go along with each other for as long as both are

@@ -9,6 +9,7 @@ use crate::fade::length;
 use crate::graph::{EdgeId, Graph, NodeId};
 use crate::node::{Session, Signal};
 use crate::nodes::{sink, source};
+use crate::parameter::CheckedValue;
 use crate::parts::{
     Accounts, Coming, Entrance, Fade, Gain, Lag, LinkPlace, Part, PartKey, PartKind, Parts, Reach,
     Storing, Way,
@@ -26,6 +27,9 @@ pub(crate) struct Touched {
     /// Those of them that begin as after silence.
     cleared: BTreeSet<NodeId>,
     edges: BTreeSet<EdgeId>,
+    /// Parameters and gains that move, unless they are those of something new.
+    values: BTreeSet<(NodeId, String, u32)>,
+    gains: BTreeSet<EdgeId>,
     /// Whether an edge can lead from another node than before, or to another one.
     leads_elsewhere: bool,
 }
@@ -54,9 +58,20 @@ impl Touched {
                     touched.edges.extend(group.graph.all_edges().into_keys());
                     touched.leads_elsewhere = true;
                 }
+                Change::ChangeValue {
+                    id, name, place, ..
+                } => {
+                    touched.values.insert((*id, name.clone(), *place));
+                }
+                Change::ChangeGain { id, .. } => {
+                    touched.gains.insert(*id);
+                }
+                Change::ChangeNames { .. } => touched.leads_elsewhere = true,
                 Change::RemoveNode { .. }
                 | Change::RemoveEdge { .. }
-                | Change::RemoveGroup { .. } => {}
+                | Change::RemoveGroup { .. }
+                | Change::Move { .. }
+                | Change::ChangeText { .. } => {}
             }
         }
         touched
@@ -357,6 +372,8 @@ pub(crate) struct Edited {
     pub(crate) gains: Vec<(usize, Slot)>,
     /// From which parameter another one takes its value.
     pub(crate) kept: Vec<(Slot, Slot)>,
+    /// What the edit itself moves.
+    pub(crate) moved: Vec<(Slot, CheckedValue)>,
     /// The new nodes that go on from others.
     pub(crate) heirs: Vec<Heir>,
     /// When it applies, as far as the control side can tell.
@@ -422,7 +439,9 @@ impl Parts {
         let mut is_fresh = is_fresh.clone();
         self.refresh_loop_delays(checked, touched, &mut is_fresh);
         let is_known = |edge: &&CheckedEdge| {
-            self.edges.contains_key(&edge.id) && !touched.edges.contains(&edge.id)
+            let before = self.edges.get(&edge.id);
+            before.is_some_and(|gain| gain.unit == edge.gain_unit)
+                && !touched.edges.contains(&edge.id)
         };
         let new_nodes = (0..checked.nodes.len()).filter(|&place| is_fresh[place]);
         let new_gains = checked.edges.iter().filter(|edge| !is_known(edge)).count();
@@ -439,6 +458,7 @@ impl Parts {
             fresh: Vec::new(),
             gains: Vec::new(),
             kept: Vec::new(),
+            moved: Vec::new(),
             heirs: Vec::new(),
             fade,
             fades: 0..0,
@@ -505,6 +525,7 @@ impl Parts {
             }
         }
         edited.place_gains(self, checked, is_known, accounts);
+        edited.move_values(checked, touched);
         edited.connect(self, checked, &is_fresh, session);
         edited.parts.find_reach(self, edited.fade.edit);
         edited
@@ -544,6 +565,33 @@ impl Edited {
         for (name, slot) in part.names.iter().zip(part.parameters.iter()) {
             self.kept
                 .extend(known.get(name).map(|before| (*before, slot)));
+        }
+    }
+
+    /// Finds what the edit itself moves. What begins with it has these values anyway.
+    fn move_values(&mut self, checked: &Checked, touched: &Touched) {
+        for (id, name, place) in &touched.values {
+            let Some(node) = checked.node(*id) else {
+                continue;
+            };
+            if touched.replaced.contains(id) {
+                continue;
+            }
+            let parameters = node.description.parameters();
+            // With other settings, it can be gone.
+            let own = parameters.position_by_name(name, *place);
+            let value = node.values.by_name(name, *place);
+            if let (Some(own), Some(value)) = (own, value) {
+                let part = &self.parts.all[self.parts.nodes[&node.key()]];
+                let slot = part.parameters.iter().nth(own).expect("each has a place");
+                let value = parameters.check(name, *place, value);
+                self.moved.push((slot, value.expect("it was checked")));
+            }
+        }
+        let edges = checked.edges.iter();
+        for edge in edges.filter(|edge| touched.gains.contains(&edge.id)) {
+            self.moved
+                .push((self.parts.edges[&edge.id].slot, edge.gain));
         }
     }
 

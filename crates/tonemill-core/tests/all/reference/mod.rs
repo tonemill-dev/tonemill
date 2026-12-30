@@ -170,9 +170,9 @@ impl<S> World<S> {
         }
     }
 
-    /// The sample until which a message has to wait, because whom it is for comes only with an edit
-    /// that was sent before it and has a time up to its own.
-    fn wait_until(&self, order: usize, sample: usize, what: &What) -> Option<usize> {
+    /// The edit for which a message has to wait, because whom it is for comes only with that edit, which
+    /// was sent before it and has a time up to its own.
+    fn waits_for(&self, order: usize, sample: usize, what: &What) -> Option<&Entered> {
         let place = |book: &Book| match what {
             What::Note(id, _) | What::Value(id, ..) | What::Curve(id, ..) => {
                 book.nodes.get(id).copied()
@@ -187,8 +187,7 @@ impl<S> World<S> {
             return None;
         }
         let mut edits = self.edits.iter().filter(|edit| !edit.has_applied);
-        let first = edits.find(|edit| place(&edit.book) == to);
-        first.map(|edit| edit.sample)
+        edits.find(|edit| place(&edit.book) == to)
     }
 
     /// Nodes under the same id have the same values and curves. Until the sample of the edit, those
@@ -310,15 +309,24 @@ struct Post<'s> {
     edits: VecDeque<(usize, &'s Sent)>,
     /// All else.
     waiting: Vec<(usize, &'s Sent)>,
-    /// The samples until which messages wait for an edit.
-    held: BTreeMap<usize, usize>,
+    /// Messages that wait for an edit: the sample at which that applies, and how much was sent before it.
+    held: BTreeMap<usize, (usize, usize)>,
     /// The sample for which the last edit was sent, or an earlier one if that is later.
     last_edit: usize,
 }
 
-/// The messages of one control step, by the samples at which they apply and for which they were
-/// sent, and by their order.
-type Due<'s> = BTreeMap<(usize, usize, usize), &'s Sent>;
+/// The messages of one control step in their order. What applies at the same sample does so in the order
+/// in which it was sent, and what has waited for an edit follows that. Notes come after all that.
+type Due<'s> = BTreeMap<(Turn, usize, usize), &'s Sent>;
+
+/// The sample at which something applies, and how much was sent before it.
+type Turn = (usize, usize);
+
+fn turn_of(order: usize, asked: usize, what: &What, held: Option<Turn>) -> Turn {
+    let (sample, order) = held.unwrap_or_default().max((asked, order));
+    let is_note = matches!(what, What::Note(..));
+    (sample, if is_note { usize::MAX } else { order })
+}
 
 impl<'s> Post<'s> {
     fn new(sent: &'s [Sent]) -> Self {
@@ -666,10 +674,10 @@ impl<S: Sample> Reference<'_, S> {
         let mut due = Due::new();
         post.waiting.retain(|(order, sent)| {
             let asked = self.asked(sent);
-            let sample = post.held.get(order).copied().unwrap_or(0).max(asked);
-            let is_due = sent.arrives <= step && sample < end;
+            let turn = turn_of(*order, asked, &sent.what, post.held.get(order).copied());
+            let is_due = sent.arrives <= step && turn.0 < end;
             if is_due {
-                due.insert((sample, asked, *order), *sent);
+                due.insert((turn, asked, *order), *sent);
             }
             !is_due
         });
@@ -713,25 +721,27 @@ impl<S: Sample> Reference<'_, S> {
     ) {
         let (start, end) = (step * self.step(), (step + 1) * self.step());
         loop {
-            // An edit comes before everything else at its sample.
             let message = due.first_key_value();
-            let message = message.map_or(end, |((sample, ..), _)| *sample);
+            let message = message.map_or((end, 0), |((turn, ..), _)| *turn);
             let edit = world.edits.iter().find(|edit| !edit.has_applied);
-            let edit = edit.map(|edit| edit.sample).filter(|sample| *sample < end);
+            let edit = edit.map(|edit| (edit.sample, edit.order));
+            let edit = edit.filter(|(sample, _)| *sample < end);
             if edit.is_some_and(|edit| edit <= message) {
                 Self::turn(world);
                 continue;
             }
-            let Some(((sample, asked, order), sent)) = due.pop_first() else {
+            let Some((((sample, _), asked, order), sent)) = due.pop_first() else {
                 break;
             };
-            let Some(until) = world.wait_until(order, asked, &sent.what) else {
+            let Some(edit) = world.waits_for(order, asked, &sent.what) else {
                 self.apply_at(world, order, sent, step, sample.max(start));
                 continue;
             };
-            post.held.insert(order, until);
-            if until < end {
-                due.insert((until, asked, order), sent);
+            let held = (edit.sample, edit.order);
+            post.held.insert(order, held);
+            if edit.sample < end {
+                let turn = turn_of(order, asked, &sent.what, Some(held));
+                due.insert((turn, asked, order), sent);
             } else {
                 post.waiting.push((order, sent));
             }

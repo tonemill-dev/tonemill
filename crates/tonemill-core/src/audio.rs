@@ -18,7 +18,7 @@ use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
 use crate::parts::{Coming, Entrance, Name};
 use crate::past::{NotePast, Onset, StepEnd, arrive};
-use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Message, Selected};
+use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Rank, Selected, Waiting};
 use crate::schedule::{
     AudioEdge, AudioWay, CvEdge, CvWay, Fault, Gathered, HandSize, Hands, LagStage, Lead,
     LiveValues, Memory, NoteEdge, NotePlace, Output, Outputs, Places, Planned, Playing, Role,
@@ -331,14 +331,17 @@ impl<S: Sample> AudioSide<S> {
         self.end_fades(start, number);
         // Before the messages, as some of them can be for what an edit brings.
         self.join_edits(number, begin);
-        // At the same sample an edit comes before all messages.
-        while let Some(moment) = self.schedule.memory.fades.next_moment(self.next_step) {
-            self.apply_messages(moment, start, begin);
+        while let Some(rank) = self.schedule.memory.fades.next_rank(self.next_step) {
+            self.apply_messages(rank, start, begin);
             if let Some(edit) = self.schedule.memory.fades.next_coming() {
                 self.apply_edit(edit, start);
             }
         }
-        self.apply_messages(self.next_step, start, begin);
+        let after = Rank {
+            sample: self.next_step,
+            order: 0,
+        };
+        self.apply_messages(after, start, begin);
         let changes = self.transports.changes();
         self.skipped += self.past.keep(changes, start, self.schedule.plan.lag);
         let count = self.skipped;
@@ -420,12 +423,12 @@ impl<S: Sample> AudioSide<S> {
         });
     }
 
-    /// Applies all messages for samples before this one, in a control step that begins at `start`.
-    fn apply_messages(&mut self, before: u64, start: u64, begin: Flicks) {
+    /// Applies all messages that come before a rank, in a control step that begins at `start`.
+    fn apply_messages(&mut self, before: Rank, start: u64, begin: Flicks) {
         while let Some(waiting) = self.queue.next_message(before) {
             let message = &waiting.message;
             let to = message.content.recipient();
-            let due = message.due().filter(|_| message.held == 0);
+            let due = message.due().filter(|_| waiting.held.is_none());
             if let Some(due) = due.filter(|due| due.sample(self.session.rate()) < start) {
                 let (count, by) = (1, begin - due);
                 let late = Condition::Late { to, count, by };
@@ -436,12 +439,12 @@ impl<S: Sample> AudioSide<S> {
             // its time.
             let queued = self.queue.edits();
             let queued = queued.map(|edit| (edit, edit.sample.max(self.next_step)));
-            if let Some(moment) = memory.fades.first_with(message, book, queued) {
-                self.queue.hold(waiting, moment);
+            if let Some(edit) = memory.fades.first_with(message, book, queued) {
+                self.queue.hold(waiting, edit);
                 continue;
             }
-            let message = self.queue.take_out(waiting);
-            if !self.apply(message, start, begin) {
+            self.queue.take_out(message);
+            if !self.apply(waiting, start, begin) {
                 let lost = Condition::NotFound { to, count: 1 };
                 tell(&mut self.queue, &mut self.lost, lost);
             }
@@ -475,6 +478,12 @@ impl<S: Sample> AudioSide<S> {
         let last = start + self.session.step().samples() as u64 - 1;
         let end = Flicks::from_sample(last, self.session.rate());
         edit.apply(&mut self.schedule, end);
+        for &(place, value) in &edit.moved {
+            if let Some(value) = value {
+                let over = self.schedule.memory.values.moves(place).set(value);
+                self.queue.give_back(over);
+            }
+        }
         self.schedule.memory.fades.begin(edit);
     }
 
@@ -502,7 +511,7 @@ impl<S: Sample> AudioSide<S> {
     }
 
     /// `false` if there is nobody for whom the message is.
-    fn apply(&mut self, message: Message, start: u64, begin: Flicks) -> bool {
+    fn apply(&mut self, waiting: Waiting, start: u64, begin: Flicks) -> bool {
         let Schedule {
             nodes,
             book,
@@ -513,20 +522,22 @@ impl<S: Sample> AudioSide<S> {
             Address::Parameter(node, name) => nodes[book.node(node)?].parameter(|own| own == name),
             Address::Gain(edge, unit) => book.gain(edge, unit),
         };
-        let values = &mut memory.values;
-        let applies = message.applies();
-        match message.content {
+        let Memory { values, fades, .. } = memory;
+        // What an edit moves gives way to what counts from later on, however long that has waited.
+        let own = waiting.own_rank();
+        match waiting.message.content {
             Content::Note(node, action) => {
                 let node = book.node(node).filter(|&node| nodes[node].hears_notes);
                 let Some(node) = node else {
                     self.queue.make_room();
                     return false;
                 };
-                let event = NoteEvent::new(applies.max(start), action);
+                let event = NoteEvent::new(waiting.rank().sample.max(start), action);
                 self.hands.send(node, &event);
             }
             Content::Value(to, value) => {
                 let Some(place) = place(to) else { return false };
+                fades.overtake(place, own, self.queue.edits_mut());
                 let over = values.moves(place).set(value);
                 self.queue.give_back(over);
             }
@@ -535,6 +546,7 @@ impl<S: Sample> AudioSide<S> {
                     self.queue.give_back(Some(curve.into_curve()));
                     return false;
                 };
+                fades.overtake(place, own, self.queue.edits_mut());
                 let transport = self.transports.present();
                 let over = values.moves(place).follow(curve, begin, &transport);
                 self.queue.give_back(over);

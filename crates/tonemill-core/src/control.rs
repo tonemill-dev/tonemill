@@ -172,6 +172,7 @@ impl<S: Sample> Workshop<S> {
     ) -> Result<Fitted, Refusals> {
         let mut graph = edit.applied(base)?;
         let (checked, makes) = self.check(&graph)?;
+        edit.check_values_taken_away(base, &checked)?;
         let mut renewed = checked.keep_layouts(&mut graph);
         let mut touched = Touched::by(edit);
         renewed.retain(|id| !touched.node(*id));
@@ -418,7 +419,8 @@ const MOST_ON_THEIR_WAY: usize = 4;
 ///
 /// What is sent applies [now or at a time](When) on the clock. A curve and a transport say
 /// themselves when they begin. At the same sample, everything applies in the order in which it was
-/// sent.
+/// sent, and so do values, gains and curves that come too late, whatever their times were. Only a note
+/// finds the nodes that an edit brings at its sample even if it was sent before the edit.
 ///
 /// The graph changes with [edits](Self::send_edit) while it plays. The time decides which graph
 /// something reaches, and not the order of sending: notes that were sent ahead play on an
@@ -824,7 +826,10 @@ impl<S: Sample> ControlSide<S> {
     /// sent for them together. CV reaches what it leads to at the end of the control step.
     ///
     /// The new nodes run for a whole control step before anybody hears them. So an edit that arrives
-    /// later than that is late, and applies at the end of the control step that is computed next.
+    /// later than that is late, and applies at the end of the control step that is computed next. A value or
+    /// a gain that it moves stays as it is by then if something was sent for that after the edit, for the
+    /// edit's time or a later one. What comes too late counts as if it was for the beginning of that control
+    /// step.
     ///
     /// Behind [latency](Self::latency), each place of the graph changes when the sound of the edit's time
     /// comes there. Until then the old nodes play on.
@@ -970,7 +975,6 @@ impl<S: Sample> ControlSide<S> {
             edit: Some(self.state_at(when))
                 .filter(|state| self.is_for(state, when))
                 .map(|state| state.edit),
-            held: 0,
             content,
         };
         let sent = self.queue.send(message);
@@ -1204,6 +1208,7 @@ impl<S: Sample> ControlSide<S> {
         let ingredients = Ingredients {
             session,
             checked: &fitted.checked,
+            since: moment.sample,
             transport: standing(session),
             made: nodes.collect(),
             hands,
