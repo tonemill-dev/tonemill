@@ -60,6 +60,11 @@ function moved(one, other) {
   return Math.abs(best);
 }
 
+/// Fails with what the page has told, if it has told anything.
+function assertQuiet(told) {
+  assert(told.length === 0, `the page has told: ${told.join(" | ")}`);
+}
+
 const port = Number(process.env.PORT ?? 8150);
 const server = await preview({ preview: { host: "127.0.0.1", port } });
 const address = server.resolvedUrls.local[0];
@@ -97,9 +102,10 @@ async function test(browser, name) {
   await page.getByRole("button", { name: "Stop" }).waitFor();
   await page.waitForTimeout(1000);
 
-  // Every preset is heard, nothing is missing, and nothing on the page moves.
+  // Every preset is heard, nothing is missing, and nothing on the page moves. For what is in a closed panel,
+  // Chromium 149 says a wrong place when it is asked for the first time.
   const places = () => page.evaluate(() => [...document.querySelectorAll(".desk *, #presets label, summary")]
-    .filter((part) => !part.closest("svg, select, .track") && part.tagName !== "SPAN")
+    .filter((part) => part.checkVisibility() && !part.closest("svg, select, .track") && part.tagName !== "SPAN")
     .map((part) => ["x", "y", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
   let count = 0;
   for (const instrument of await page.locator("#instruments input").evaluateAll((all) => all.map(({ value }) => value))) {
@@ -123,7 +129,7 @@ async function test(browser, name) {
       count += 1;
     }
   }
-  assert.deepEqual(told, [], "messages");
+  assertQuiet(told);
   console.log(`${name}: ${count} sounds, none missing`);
 
   // A steady note stands still.
@@ -373,7 +379,8 @@ async function test(browser, name) {
 
 /// Files that somebody opens, in a browser that keeps them and in one that does not.
 async function testFiles(browser, name) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 1400 } });
+  const page = await context.newPage();
   const told = [];
   page.on("console", (message) => message.text().includes("AudioContext") || told.push(message.text()));
   page.on("pageerror", (error) => told.push(`error: ${error.message}`));
@@ -521,8 +528,40 @@ async function testFiles(browser, name) {
   assert.deepEqual(await drag("drop"), [true, false]);
   await page.waitForTimeout(500);
   assert.deepEqual(await listed(), ["Song", "Dropped"]);
-  assert.deepEqual(told, [], "messages");
-  await page.close();
+  assertQuiet(told);
+
+  // One that is opened again before the browser has found it, where there is no room for another copy.
+  const again = await context.newPage();
+  await again.addInitScript(silence);
+  await again.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (...which) {
+      IDBFactory.prototype.open = open;
+      const late = {};
+      globalThis.answer = () => {
+        const request = open.apply(this, which);
+        request.onsuccess = () => {
+          late.result = request.result;
+          late.onsuccess();
+        };
+      };
+      return late;
+    };
+    IDBObjectStore.prototype.add = () => {
+      throw new DOMException("No room", "QuotaExceededError");
+    };
+  });
+  await again.goto(address);
+  await again.locator("#play:enabled").waitFor();
+  await on(again).open(["Song.mid", song()]);
+  await on(again).message("2 of 3 parts");
+  await again.evaluate(() => globalThis.answer());
+  await on(again).said("Kept in this browser");
+  assert.deepEqual(await on(again).listed(), ["Dropped", "Song"]);
+  await page.reload();
+  await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
+  assert.deepEqual(await listed(), ["Song", "Dropped"]);
+  await context.close();
 
   // Where the browser forbids to keep something, or has no room, files play all the same.
   for (const [where, method] of [["IDBFactory", "open"], ["IDBObjectStore", "add"]]) {
@@ -555,8 +594,22 @@ async function testFiles(browser, name) {
   const slow = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
   await slow.addInitScript(silence);
   await slow.addInitScript(() => {
-    // The disk never answers, and the Worker hears nothing for a while from when it gets ready.
-    IDBFactory.prototype.open = () => new EventTarget();
+    // The disk does not answer until it fails, and the Worker hears nothing for a while from when it gets
+    // ready.
+    let requests = [];
+    IDBFactory.prototype.open = () => {
+      const request = { error: new DOMException("The disk is gone") };
+      requests.push(request);
+      return request;
+    };
+    globalThis.fail = async () => {
+      while (requests.length > 0) {
+        const failing = requests;
+        requests = [];
+        for (const request of failing) request.onerror();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    };
     const post = Worker.prototype.postMessage;
     let waiting;
     Worker.prototype.postMessage = function (message, transfer) {
@@ -586,6 +639,9 @@ async function testFiles(browser, name) {
   await slow.getByRole("button", { name: "Remove", exact: true }).click();
   await waits.said("is removed");
   assert.deepEqual(await waits.listed(), []);
+  // Then nobody misses it.
+  await slow.evaluate(() => globalThis.fail());
+  assert.equal(await slow.locator("#filed").textContent(), "“Song” is removed.");
   await slow.close();
 
   // If the engine cannot compute any more, the page says why.

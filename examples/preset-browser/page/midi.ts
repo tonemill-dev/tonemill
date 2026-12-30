@@ -82,6 +82,9 @@ export class MidiFiles {
   readonly #choice = part<HTMLButtonElement>("choose-parts");
   readonly #remove = part<HTMLButtonElement>("remove");
   #files: MidiFile[] = [];
+  /// What the browser has from earlier visits, by the files in the list. Nothing is kept before this is
+  /// known, so that a file that was there already has only one copy, which is on the disk.
+  readonly #earlier: Promise<Map<MidiFile, IDBValidKey>>;
   #count = 0;
   /// How often something was said.
   #said = 0;
@@ -102,7 +105,7 @@ export class MidiFiles {
     this.#remove.addEventListener("click", () => void this.#removePresent());
     this.#takeDrops();
     this.#say(PRIVATE);
-    void this.#bringBack();
+    this.#earlier = this.#bringBack();
   }
 
   /// The files as lines of the list of melodies.
@@ -142,7 +145,8 @@ export class MidiFiles {
     this.#page.listed();
     const said = this.#said;
     const keys = await Promise.all(added.map(({ key }) => key));
-    const lost = added.filter((_, index) => keys[index] === undefined);
+    // One that has been removed since is no loss.
+    const lost = added.filter((file, index) => keys[index] === undefined && this.#files.includes(file));
     if (lost.length > 0) {
       problems.push(`This browser did not let the page keep ${names(lost)}. You can play it until you close the page.`);
       this.#say(problems.join(" "), true);
@@ -202,11 +206,11 @@ export class MidiFiles {
     const kept: Kept = { name, bytes };
     const same = this.#files.find((other) => isSame(other, kept));
     if (same) return same;
-    const key = keep(kept).catch((error) => {
+    const key = this.#earlier.then((earlier) => earlier.get(listed) ?? keep(kept)).catch((error) => {
       console.warn(error);
       return undefined;
     });
-    const listed = this.#numbered(kept, key);
+    const listed: MidiFile = this.#numbered(kept, key);
     this.#files.push(listed);
     return listed;
   }
@@ -216,16 +220,20 @@ export class MidiFiles {
     return { ...file, value: `file ${this.#count}`, key };
   }
 
-  async #bringBack() {
+  async #bringBack(): Promise<Map<MidiFile, IDBValidKey>> {
+    const earlier = new Map<MidiFile, IDBValidKey>();
     try {
-      const kept = await allKept();
-      // One that was opened in this moment may be there already.
-      const known = new Set(await Promise.all(this.#files.map(({ key }) => key)));
       const others: MidiFile[] = [];
-      for (const [key, file] of kept.filter(([key]) => !known.has(key))) {
-        // Somebody may have opened it in two windows of this page.
-        if ([...this.#files, ...others].some((other) => isSame(other, file))) void forget(key).catch(console.warn);
-        else others.push(this.#numbered(file, Promise.resolve(key)));
+      for (const [key, file] of await allKept()) {
+        // Somebody may have opened it again in this moment.
+        let listed = [...this.#files, ...others].find((other) => isSame(other, file));
+        if (!listed) {
+          listed = this.#numbered(file, Promise.resolve(key));
+          others.push(listed);
+        }
+        // Or in two windows of this page, before.
+        if (earlier.has(listed)) void forget(key).catch(console.warn);
+        else earlier.set(listed, key);
       }
       this.#files.unshift(...others);
     } catch (error) {
@@ -233,6 +241,7 @@ export class MidiFiles {
       console.warn(error);
     }
     if (this.#files.length > 0) this.#page.listed();
+    return earlier;
   }
 
   async #removePresent() {
