@@ -34,6 +34,7 @@ mod voice_filter;
 mod voices;
 
 pub(crate) use allpass::{VoiceRaiser, VoiceRaiserPast};
+pub(crate) use burst::level_in;
 pub use burst::{Blow, Burst, Reblow, Strokes};
 pub(crate) use carriers::{Block, Blocks, Carriers, Gains};
 pub use envelope::{Envelope, EnvelopeRates, EnvelopeTimes};
@@ -45,6 +46,7 @@ pub use line::{DelayLine, Interpolator, Path};
 pub(crate) use meetings::{Meetings, Yielding};
 pub use memory::{Memory, QUIETEST, settle};
 pub(crate) use moving_noise::{MovingNoise, Tint};
+pub(crate) use noise::white;
 pub use noise::{Noise, NoiseColour};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,

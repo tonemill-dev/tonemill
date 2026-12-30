@@ -229,6 +229,8 @@ The [resonators](06-effects.md) make something close to it from the sound that t
 
 **Loudness.** Only the level is a volume, as in the node `noise`. A note is as loud with one band as with four, dark or bright, as air or ringing. A chord is about as loud as its loudest note, as in the resonators.
 
+**Hiss.** Wind and breath are heard above every pitch too. A soft hiss for all notes together can lie over the bands. It comes and goes with the loudest note, and the bands make room for it, so nothing gets louder. By default there is none.
+
 **Movement.** Each band of each note swells and fades by itself. Gusts do the same with each of the four bands in all notes together. Both have one pace.
 
 **Notes that beat.** Where ringing bands of two notes are so close that they would tremble with each other, the weaker one fades within about two seconds, and comes back once it is alone. A note that comes slowly counts for as much as is heard of it, and one that has ended for little. Air trembles anyway, so there nothing gives way.

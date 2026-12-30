@@ -101,7 +101,7 @@ impl Noise {
 
 /// The even noise from -1 to 1 that belongs to a chance: two that have nothing in common.
 #[inline]
-pub(super) fn white(chance: Chance) -> [f64; 2] {
+pub(crate) fn white(chance: Chance) -> [f64; 2] {
     let [a, b, c, d, rest @ ..] = chance.bits().to_be_bytes();
     [[a, b, c, d], rest].map(|half| f64::from(i32::from_be_bytes(half)) / 2_147_483_648.0)
 }

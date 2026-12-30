@@ -224,20 +224,20 @@ impl<S: Sample, const LANES: usize> Carriers<S, LANES> {
             seen(&slopes[2], &slopes[3]),
         ];
         let samples = self.block;
-        let across = self.across.each_ref().map(|lane| &lane[..samples]);
-        let up = self.up.each_ref().map(|lane| &lane[..samples]);
-        let [left, right] = block.each_mut().map(|side| &mut side[..samples]);
         let since = &self.since[..samples];
-        for place in 0..samples {
-            let mut sums = [S::ZERO; 4];
-            for lane in 0..LANES {
-                let (across, up) = (across[lane][place], up[lane][place]);
-                for (sum, [one, other]) in sums.iter_mut().zip(&shares) {
-                    *sum += across * one[lane] + up * other[lane];
-                }
+        let [left, right] = block.each_mut().map(|side| &mut side[..samples]);
+        // One sine after the other, so that the compiler computes its samples side by side.
+        for lane in 0..LANES {
+            let shares = shares.map(|[one, other]| [one[lane], other[lane]]);
+            let turns = self.across[lane][..samples]
+                .iter()
+                .zip(&self.up[lane][..samples]);
+            let sides = left.iter_mut().zip(right.iter_mut());
+            for (((left, right), (across, up)), since) in sides.zip(turns).zip(since) {
+                let turned = |[one, other]: [S; 2]| *across * one + *up * other;
+                *left += turned(shares[0]) + turned(shares[2]) * *since;
+                *right += turned(shares[1]) + turned(shares[3]) * *since;
             }
-            left[place] += sums[0] + sums[2] * since[place];
-            right[place] += sums[1] + sums[3] * since[place];
         }
         for (point, whole) in self.points.iter_mut().zip(&self.whole) {
             *point = point.by(*whole);
