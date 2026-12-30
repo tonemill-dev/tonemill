@@ -887,6 +887,7 @@ fn a_note_is_the_same_at_every_rate() {
         let sound = |hz: u32, pedal: f64, noise: f64| {
             let rig = at_rate(hz)
                 .with(piano::SUSTAIN_PEDAL, Ratio(pedal))
+                .with(piano::TUNING, Semitones(0.1))
                 .with(piano::NOISE, Decibels(noise));
             ring(rig, 0.4, pitch, velocity)
         };
@@ -895,6 +896,7 @@ fn a_note_is_the_same_at_every_rate() {
             let whole_note = sound(hz, 1.0, 0.0);
             let knock = without(&sound(hz, 0.0, 0.0), &strings);
             let others = without(&sound(hz, 1.0, f64::NEG_INFINITY), &strings);
+            let damped = without(&sound(hz, 0.5, f64::NEG_INFINITY), &strings);
             let level = |sound: &[f64], from: f64, to: f64| {
                 let place = |seconds: f64| whole(seconds * f64::from(hz));
                 mean(&sound[place(from)..place(to)])
@@ -903,6 +905,7 @@ fn a_note_is_the_same_at_every_rate() {
                 ("the strings", level(&strings, 0.05, 0.4)),
                 ("the knock", level(&knock, 0.0, 0.1)),
                 ("the other strings", level(&others, 0.1, 0.4)),
+                ("those half damped", level(&damped, 0.1, 0.4)),
                 ("the beginning", level(&whole_note, 0.0, 0.004)),
                 ("what follows", level(&whole_note, 0.004, 0.012)),
             ]
