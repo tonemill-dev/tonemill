@@ -5,9 +5,9 @@ use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::unit::{Decibels, Hertz, Octaves, Ratio, Seconds, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, math};
 use tonemill_nodes::tuned_noise::{
-    ATTACK, BAND_LEVEL, BAND_TUNING, BANDWIDTH, GUSTS, HIGH_CUT, LEVEL, MOVEMENT, MOVEMENT_TIME,
-    PRESSURE_TO_LEVEL, RELEASE, RINGING, TIMBRE_TO_HIGH_CUT, TunedNoise, VELOCITY_TO_LEVEL, VOICES,
-    WIDTH,
+    ATTACK, BAND_LEVEL, BAND_TUNING, BANDWIDTH, GUSTS, HIGH_CUT, HISS, LEVEL, MOVEMENT,
+    MOVEMENT_TIME, PRESSURE_TO_LEVEL, RELEASE, RINGING, TIMBRE_TO_HIGH_CUT, TunedNoise,
+    VELOCITY_TO_LEVEL, VOICES, WIDTH,
 };
 
 use crate::every_instrument::{amount, change, end, start};
@@ -413,6 +413,7 @@ fn nothing_of_a_chord_is_left_after_a_silence() {
     let sound = |chord: Vec<(usize, NoteAction)>| {
         let rig = still(HZ)
             .with(RELEASE, Seconds(0.05))
+            .with(HISS, Decibels(-6.0))
             .with(MOVEMENT, Ratio(1.0))
             .with(MOVEMENT_TIME, Seconds(1.0));
         let last = 9_600;
@@ -429,6 +430,62 @@ fn nothing_of_a_chord_is_left_after_a_silence() {
         [(0, note), (2_400, end(id))]
     });
     assert_eq!(sound(chord.collect()), sound(Vec::new()));
+}
+
+#[test]
+fn the_hiss_is_the_same_for_all_notes_and_falls_above_the_high_cut() {
+    for hz in [44_100, 192_000] {
+        for (pitch, cut) in [(45.0, 1_000.0), (69.0, 1_000.0), (45.0, 4_000.0)] {
+            let sound = left(
+                plain(hz)
+                    .with(HIGH_CUT, Hertz(cut))
+                    .with(HISS, Decibels(-20.0))
+                    .play(held(&[(pitch, 1.0), (pitch - 12.0, 0.8)])),
+                10,
+            );
+            let powers = Powers::new(&sound, hz);
+            // White noise behind such a cut is as loud as a wall that is 1.11 times as high lets through.
+            let even = -20.0 + db(0.06) - 0.5 * db(1.11 * cut);
+            for octaves in [0.0, 1.0, 2.0] {
+                let middle = cut * math::exp2(octaves);
+                let level = powers.density([0.95 * middle, 1.05 * middle]);
+                let wrong = level - (even - 0.5 * db(1.0 + math::exp2(4.0 * octaves)));
+                assert!(wrong.abs() < 1.5, "{pitch}, {cut} Hz at {hz}: {wrong} dB");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_hiss_comes_and_goes_with_the_notes_and_leaves_them_as_loud() {
+    let loud = |hiss: Decibels, width: f64| {
+        let rig = plain(HZ)
+            .with(HISS, hiss)
+            .with(HIGH_CUT, Hertz(10_000.0))
+            .with(WIDTH, Ratio(width));
+        mean(&left(rig.play(held(&[(81.0, 1.0)])), 10))
+    };
+    for width in [0.0, 1.0] {
+        let louder = loud(Decibels(0.0), width) - loud(SILENCE, width);
+        assert!(louder.abs() < 0.5, "{width}: {louder} dB");
+    }
+
+    // The bands lie far below what is measured here.
+    let rig = plain(HZ)
+        .with(HISS, Decibels(0.0))
+        .with(RELEASE, Seconds(1.0))
+        .with(HIGH_CUT, Hertz(10_000.0))
+        .play(vec![(0, start(1, 45.0, 1.0)), (96_000, end(1))]);
+    let sound = left(rig, 5);
+    let level = |from: usize| {
+        let powers = Powers::new(&sound[from..from + 16_384], HZ);
+        powers.density([5_000.0, 8_000.0])
+    };
+    // The note ends after a second.
+    let [held, soon, later] = [24_000, 52_800, 72_000].map(level);
+    assert!((soon - later - 24.0).abs() < 2.0, "{soon}, {later}");
+    assert!(held - soon > 6.0, "{held}, {soon}");
+    assert!(sound[200_000..].iter().all(|one| *one == 0.0));
 }
 
 #[test]
@@ -613,38 +670,90 @@ fn the_player_changes_level_colour_and_pitch() {
     assert!(share > 0.95, "{share}");
 }
 
-/// How loud the highest octaves are at most in a short part, while a parameter leaps again and again.
-fn highs<T: ParameterType>(key: Key<T>, ends: [T; 2]) -> f64 {
-    let dark = still(HZ)
+/// A held note of ringing bands, none of which is as high as a tick.
+fn dark() -> Rig<f64> {
+    still(HZ)
         .with(RINGING, Ratio(1.0))
         .with(BAND_LEVEL.at(3), SILENCE)
         .play(held(&[(57.0, 1.0)]))
-        .steps(6_000);
-    let sound = dark.run_with(&[], |step, time, control| {
-        if step >= 300 && step % 50 == 0 {
-            let value = ends[step / 50 % 2];
+        .steps(6_000)
+}
+
+/// The left side while a parameter leaps again and again, from step 300 on after so many steps.
+fn leaping<T: ParameterType>(rig: &Rig<f64>, every: usize, key: Key<T>, ends: [T; 2]) -> Vec<f64> {
+    let sound = rig.run_with(&[], |step, time, control| {
+        if step >= 300 && step % every == 0 {
+            let value = ends[step / every % 2];
             control.send_value(NODE, key, time, value).expect("room");
         }
     });
-    tick(&sound.sound[0], HZ, 12_000)
+    sound.sound.into_iter().next().expect("a side")
 }
 
-/// Nothing of the ringing bands is as high as a tick.
+/// How loud the highest octaves are at most in a short part, while a parameter leaps.
+fn highs<T: ParameterType>(rig: &Rig<f64>, key: Key<T>, ends: [T; 2]) -> f64 {
+    tick(&leaping(rig, 50, key, ends), HZ, 12_000)
+}
+
 #[test]
 fn no_parameter_ticks_when_it_leaps() {
     let ticks = [
-        highs(BAND_LEVEL.at(1), [Decibels(0.0), SILENCE]),
-        highs(RINGING, [Ratio(1.0), Ratio(0.0)]),
-        highs(HIGH_CUT, [Hertz(40_000.0), Hertz(100.0)]),
-        highs(MOVEMENT, [Ratio(0.0), Ratio(1.0)]),
-        highs(GUSTS, [Ratio(0.0), Ratio(1.0)]),
-        highs(WIDTH, [Ratio(0.0), Ratio(1.0)]),
-        highs(BANDWIDTH, [Hertz(50.0), Hertz(500.0)]),
+        highs(&dark(), BAND_LEVEL.at(1), [Decibels(0.0), SILENCE]),
+        highs(&dark(), RINGING, [Ratio(1.0), Ratio(0.0)]),
+        highs(&dark(), HIGH_CUT, [Hertz(40_000.0), Hertz(100.0)]),
+        highs(&dark(), MOVEMENT, [Ratio(0.0), Ratio(1.0)]),
+        highs(&dark(), GUSTS, [Ratio(0.0), Ratio(1.0)]),
+        highs(&dark(), WIDTH, [Ratio(0.0), Ratio(1.0)]),
+        highs(&dark(), BANDWIDTH, [Hertz(50.0), Hertz(500.0)]),
     ];
     assert!(ticks.iter().all(|tick| *tick < -65.0), "{ticks:?}");
     // It goes in a line within a control step, as in every node.
-    let level = highs(LEVEL, [Decibels(0.0), SILENCE]);
+    let level = highs(&dark(), LEVEL, [Decibels(0.0), SILENCE]);
     assert!(level < -45.0, "{level}");
+
+    // The hiss is as dark as it can be, and still in the highs a little.
+    let hiss = || {
+        let one = (1..3).fold(dark(), |rig, band| rig.with(BAND_LEVEL.at(band), SILENCE));
+        one.with(HIGH_CUT, Hertz(100.0)).with(HISS, Decibels(0.0))
+    };
+    let still = highs(&hiss(), WIDTH, [Ratio(1.0); 2]);
+    let ticks = [
+        highs(&hiss(), HISS, [Decibels(0.0), SILENCE]),
+        highs(&hiss(), WIDTH, [Ratio(0.0), Ratio(1.0)]),
+        highs(&hiss(), BAND_LEVEL.at(0), [Decibels(0.0), SILENCE]),
+    ];
+    assert!(
+        ticks.iter().all(|tick| *tick < still + 2.0),
+        "{ticks:?}, {still}"
+    );
+}
+
+/// A gain for a narrow band would make a wide one far too loud.
+#[test]
+fn no_leap_of_the_high_cut_makes_the_hiss_louder() {
+    for hiss in [0.0, -12.0] {
+        for ends in [[40_000.0, 100.0], [10_000.0, 1_000.0]] {
+            let rig = still(HZ).with(HISS, Decibels(hiss));
+            let rig = rig.play(held(&[(57.0, 1.0)])).steps(12_000);
+            let sound = leaping(&rig, 150, HIGH_CUT, ends.map(Hertz));
+            // The level of parts of 5 ms at so many samples from the leaps down, or up.
+            let level = |down: bool, from: usize| {
+                let leaps = (3..79).filter(|leap| (leap % 2 == 1) == down);
+                let parts = leaps.flat_map(|leap| &sound[leap * 4_800 + from..][..240]);
+                mean(&parts.copied().collect::<Vec<_>>())
+            };
+            for down in [false, true] {
+                let usual = level(down, 4_000);
+                for from in [0, 240, 480, 960, 1_920] {
+                    let louder = level(down, from) - usual;
+                    assert!(
+                        louder < 2.0,
+                        "{hiss}, {ends:?}, {down}, {from}: {louder} dB"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

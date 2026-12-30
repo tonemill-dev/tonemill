@@ -260,8 +260,8 @@ const DIGESTS: [&str; 14] = [
     "synthesizer with two voices: C865E523A99A90A4",
     "synthesizer without drive: 37B6AFF87FA297AA",
     "resonators with two voices: 1A9F7F19FF2F4143",
-    "tuned noise: 787EF04A290E8355",
-    "tuned noise with two voices: 90F81F0E144E84BC",
+    "tuned noise: 2E660F6D08D3B24D",
+    "tuned noise with two voices: EEB389EAA0ECB5BD",
 ];
 
 #[test]

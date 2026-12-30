@@ -17,6 +17,7 @@
 //!     .with_value(tuned_noise::RELEASE, Seconds(8.0));
 //! ```
 
+mod hiss;
 #[cfg(feature = "presets")]
 mod presets;
 
@@ -31,6 +32,7 @@ use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Hertz, Octaves, Ratio, Seconds, Semitones};
 use tonemill_core::{ControlStep, Layout, Line, Note, NoteEvent, Sample, SampleRate, math};
 
+use self::hiss::Hiss;
 use crate::common::{
     Following, decibels, level, line, octaves, ratio, scale, seconds, semitones, steps_per_second,
 };
@@ -67,6 +69,13 @@ pub const RINGING: Key<Ratio> = Key::new("ringing");
 /// A narrow band has a clear pitch and flutters a little, a wide one hisses. None is wider than its pitch in
 /// hertz.
 pub const BANDWIDTH: Key<Hertz> = Key::new("bandwidth");
+/// The parameter for a soft hiss over all notes, as wind or breath has it beside any pitch, from silence,
+/// where it begins, to 0 dB, where it is as loud as they are.
+///
+/// It comes and goes with the loudest note, and gets weaker above the [`HIGH_CUT`] as the bands do, but is the
+/// same for all pitches. The bands make room for it, so the sound stays about as loud. Even -40 dB of it are
+/// heard where nothing else has highs.
+pub const HISS: Key<Decibels> = Key::new("hiss");
 /// The parameter for the frequency above which bands get weaker, by 12 dB with each octave, from 100 to
 /// 40,000 Hz. It begins at 1,800. The note stays as loud, so it gets darker and not softer.
 pub const HIGH_CUT: Key<Hertz> = Key::new("high cut");
@@ -169,7 +178,13 @@ impl NodeType for TunedNoise {
     }
 }
 
-fn parameters() -> Result<Vec<Description>, NodeError> {
+type Described = Result<Vec<Description>, NodeError>;
+
+fn parameters() -> Described {
+    Ok([of_the_noise()?, of_the_notes()?].concat())
+}
+
+fn of_the_noise() -> Described {
     let hertz = |key, text, [low, high]: [f64; 2], default| -> Result<Description, NodeError> {
         let hertz = Description::number(key, text, Hertz(low)..=Hertz(high), Hertz(default))?;
         Ok(hertz.logarithmic()?.in_steps_of(Hertz(1.0))?)
@@ -202,6 +217,12 @@ fn parameters() -> Result<Vec<Description>, NodeError> {
             [50.0, 500.0],
             70.0,
         )?,
+        level(
+            HISS,
+            "How loud a hiss over all notes is beside them, as of wind or breath.",
+            0.0,
+            f64::NEG_INFINITY,
+        )?,
         hertz(
             HIGH_CUT,
             "Above this frequency the bands get weaker, which makes high notes as dark as low ones.",
@@ -230,6 +251,11 @@ fn parameters() -> Result<Vec<Description>, NodeError> {
             "How much the noise differs between left and right, from the middle to all around.",
             0.9,
         )?,
+    ])
+}
+
+fn of_the_notes() -> Described {
+    Ok(vec![
         seconds(
             ATTACK,
             "How long a note takes to come.",
@@ -278,6 +304,7 @@ struct Places {
     levels: [Place<Decibels>; BANDS],
     ringing: Place<Ratio>,
     bandwidth: Place<Hertz>,
+    hiss: Place<Decibels>,
     high_cut: Place<Hertz>,
     movement: Place<Ratio>,
     gusts: Place<Ratio>,
@@ -312,6 +339,7 @@ struct Now {
 
 /// What the chance of the node and of a note is for.
 const GUST: u64 = 0;
+const HISSES: u64 = 1;
 const SWINGS: u64 = 0;
 const PHASES: u64 = 1;
 const BEGIN: u64 = 2;
@@ -589,13 +617,17 @@ impl<S: Sample> Tones<S> for Bands<S> {
     }
 }
 
-/// The gain by which notes of these levels are no louder than the loudest one of them, as their powers add up.
-fn crowd(levels: impl Iterator<Item = f64>) -> f64 {
+/// The level of the loudest one of some notes, and the gain by which all of them are no louder than that, as
+/// their powers add up.
+fn crowd(levels: impl Iterator<Item = f64>) -> [f64; 2] {
     let powers = levels.map(|level| level * level);
     let (all, most) = powers.fold((0.0, 0.0), |(all, most), power| {
         (all + power, math::max(most, power))
     });
-    if all > 0.0 { (most / all).sqrt() } else { 1.0 }
+    [
+        most.sqrt(),
+        if all > 0.0 { (most / all).sqrt() } else { 1.0 },
+    ]
 }
 
 /// What all notes share.
@@ -632,6 +664,7 @@ impl<S: Sample> MakeNode<S> for TunedNoise {
                 levels: bands.map(|(_, level)| level),
                 ringing: start.place(RINGING)?,
                 bandwidth: start.place(BANDWIDTH)?,
+                hiss: start.place(HISS)?,
                 high_cut: start.place(HIGH_CUT)?,
                 movement: start.place(MOVEMENT)?,
                 gusts: start.place(GUSTS)?,
@@ -656,7 +689,10 @@ impl<S: Sample> MakeNode<S> for TunedNoise {
             following: fixed.following,
             level: [0.0; 2],
             crowd: [1.0; 2],
+            loudest: 0.0,
+            hissing: 0.0,
             attack: 0.0,
+            hiss: Hiss::new(rate, step),
             is_silent: true,
             meetings: Meetings::new(voices.places() * BANDS),
             sounds: Strikes::new(&voices, rate, step, || Sound::new(Bands::new(fixed, rate))),
@@ -684,6 +720,10 @@ struct Running<S> {
     /// louder than one.
     level: [f64; 2],
     crowd: [f64; 2],
+    /// The strength of the loudest note and the gain of the hiss at the end of the control step.
+    loudest: f64,
+    hissing: f64,
+    hiss: Hiss,
     is_silent: bool,
     voices: Voices,
     sounds: Strikes<Sound<Bands<S>, S>, S>,
@@ -751,7 +791,8 @@ impl<S: Sample> Running<S> {
             let sounds = &self.sounds;
             let loud = self.voices.sounding();
             let loud = loud.map(|(place, _)| sounds.peek(place).tones.loud);
-            self.crowd = [crowd(loud); 2];
+            let [_, crowd] = crowd(loud);
+            self.crowd = [crowd; 2];
         }
     }
 }
@@ -806,7 +847,7 @@ impl<S: Sample> Node<S> for Running<S> {
             let sound = sounds.peek(place);
             sound.envelope.level() * sound.tones.loud
         });
-        let crowd = crowd(loud);
+        let [loudest, crowd] = crowd(loud);
         let before = if self.is_silent { crowd } else { self.crowd[1] };
         self.crowd = [before, self.following.go(before, crowd, false)];
         for (place, voice) in self.voices.sounding() {
@@ -815,12 +856,33 @@ impl<S: Sample> Node<S> for Running<S> {
         }
         let level = controls.parameter(self.places.level);
         self.level = [level.before, level.now].map(|level| math::db_to_gain(level.0));
+        let wanted = math::db_to_gain(controls.parameter(self.places.hiss).now.0);
+        let go = |from, to| self.following.go(from, to, self.is_silent);
+        let hiss = [
+            if self.is_silent { wanted } else { self.hissing },
+            go(self.hissing, wanted),
+        ];
+        self.hissing = hiss[1];
+        // The last note has faded by itself.
+        let is_over = self.voices.sounding().next().is_none();
+        self.loudest = if is_over {
+            loudest
+        } else {
+            go(self.loudest, loudest)
+        };
+        for (level, hiss) in self.level.iter_mut().zip(hiss) {
+            // As loud together as without it.
+            *level /= (1.0 + hiss * hiss).sqrt();
+        }
+        let now = &self.shared.now;
+        let loud = LOUD * self.loudest * hiss[1] * self.level[1];
+        self.hiss.begin(loud, now.shares, now.high_cut);
     }
 
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
-            let first = piece.offset();
+            let (chance, sample, first) = (piece.chance(), piece.sample(), piece.offset());
             self.hear(piece.chance(), piece.notes(), piece.sample(), first);
             let full = Line::new(1.0, 1.0, self.step);
             let rates = &self.rates;
@@ -834,15 +896,19 @@ impl<S: Sample> Node<S> for Running<S> {
             let gains = std::array::from_fn(|end| self.level[end] * self.crowd[end]);
             line(gains, self.step).write(first, levels);
             let mut output = piece.output(self.output);
-            let sides = output.channel_array_mut::<2>().expect("it is stereo");
-            for (side, sum) in sides.into_iter().zip(sum) {
+            let mut sides = output.channel_array_mut::<2>().expect("it is stereo");
+            for (side, sum) in sides.iter_mut().zip(sum) {
                 scale(side, sum, levels);
             }
+            self.hiss.add_to(chance.of(HISSES), sample, first, sides);
         }
     }
 
     fn end_step(&mut self) -> Activity {
-        let activity = self.sounds.end_step(&mut self.voices);
+        let mut activity = self.sounds.end_step(&mut self.voices);
+        if !self.hiss.is_silent() {
+            activity = Activity::Sounding;
+        }
         self.is_silent = activity == Activity::Resting;
         activity
     }

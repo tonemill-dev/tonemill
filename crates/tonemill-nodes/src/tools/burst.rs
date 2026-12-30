@@ -58,7 +58,7 @@ impl Strokes {
 }
 
 /// The gain that gives white noise this mean level in a band.
-fn level_in([low, high]: [f64; 2], level: f64) -> f64 {
+pub(crate) fn level_in([low, high]: [f64; 2], level: f64) -> f64 {
     /// The mean level of white noise at 48 kHz, whose pitches go up to 24 kHz.
     const WHITE: f64 = 0.577_350_269_189_625_8;
     /// A cut lets as much noise pass as a wall that is so much higher.
