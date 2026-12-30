@@ -1858,6 +1858,38 @@ mod tests {
         }
     }
 
+    /// A tempo on every tick, thousands in each piece of sound, leaves room for the notes.
+    #[test]
+    fn a_tempo_that_trembles_does_not_stop_the_engine() {
+        let mut track = vec![(0, key(1, 60, 100))];
+        track.extend((0..50_000).map(|count| (1, tempo([1000, 990][count % 2]))));
+        track.push((1, key(1, 60, 0)));
+        let mut engine = engine("sub-bass", "Slow line");
+        engine
+            .open(&file(1, 32_767, &[track]))
+            .expect("a valid file");
+        engine.play().expect("a valid file");
+        assert_eq!(strikes(&run(&mut engine, 50).events).len(), 1);
+    }
+
+    /// A file writes a move as steps. Without a way between them, each would be a click in a soft bass.
+    #[test]
+    fn steps_of_a_file_make_no_clicks() {
+        let mut track = vec![(0, key(1, 45, 100))];
+        track.extend((0..40).map(|count| (48, vec![0xd0, [127, 0][count % 2]])));
+        track.push((48, key(1, 45, 0)));
+        let mut engine = opened(&[track]);
+        engine.play().expect("a valid file");
+        run(&mut engine, 300);
+        let mut sound = run(&mut engine, 1_500).channels[0].clone();
+        // Differences of differences leave little of the bass, and much of a click.
+        for _ in 0..4 {
+            sound = sound.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        }
+        let clicks = decibels(&sound);
+        assert!(clicks < -67.0, "{clicks} dB");
+    }
+
     /// The strongest sample of a channel, in decibels.
     fn decibels(sound: &[f32]) -> f64 {
         20.0 * f64::from(peak(sound)).max(1e-9).log10()
@@ -1890,6 +1922,27 @@ mod tests {
             let losses = [at_once, soon].map(|changed| held - changed);
             assert!(losses[0] > least && losses[1] > least, "{name}: {losses:?}");
         }
+    }
+
+    /// More strokes at one time than a piece of sound takes, and the strings still have the last one.
+    #[test]
+    fn a_pedal_that_trembles_ends_where_the_file_has_it() {
+        let [up, down] = [5000, 5001].map(|strokes: u32| {
+            let mut track = vec![(0, key(1, 45, 100))];
+            for count in 0..strokes {
+                let after = if count == 0 { 240 } else { 0 };
+                track.push((after, control(1, 64, if count % 2 == 0 { 127 } else { 0 })));
+            }
+            track.extend([(480, key(1, 45, 0)), (1920, key(1, 100, 1))]);
+            track.push((10, key(1, 100, 0)));
+            let mut engine = opened(&[track]);
+            let piano = instruments::find("piano").expect("it is there");
+            engine.select(piano, "").expect("the defaults");
+            engine.play().expect("a valid file");
+            run(&mut engine, 1_800);
+            decibels(&run(&mut engine, 300).channels[0])
+        });
+        assert!(down > up + 40.0, "{down} {up}");
     }
 
     /// Whatever played before, a file or a melody begins as if nothing had: the pedal was up, nothing

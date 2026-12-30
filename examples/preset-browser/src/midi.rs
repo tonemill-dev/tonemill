@@ -986,17 +986,18 @@ mod tests {
         assert_eq!(bends, [-12.5, -WIDEST_RANGE, 0.0]);
     }
 
-    /// Which channels have a single note each: so many from the second one on, for which the first speaks.
-    fn single(count: u8) -> Vec<After> {
+    /// Which channels have a single note each: so many beside the first or the last one, which speaks for
+    /// them.
+    fn single(speaker: u8, count: u8) -> Vec<After> {
         let values = [(101, 0), (100, 6), (6, count)].into_iter();
-        let zone = values.map(|(controller, value)| (0, control(1, controller, value)));
+        let zone = values.map(|(controller, value)| (0, control(speaker, controller, value)));
         zone.collect()
     }
 
     /// Its hands move all notes of the zone, and add to what each finger does.
     #[test]
     fn one_channel_speaks_for_those_with_a_single_note() {
-        let mut track = single(3);
+        let mut track = single(1, 3);
         // How far one of them bends holds for the others too. The fifth channel is none of them.
         track.extend([(101, 0), (100, 0), (6, 24)].map(|(what, to)| (0, control(3, what, to))));
         for channel in [2, 3, 5] {
@@ -1027,17 +1028,41 @@ mod tests {
         assert_eq!(moves(&file.score(&[false, false, false, true])), []);
 
         // Another zone takes the place of the one before.
-        let mut track = [single(3), single(1)].concat();
+        let mut track = [single(1, 3), single(1, 1)].concat();
         for channel in [2, 3] {
             track.extend([(0, bend(channel, 4096)), (0, key(channel, 60, 100))]);
         }
         assert_eq!(bends(&read(&[track])), [24.0, 1.0]);
+
+        // The last channel speaks for those before it.
+        let mut track = single(16, 2);
+        for channel in [2, 13, 14, 15] {
+            track.extend([(0, bend(channel, 4096)), (0, key(channel, 60, 100))]);
+        }
+        assert_eq!(bends(&read(&[track])), [1.0, 1.0, 24.0, 24.0]);
+    }
+
+    /// A note begins with what holds at its start, and hears what comes after it, however soon.
+    #[test]
+    fn a_note_hears_a_bend_that_follows_at_once() {
+        let file = read(&[vec![
+            (0, key(1, 60, 100)),
+            (480, bend(1, 4096)),
+            (0, key(1, 64, 100)),
+            (1, bend(1, 0)),
+            (480, key(1, 60, 0)),
+            (0, key(1, 64, 0)),
+        ]]);
+        assert_eq!(notes(&file)[1].3, 1.0);
+        let part = Who::Part(0);
+        let expected = [(480, part, To::Bend(1.0)), (481, part, To::Bend(0.0))];
+        assert_eq!(moves(&file.score(&[true])), expected);
     }
 
     /// Each note on a channel of its own, as keyboards write them that feel each finger.
     #[test]
     fn channels_with_a_single_note_bend_far_and_share_a_pedal() {
-        let mut track = single(15);
+        let mut track = single(1, 15);
         track.push((0, control(1, 64, 127)));
         for channel in [2, 10] {
             track.push((0, bend(channel, 4096)));
