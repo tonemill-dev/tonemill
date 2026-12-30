@@ -168,6 +168,11 @@ impl<S: Sample> Node<S> for Running<S> {
         stretch.set_cv(self.mean_output, decibels(shown(mean, QUIETEST * QUIETEST)));
     }
 
+    fn go_on_from(&mut self, old: &Self) {
+        self.peak = math::max(self.peak, old.peak);
+        self.mean.go_on_from(&old.mean);
+    }
+
     fn end_step(&mut self) -> Activity {
         let is_silent = self.mean.end_step() && self.peak.into() < QUIETEST;
         if is_silent {

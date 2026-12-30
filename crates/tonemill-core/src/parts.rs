@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::repeat_n;
-use std::ops::Range;
 use std::sync::Arc;
 
 use crate::Layout;
@@ -10,7 +9,6 @@ use crate::condition::ParameterNumber;
 use crate::crossing::step_of;
 use crate::edit::EditNumber;
 use crate::exchange::Returned;
-use crate::fade::spans;
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::node::{NodeDescription, NodeLayouts, Session};
 use crate::parameter::Kind;
@@ -195,19 +193,6 @@ impl Reach {
                     look(&mut of_edges, place(way.from), way.delay);
                     look(&mut of_gains, Kept::Value(way.gain), way.lag);
                 }
-                if !link.is_for_notes() {
-                    continue;
-                }
-                // Notes that come while their edge waits for others to fade out wait as well.
-                let mut next: Option<(EdgeKey, u64)> = None;
-                for (layer, span) in link.spans().filter(|(_, span)| !span.is_empty()) {
-                    let Some(way) = &layer.way else { continue };
-                    if let Some((_, begin)) = next.filter(|(edge, _)| *edge == way.key()) {
-                        let waits = begin - span.end;
-                        look(&mut of_edges, place(way.from), way.delay + waits);
-                    }
-                    next = Some((way.key(), span.start));
-                }
             }
         }
         of_edges.append(&mut of_nodes);
@@ -295,8 +280,9 @@ pub(crate) struct Part {
     pub(crate) lags: Vec<Lag>,
     /// In the order of their places.
     pub(crate) links: Vec<Link>,
-    /// If it is no longer in the graph.
-    pub(crate) leaves: Option<Leaving>,
+    /// The edit that has taken it out of the graph. Once the fades of that one are over, which is when
+    /// those of all earlier ones are, it is of no use any more.
+    pub(crate) leaves: Option<EditNumber>,
 }
 
 /// By how many samples a node hears the music later, from some moment on.
@@ -306,15 +292,6 @@ pub(crate) struct Lag {
     /// How it takes the place of the one before it, or how a new node begins. `None` if it has done
     /// so.
     pub(crate) coming: Option<Coming>,
-}
-
-/// When a part is of no use any more.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Leaving {
-    /// Once the fades of this one are over, which is when those of all earlier ones are.
-    pub(crate) edit: EditNumber,
-    /// The sample at which the fades are over, as far as the control side can tell.
-    pub(crate) end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -378,6 +355,9 @@ pub(crate) enum Entrance {
     /// It is whole from its first sample on if its output was [silent](crate::schedule::AudioOut)
     /// before, as at the attack of an instrument. Otherwise it fades in.
     Begins,
+    /// The same for a new effect that passes on what was there before it. If its reader has only just
+    /// begun to hear that, it hears no more of it through the effect than without.
+    PassesOn,
     /// It is whole from its first sample on, while what was there fades out.
     AtOnce,
     /// It has always been there for its reader, which is new as well.
@@ -419,23 +399,6 @@ impl Layer {
 impl Link {
     pub(crate) const fn is_for_notes(&self) -> bool {
         matches!(self.place, LinkPlace::Notes { .. })
-    }
-
-    /// The first sample from which on one of its layers has to be computed before the reader.
-    pub(crate) fn needs_from(&self, layer: &Layer) -> u64 {
-        match layer.coming {
-            Some(coming) if coming.entrance == Entrance::WasThere && !self.is_for_notes() => {
-                coming.fade.sample
-            }
-            _ => layer.begin(),
-        }
-    }
-
-    /// The samples in which each layer [counts](spans), as far as the control side can tell, from the
-    /// last one to the first.
-    pub(crate) fn spans(&self) -> impl Iterator<Item = (&Layer, Range<u64>)> {
-        let layers = self.layers.iter().rev();
-        spans(layers.map(|layer| (layer, layer.begin())))
     }
 
     /// The first sample from which on one of its layers has faded in, as far as the control side can tell.
@@ -530,7 +493,7 @@ impl Part {
 
     /// The part without what these fades have replaced. `None` if it was itself one of that.
     fn settled(this: &Arc<Self>, is_over: impl Fn(EditNumber) -> bool) -> Option<Arc<Self>> {
-        if this.leaves.is_some_and(|leaves| is_over(leaves.edit)) {
+        if this.leaves.is_some_and(&is_over) {
             return None;
         }
         let is_over =
@@ -646,7 +609,6 @@ impl Parts {
             self.old_gains.remove(slot);
         }
         self.reach.forget(gone);
-        self.rest.forget(gone);
     }
 
     /// The most events for notes that edges can bring to one node in one control step. It hears old

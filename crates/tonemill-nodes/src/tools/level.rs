@@ -257,6 +257,27 @@ impl MeanLevel {
         }
         channels.end();
     }
+
+    /// Takes over what another one has heard if that is louder, as a node does that
+    /// [goes on from another one](tonemill_core::node::Node::go_on_from). Both can be made for other
+    /// channels and times. As the level is that of the loudest channel, all begin there.
+    pub fn go_on_from(&mut self, old: &Self) {
+        let loudest = |values: fn(&Means) -> [f64; 2]| {
+            let values = old.means.iter().flat_map(values);
+            values.fold(0.0, math::max)
+        };
+        let turned = loudest(|means| means.turned);
+        let stages = [
+            loudest(|means| means.stages[0]),
+            loudest(|means| means.stages[1]),
+        ];
+        for means in &mut self.means {
+            means.turned = means.turned.map(|own| math::max(own, turned));
+            for (own, stage) in means.stages.iter_mut().zip(stages) {
+                *own = own.map(|own| math::max(own, stage));
+            }
+        }
+    }
 }
 
 impl Memory for MeanLevel {

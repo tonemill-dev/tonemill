@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::Sample;
 use crate::node::{
-    EndLayouts, MakeNode, Node, NodeDescription, NodeError, NodeType, Session, Start,
+    AnyNode, EndLayouts, MakeNode, NodeDescription, NodeError, NodeType, Session, Start,
 };
 use crate::nodes::{Sink, Source};
 use crate::parameter::{Descriptions, Values, ValuesError, is_blank};
@@ -165,7 +165,7 @@ pub(crate) enum Make<S> {
 /// A node type with settings that it has read.
 pub(crate) trait Author<S> {
     fn check_layouts(&self, layouts: EndLayouts<'_>) -> Result<(), NodeError>;
-    fn make(&self, start: &Start<'_>) -> Result<Box<dyn Node<S>>, NodeError>;
+    fn make(&self, start: &Start<'_>) -> Result<Box<dyn AnyNode<S>>, NodeError>;
 }
 
 struct Settled<T: NodeType> {
@@ -178,7 +178,7 @@ impl<S: Sample, T: MakeNode<S>> Author<S> for Settled<T> {
         self.node_type.check_layouts(&self.settings, layouts)
     }
 
-    fn make(&self, start: &Start<'_>) -> Result<Box<dyn Node<S>>, NodeError> {
+    fn make(&self, start: &Start<'_>) -> Result<Box<dyn AnyNode<S>>, NodeError> {
         Ok(Box::new(self.node_type.make(&self.settings, start)?))
     }
 }

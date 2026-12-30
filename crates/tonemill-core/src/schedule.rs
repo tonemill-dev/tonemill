@@ -6,18 +6,19 @@ use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
 use crate::condition::{ParameterNumber, Recipient};
+use crate::crossing::Heir;
 use crate::edit::EditNumber;
 use crate::fade::{Arrival, Fades};
 use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::{LiveValue, Stand};
-use crate::node::{Node, Session, Signal};
+use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::{self, Description, Descriptions};
 use crate::parts::{Coming, EdgeKey, Layer, LinkPlace, Name, Part, PartKind, Parts, Way};
 use crate::past::{NotePast, Onset, Past, Taken};
 use crate::unit::Unit;
 use crate::{
-    AudioBuffer, Conversion, Flicks, Layout, Line, NoteBuffer, NoteEvent, NoteOrigin, Sample,
-    Transport, TransportBuffer,
+    AudioBuffer, Conversion, Flicks, Layout, Line, NoteAction, NoteBuffer, NoteEvent, NoteOrigin,
+    Sample, Transport, TransportBuffer,
 };
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
@@ -177,19 +178,6 @@ pub(crate) fn clusters(count: usize, edges: &[(usize, usize)]) -> Vec<Option<usi
         .collect()
 }
 
-/// The number of its [cluster](clusters) for each node that is on a loop of these edges. Nodes with
-/// the same number count as one.
-pub(crate) fn on_loops(numbers: &BySlot<usize>, edges: &[(Slot, Slot)]) -> BySlot<usize> {
-    let count = numbers.iter().map(|(_, number)| number + 1).max();
-    let edges = edges
-        .iter()
-        .map(|(from, to)| (numbers[*from], numbers[*to]));
-    let clusters = clusters(count.unwrap_or(0), &edges.collect::<Vec<_>>());
-    let nodes = numbers.iter();
-    let nodes = nodes.filter_map(|(slot, number)| Some((slot, clusters[*number]?)));
-    nodes.collect()
-}
-
 /// A place that nothing else takes for as long as something is in it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Slot {
@@ -233,11 +221,6 @@ impl<T> Default for BySlot<T> {
 }
 
 impl<T> BySlot<T> {
-    /// A number for each place in which something is, from 0 on.
-    pub(crate) fn numbers(&self) -> BySlot<usize> {
-        self.iter().map(|(slot, _)| slot).zip(0..).collect()
-    }
-
     pub(crate) fn get(&self, slot: Slot) -> Option<&T> {
         let segment = self.0.get(slot.segment as usize)?;
         segment.get(slot.index as usize)?.as_ref()
@@ -645,9 +628,26 @@ pub(crate) struct Fault {
 pub(crate) enum Role<S> {
     Source(Gathered<S>),
     Sink,
-    Node(Box<dyn Node<S>>),
+    Node(Box<dyn AnyNode<S>>),
     /// There is no node.
     Vacant,
+}
+
+impl<S: Sample> Places<Running<S>> {
+    /// Lets a new node go on from the one in whose place it comes, before it computes this control step.
+    pub(crate) fn hand_over(&mut self, heir: &Heir, number: u64) {
+        let mut role = std::mem::replace(&mut self[heir.new].role, Role::Vacant);
+        if let (Role::Node(new), Role::Node(old)) = (&mut role, &self[heir.old].role) {
+            // Not that of the box.
+            new.go_on_from_any((**old).as_any());
+        }
+        let new = &mut self[heir.new];
+        new.role = role;
+        // What it has taken over can fall also while nothing reaches it.
+        new.rests = false;
+        // It can have worked something out from what it had before.
+        new.stirred = number;
+    }
 }
 
 /// What the application has brought for the next control step of a source.
@@ -1101,10 +1101,34 @@ pub(crate) struct Hands<S> {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct NotePlace {
     pub(crate) sample: u64,
+    /// False for the end of all notes, unless something else came from the same place at this sample
+    /// before it. A node can hand such ends on without a look at where they came from, so what begins
+    /// elsewhere at the same sample comes after them.
+    pub(crate) is_after_ends: bool,
     /// The edge, or `None` for what the application sent.
     pub(crate) edge: Option<usize>,
     /// `None` for the end of all notes, where another edge takes the place of this one.
     pub(crate) event: Option<usize>,
+}
+
+impl NotePlace {
+    /// The place of an event that comes after these.
+    pub(crate) fn after(
+        others: &[Self],
+        sample: u64,
+        edge: Option<usize>,
+        (event, note): (usize, &NoteEvent),
+    ) -> Self {
+        let is_same = |other: &&Self| (other.sample, other.edge) == (sample, edge);
+        let last = others.last().filter(is_same);
+        let is_end = matches!(note.action, NoteAction::AllEnd);
+        Self {
+            sample,
+            is_after_ends: !is_end || last.is_some_and(|last| last.is_after_ends),
+            edge,
+            event: Some(event),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1323,10 +1347,18 @@ impl Plan {
 }
 
 impl<S: Sample> Wiring<S> {
+    /// The first sample at which something reaches the inputs for sound of a new node. `None` if nothing
+    /// leads there.
+    pub(crate) fn first_sound(&self, fades: &Fades<S>) -> Option<u64> {
+        let edges = self.inputs.audio.iter().flat_map(|input| &input.edges);
+        let ways = edges.filter(|edge| edge.way.is_some());
+        ways.map(|edge| fades.first(edge.arrival.coming)).min()
+    }
+
     /// What the audio side needs of the links of a node.
     pub(crate) fn new(part: &Part, pool: &mut Pool<'_, S>) -> Self {
         let mut wiring = Self {
-            leaves: part.leaves.map(|leaves| (leaves.edit, part.lag)),
+            leaves: part.leaves.map(|edit| (edit, part.lag)),
             ..Self::default()
         };
         if part.lags.iter().any(|lag| lag.samples > 0) {

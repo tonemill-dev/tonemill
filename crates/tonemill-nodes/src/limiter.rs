@@ -314,6 +314,13 @@ impl SlowStage {
     const fn forget(&mut self) {
         self.gain = Gain::ONE;
     }
+
+    /// Takes over the gain of another one if that is lower, and how long it has held on to it.
+    fn go_on_from(&mut self, old: &Self) {
+        if old.gain < self.gain {
+            (self.gain, self.unasked) = (old.gain, old.unasked);
+        }
+    }
 }
 
 /// The sum of the latest numbers.
@@ -429,9 +436,10 @@ impl<S: Sample> Node<S> for Running<S> {
             .iter()
             .zip(&*gains)
             .fold(false, |is, (highest, ceiling)| is | (highest > ceiling));
-        // If the smooth gain is fully open, so is the released one, which is no higher than any gain
-        // that `lowest` and the slow stage remember. So all of them stay at 1.
-        if self.smooth.is_open() && !is_too_high {
+        // The released gain is no higher than any that `lowest` and the slow stage remember. So all of
+        // them stay at 1. One that comes from another limiter is not in the smooth gain yet.
+        let is_open = self.released == Gain::ONE && self.smooth.is_open();
+        if is_open && !is_too_high {
             gains.fill(S::ONE);
         } else {
             for (gain, highest) in gains.iter_mut().zip(highest) {
@@ -461,6 +469,11 @@ impl<S: Sample> Node<S> for Running<S> {
             self.sound.process(input, &mut output, gains);
         }
         stretch.set_cv(self.reduction, Decibels(math::gain_to_db(self.gain)));
+    }
+
+    fn go_on_from(&mut self, old: &Self) {
+        self.slow_stage.go_on_from(&old.slow_stage);
+        self.released = self.released.min(old.released);
     }
 
     fn end_step(&mut self) -> Activity {

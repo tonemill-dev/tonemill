@@ -61,6 +61,33 @@ fn the_mean_level_of_a_steady_tone_stands_still() {
 }
 
 #[test]
+fn a_mean_level_goes_on_alike_in_every_channel() {
+    let process = |mean: &mut MeanLevel, sound: &[&[f64]]| {
+        let mut levels = [0.0; STEP];
+        mean.process(sound.iter().copied(), &mut levels);
+        levels
+    };
+    let tone = |from: usize| -> [f64; STEP] {
+        std::array::from_fn(|place| math::sin(TAU * number(from + place) / 48.0))
+    };
+    let mut old = MeanLevel::new(1, rate(48_000), 0.005, 30.0);
+    let steps = (0..100).map(|step| process(&mut old, &[&tone(step * STEP)]));
+    let [.., before] = steps.last().expect("some");
+    let next = [0, 1, 2, 3].map(|channel| {
+        let mut new = MeanLevel::new(4, rate(48_000), 0.005, 30.0);
+        new.go_on_from(&old);
+        let sound = tone(100 * STEP);
+        let mut channels = [&[0.0; STEP][..]; 4];
+        channels[channel] = &sound;
+        process(&mut new, &channels)
+    });
+    let bits = next.map(|levels| levels.map(f64::to_bits));
+    assert!(bits.iter().all(|levels| *levels == bits[0]), "{next:?}");
+    let [first, ..] = next[0];
+    assert!((power_db(first) - power_db(before)).abs() < 0.1);
+}
+
+#[test]
 fn the_mean_level_is_that_of_the_loudest_channel() {
     // Three times the same noise, with another gain each.
     let sound = noise::<f64>(640);

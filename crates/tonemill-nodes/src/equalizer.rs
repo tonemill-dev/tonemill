@@ -435,6 +435,14 @@ impl<S: Sample> Node<S> for Running<S> {
         }
     }
 
+    fn go_on_from(&mut self, old: &Self) {
+        for (own, old) in self.bands.iter_mut().zip(&old.bands) {
+            // It holds the reaction until the ear has found the level again, which takes milliseconds. A
+            // band that does not react forgets it at once.
+            own.follower.go_on_from(&old.follower);
+        }
+    }
+
     fn end_step(&mut self) -> Activity {
         self.is_sound_silent = std::mem::replace(&mut self.is_input_zero, true);
         let mut are_levels_silent = true;

@@ -205,10 +205,15 @@ fn end(sample: u64, id: u64) -> NoteEvent {
 /// The samples at which events arrive, and those at which they were given.
 fn arriving(past: &NotePast, until: &mut u64, delay: u64, samples: Range<u64>) -> Vec<(u64, u64)> {
     let mut heard = Vec::new();
-    arrive(past.from(*until), until, delay, samples, |sample, place| {
-        let event = past.event(place).expect("it has just arrived");
-        heard.push((sample, event.sample));
-    });
+    arrive(
+        past.from(*until),
+        until,
+        delay,
+        samples,
+        |sample, (_, event)| {
+            heard.push((sample, event.sample));
+        },
+    );
     heard
 }
 

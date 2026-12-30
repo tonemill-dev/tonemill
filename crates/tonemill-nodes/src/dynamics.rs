@@ -180,6 +180,15 @@ impl Follower {
         self.heard
     }
 
+    /// Takes over what another one holds, if that is more. The stages share it, so it is that of one of
+    /// both.
+    pub(crate) fn go_on_from(&mut self, old: &Self) {
+        if old.lasting + old.held > self.lasting + self.held {
+            (self.lasting, self.held) = (old.lasting, old.held);
+        }
+        self.heard = math::max(self.heard, old.heard);
+    }
+
     /// What came out last, or nothing if so little is left that it is forgotten with the control step.
     pub(crate) fn heard(&self) -> f64 {
         if self.is_over() { 0.0 } else { self.heard }
@@ -235,6 +244,25 @@ mod tests {
         }
         for nothing in [0.0, -0.0] {
             assert_eq!(gain(Decibels(nothing)).to_bits(), 1.0_f64.to_bits());
+        }
+    }
+
+    /// One that is handed over again and again stays with what the other holds, although both have
+    /// divided it between their stages in another way.
+    #[test]
+    fn what_is_handed_over_counts_only_once() {
+        let slow = |up| Pace {
+            attack: 0.0,
+            release: 0.9999,
+            slow: Some([up, 0.9999]),
+        };
+        let (mut old, mut own) = (Follower::default(), Follower::default());
+        for _ in 0..200 {
+            old.follow(10.0, &slow(0.9));
+            own.follow(9.0, &slow(0.999));
+            own.go_on_from(&old);
+            let held = own.lasting + own.held;
+            assert!((9.0..=10.0 + 1e-9).contains(&held), "{own:?} from {old:?}");
         }
     }
 }

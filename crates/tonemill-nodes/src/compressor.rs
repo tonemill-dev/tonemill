@@ -572,6 +572,13 @@ impl<S: Sample> Node<S> for Running<S> {
         stretch.set_cv(self.reduction, Decibels(reduction));
     }
 
+    fn go_on_from(&mut self, old: &Self) {
+        if let (Ear::Mean(own), Ear::Mean(old)) = (&mut self.ear, &old.ear) {
+            own.go_on_from(old);
+        }
+        self.follower.go_on_from(&old.follower);
+    }
+
     fn end_step(&mut self) -> Activity {
         let parts: &mut [&mut dyn Memory] = &mut [
             &mut self.sound,

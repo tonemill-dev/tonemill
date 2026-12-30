@@ -347,15 +347,15 @@ impl NotePast {
 }
 
 /// Finds those of some events, which are in the order of time, that somebody hears in some of the samples
-/// of a control step, each so many samples later than it was given, with the sample and the place of
-/// each. `until` is the first sample of which this reader has heard nothing yet, and moves on. What a
+/// of a control step, each so many samples later than it was given, with the sample, the place and
+/// the event of each. `until` is the first sample of which this reader has heard nothing yet, and moves on. What a
 /// shorter delay would leave behind comes at the first of the samples.
 pub(crate) fn arrive<'a>(
     events: impl Iterator<Item = (usize, &'a NoteEvent)>,
     until: &mut u64,
     delay: u64,
     samples: Range<u64>,
-    mut hear: impl FnMut(u64, usize),
+    mut hear: impl FnMut(u64, (usize, &'a NoteEvent)),
 ) {
     if samples.is_empty() {
         return;
@@ -365,7 +365,7 @@ pub(crate) fn arrive<'a>(
         if sample >= samples.end {
             break;
         }
-        hear(sample, place);
+        hear(sample, (place, event));
     }
     *until = samples.end.saturating_sub(delay).max(*until);
 }

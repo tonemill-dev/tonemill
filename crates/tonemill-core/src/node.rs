@@ -87,6 +87,7 @@
 //!
 //! An instrument takes its stretch in [pieces](Stretch::pieces), between which notes begin and end.
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -222,6 +223,77 @@ pub trait Node<S: Sample>: Send + 'static {
     /// A node that never says [`Activity::Resting`] works as well, but is computed in silence too.
     fn end_step(&mut self) -> Activity {
         Activity::Sounding
+    }
+
+    /// Takes over the level that a node follows from the one in whose place it comes. For a node that
+    /// follows none, such as a filter, an echo or an instrument, doing nothing is right.
+    ///
+    /// An edit makes another node when a [setting](NodeType::settings) or a layout changes, and when
+    /// effects change places. What rang in the old one fades out. But a compressor that began as after
+    /// silence would let the next drum through much too loud. `old` is of the same type and under the
+    /// same id. A node that an edit adds, replaces or clears gets no such call.
+    ///
+    /// The core calls this before each control step from that of the edit until the input of this node
+    /// has faded in or `old` is gone. By then `old` has heard everything up to this step, and as loud as
+    /// it is. This node has heard silence, then the same sound as far as it has faded in, or another one
+    /// if both have changed places. So one call would not be enough: the level would sink again while the
+    /// input is still soft.
+    ///
+    /// Take the higher level of both, or the lower gain. Then nothing is lost that this node has found
+    /// out itself, as at the first stroke of an instrument that comes with the same edit. One call more
+    /// or less makes no jump, and at the end of the fade the node goes on from where it is.
+    ///
+    /// The settings, the latency and the layouts of `old` can be others. So take over what means the same
+    /// in all of them, such as a power or a gain, and from other channels that of the loudest one. What
+    /// `old` does not have begins as after silence.
+    ///
+    /// It runs on the audio side, like [`compute`](Self::compute), and has to be short: a few numbers, and
+    /// not the sound that a node remembers. `old` can [rest](Activity::Resting), as its state holds then
+    /// as well. This node does not rest in the step after a call, and is not told there that it
+    /// [stands still](Controls::are_still).
+    ///
+    /// ```
+    /// # use tonemill_core::math;
+    /// # use tonemill_core::node::{Node, Stretch};
+    /// struct Leveler {
+    ///     power: f64,
+    /// }
+    ///
+    /// impl Node<f32> for Leveler {
+    ///     fn compute(&mut self, stretch: &mut Stretch<'_, f32>) {
+    ///         // Follows the power of the sound, and makes loud sound quieter.
+    ///     }
+    ///
+    ///     fn go_on_from(&mut self, old: &Self) {
+    ///         self.power = math::max(self.power, old.power);
+    ///     }
+    /// }
+    /// ```
+    #[expect(unused_variables, reason = "their names are for authors")]
+    fn go_on_from(&mut self, old: &Self)
+    where
+        Self: Sized,
+    {
+    }
+}
+
+/// A [`Node`] whose type the core does not know.
+pub(crate) trait AnyNode<S: Sample>: Node<S> {
+    fn as_any(&self) -> &dyn Any;
+
+    /// Goes on from another one, if that is of the same type.
+    fn go_on_from_any(&mut self, old: &dyn Any);
+}
+
+impl<S: Sample, N: Node<S>> AnyNode<S> for N {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn go_on_from_any(&mut self, old: &dyn Any) {
+        if let Some(old) = old.downcast_ref() {
+            self.go_on_from(old);
+        }
     }
 }
 
@@ -1419,7 +1491,8 @@ impl<'a, S: Sample> Controls<'a, S> {
     /// Do not keep what follows from the time, such as the position. Music that plays on is no change,
     /// so that moves all the same, and so does a tempo that is on its way to another one.
     ///
-    /// Where the core is not sure, as with CV or during an edit, this is false although nothing moves.
+    /// Where the core is not sure, as with CV or during an edit, this is false although nothing moves. It
+    /// is also false in the step after the node [has gone on from another one](Node::go_on_from).
     #[must_use]
     pub const fn are_still(&self) -> bool {
         self.heard.is_still
@@ -1595,8 +1668,10 @@ impl<'a, S: Sample> Stretch<'a, S> {
         })
     }
 
-    /// What reaches the node of notes, in the order of time. At the same sample, what the
-    /// application sent comes first, and then one input after the other.
+    /// What reaches the node of notes, in the order of time. At the same sample, ends of
+    /// [all notes](crate::NoteAction::AllEnd) come first, so that they can be handed on without a look
+    /// at where they came from. Then comes what the application sent, and then one input after the
+    /// other. What comes from one place keeps its order.
     ///
     /// Notes from different [origins](NoteEvent::origin) have nothing to do with each other.
     #[must_use]

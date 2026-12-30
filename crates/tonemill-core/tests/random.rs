@@ -325,7 +325,7 @@ fn change() -> impl Strategy<Value = Turn> {
 }
 
 /// The types of the nodes. Those that connect others are there more often.
-const KINDS: [&str; 22] = [
+const KINDS: [&str; 23] = [
     source::NAME,
     "late",
     "late",
@@ -333,7 +333,8 @@ const KINDS: [&str; 22] = [
     "late",
     "mix",
     "level",
-    "level",
+    "leveler",
+    "leveler",
     "mix",
     "mix",
     "split",
@@ -351,7 +352,7 @@ const KINDS: [&str; 22] = [
 ];
 
 /// The types that edits add: as above, and also other ways out.
-const EDITED: [&str; 17] = [
+const EDITED: [&str; 18] = [
     source::NAME,
     "late",
     "late",
@@ -359,7 +360,8 @@ const EDITED: [&str; 17] = [
     sink::NAME,
     "mix",
     "level",
-    "level",
+    "leveler",
+    "leveler",
     "split",
     "tone",
     "harmony",
@@ -587,18 +589,16 @@ impl Case {
     /// Where the sound begins to differ from that of the same edits if each is sent long before, for
     /// the time at which it has applied.
     ///
-    /// There are four exceptions, and what follows from the control step of the first of them on is not
+    /// There are three exceptions, and what follows from the control step of the first of them on is not
     /// compared:
     ///
     /// - New nodes count as if they had always been there for others that come at the same time. The
     ///   core counts on that only for edits that were sent for one time, and only if none of these has
     ///   applied before the others.
-    /// - An edit that relies on nothing does not move with a late one before it. In time, it can have to
-    ///   wait for that one.
     /// - If a node hears the music less late from an edit on, what was taken away from it before ends
     ///   earlier as well. Whether that is so follows from the planned times.
-    /// - Where nodes for notes change places, the fades of an edit begin later if one that was replaced
-    ///   still fades at the planned time. That can be over when the edit applies.
+    /// - Where effects change places, an edit exchanges more nodes if one that was replaced still fades at
+    ///   the planned time. That can be over when the edit applies.
     fn difference_to_in_time(
         &self,
         edits: &[Late<'_>],
@@ -614,18 +614,20 @@ impl Case {
         let in_time = self.play_meanwhile(&[SAMPLES], in_time.collect());
         let again = in_time.applied().into_iter().map(Some);
         let again = again.chain(repeat(None));
-        let mut last: Option<Accepted<'_>> = None;
+        let mut last: Option<&Accepted<'_>> = None;
         let (mut is_late, mut is_behind) = (false, false);
         let differs = applied.iter().zip(again).find(|(edit, again)| {
             let is_planned_with = last.is_some_and(|last| last.planned == edit.planned);
             let applies_with = last.is_some_and(|last| last.applied == edit.applied);
             let falls_together = applies_with && (!is_planned_with || is_behind);
             is_behind = is_planned_with && (is_behind || !applies_with);
-            let is_same = again
-                .is_some_and(|again| (again.applied, again.fades) == (edit.applied, edit.fades));
+            let is_same = again.as_ref().is_some_and(|again| {
+                (again.applied, again.fades) == (edit.applied, edit.fades)
+                    && again.renewed == edit.renewed
+            });
             is_late |= edit.applied != edit.planned;
             let differs = falls_together || !is_same || is_late && edit.shortens;
-            last = Some(**edit);
+            last = Some(edit);
             differs
         });
         // CV has one value for each step, and so differs from the beginning of the step on.
@@ -685,7 +687,7 @@ struct Player<'a, S> {
 }
 
 struct Known {
-    /// The first sample for which its edit counts, which can have to wait longer.
+    /// The first sample for which its edit counts. That of the one before it if that is later.
     first: u64,
     /// The first sample for which its edit was sent.
     asked: u64,
@@ -733,6 +735,7 @@ impl<S: Sample> Player<'_, S> {
 
     /// Sends something, and notes whether it was accepted.
     fn send(&mut self, time: Flicks, what: &What) {
+        let mut exchanged = Vec::new();
         let accepted = match what {
             What::Edit(edit) => {
                 let last = self.graphs.last().expect("there is a first one");
@@ -746,13 +749,17 @@ impl<S: Sample> Player<'_, S> {
                     expected.as_ref().map(drop)
                 );
                 let Ok(prepared) = prepared else { return };
-                assert_eq!(prepared.renewed(), renewed(edit, &last.graph, &graph));
+                let by_layout = renewed(edit, &last.graph, &graph);
+                let known = prepared.renewed().to_vec();
+                assert!(by_layout.iter().all(|id| known.contains(id)));
                 let mut loaded = graph.clone();
                 let (types, session) = (self.control.types(), self.control.session());
                 let again = Edit::default().apply(&mut loaded, types, session);
                 assert_eq!((again, &loaded), (Ok(()), &graph));
                 let sent = self.control.send_edit(prepared, time).expect("in order");
                 assert_eq!(*sent.graph, graph);
+                assert!(known.iter().all(|id| sent.renewed.contains(id)));
+                exchanged = sent.renewed;
                 self.graphs.push(Known {
                     first: self.sample(time).max(last_edit),
                     asked: self.sample(time),
@@ -786,6 +793,7 @@ impl<S: Sample> Player<'_, S> {
                 self.arrives(time)
             },
             what: what.clone(),
+            renewed: exchanged,
         });
     }
 
@@ -830,6 +838,7 @@ impl<S: Sample> Player<'_, S> {
             time: from,
             arrives: self.next_step(),
             what: What::Stop(what),
+            renewed: Vec::new(),
         });
         let taken: Vec<Sent> = taken;
         for sent in taken {
@@ -957,7 +966,7 @@ fn latencies(control: &ControlSide<f32>, graph: &Graph) -> BTreeMap<NodeId, Flic
 }
 
 /// An edit that the core has accepted.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Accepted<'a> {
     number: EditNumber,
     edit: &'a Edit,
@@ -969,6 +978,8 @@ struct Accepted<'a> {
     fades: [Flicks; 2],
     /// Whether a node hears the music less late from then on.
     shortens: bool,
+    /// The nodes that it exchanges without naming them.
+    renewed: Vec<NodeId>,
 }
 
 impl<'a> Meanwhile<'a> {
@@ -995,6 +1006,7 @@ impl<'a> Meanwhile<'a> {
                 applied: sample,
                 fades: [sent.begins - sent.at, sent.ends - sent.at],
                 shortens,
+                renewed: sent.renewed,
             });
         }
         let conditions = self.control.take_conditions();
@@ -1012,7 +1024,10 @@ impl<'a> Meanwhile<'a> {
                 }
                 _ => None,
             })?;
-            Some(Accepted { applied, ..*sent })
+            Some(Accepted {
+                applied,
+                ..sent.clone()
+            })
         });
         applied.collect()
     }

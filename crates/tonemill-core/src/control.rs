@@ -10,14 +10,14 @@ use tracing::{debug, info, trace};
 use crate::audio::AudioSide;
 use crate::chance::Chance;
 use crate::condition::{Condition, Conditions, ParameterNumber, Recipient};
-use crate::crossing::{Edited, Fitted, Touched};
+use crate::crossing::{Edited, Fitted, Touched, step_of};
 use crate::curve::Curve;
 use crate::data::DataStore;
 use crate::edit::{Chain, Checked, Edit, EditNumber, Refusal, Refusals};
 use crate::exchange::{Ingredients, Returned, Transition};
 use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::heard::Heard;
-use crate::node::{EndLayouts, Node, NodeDescription, NodeLayouts, Session, Start};
+use crate::node::{AnyNode, EndLayouts, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
 use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
@@ -98,11 +98,11 @@ struct Made<S> {
     layouts: NodeLayouts,
     /// A node is not `Sync`, but an error that holds one has to be, so that `?` works with the usual
     /// types for all errors.
-    node: std::sync::Mutex<Box<dyn Node<S>>>,
+    node: std::sync::Mutex<Box<dyn AnyNode<S>>>,
 }
 
 impl<S> Made<S> {
-    fn into_node(self) -> Box<dyn Node<S>> {
+    fn into_node(self) -> Box<dyn AnyNode<S>> {
         let node = self.node.into_inner();
         node.unwrap_or_else(PoisonError::into_inner)
     }
@@ -179,14 +179,35 @@ impl<S: Sample> Workshop<S> {
             debug!(nodes = ?renewed, "layouts change");
         }
         touched.renew(renewed.iter().copied());
-        self.make(&graph, &checked, makes, |id| touched.node(id), made)?;
-        Ok(Fitted {
+        let mut fitted = Fitted {
             is_fresh: touched.fresh(base, &checked),
             graph: Arc::new(graph),
             checked,
             touched,
             renewed,
-        })
+        };
+        let between = fitted.between_places(base);
+        if !between.is_empty() {
+            debug!(nodes = ?between, "places change");
+            fitted.renew(&between);
+        }
+        let is_needed = |id| fitted.touched.node(id);
+        self.make(&fitted.graph, &fitted.checked, makes, is_needed, made)?;
+        Ok(fitted)
+    }
+
+    /// Exchanges more nodes than an edit names.
+    fn renew(
+        &self,
+        nodes: &[NodeId],
+        fitted: &mut Fitted,
+        made: &mut BTreeMap<NodeId, Made<S>>,
+    ) -> Result<(), Refusals> {
+        let (checked, makes) = self.check(&fitted.graph)?;
+        let is_needed = |id| nodes.contains(&id);
+        self.make(&fitted.graph, &checked, makes, is_needed, made)?;
+        fitted.renew(nodes);
+        Ok(())
     }
 }
 
@@ -310,6 +331,11 @@ impl<S: Sample> Core<S> {
             asked: 0,
             sample: 0,
         };
+        let start = Place {
+            moment: start,
+            begin: 0,
+            before: Parts::default(),
+        };
         let (first, _) = control.transition(&fitted, made, start);
         Ok((
             control,
@@ -379,10 +405,6 @@ impl From<Flicks> for When {
     }
 }
 
-/// So many edits can wait for the fades of others. Each knows of all that are not over before it, so
-/// the work of the audio side and the memory grow with the square of their number.
-const MOST_WAITING: usize = 32;
-
 /// The side of the core that an application talks to, from [`Core::start`].
 ///
 /// What is sent applies [now or at a time](When) on the clock. A curve and a transport say
@@ -433,9 +455,19 @@ struct Moment {
     time: Option<Flicks>,
     /// The sample of that time.
     asked: u64,
-    /// The first sample for which it holds, unless it comes too late. It is a later one than that of
-    /// the time if this edit, or one before it, has to [wait](ControlSide::send_edit).
+    /// The first sample for which it holds, unless it comes too late. That of the edit before it if that
+    /// is later.
     sample: u64,
+}
+
+/// Where an edit comes in.
+struct Place {
+    moment: Moment,
+    /// Its first sample, as far as this side can tell. One that is late begins as soon as its nodes
+    /// have run for a control step.
+    begin: u64,
+    /// What there is before it.
+    before: Parts,
 }
 
 impl<S> fmt::Debug for ControlSide<S> {
@@ -779,31 +811,23 @@ impl<S: Sample> ControlSide<S> {
     /// Behind [latency](Self::latency), each place of the graph changes when the sound of the edit's time
     /// comes there. Until then the old nodes play on.
     ///
-    /// Two kinds of edits do not have everything at their time. If nodes for notes change places, the
-    /// whole edit applies at the beginning of the next control step. If effects change places, the
-    /// old edges between them fade out before the new ones fade in, which leaves a gap of about 13 ms
-    /// in their sound. It is longer by the latency of those that came first, as the last sound from before
-    /// the edit still comes through them. The [answer](SentEdit) gives the times. What has to come
-    /// exactly at its time goes into an edit of its own.
-    ///
-    /// An edit waits for the fades of others only where effects or nodes for notes change places: if
-    /// what is there and what comes would form a loop, and the edit changes something on it, it is planned
-    /// for when everything there has faded in. So effects that change places one edit after the other
-    /// do so one after the other. All later edits wait as well, and one for a later time comes at least
-    /// a control step after them. What is sent for a time between two edits so reaches the nodes of the
-    /// first one. At most 32 edits can wait, and another one that would have to is refused.
-    ///
-    /// These are the times of the [answer](SentEdit). If an edit comes late, only those later ones
-    /// move with it that rely on something being silent by then.
+    /// If effects change places, or nodes for notes, old and new edges lead both ways between them. So the
+    /// edit exchanges these nodes for new ones, as if a [setting](crate::edit::Change::ChangeSettings) had
+    /// changed: they keep their values, and what still rings in the old ones fades out. A node that can
+    /// hear notes and to which no sound leads, as an instrument, stays if the others are enough. The
+    /// [answer](SentEdit::renewed) says which ones are new. The notes end that sounded in them.
     ///
     /// Everything else goes on while others still fade, and until that is over the audio side also
     /// computes all that was replaced. An instrument that is replaced 40 times within 10 ms runs 41
-    /// times. Their fades also multiply: two effects one behind the other that come within a few
-    /// milliseconds, each with an edit of its own, let the sound dip by up to 2.5 dB, and five by up to
-    /// 14 dB. So changes that belong together go into one edit, which does not dip.
+    /// times. Their fades also multiply: two effects that come within a few milliseconds, each with an
+    /// edit of its own and behind the one before it, let the sound dip, the more the more of them there
+    /// are. If each comes in front of the one before it, the level stays. So changes that belong
+    /// together go into one edit, which does not dip.
     ///
-    /// An effect that makes noise of its own fades in at its input and at its output, and dips by up
-    /// to 2.5 dB as well.
+    /// If an edit comes late, only those later ones move with it that rely on something being silent by
+    /// then. That is so if effects have changed places shortly before.
+    ///
+    /// An effect that makes noise of its own fades in at its input and at its output, and dips as well.
     ///
     /// The answer also holds the graph that comes of it, for an application that shows or saves it.
     ///
@@ -829,10 +853,10 @@ impl<S: Sample> ControlSide<S> {
     ///
     /// # Errors
     ///
-    /// If it was prepared for another core, if its time is before that of an edit that waits, if it
-    /// would have to wait behind 32 others, if the queue is full, or if edits are being
-    /// [withdrawn](Self::withdraw_edits). If another edit was sent since it was prepared, also if it no
-    /// longer fits the graph. The error gives the edit back, which can be sent again.
+    /// If it was prepared for another core, if its time is before that of an edit that waits, if the
+    /// queue is full, or if edits are being [withdrawn](Self::withdraw_edits). If another edit was sent
+    /// since it was prepared, also if it no longer fits the graph, or if a node cannot be made that it
+    /// has to exchange. The error gives the edit back, which can be sent again.
     #[expect(
         clippy::missing_panics_doc,
         reason = "only this side takes the room in the queue that it has found"
@@ -1040,12 +1064,8 @@ impl<S: Sample> ControlSide<S> {
         last.expect("what has applied last stays")
     }
 
-    /// Finds out when an edit applies, and makes it fit the graph of that moment.
-    fn place_edit(
-        &self,
-        edit: &mut PreparedEdit<S>,
-        when: When,
-    ) -> Result<Moment, EditErrorReason> {
+    /// Finds out when an edit applies, and makes it fit what there is at that moment.
+    fn place_edit(&self, edit: &mut PreparedEdit<S>, when: When) -> Result<Place, EditErrorReason> {
         if !Arc::ptr_eq(&edit.core, &self.workshop.core) {
             return Err(EditErrorReason::OtherCore);
         }
@@ -1064,30 +1084,31 @@ impl<S: Sample> ControlSide<S> {
             let last = Flicks::from_sample(last.moment.asked, session.rate());
             return Err(EditErrorReason::BeforeLastEdit(last));
         }
-        // These would still wait by then, and this one behind them.
-        let waiting = self.states.iter().rev();
-        let waiting = waiting.take_while(|state| state.moment.sample > earliest);
-        if waiting.count() >= MOST_WAITING {
-            return Err(EditErrorReason::TooManyWait);
-        }
-        // What is sent for a time between the two still finds the nodes of the first one.
-        let has_waited = last.moment.sample > last.moment.asked;
-        let apart = if has_waited && asked > last.moment.asked {
-            session.step().samples() as u64
-        } else {
-            0
-        };
-        let sample = asked.max(last.moment.sample + apart);
+        let sample = asked.max(last.moment.sample);
         if !Arc::ptr_eq(&edit.base, &last.graph) {
             debug!("another edit was sent since this one was prepared");
             let fitted = self.workshop.fit(&edit.edit, &last.graph, &mut edit.made);
             edit.fitted = fitted.map_err(EditErrorReason::Refused)?;
             edit.base = Arc::clone(&last.graph);
         }
-        Ok(Moment {
-            time,
-            asked,
-            sample,
+        let begin = sample.max(self.queue.next_sample() + step_of(session));
+        let before = last.parts.settled(|edit| edit < self.first_not_over);
+        let between = before.between_places(&edit.fitted, begin, session);
+        if !between.is_empty() {
+            debug!(nodes = ?between, "what still fades goes the other way");
+            let renewed = self
+                .workshop
+                .renew(&between, &mut edit.fitted, &mut edit.made);
+            renewed.map_err(EditErrorReason::Refused)?;
+        }
+        Ok(Place {
+            moment: Moment {
+                time,
+                asked,
+                sample,
+            },
+            begin,
+            before,
         })
     }
 
@@ -1097,33 +1118,25 @@ impl<S: Sample> ControlSide<S> {
         &mut self,
         fitted: &Fitted,
         made: BTreeMap<NodeId, Made<S>>,
-        mut moment: Moment,
+        place: Place,
     ) -> (Box<Transition<S>>, [Flicks; 3]) {
         let number = self.next_edit;
         self.next_edit = number.next();
         let session = &self.workshop.session;
-        let earliest = if number == EditNumber::FIRST {
-            0
-        } else {
-            self.queue.next_sample() + session.step().samples() as u64
-        };
+        let Place {
+            moment,
+            begin: sample,
+            before,
+        } = place;
         let fade = Fade {
             edit: number,
-            // One that is late begins as soon as its nodes have run for a control step.
-            sample: moment.sample.max(earliest),
+            sample,
         };
         let nothing = Parts::default();
         let from = self.states.back().map_or(&nothing, |last| &last.parts);
-        let first_not_over = self.first_not_over;
-        let settled = from.settled(|edit| edit < first_not_over);
-        let edited = settled.edited(fitted, fade, session, &mut self.accounts);
-        let Edited {
-            fade: Fade { sample, .. },
-            fades,
-            gap,
-            ..
-        } = &edited;
-        let times = [*sample, sample + fades.start, sample + fades.end];
+        let edited = before.edited(fitted, fade, session, &mut self.accounts);
+        let Edited { fades, .. } = &edited;
+        let times = [sample, sample + fades.start, sample + fades.end];
         let times = times.map(|sample| Flicks::from_sample(sample, session.rate()));
         let latency = fitted.checked.latency;
         let is_same = self
@@ -1132,17 +1145,12 @@ impl<S: Sample> ControlSide<S> {
             .is_some_and(|last| last.latency == latency);
         let mut nodes = fitted.checked.nodes.iter();
         let heard_after = if nodes.any(|node| node.kind == PartKind::Sink) {
-            latency.sample(session.rate()) + gap
+            latency.sample(session.rate())
         } else {
             // What is on its way to the sinks that go is heard as before.
             fades.end
         };
         let heard_after = (!is_same).then_some(heard_after);
-        if edited.fade != fade {
-            debug!(edit = %number, asked = fade.sample, sample, "waits, as others go the other way");
-            moment.sample = edited.fade.sample;
-        }
-
         let size = self.hands.max(HandSize {
             sent: self.messages,
             heard: edited.parts.most_notes(session),
@@ -1266,7 +1274,7 @@ pub struct SentEdit {
     /// Says in a [condition](crate::condition::Condition) which edit it is about.
     pub number: EditNumber,
     /// The time of its first sample. It is a later one than that for which it was sent if it comes too
-    /// late, or if it has to [wait](ControlSide::send_edit).
+    /// late.
     ///
     /// The audio side goes on meanwhile. So an edit that applies [now](When::Now) can still apply
     /// later, which its [condition](Condition::EditApplied) tells.
@@ -1303,11 +1311,12 @@ impl<S> PreparedEdit<S> {
         &self.edit
     }
 
-    /// The nodes that it exchanges although it does not name them, because their layouts change. They
-    /// keep their values, and what still rings in them fades out.
+    /// The nodes that it exchanges although it does not name them: because their layouts change, or
+    /// because effects [change places](ControlSide::send_edit). They keep their values, and what still
+    /// rings in them fades out.
     ///
-    /// If another edit is sent before this one, these can become others, which are then in the
-    /// [answer](SentEdit::renewed).
+    /// If another edit is sent before this one, or if one still fades when this one applies, these can
+    /// become others, which are then in the [answer](SentEdit::renewed).
     #[must_use]
     pub fn renewed(&self) -> &[NodeId] {
         &self.fitted.renewed
@@ -1380,9 +1389,6 @@ pub enum EditErrorReason {
     OtherCore,
     /// The queue is full, as in [`SendError::Full`], or three quarters of it are full of edits.
     Full,
-    /// It would have to [wait](ControlSide::send_edit) behind 32 others that wait. There is room again
-    /// when one of them has applied.
-    TooManyWait,
     /// Edits are being withdrawn, and the audio side has not answered yet.
     Withdrawing,
     /// An edit that waits has this later time. Edits apply in the order in which they are sent.
@@ -1396,7 +1402,6 @@ impl fmt::Display for EditErrorReason {
         match self {
             Self::OtherCore => f.write_str("the edit was prepared for another core"),
             Self::Full => SendError::Full.fmt(f),
-            Self::TooManyWait => write!(f, "{MOST_WAITING} edits wait already"),
             Self::Withdrawing => SendError::Withdrawing.fmt(f),
             Self::BeforeLastEdit(time) => {
                 write!(f, "the last edit is for a later time: {}", time.get())

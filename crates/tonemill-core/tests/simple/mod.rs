@@ -17,13 +17,14 @@ use tonemill_core::unit::{
 };
 use tonemill_core::{
     Flicks, Layout, Layouts, Note, NoteAction, NoteEvent, NoteId, Pitch, Sample, SampleRate,
-    Transport,
+    Transport, math,
 };
 
 /// All of them.
 pub(crate) fn registry<S: Sample>() -> Registry<S> {
     let mut types = Registry::new();
     types.insert(Level).expect("a new name");
+    types.insert(Leveler).expect("a new name");
     types.insert(Mix).expect("a new name");
     types.insert(Split).expect("a new name");
     types.insert(Tone).expect("a new name");
@@ -331,6 +332,94 @@ impl<S: Sample> Node<S> for LevelNode {
             for ((output, input), level) in output.iter_mut().zip(input).zip(level) {
                 *output = level * *input;
             }
+        }
+    }
+}
+
+/// An effect that follows a level: the louder the sound was, the quieter it is.
+pub(crate) struct Leveler;
+
+impl NodeType for Leveler {
+    type Settings = Supported;
+
+    fn name(&self) -> &'static str {
+        "leveler"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        supports()
+    }
+
+    fn read(&self, settings: &Values) -> Result<Supported, NodeError> {
+        Ok(settings.get(SUPPORTS)?)
+    }
+
+    fn describe(&self, supported: &Supported, _: &Session) -> Result<NodeDescription, NodeError> {
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, "The sound that it hears.", Channels::OfNode)
+            .with_audio_output(OUT, "The sound that it gives.", Channels::OfNode)
+            .with_layouts(supported.layouts()))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Leveler {
+    fn make(&self, _: &Supported, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(LevelerNode {
+            input: start.place(IN)?,
+            output: start.place(OUT)?,
+            level: S::ZERO,
+        })
+    }
+}
+
+struct LevelerNode<S> {
+    input: Place<AudioInput>,
+    output: Place<AudioOutput>,
+    level: S,
+}
+
+/// The gain of a [`Leveler`] after another sample, of which this is the loudest channel.
+pub(crate) fn next_gain<S: Sample>(level: &mut S, loudest: S) -> S {
+    *level = math::max(*level * S::from_f64(0.99), loudest);
+    S::ONE / (S::ONE + *level)
+}
+
+/// What a [`Leveler`] still knows of its level after a control step.
+pub(crate) fn left_over<S: Sample>(level: S) -> S {
+    if level < S::from_f64(1e-4) {
+        S::ZERO
+    } else {
+        level
+    }
+}
+
+impl<S: Sample> Node<S> for LevelerNode<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let input = stretch.input(self.input);
+        let mut output = stretch.output(self.output);
+        for at in 0..input.frames() {
+            let sizes = input.channels().map(|channel| channel[at].abs());
+            let gain = next_gain(&mut self.level, sizes.fold(S::ZERO, math::max));
+            for (output, input) in output.channels_mut().zip(input.channels()) {
+                output[at] = input[at] * gain;
+            }
+        }
+    }
+
+    fn go_on_from(&mut self, old: &Self) {
+        self.level = math::max(self.level, old.level);
+    }
+
+    fn end_step(&mut self) -> Activity {
+        self.level = left_over(self.level);
+        if self.level == S::ZERO {
+            Activity::Resting
+        } else {
+            Activity::Sounding
         }
     }
 }
