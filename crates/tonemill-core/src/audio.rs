@@ -1531,6 +1531,8 @@ impl<S: Sample> Memory<S> {
                         std::mem::replace(&mut self.buffers[before], AudioBuffer::new(0, 1));
                     let next = next.map(|next| &self.buffers[next]);
                     fade_into(&mut sound, next, &step.frames(), share, whole_from);
+                    // One that is whole at once adds to what still goes.
+                    *is_right &= mend(&mut sound, &step.frames());
                     self.buffers[before] = sound;
                     Some(before)
                 }
