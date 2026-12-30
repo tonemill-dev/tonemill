@@ -38,6 +38,8 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
+**Noise without notes.** Wind, surf and the air of a room have no notes. The node `noise` sounds as long as it is in a graph, and its level is a parameter that a curve, a hand or an envelope moves.
+
 **Presets.** Each instrument lists such sounds as places to start from, each with an id, a name, a category and one sentence on how it sounds and when to use it. For the drum kit, each is a kit on the keys of General MIDI, and one that leaves some of them silent says so. An application copies the values into a node, so a saved graph does not depend on them. Ids are as permanent as the names of parameters, and all the rest may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in.
 
 ## Structure
@@ -50,10 +52,12 @@ In `crates/tonemill-nodes/src`:
 | `tools/tables.rs` | Tables for waves, and reading them |
 | `tools/envelope.rs` | Envelopes |
 | `tools/noise.rs` | White noise, pink noise, which has the same strength in each octave, and brown noise, which is darker still. All sound equally loud at every rate |
+| `tools/moving_noise.rs` | Noise for left and right whose colour moves and whose loudness stays |
 | `tools/partials.rs` | Many decaying sines at once |
 | `tools/burst.rs` | Short noise, as of a stick or of wires |
 | `tools/tail.rs` | The ends of voices that lost their place |
 | `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs` | One instrument each, with a folder for its parts |
+| `noise.rs` | The node for noise |
 | `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
@@ -182,6 +186,20 @@ In detail:
 
 The kick, the snare and the toms follow recordings of one jazz kit in the public domain. A cymbal needs many partials within each band that the ear hears as one, at irregular distances. With a few, each band beats in a pattern that never changes, which sounds like modulation. Noise adds what lies closer still, and after a hard strike the highs build up.
 
+### Noise
+
+Noise in stereo with a slope from white, at 0 dB for each octave, over pink to brown, at -6 dB. A low and a high cut by 6 dB with each octave, a width, a movement, and a level. It has no input and no settings, and each value is a parameter that can move at any time.
+
+**Loudness.** Only the level is a volume. Whatever the slope, the cuts, the width and the movement are, the noise is as loud as at the start by the weighting of ITU-R BS.1770, within 1 dB. What lies above 20 kHz does not count. So a cut can open during a piece and nobody has to correct the level.
+
+**Slope.** Eight bends down lie at fixed places, one and a half octaves apart, and behind each of them the noise bends back up, sooner or later as the slope says. All of them are computed side by side as one sum, of which only the shares move. So a slope that moves neither ticks nor rings. Up to 0.3 of the sample rate it keeps the slope within 1.5 dB. Above that, dark noise strays further, where next to nothing of it is left.
+
+**Movement.** Each of the eight parts gets darker and brighter on its own, along a sine with a pace of its own that begins somewhere by chance. At the full depth, the slope of a part goes 3 dB up and down, as far as white and brown allow.
+
+**Width.** Above 200 Hz, left and right have as much in common as the width says. Below, they have the more, the lower the noise is, so its lows keep their strength in mono.
+
+It has no input that could wake it, so it never rests. While its level is silence it computes no sound, and what was heard before has no part in what follows.
+
 ## Critical procedures
 
 **Taking a voice** (protects exact attacks without clicks).
@@ -205,6 +223,7 @@ The kick, the snare and the toms follow recordings of one jazz kit in the public
 | Voices as a tool | Voices in the core | Nodes of others may have none, or their own |
 | Four instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
 | A piano of its own | A material of the struck instrument; recordings | What makes a piano is what its parts do to each other: hammer and string, strings and bridge, all notes and one soundboard. A list of partials for each note has none of this. Recordings need files and memory |
+| A node for noise without notes | Noise as an instrument with voices; the noise of the synthesizer | Wind has no beginning that a note could give. Held notes would each add a noise of their own, and a player would have to hold one all the time. The synthesizer has three colours and no movement in them, and computes much that such a noise does not need |
 | Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
 
 Smaller choices: [decisions file](07-instruments.decisions.md).
@@ -220,6 +239,7 @@ Smaller choices: [decisions file](07-instruments.decisions.md).
 | `tools/envelope.rs` | Shapes, ends, a release in every part | 95% |
 | `tools/noise.rs` | Strength in each octave at every rate; the same chance gives the same noise | 95% |
 | `tools/partials.rs` | Pitch and decay over a minute, in both sample types | 95% |
+| `noise.rs` | The slope and the cuts at every rate, the same loudness whatever moves, no tick and no burst when a parameter leaps | 90% |
 | Each instrument | Its parameters at their ends, its modes, notes with changes | 90% |
 
 **Integration tests**

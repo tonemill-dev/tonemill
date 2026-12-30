@@ -2,7 +2,7 @@
 
 Effects and instruments for [Tonemill](https://github.com/tonemill-dev/tonemill), an audio engine, and the tools they are made of.
 
-It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter, a pure delay, and three that convert, split and combine layouts), nodes for CV that move what a knob would turn (a slow oscillator, an envelope, a follower, a constant, a mix, a conversion between units, and sound into CV and back), seven effects (a saturation, an equalizer, a compressor, a limiter, a reverb, a delay, and resonators through which held notes ring out of any sound), and four instruments: a synthesizer, a grand piano, one that plays bells, mallets and plucked strings, and a drum kit. `registry()` has them all. An application that needs only some of them registers these:
+It is at a very early stage. So far it has simple nodes (gain, mix, pan, width, multiply, meter, a pure delay, and three that convert, split and combine layouts), nodes for CV that move what a knob would turn (a slow oscillator, an envelope, a follower, a constant, a mix, a conversion between units, and sound into CV and back), seven effects (a saturation, an equalizer, a compressor, a limiter, a reverb, a delay, and resonators through which held notes ring out of any sound), four instruments (a synthesizer, a grand piano, one that plays bells, mallets and plucked strings, and a drum kit), and one more that makes noise for wind, surf or air and needs no notes. `registry()` has them all. An application that needs only some of them registers these:
 
 ```rust
 use tonemill_core::graph::NodeSpec;
@@ -18,7 +18,7 @@ let quieter = NodeSpec::new(gain::NAME).with_value(gain::GAIN, Decibels(-6.0));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Each instrument and effect but the resonators has presets, which are good places to start from: `Registry::presets` lists them, each with an id, a name, a category and a sentence. An application copies the values into a node, so saved work keeps its sound when a preset changes. Ids stay, so an id with the name of the node type is what an application keeps in a list of favourites or a link. All the rest may change with any version. To translate names, categories and sentences, an application has a table of its own by type and id, and shows those of the preset where that has no entry.
+Each instrument and each effect but the resonators has presets, which are good places to start from: `Registry::presets` lists them, each with an id, a name, a category and a sentence. An application copies the values into a node, so saved work keeps its sound when a preset changes. Ids stay, so an id with the name of the node type is what an application keeps in a list of favourites or a link. All the rest may change with any version. To translate names, categories and sentences, an application has a table of its own by type and id, and shows those of the preset where that has no entry.
 
 Presets are there by default, and `default-features = false` leaves them out, with all their texts.
 
@@ -58,9 +58,10 @@ What needs care here:
 - A node says which layouts it supports, and is made for the one that reaches it. `tests/nodes/every_node.rs` lists what each one takes. A sidechain can have another layout than the sound.
 - Every tool gives the same bits on every platform and however the sound is cut into stretches. `tests/tools` checks both for each of them.
 - Nodes and tools allocate only when they are made. Tests count it.
+- A node without inputs never rests, as nothing could wake it. One with a level computes no sound while that is silence.
 - What a node keeps while it is silent follows from its parameters alone, so it makes no difference whether the core leaves out one that rests.
 - At the end of each control step, `Memory::end_step` clears what is not a number or too quiet to matter, and tells whether a tool is silent.
 - Numbers of filters are computed and not copied from somewhere, so that they fit every sample rate.
-- `examples/speed.rs` measures how long each effect computes, natively and in WASM. Its head says how to use it.
+- `examples/speed.rs` measures how long each effect and the node `noise` compute, natively and in WASM. Its head says how to use it.
 
 Until version 0.1.0, any release may change anything.

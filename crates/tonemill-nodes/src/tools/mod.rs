@@ -17,6 +17,7 @@ mod halfband;
 mod level;
 mod line;
 mod memory;
+mod moving_noise;
 mod noise;
 mod oversampler;
 mod partials;
@@ -38,6 +39,7 @@ pub use filter::{Band, Filter, FilterKind, MovingBand, Response, ResponseLine};
 pub use level::{Detector, MeanLevel, PeakLevel, TruePeak};
 pub use line::{DelayLine, Interpolator, Path};
 pub use memory::{Memory, QUIETEST, settle};
+pub(crate) use moving_noise::{MovingNoise, Tint};
 pub use noise::{Noise, NoiseColour};
 pub use oversampler::{
     ChangeOversampler, Factor, Lowerer, Oversampler, PhaseResponse, Raiser, Side,
@@ -46,7 +48,7 @@ pub use partials::{Partial, Partials, Restrike, Tone};
 pub(crate) use point::Point;
 pub use saturation::{Bending, SoftSaturation};
 pub use slow::SlowWave;
-pub(crate) use slow::{LEAP, SlowPhase};
+pub(crate) use slow::{LEAP, SlowPhase, Swings};
 pub(crate) use tables::Held;
 pub use tables::{Harmonic, Phase, TableChoice, TableLine, Wave};
 pub use tail::Tail;

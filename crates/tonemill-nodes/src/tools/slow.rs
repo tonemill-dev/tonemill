@@ -6,6 +6,8 @@ use tonemill_core::chance::Chance;
 use tonemill_core::math;
 use tonemill_core::parameter::Reading;
 
+use super::number;
+
 /// How a slow oscillator moves. Steps take about 2 ms, so that they do not click.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -128,6 +130,33 @@ impl SlowPhase {
                 place,
             ),
         }
+    }
+}
+
+/// Slow swings of many things, such as the parts of a sound, each at a pace of its own.
+///
+/// All of them follow from one phase. The paces differ by up to a factor of two and have no common
+/// period, so the whole never repeats.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Swings(SlowPhase);
+
+impl Swings {
+    /// Goes on for a control step of so many seconds, in which a swing of medium pace takes so many
+    /// seconds in its turn.
+    pub(crate) fn begin(&mut self, time: Reading<f64>, seconds: f64) {
+        self.0.begin(time.map(|time| 1.0 / time), seconds, None);
+    }
+
+    /// Where one of them is at the end of the control step, from -1 to 1. Chance says where each
+    /// began.
+    pub(crate) fn value(&self, member: usize, chance: Chance) -> f64 {
+        /// Neighbours among its multiples lie as far apart within 1 as they can.
+        const GOLDEN: f64 = 0.618_033_988_749_894_9;
+
+        let pace = 0.7 + 0.7 * (number(member) * GOLDEN).fract();
+        let begin = chance.of(member as u64).share();
+        let phase = self.0.at(1.0) * pace + begin;
+        self.0.value(SlowWave::Sine, phase, chance)
     }
 }
 

@@ -13,6 +13,7 @@ mod going_on;
 mod limiter;
 mod measure;
 mod names;
+mod noise;
 mod piano;
 #[cfg(feature = "presets")]
 mod presets;
