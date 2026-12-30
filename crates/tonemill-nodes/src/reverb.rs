@@ -148,6 +148,8 @@ const LONGEST_PRE_DELAY: Seconds = Seconds(0.5);
 /// The most that a line takes away from lows or highs each time, in decibels.
 const DEEPEST: f64 = 80.0;
 /// Samples that are computed at once, at most.
+const STRETCH: usize = 128;
+/// Samples in which lines turn or fade along a straight line, at most.
 const CHUNK: usize = 32;
 /// The time in which a line goes to another length.
 const FADE: Seconds = Seconds(0.1);
@@ -162,8 +164,8 @@ const EVENNESS: f64 = 1.0;
 
 /// One value for each line.
 type PerLine<S, const LINES: usize> = [S; LINES];
-/// A chunk of each line.
-type Lines<S, const LINES: usize> = [[S; CHUNK]; LINES];
+/// A stretch of a line.
+type OfLine<S> = [S; STRETCH];
 
 /// Puts sound into a room, from a small chamber to a cathedral.
 ///
@@ -731,6 +733,20 @@ impl<S: Sample, const LINES: usize> Steps<S, LINES> {
     }
 }
 
+/// Lets sound go through the low shelf once and through the high one twice.
+#[inline]
+fn go_through_shelves<S: Sample, const LINES: usize>(
+    [lows, highs]: &[Steps<S, LINES>; 2],
+    [low, high, high_again]: &mut [[PerLine<S, LINES>; 2]; 3],
+    frames: &mut [PerLine<S, LINES>],
+) {
+    for sound in frames {
+        lows.process(low, sound);
+        highs.process(high, sound);
+        highs.process(high_again, sound);
+    }
+}
+
 /// By how much the crossover of a high shelf has to move up, so that the mids keep their share.
 ///
 /// The deeper a shelf is, the further it reaches down. Long lines have deep ones, and in a large room
@@ -804,7 +820,10 @@ impl<S: Sample, const LINES: usize> Gains<S, LINES> {
 struct Room<S, const LINES: usize> {
     rate: SampleRate,
     step: ControlStep,
-    /// So many samples are computed at once: a power of two, and not more than the shortest line has.
+    /// So many samples are computed at once: a power of two, and not more than the shortest line or a
+    /// control step has.
+    stretch: usize,
+    /// So many samples make a chunk, which is a part of a stretch or all of it.
     chunk: usize,
     /// The number of each channel among those that go into the room and hear it. One for low effects
     /// does neither.
@@ -825,6 +844,8 @@ struct Room<S, const LINES: usize> {
     /// Chunks of the fade that have passed, out of so many.
     faded: usize,
     fade: usize,
+    /// How much of the other length is heard in each sample of this stretch, while a line fades.
+    shares_of_fade: [S; CHUNK],
 
     /// At the end of this step.
     character: Character,
@@ -842,6 +863,20 @@ struct Room<S, const LINES: usize> {
     /// The shares of the mixture that a channel has alone, and of the one that all have. One of them
     /// changes fast where the other hardly does, so each goes at its own speed.
     widths: [Gliding; 2],
+    memory: LineScratch<S, LINES>,
+}
+
+/// Memory for one stretch of all lines. Nothing in it is kept.
+#[derive(Debug, Default)]
+struct LineScratch<S, const LINES: usize> {
+    /// What enters, on its way to the lines that go round.
+    entering: Box<[OfLine<S>]>,
+    /// What comes out of these.
+    round: Box<[OfLine<S>]>,
+    /// Mixtures of it for the channels.
+    heard: Box<[OfLine<S>]>,
+    /// What goes back into them, side by side.
+    across: Box<[PerLine<S, LINES>]>,
 }
 
 /// Two lines that turn into each other. All angles are a cosine and a sine.
@@ -871,10 +906,11 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         let (rate, step) = (session.rate(), session.step());
         let times = seconds::<LINES>();
         let shortest = times[ROUND].iter().copied().fold(1.0, math::min) * scale(0.0);
-        let shortest = samples(Seconds(shortest), rate).clamp(1, CHUNK.min(step.samples()));
-        let chunk = 1 << shortest.ilog2();
+        let shortest = samples(Seconds(shortest), rate).clamp(1, STRETCH.min(step.samples()));
+        let stretch = 1 << shortest.ilog2();
+        let chunk = stretch.min(CHUNK);
 
-        let line = |time: f64| DelayLine::new(samples(Seconds(time), rate).max(chunk), chunk);
+        let line = |time: f64| DelayLine::new(samples(Seconds(time), rate).max(stretch), stretch);
         let longest = times[ENTRY].iter().copied().fold(0.0, math::max) + LONGEST_PRE_DELAY.0;
         let shares = (0..channels).map(|channel| {
             let lines = (LINES.max(channels) - channel).div_ceil(channels);
@@ -888,18 +924,20 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         Self {
             rate,
             step,
+            stretch,
             chunk,
             seats,
             entry: vec![line(longest); channels].into(),
             shares: shares.collect(),
             spread: times[SPREAD].map(line).into(),
             round: times[ROUND].map(line).into(),
-            wanted: Latest::new(lengths, |lengths| places(lengths, rate, chunk)),
+            wanted: Latest::new(lengths, |lengths| places(lengths, rate, stretch)),
             reaches: [[Reach::default(); LINES]; 3],
             turn: 0,
             is_fading: false,
             faded: 0,
             fade: samples(FADE, rate).div_ceil(chunk),
+            shares_of_fade: [S::ZERO; CHUNK],
             character: START,
             latest,
             gains: [latest.value(); 2],
@@ -916,6 +954,12 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
             ]
             .into(),
             widths: [Gliding::default(); 2],
+            memory: LineScratch {
+                entering: vec![[S::ZERO; STRETCH]; LINES].into(),
+                round: vec![[S::ZERO; STRETCH]; LINES].into(),
+                heard: vec![[S::ZERO; STRETCH]; LINES].into(),
+                across: vec![[S::ZERO; LINES]; STRETCH].into(),
+            },
         }
     }
 
@@ -954,14 +998,28 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         }
     }
 
-    fn process_chunk(&mut self, sound: &mut AudioMut<'_, S>, first: usize) {
-        if first % self.chunk == 0 {
-            self.go_on();
-        }
+    /// Computes at most as many samples as a stretch has, or a chunk while a line fades.
+    fn process_stretch(&mut self, sound: &mut AudioMut<'_, S>, first: usize) {
         let frames = sound.frames();
-        let mut lines = self.enter(sound, first);
-        scatter(&mut lines);
-        for (line, sound) in self.spread.iter_mut().zip(&lines) {
+        if self.is_fading {
+            let length = number(self.fade * self.chunk);
+            let faded = self.faded * self.chunk + first % self.chunk + 1;
+            for (share, faded) in self.shares_of_fade.iter_mut().zip(faded..) {
+                *share = S::from_f64(number(faded) / length);
+            }
+        }
+        // The methods below borrow the whole room. Apart from it, the compiler also knows that the two do
+        // not overlap. The empty boxes that this leaves take no memory.
+        let mut memory = std::mem::take(&mut self.memory);
+        let LineScratch {
+            entering: lines,
+            round,
+            heard,
+            across,
+        } = &mut memory;
+        self.enter(sound, lines, first);
+        scatter(lines, frames);
+        for (line, sound) in self.spread.iter_mut().zip(lines.iter()) {
             line.write(&sound[..frames]);
         }
         for (index, sound) in lines.iter_mut().enumerate() {
@@ -975,9 +1033,8 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
                 &mut sound[..frames],
             );
         }
-        scatter(&mut lines);
+        scatter(lines, frames);
 
-        let mut round = [[S::ZERO; CHUNK]; LINES];
         for ((line, reach), sound) in self
             .round
             .iter()
@@ -986,20 +1043,20 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         {
             self.read(line, reach, [S::ONE; 2], first, &mut sound[..frames]);
         }
-        self.turn(&mut round, first);
-        self.leave(&round, sound, first);
-        scatter(&mut round);
+        self.turn(round, frames, first);
+        self.leave(round, heard, sound, first);
+        scatter(round, frames);
         // Each sample depends on the one before, so the lines are computed side by side.
-        let mut across = [[S::ZERO; LINES]; CHUNK];
-        for (index, (line, round)) in lines.iter().zip(&round).enumerate() {
+        let across = &mut across[..frames];
+        for (index, (line, round)) in lines.iter().zip(round).enumerate() {
             for (across, (line, round)) in across.iter_mut().zip(line.iter().zip(round)) {
                 across[index] = *line + *round;
             }
         }
-        self.damp(&mut across[..frames], first);
-        for (index, line) in self.round.iter_mut().enumerate() {
-            let sound = &mut lines[index][..frames];
-            for (sound, across) in sound.iter_mut().zip(&across) {
+        self.damp(across, first);
+        for (index, (line, sound)) in self.round.iter_mut().zip(lines).enumerate() {
+            let sound = &mut sound[..frames];
+            for (sound, across) in sound.iter_mut().zip(across.iter()) {
                 *sound = across[index];
             }
             line.write(sound);
@@ -1009,20 +1066,18 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
                 line.advance(frames);
             }
         }
+        self.memory = memory;
     }
 
     /// Lets each line hear a channel, and each channel go into as many lines as any other, or one
     /// more.
-    fn enter(&mut self, sound: &mut AudioMut<'_, S>, first: usize) -> Lines<S, LINES> {
+    fn enter(&mut self, sound: &mut AudioMut<'_, S>, lines: &mut [OfLine<S>], first: usize) {
         for (sound, seat) in sound.channels_mut().zip(&self.seats) {
             if let Some(channel) = seat {
                 self.entry[*channel].write(sound);
             }
         }
         let channels = self.entry.len();
-        let mut lines = [[S::ZERO; CHUNK]; LINES];
-        let mut heard = [S::ZERO; CHUNK];
-        let heard = &mut heard[..sound.frames()];
         for source in 0..LINES.max(channels) {
             let (index, channel) = (source % LINES, source % channels);
             let share = self.shares[channel];
@@ -1030,18 +1085,20 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
                 .gains
                 .each_ref()
                 .map(|gains| gains.entry[index] * share);
-            let line = &self.entry[channel];
-            self.read(line, self.reaches[ENTRY][index], gains, first, heard);
-            for (sample, heard) in lines[index].iter_mut().zip(&*heard) {
-                // With more channels than lines, some lines hear another one.
-                *sample = if source < LINES {
-                    *heard
-                } else {
-                    *sample + *heard
-                };
+            let (line, reach) = (&self.entry[channel], self.reaches[ENTRY][index]);
+            let entering = &mut lines[index][..sound.frames()];
+            if source < LINES {
+                self.read(line, reach, gains, first, entering);
+                continue;
+            }
+            // With more channels than lines, some lines hear another one.
+            let mut heard = [S::ZERO; STRETCH];
+            let heard = &mut heard[..sound.frames()];
+            self.read(line, reach, gains, first, heard);
+            for (sample, heard) in entering.iter_mut().zip(heard) {
+                *sample += *heard;
             }
         }
-        lines
     }
 
     /// Gives each channel a mixture of its own.
@@ -1049,39 +1106,44 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
     /// Each one has all lines with the same weight, and only their signs differ. Half of the signs
     /// are the same in any two mixtures, so no two have anything in common. The common one, which a
     /// smaller width adds, has nothing in common with any of them either.
-    fn leave(&self, round: &Lines<S, LINES>, sound: &mut AudioMut<'_, S>, first: usize) {
-        let near = LINES / 4;
+    fn leave(
+        &self,
+        round: &[OfLine<S>],
+        heard: &mut [OfLine<S>],
+        sound: &mut AudioMut<'_, S>,
+        first: usize,
+    ) {
+        let (near, frames) = (LINES / 4, sound.frames());
         // These signs keep a mixture from being what goes back into one of the lines. Its first echo
         // would be heard as a pitch.
         let signs = |line: usize| {
             let turns = line & (line >> 1) ^ (line >> 2) & (line >> 3) ^ (line >> 4) & (line >> 5);
             if turns & 1 == 1 { -S::ONE } else { S::ONE }
         };
-        let mut heard = [[S::ZERO; CHUNK]; LINES];
         // The first mixtures come from sums of lines, and few layouts need more.
         if self.entry.len() < near {
             for (index, sum) in heard[..near].iter_mut().enumerate() {
                 let lines = [0, 1, 2, 3].map(|group| index + group * near);
                 let ([a, b, c, d], signs) = (lines.map(|line| &round[line]), lines.map(signs));
-                for (frame, sum) in sum.iter_mut().enumerate() {
+                for (frame, sum) in sum[..frames].iter_mut().enumerate() {
                     *sum = (a[frame] * signs[0] + b[frame] * signs[1])
                         + (c[frame] * signs[2] + d[frame] * signs[3]);
                 }
             }
-            scatter(&mut heard[..near]);
+            scatter(&mut heard[..near], frames);
         } else {
             for (line, (heard, round)) in heard.iter_mut().zip(round).enumerate() {
                 let sign = signs(line);
-                for (heard, sample) in heard.iter_mut().zip(round) {
+                for (heard, sample) in heard[..frames].iter_mut().zip(round) {
                     *heard = *sample * sign;
                 }
             }
-            scatter(&mut heard);
+            scatter(heard, frames);
         }
-        let (common, mixtures, frames) = (&heard[0], &heard[1..], sound.frames());
+        let (common, mixtures) = (&heard[0], &heard[1..]);
         let count = mixtures.len();
 
-        let mut shares = [[S::ZERO; CHUNK]; 2];
+        let mut shares = [[S::ZERO; STRETCH]; 2];
         for (shares, width) in shares.iter_mut().zip(self.widths) {
             width.line(self.step).write(first, &mut shares[..frames]);
         }
@@ -1102,7 +1164,8 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         }
     }
 
-    /// Reads a line, with a gain that goes from one to another in this control step.
+    /// Reads a line, with a gain that goes from one to another in this control step. While the line
+    /// fades, it is read by a chunk at most.
     fn read(
         &self,
         line: &DelayLine<S>,
@@ -1117,20 +1180,23 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
             return;
         }
         line.read(reach.from, sound);
-        let mut other = [S::ZERO; CHUNK];
-        let other = &mut other[..sound.len()];
         if reach.from != reach.to {
+            let mut other = [S::ZERO; CHUNK];
+            let other = &mut other[..sound.len()];
             line.read(reach.to, other);
-            let length = number(self.fade * self.chunk);
-            let faded = self.faded * self.chunk + first % self.chunk + 1;
-            for ((sound, other), faded) in sound.iter_mut().zip(&*other).zip(faded..) {
-                *sound += (*other - *sound) * S::from_f64(number(faded) / length);
+            for ((sound, other), share) in sound.iter_mut().zip(other).zip(&self.shares_of_fade) {
+                *sound += (*other - *sound) * *share;
             }
         }
-        let gains = other;
-        Line::new(from, to, self.step).write(first, gains);
-        for (sound, gain) in sound.iter_mut().zip(gains) {
-            *sound *= *gain;
+        let line = Line::new(from, to, self.step);
+        // In parts, so that a short stretch has little memory to clear.
+        for (sound, first) in sound.chunks_mut(CHUNK).zip((first..).step_by(CHUNK)) {
+            let mut gains = [S::ZERO; CHUNK];
+            let gains = &mut gains[..sound.len()];
+            line.write(first, gains);
+            for (sound, gain) in sound.iter_mut().zip(gains) {
+                *sound *= *gain;
+            }
         }
     }
 
@@ -1138,47 +1204,57 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
     fn damp(&mut self, frames: &mut [PerLine<S, LINES>], first: usize) {
         let [from, to] = self.gains.each_ref().map(|gains| &gains.shelves);
         let mut steps = to.each_ref().map(Shelf::steps);
-        let [low, high, high_again] = &mut self.states;
+        if !self.is_moving {
+            go_through_shelves(&steps, &mut self.states, frames);
+            return;
+        }
         for (sound, place) in frames.iter_mut().zip(first..) {
-            if self.is_moving {
-                let share = S::from_f64(number(place + 1) / number(self.step.samples()));
-                for ((steps, from), to) in steps.iter_mut().zip(from).zip(to) {
-                    steps.go_between(from, to, share);
-                }
+            let share = S::from_f64(number(place + 1) / number(self.step.samples()));
+            for ((steps, from), to) in steps.iter_mut().zip(from).zip(to) {
+                steps.go_between(from, to, share);
             }
-            steps[0].process(low, sound);
-            steps[1].process(high, sound);
-            steps[1].process(high_again, sound);
+            go_through_shelves(&steps, &mut self.states, std::slice::from_mut(sound));
         }
     }
 
     /// Turns pairs of lines into each other.
-    fn turn(&mut self, lines: &mut Lines<S, LINES>, first: usize) {
-        let place = first % self.chunk;
-        if place == 0 {
-            for pair in &mut self.pairs {
-                let ([x, y], [cos, sin]) = (pair.angle, pair.speed);
-                let (a, b) = (x * cos - y * sin, x * sin + y * cos);
-                // Keeps the length at 1, from which rounding would lead away.
-                let length = 0.5 * (3.0 - (a * a + b * b));
-                pair.angle = [a * length, b * length];
-                pair.way = [[x, y], pair.angle].map(|angle| angle.map(S::from_f64));
+    fn turn(&mut self, lines: &mut [OfLine<S>], frames: usize, first: usize) {
+        let mut done = 0;
+        while done < frames {
+            let place = (first + done) % self.chunk;
+            let end = frames.min(done + self.chunk - place);
+            if place == 0 {
+                self.pairs.iter_mut().for_each(Pair::go_on);
             }
-        }
-        let shares: [S; CHUNK] = std::array::from_fn(|frame| {
-            S::from_f64(number(place + frame + 1) / number(self.chunk))
-        });
-        let (ones, others) = lines.split_at_mut(LINES / 2);
-        for ((ones, others), pair) in ones.iter_mut().zip(others).zip(&self.pairs) {
-            let [from, to] = pair.way;
-            for ((one, other), share) in ones.iter_mut().zip(others).zip(shares) {
-                // The straight line between two points of a circle lies within it, so nothing gets
-                // louder.
-                let cos = from[0] + (to[0] - from[0]) * share;
-                let sin = from[1] + (to[1] - from[1]) * share;
-                (*one, *other) = (*one * cos - *other * sin, *one * sin + *other * cos);
+            let shares: [S; CHUNK] = std::array::from_fn(|frame| {
+                S::from_f64(number(place + frame + 1) / number(self.chunk))
+            });
+            let (ones, others) = lines.split_at_mut(LINES / 2);
+            for ((ones, others), pair) in ones.iter_mut().zip(others).zip(&self.pairs) {
+                let [from, to] = pair.way;
+                let lines = ones[done..end].iter_mut().zip(&mut others[done..end]);
+                for ((one, other), share) in lines.zip(shares) {
+                    // The straight line between two points of a circle lies within it, so nothing
+                    // gets louder.
+                    let cos = from[0] + (to[0] - from[0]) * share;
+                    let sin = from[1] + (to[1] - from[1]) * share;
+                    (*one, *other) = (*one * cos - *other * sin, *one * sin + *other * cos);
+                }
             }
+            done = end;
         }
+    }
+}
+
+impl<S: Sample> Pair<S> {
+    /// Turns by a chunk.
+    fn go_on(&mut self) {
+        let ([x, y], [cos, sin]) = (self.angle, self.speed);
+        let (a, b) = (x * cos - y * sin, x * sin + y * cos);
+        // Keeps the length at 1, from which rounding would lead away.
+        let length = 0.5 * (3.0 - (a * a + b * b));
+        self.angle = [a * length, b * length];
+        self.way = [[x, y], self.angle].map(|angle| angle.map(S::from_f64));
     }
 }
 
@@ -1226,10 +1302,10 @@ impl<S: Sample, const LINES: usize> AnyRoom<S> for Room<S, LINES> {
             size: to.character.size,
             pre_delay: to.pre_delay,
         };
-        let chunk = self.chunk;
+        let stretch = self.stretch;
         let wanted = self
             .wanted
-            .get(lengths, |lengths| places(lengths, rate, chunk));
+            .get(lengths, |lengths| places(lengths, rate, stretch));
         if pace.is_none() {
             self.reaches = wanted.map(|lines| {
                 lines.map(|place| Reach {
@@ -1248,11 +1324,20 @@ impl<S: Sample, const LINES: usize> AnyRoom<S> for Room<S, LINES> {
     fn process(&mut self, sound: &mut AudioMut<'_, S>, first: usize) {
         let mut done = 0;
         while done < sound.frames() {
-            // Chunks begin at the same places however the control step is cut. The last one is shorter
-            // if the sound ends before it.
+            // Chunks begin at the same places however the control step is cut.
             let place = first + done;
-            let frames = self.chunk - place % self.chunk;
-            self.process_chunk(&mut sound.slice_mut(done..done + frames), place);
+            if place % self.chunk == 0 {
+                self.go_on();
+            }
+            // Without a fade nothing begins until the next control step.
+            let length = if self.is_fading {
+                self.chunk
+            } else {
+                self.stretch
+            };
+            // The last one is shorter if the sound ends before it.
+            let frames = length - place % length;
+            self.process_stretch(&mut sound.slice_mut(done..done + frames), place);
             done += frames;
         }
     }
@@ -1270,7 +1355,7 @@ impl<S: Sample, const LINES: usize> AnyRoom<S> for Room<S, LINES> {
 fn places<const LINES: usize>(
     lengths: Lengths,
     rate: SampleRate,
-    chunk: usize,
+    stretch: usize,
 ) -> [[usize; LINES]; 3] {
     let scale = scale(lengths.size);
     let [entry, spread, round] = seconds();
@@ -1279,18 +1364,21 @@ fn places<const LINES: usize>(
         entry.map(|time| place(lengths.pre_delay + scale * time)),
         spread.map(|time| place(scale * time)),
         // What goes round is read before it is written.
-        round.map(|time| place(scale * time).max(chunk)),
+        round.map(|time| place(scale * time).max(stretch)),
     ]
 }
 
-/// Mixes all lines evenly, by a Hadamard matrix: each of them gets the sum of all, with other signs.
-/// The caller has to divide by the square root of their number, which keeps the power.
+/// Mixes so many frames of all lines evenly, by a Hadamard matrix: each line gets the sum of all,
+/// with other signs. The caller has to divide by the square root of their number, which keeps the
+/// power.
 ///
 /// Their number is a power of two, from four on. Four and then eight lines at a time go to the memory
 /// and back less often than two.
-fn scatter<S: Sample>(lines: &mut [[S; CHUNK]]) {
-    if let Ok(lines) = <&mut [[S; CHUNK]; 8]>::try_from(&mut *lines) {
-        for frame in 0..CHUNK {
+fn scatter<S: Sample>(lines: &mut [OfLine<S>], frames: usize) {
+    // With this limit, the compiler needs no checks in the loops.
+    let frames = frames.min(STRETCH);
+    if let Ok(lines) = <&mut [OfLine<S>; 8]>::try_from(&mut *lines) {
+        for frame in 0..frames {
             // Those that lie an even number of lines apart, and then each pair of neighbours.
             let evens = scatter_four(std::array::from_fn(|pair| lines[2 * pair][frame]));
             let odds = scatter_four(std::array::from_fn(|pair| lines[2 * pair + 1][frame]));
@@ -1305,14 +1393,14 @@ fn scatter<S: Sample>(lines: &mut [[S; CHUNK]]) {
     let (first, second) = lines.split_at_mut(2 * quarter);
     let ((a, b), (c, d)) = (first.split_at_mut(quarter), second.split_at_mut(quarter));
     for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
-        for frame in 0..CHUNK {
+        for frame in 0..frames {
             [a[frame], b[frame], c[frame], d[frame]] =
                 scatter_four([a[frame], b[frame], c[frame], d[frame]]);
         }
     }
     if quarter > 1 {
         for quarter in lines.chunks_exact_mut(quarter) {
-            scatter(quarter);
+            scatter(quarter, frames);
         }
     }
 }
