@@ -10,6 +10,9 @@ All tests but those in `log.rs` are one program, `all/main.rs`, as each program 
 After a change to edits, fades, loops or the queue, run both kinds of weights for some minutes:
 
 ```sh
+export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
 PROPTEST_CASES=40000 cargo test --release -p tonemill-core --test all random::
 PROPTEST_CASES=40000 TONEMILL_RANDOM=edits cargo test --release -p tonemill-core --test all random::
 ```
+
+The first line lets a release build check its assertions too. Some faults only show there, as the sound of a rare case can be right by chance.
