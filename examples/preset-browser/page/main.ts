@@ -21,6 +21,8 @@ const VOLUME: NumberControl = {
 const BASIC = "Basic sound";
 /// How long a message about the sound stays, in milliseconds.
 const SHORTLY = 4000;
+/// How long the engine gets ready before the page says so, in milliseconds.
+const SOON = 500;
 
 /// The name of a key, where C4 is in the middle of a piano.
 function named(key: number): string {
@@ -37,7 +39,7 @@ function reached({ keys, leftOut, all }: Reach, isLower: boolean): string {
 }
 
 /// The line beside the Play button has one message at a time: the first of these that there is.
-const messages = { failure: "", error: "", link: "", missing: "", loud: "", usual: "The engine is loading." };
+const messages = { failure: "", error: "", link: "", slow: "", missing: "", loud: "", usual: "The engine is loading." };
 function say(kind: keyof typeof messages, text: string) {
   messages[kind] = text;
   const first = Object.values(messages).find((message) => message !== "") ?? "";
@@ -309,8 +311,16 @@ async function begin() {
   }
   requestAnimationFrame(frame);
 
-  // This takes a moment, so the page is there before it.
-  change("prepare", "prepare");
+  // This takes a moment, so the page is there before it. Some browsers need seconds, and until then the
+  // engine hears nothing else.
+  const waiting = setTimeout(() => say("slow", "The engine is still getting ready. What you choose comes in a moment."), SOON);
+  try {
+    await player.ask("prepare");
+  } catch (error) {
+    say("error", capital(String(error)));
+  }
+  clearTimeout(waiting);
+  say("slow", "");
 }
 
 begin().catch((error) => say("failure", `The page cannot start. (${error instanceof Error ? error.message : error})`));

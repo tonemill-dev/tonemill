@@ -527,6 +527,43 @@ async function testFiles(browser, name) {
     assert.deepEqual(await listed(), []);
     await other.close();
   }
+
+  // A file waits neither for the disk nor, without a word, for an engine that is slow to get ready.
+  const slow = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+  await slow.addInitScript(silence);
+  await slow.addInitScript(() => {
+    // The disk never answers, and the Worker hears nothing for a while from when it gets ready.
+    IDBFactory.prototype.open = () => new EventTarget();
+    const post = Worker.prototype.postMessage;
+    let waiting;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.command === "prepare") {
+        waiting = [];
+        setTimeout(() => {
+          for (const one of waiting) post.apply(this, one);
+          waiting = undefined;
+        }, 3000);
+      }
+      if (waiting) waiting.push([message, transfer]);
+      else post.call(this, message, transfer);
+    };
+  });
+  await slow.goto(address);
+  await slow.locator("#play:enabled").waitFor();
+  const waits = on(slow);
+  await waits.open(["Song.mid", song()]);
+  await slow.getByRole("button", { name: "Play" }).click();
+  await waits.said("Reading “Song”");
+  await waits.message("getting ready");
+  await waits.message("2 of 3 parts");
+  assert.equal(await waits.chosen(), "Song");
+  await slow.waitForTimeout(1500);
+  assert(await peak(slow) > 0.001, "a file waits for the disk");
+  // It is gone again before the disk has answered.
+  await slow.getByRole("button", { name: "Remove", exact: true }).click();
+  await waits.said("is removed");
+  assert.deepEqual(await waits.listed(), []);
+  await slow.close();
   console.log(`${name}: files passed`);
 }
 

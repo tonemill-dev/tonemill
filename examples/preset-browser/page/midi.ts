@@ -12,13 +12,15 @@ import { allKept, forget, keep, type Kept } from "./store.ts";
 const MOST = 100;
 /// The longest name that is kept, in characters.
 const LONGEST_NAME = 100;
+/// How long somebody waits for a file before the page says that it reads it, in milliseconds.
+const SOON = 500;
 const PRIVATE = "MIDI files stay in this browser and are never sent anywhere.";
 
 /// A file in the list. Its value is the one of its line there.
 export interface MidiFile extends Kept {
   value: string;
-  /// Without one, the browser did not keep it.
-  key?: IDBValidKey;
+  /// The key with which the browser keeps it, once it does, or nothing if it did not.
+  key: Promise<IDBValidKey | undefined>;
 }
 
 /// How the list calls a file.
@@ -76,6 +78,8 @@ export class MidiFiles {
   readonly #remove = part<HTMLButtonElement>("remove");
   #files: MidiFile[] = [];
   #count = 0;
+  /// How often something was said.
+  #said = 0;
   /// The one that is chosen.
   #present: MidiFile | undefined;
   /// The parts that the panel shows.
@@ -108,9 +112,13 @@ export class MidiFiles {
     return this.#files.find((file) => file.value === value);
   }
 
-  /// Checks files, puts them into the list, and chooses the first of them.
+  /// Checks files, puts them into the list, and chooses the first of them. The browser keeps them behind
+  /// that, so none of them waits for the disk.
   async add(files: File[]) {
     const [added, problems]: [MidiFile[], string[]] = [[], []];
+    const names = (files: { name: string }[]) => files.map(({ name }) => `“${shownName(name)}”`).join(", ");
+    // The engine may still be getting ready.
+    const waiting = setTimeout(() => this.#say(`Reading ${names(files)}…`), SOON);
     for (const file of files) {
       try {
         added.push(await this.#read(file));
@@ -118,18 +126,22 @@ export class MidiFiles {
         problems.push(`“${shownName(file.name)}”: ${error instanceof Error ? error.message : error}`);
       }
     }
+    clearTimeout(waiting);
+    this.#say(problems.length > 0 ? problems.join(" ") : PRIVATE, problems.length > 0);
     const [first] = added;
-    if (first) {
-      this.#page.listed();
-      this.#page.choose(first);
-    }
-    const lost = added.filter(({ key }) => key === undefined);
+    if (!first) return;
+    this.#page.listed();
+    this.#page.choose(first);
+    const said = this.#said;
+    const keys = await Promise.all(added.map(({ key }) => key));
+    const lost = added.filter((_, index) => keys[index] === undefined);
     if (lost.length > 0) {
-      const names = lost.map(({ name }) => `“${shownName(name)}”`).join(", ");
-      problems.push(`This browser did not let the page keep ${names}. You can play it until you close the page.`);
+      problems.push(`This browser did not let the page keep ${names(lost)}. You can play it until you close the page.`);
+      this.#say(problems.join(" "), true);
+    } else if (problems.length === 0 && said === this.#said) {
+      // Unless something else has been said since.
+      this.#say("Kept in this browser until you remove it, and never sent anywhere.");
     }
-    if (problems.length > 0) this.#say(problems.join(" "), true);
-    else if (first) this.#say("Kept in this browser until you remove it, and never sent anywhere.");
   }
 
   /// Shows what is chosen, a file or not.
@@ -183,31 +195,27 @@ export class MidiFiles {
       other.name === name && other.bytes.length === bytes.length && other.bytes.every((byte, at) => byte === bytes[at]));
     if (same) return same;
     const kept: Kept = { name, bytes };
-    try {
-      return this.#list(kept, await keep(kept));
-    } catch (error) {
+    const key = keep(kept).catch((error) => {
       console.warn(error);
-      return this.#list(kept);
-    }
-  }
-
-  #list(file: Kept, key?: IDBValidKey): MidiFile {
-    this.#count += 1;
-    const listed = { ...file, value: `file ${this.#count}`, key };
+      return undefined;
+    });
+    const listed = this.#numbered(kept, key);
     this.#files.push(listed);
     return listed;
+  }
+
+  #numbered(file: Kept, key: MidiFile["key"]): MidiFile {
+    this.#count += 1;
+    return { ...file, value: `file ${this.#count}`, key };
   }
 
   async #bringBack() {
     try {
       const kept = await allKept();
-      const before = this.#files;
-      this.#files = [];
-      for (const [key, file] of kept) {
-        // One that was opened in this moment may be there already.
-        if (!before.some((other) => other.key === key)) this.#list(file, key);
-      }
-      this.#files.push(...before);
+      // One that was opened in this moment may be there already.
+      const known = new Set(await Promise.all(this.#files.map(({ key }) => key)));
+      const others = kept.filter(([key]) => !known.has(key));
+      this.#files.unshift(...others.map(([key, file]) => this.#numbered(file, Promise.resolve(key))));
     } catch (error) {
       // Somebody who opens a file is told.
       console.warn(error);
@@ -225,7 +233,8 @@ export class MidiFiles {
     part("melody").focus();
     this.#say(`“${shownName(file.name)}” is removed.`);
     try {
-      if (file.key !== undefined) await forget(file.key);
+      const key = await file.key;
+      if (key !== undefined) await forget(key);
     } catch (error) {
       this.#say(`“${shownName(file.name)}” cannot be removed for good, and comes back with the page. (${error})`, true);
     }
@@ -252,6 +261,7 @@ export class MidiFiles {
   }
 
   #say(text: string, isWrong = false) {
+    this.#said += 1;
     const line = part("filed");
     line.textContent = text;
     line.classList.toggle("wrong", isWrong);
