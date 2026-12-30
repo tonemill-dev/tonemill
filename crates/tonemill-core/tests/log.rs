@@ -1,4 +1,8 @@
 //! What the control side writes into the log of an application.
+//!
+//! These tests are a program of their own, as that is the simplest way to give each thread a log. If a thread
+//! without one is the first to come to a line that writes, `tracing` can switch that line off for all others
+//! as well.
 
 use std::fmt::{Debug, Write};
 use std::sync::mpsc::{Sender, channel};
@@ -15,7 +19,9 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-use crate::simple;
+#[path = "all/simple/mod.rs"]
+#[expect(dead_code, reason = "the other tests need the rest")]
+mod simple;
 
 /// Sends each line of the log on: its level and all that it says.
 struct Lines(Sender<String>);

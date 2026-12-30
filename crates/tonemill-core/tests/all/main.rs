@@ -12,7 +12,6 @@ mod graph;
 mod latency;
 mod layout;
 mod live;
-mod log;
 mod loops;
 mod math;
 mod meanwhile;
