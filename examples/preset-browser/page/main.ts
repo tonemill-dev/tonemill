@@ -4,8 +4,10 @@ import { button, element, slider } from "../../../docs/reports/page/controls.ts"
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
 import { Changes } from "./changes.ts";
 import type { Catalog, Reach, State } from "./messages.ts";
+import { MidiFiles, type MidiFile, about } from "./midi.ts";
 import { Indicators } from "./moves.ts";
 import { capital, part } from "./parts.ts";
+import { Place } from "./place.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
 import { Settings } from "./settings.ts";
@@ -19,6 +21,8 @@ const VOLUME: NumberControl = {
 const BASIC = "Basic sound";
 /// How long a message about the sound stays, in milliseconds.
 const SHORTLY = 4000;
+/// How long the engine gets ready before the page says so, in milliseconds.
+const SOON = 500;
 
 /// The name of a key, where C4 is in the middle of a piano.
 function named(key: number): string {
@@ -26,16 +30,16 @@ function named(key: number): string {
   return `${names[key % 12]}${Math.floor(key / 12) - 1}`;
 }
 
-function reached({ keys, leftOut, all }: Reach): string {
+function reached({ keys, leftOut, all }: Reach, isLower: boolean): string {
+  if (all === 0) return "No notes are played.";
   if (!keys) return "No key is as low or as high as this melody, so it is silent.";
   const range = `From ${named(keys[0])} to ${named(keys[1])}.`;
-  // A melody is not so wide that notes could be missing at both ends.
-  const end = keys[0] < 127 - keys[1] ? "low" : "high";
+  const end = isLower ? "low" : "high";
   return leftOut === 0 ? range : `${range} ${leftOut} of ${all} notes are too ${end} for a key and left out.`;
 }
 
 /// The line beside the Play button has one message at a time: the first of these that there is.
-const messages = { failure: "", error: "", link: "", missing: "", loud: "", usual: "The engine is loading." };
+const messages = { failure: "", error: "", link: "", slow: "", missing: "", loud: "", usual: "The engine is loading." };
 function say(kind: keyof typeof messages, text: string) {
   messages[kind] = text;
   const first = Object.values(messages).find((message) => message !== "") ?? "";
@@ -63,15 +67,19 @@ const player = new Player({
 });
 
 let state: State;
+/// The file that plays, if it is not a melody.
+let opened: MidiFile | undefined;
 let show: (state: State) => void;
 
 /// Sends a command that answers with the state, and shows it. What the engine refuses changes
 /// nothing, and the page goes back to what is.
-async function run(command: string) {
+async function run(command: string | MidiFile) {
   try {
-    state = await player.ask<State>(command);
-    const lost = state.problems.length > 0 ? `Not there any more: ${state.problems.join(", ")}.` : "";
-    say("error", command.startsWith("load") ? "" : lost);
+    const isFile = typeof command !== "string";
+    state = await player.ask<State>(isFile ? { line: "file", file: command.bytes } : command);
+    if (isFile) opened = command;
+    if (!state.file) opened = undefined;
+    say("error", state.problems.length > 0 ? `Not there any more: ${state.problems.join(", ")}.` : "");
   } catch (error) {
     say("error", capital(error instanceof Error ? error.message : String(error)));
   }
@@ -79,19 +87,21 @@ async function run(command: string) {
 }
 
 const changes = new Changes(run);
-const change = (about: string, command: string) => void changes.add(about, command);
+const change = (about: string, command: string | MidiFile) => void changes.add(about, command);
 
 async function play() {
   isPlaying = true;
   say("error", "");
   part("play").textContent = "Stop";
-  await player.play();
+  state = await player.play();
+  if (changes.isLast) show(state);
 }
 
 async function stop() {
   isPlaying = false;
   part("play").textContent = "Play";
-  await player.stop();
+  state = await player.stop();
+  if (changes.isLast) show(state);
 }
 
 /// Radio buttons that look like a row or a field of keys.
@@ -113,18 +123,37 @@ function check(group: string, value: string) {
 }
 
 async function begin() {
-  const { instruments, notes, tempos, transpositions } = await player.ask<Catalog>("catalog");
+  const { instruments, notes, tempos, speeds, mostBytes, transpositions } = await player.ask<Catalog>("catalog");
   const now = () => instruments.find(({ name }) => name === state.instrument) ?? instruments[0];
   /// What was last chosen for each instrument.
   const melodies = new Map<string, string>();
 
   const melody = part<HTMLSelectElement>("melody");
-  melody.addEventListener("change", () => {
-    melodies.set(state.instrument, melody.value);
-    change("melody", `melody ${melody.value}`);
+  const choose = (value: string) => {
+    const file = files.find(value);
+    if (!file) melodies.set(state.instrument, value);
+    change("melody", file ?? `melody ${value}`);
+  };
+  melody.addEventListener("change", () => choose(melody.value));
+  const files = new MidiFiles({
+    mostBytes,
+    check: async (file) => void await player.ask({ line: "look", file }),
+    choose: (file) => change("melody", file),
+    leave: () => choose(melodies.get(state.instrument) ?? now()?.melodies[0]?.name ?? ""),
+    play: (parts) => change("parts", `parts ${parts.join(" ")}`),
+    // Before the engine has said what it plays, there is no list yet. It comes with the files.
+    listed: () => void (listed && fillMelodies()),
   });
+  function fillMelodies() {
+    const all = now()?.melodies ?? [];
+    const groups = [...new Set(all.map(({ group }) => group))];
+    melody.replaceChildren(...files.options(), ...groups.map((group) => element("optgroup", { label: group },
+      ...all.filter((one) => one.group === group).map(({ name }) => element("option", { value: name }, name)))));
+    melody.value = opened?.value ?? state.melody ?? "";
+  }
 
   const drawing = new Drawing(part("picture"), part("full"), part("span"));
+  const place = new Place(part("place"), part("passed"), (seconds) => change("place", `seek ${seconds}`));
   const indicators = new Indicators(part("moves"));
   const settings = new Settings(part("groups"), part("none"), notes, (key, value) =>
     change(`value ${key}`, value === undefined ? `reset ${key}` : `set ${key} = ${value}`));
@@ -157,13 +186,11 @@ async function begin() {
         ...instrument.presets.filter((preset) => preset.category === category)
           .map(({ id, name }) => choice("preset", id, name, select(id))))),
     );
-    const groups = [...new Set(instrument.melodies.map(({ group }) => group))];
-    melody.replaceChildren(...groups.map((group) => element("optgroup", { label: group },
-      ...instrument.melodies.filter((one) => one.group === group)
-        .map(({ name }) => element("option", { value: name }, name)))));
+    fillMelodies();
     drawing.rule(instrument.isKit);
     const chosen = melodies.get(instrument.name);
-    if (chosen && chosen !== state.melody) change("melody", `melody ${chosen}`);
+    // A file stays, whatever plays it.
+    if (chosen && !state.file && chosen !== state.melody) change("melody", `melody ${chosen}`);
   }
 
   show = () => {
@@ -172,7 +199,8 @@ async function begin() {
     const preset = instrument?.presets.find(({ id }) => id === state.preset);
     check("instrument", state.instrument);
     check("preset", state.preset);
-    melody.value = state.melody;
+    melody.value = opened?.value ?? state.melody ?? "";
+    files.show(opened, state.file);
     const changes = settings.show(state);
     part("changes").textContent = changes > 0 ? `${changes} changed` : "";
     part<HTMLButtonElement>("back").disabled = changes === 0;
@@ -185,10 +213,13 @@ async function begin() {
     transposition.part.classList.toggle("idle", instrument?.isKit ?? false);
     part("reach").textContent = instrument?.isKit
       ? "Each key is another drum, so there is nothing to transpose."
-      : reached(state.reach);
+      : reached(state.reach, semitones < 0);
     const played = instrument?.melodies.find(({ name }) => name === state.melody);
-    say("usual", played?.text ?? "");
-    indicators.use(played?.uses ?? []);
+    say("usual", state.file ? about(state.file, instrument?.isKit ?? false) : played?.text ?? "");
+    indicators.use(state.file?.uses ?? played?.uses ?? []);
+    tempo.part.hidden = state.file !== null;
+    speed.part.hidden = state.file === null;
+    place.show(state.length, state.place, player.computed);
     void share.show();
   };
 
@@ -200,17 +231,26 @@ async function begin() {
   part("back").addEventListener("click", () => change("sound", `select ${state.instrument}\n${state.preset}`));
 
   const [slowest, fastest] = tempos;
-  const tempo: NumberControl = {
+  const TEMPO: NumberControl = {
     name: "tempo", label: "Tempo", unit: "bpm", low: slowest, high: fastest, default: 96, isLogarithmic: false,
+  };
+  // A file has tempos of its own. This makes all of them slower or faster.
+  const SPEED: NumberControl = {
+    name: "speed", label: "Tempo", unit: "%", low: speeds[0], high: speeds[1], default: 100, isLogarithmic: false,
   };
   const volume = slider("play", VOLUME, (_, value) => {
     volume.set(value);
     player.volume = value;
   });
-  const speed = slider("play", tempo, (_, value) => {
-    speed.set(Math.round(value));
-    change("tempo", `tempo ${Math.round(value)}`);
-  });
+  const pace = (control: NumberControl) => {
+    const made = slider("play", control, (_, value) => {
+      made.set(Math.round(value));
+      change(control.name, `${control.name} ${Math.round(value)}`);
+    });
+    made.set(control.default);
+    return made;
+  };
+  const [tempo, speed] = [pace(TEMPO), pace(SPEED)];
   const [lowest, highest] = transpositions;
   const transpose: NumberControl = {
     name: "transpose", label: "Transpose", unit: "semitones",
@@ -233,11 +273,10 @@ async function begin() {
   transposition.set(semitones);
   volume.set(VOLUME.default);
   player.firstVolume = VOLUME.default;
-  speed.set(tempo.default);
-  part("playback").append(volume.part, speed.part, transposition.part);
+  part("playback").append(volume.part, tempo.part, speed.part, transposition.part);
 
   await run(`select ${instruments[0]?.name}\n`);
-  await run(`tempo ${tempo.default}`);
+  await run(`tempo ${TEMPO.default}`);
   async function useAddress() {
     const text = textOf(location.hash);
     if (text === undefined) return;
@@ -265,14 +304,23 @@ async function begin() {
       indicators.draw(picture?.moves ?? { held: [], pedal: 0 });
       return picture;
     });
+    place.follow(player.place());
     say("loud", player.isHeldDown() ? "This is very loud, so it is held down." : "");
     if (messages.missing !== "" && time - missingAt > SHORTLY) say("missing", "");
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 
-  // This takes a moment, so the page is there before it.
-  change("prepare", "prepare");
+  // This takes a moment, so the page is there before it. A slow device needs seconds, and until then the
+  // engine hears nothing else.
+  const waiting = setTimeout(() => say("slow", "The engine is still getting ready. What you choose comes in a moment."), SOON);
+  try {
+    await player.ask("prepare");
+  } catch (error) {
+    say("error", capital(String(error)));
+  }
+  clearTimeout(waiting);
+  say("slow", "");
 }
 
 begin().catch((error) => say("failure", `The page cannot start. (${error instanceof Error ? error.message : error})`));

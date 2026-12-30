@@ -191,9 +191,100 @@ h1 {
   width: 100%;
 }
 
-#suits {
-  height: 1.6em;
-  margin: 0.3rem 0 0.7rem;
+.files {
+  display: grid;
+  grid-template-columns: minmax(0, 9fr) minmax(0, 9fr) minmax(0, 5fr);
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
+.files button {
+  padding: 0.3rem 0.2rem;
+  overflow: hidden;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Room for two lines, and what is longer can be scrolled. */
+#filed {
+  height: 2.8em;
+  margin-top: 0.4rem;
+  overflow: auto;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+#filed.wrong {
+  color: var(--above-2);
+}
+
+#parts {
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: min(34rem, calc(100vh - 2rem));
+  padding: 1rem 1.2rem;
+  overflow: auto;
+  background: var(--page);
+  border: 1px solid var(--strong-ruling);
+  border-radius: 3px;
+  color: var(--ink);
+}
+
+#parts h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+#parts ul {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+#parts li {
+  margin: 0;
+}
+
+#parts li label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  font: 0.8rem/1.4 var(--label);
+  overflow-wrap: anywhere;
+}
+
+/* While a file is held over the page, and in front of everything, so that nothing moves. */
+.dropping::after {
+  position: fixed;
+  z-index: 2;
+  inset: 0.5rem;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--page) 80%, transparent);
+  border: 3px dashed var(--ink);
+  font: 1.1rem var(--label);
+  content: "Drop MIDI files to play them";
+  pointer-events: none;
+}
+
+/* As wide as “bpm”, so that nothing moves when a file has percent there. */
+#playback .unit {
+  min-width: 1.6rem;
+}
+
+#placed {
+  margin: 0.4rem 0 0.5rem;
+}
+
+#suits,
+#passed {
+  color: var(--quiet-ink);
+  font: 0.72rem/1.4 var(--label);
+}
+
+#passed {
+  font-variant-numeric: tabular-nums;
 }
 
 .chosen .controls {
@@ -514,7 +605,7 @@ footer {
 
 /* What does not fit into a low window can be scrolled there. The room at the side is for the frames
    around what has the focus. */
-@media (width >= 62rem) and (height < 51rem) {
+@media (width >= 62rem) and (height < 58.7rem) {
   .desk {
     max-height: calc(100vh - 3.2rem);
     margin: -0.3rem;

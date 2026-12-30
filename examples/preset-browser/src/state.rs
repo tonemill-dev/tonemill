@@ -6,9 +6,11 @@ use tonemill::preset::Preset;
 use tonemill::registry::Registry;
 use tonemill::unit::NoteValue;
 
-use crate::engine::{Computed, Engine, Reach, TEMPOS, TRANSPOSITIONS};
+use crate::engine::{Computed, Engine, Opened, Reach, SPEEDS, TEMPOS, TRANSPOSITIONS};
 use crate::instruments::{INSTRUMENTS, Instrument};
 use crate::json::Json;
+use crate::midi::MOST_BYTES;
+use crate::score::Score;
 use crate::text::{At, Sound};
 
 /// All instruments with their presets and melodies, and the lengths of notes that have a name.
@@ -33,7 +35,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
                 ("name", Json::text(melody.name)),
                 ("group", Json::text(melody.group)),
                 ("text", Json::text(melody.text)),
-                ("uses", Json::list(melody.uses().map(Json::Bool))),
+                ("uses", Json::list(Score::of(melody).uses().map(Json::Bool))),
             ])
         });
         Json::Object(vec![
@@ -58,6 +60,8 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
         ("instruments", Json::list(instruments)),
         ("notes", Json::list(notes)),
         ("tempos", Json::list(TEMPOS.map(Json::from))),
+        ("speeds", Json::list(SPEEDS.map(Json::from))),
+        ("mostBytes", count(MOST_BYTES)),
         (
             "transpositions",
             Json::list(TRANSPOSITIONS.map(|end| Json::Number(end.into()))),
@@ -73,6 +77,7 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
         instrument,
         values: engine.origin().clone(),
     };
+    let (length, place) = engine.place();
     let mut heading = "";
     let (mut controls, mut values) = (Vec::new(), Vec::new());
     for (descriptions, is_setting) in [(&described.settings, true), (&described.parameters, false)]
@@ -98,7 +103,20 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
     Ok(Json::Object(vec![
         ("instrument", Json::text(instrument.name)),
         ("preset", Json::text(&*engine.sound().values.id)),
-        ("melody", Json::text(engine.melody().name)),
+        (
+            "melody",
+            engine
+                .melody()
+                .map_or(Json::Null, |melody| Json::text(melody.name)),
+        ),
+        (
+            "file",
+            engine.file().map_or(Json::Null, |opened| {
+                file(opened, instrument.is_kit, engine.score())
+            }),
+        ),
+        ("length", Json::Number(length)),
+        ("place", Json::Number(place)),
         ("reach", reach(engine.reach())),
         ("controls", Json::List(controls)),
         ("values", Json::List(values)),
@@ -106,8 +124,31 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
     ]))
 }
 
+/// A file, and which of its parts are played.
+fn file(opened: &Opened, is_kit: bool, score: &Score) -> Json {
+    let parts = opened.file.parts.iter().zip(opened.chosen(is_kit));
+    let parts = parts.map(|(part, is_chosen)| {
+        Json::Object(vec![
+            ("name", Json::text(&*part.name)),
+            ("track", count(part.track)),
+            ("channel", Json::from(u32::from(part.channel))),
+            ("isDrums", Json::Bool(part.is_drums)),
+            ("notes", count(part.notes)),
+            ("isChosen", Json::Bool(*is_chosen)),
+        ])
+    });
+    Json::Object(vec![
+        ("isDamaged", Json::Bool(opened.file.is_damaged)),
+        ("uses", Json::list(score.uses().map(Json::Bool))),
+        ("parts", Json::list(parts)),
+    ])
+}
+
+fn count(things: usize) -> Json {
+    u32::try_from(things).map_or(Json::Null, Json::from)
+}
+
 fn reach(reach: Reach) -> Json {
-    let count = |notes: usize| u32::try_from(notes).map_or(Json::Null, Json::from);
     let keys = |keys: [i32; 2]| Json::list(keys.map(|key| Json::Number(key.into())));
     Json::Object(vec![
         ("keys", reach.keys.map_or(Json::Null, keys)),
@@ -199,6 +240,7 @@ pub(crate) fn computed(computed: &Computed) -> Json {
     });
     Json::Object(vec![
         ("events", Json::list(events)),
+        ("place", computed.place.map_or(Json::Null, Json::Number)),
         ("isHeldDown", Json::Bool(computed.is_held_down)),
         ("isSilent", Json::Bool(computed.is_silent)),
         (

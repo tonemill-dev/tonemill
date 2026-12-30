@@ -5,8 +5,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { start } from "../../../docs/reports/page/wasi.ts";
 import { Changes } from "./changes.ts";
+import { about, partName, shownName } from "./midi.ts";
+import { midiFile, named, song } from "./midi-files.mjs";
 import { Queue, bounded } from "./queue.ts";
 import { marks, placed } from "./moves.ts";
+import { clock } from "./place.ts";
 import { Height, Memory, Scope, drawn } from "./scope.ts";
 import { linkTo, textOf } from "./share.ts";
 
@@ -16,7 +19,8 @@ async function begin() {
   const bytes = readFileSync(new URL("../program/bin/preset-browser.wasm", import.meta.url));
   const program = await start(await WebAssembly.compile(bytes), [String(RATE)]);
   const turn = Number(new TextDecoder().decode(program.printed));
-  return (command) => program.call(turn, new TextEncoder().encode(command));
+  return (command, file = []) =>
+    program.call(turn, Uint8Array.from([...new TextEncoder().encode(command), ...file]));
 }
 
 const json = (bytes) => JSON.parse(new TextDecoder().decode(bytes));
@@ -27,7 +31,7 @@ test("the program answers commands, and goes on after a wrong one", async () => 
   assert(instruments.length >= 3 && instruments[0].presets.length >= 39);
   const [preset] = instruments[0].presets;
   assert.equal(json(ask(`select ${instruments[0].name}\n${preset.id}`)).preset, preset.id);
-  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "compute x", "load\n{}"]) {
+  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "seek", "seek -1", "seek NaN", "seek 1e9", "compute x", "load\n{}"]) {
     assert(json(ask(wrong)).error, wrong);
   }
   ask("play");
@@ -41,6 +45,51 @@ test("the program answers commands, and goes on after a wrong one", async () => 
     loudest = sound.reduce((most, sample) => Math.max(most, Math.abs(sample)), loudest);
   }
   assert(loudest > 0.05 && loudest <= 1);
+});
+
+test("the program reads a file, chooses its parts, and goes back to a melody", async () => {
+  const ask = await begin();
+  const { instruments, speeds, mostBytes } = json(ask("catalog"));
+  assert(speeds[0] < 100 && speeds[1] > 100 && mostBytes >= 1e6);
+  assert.deepEqual(json(ask("look\n", song())), {});
+  const opened = json(ask("file\n", song()));
+  assert.equal(opened.melody, null);
+  assert(Math.abs(opened.length - (8 + 16 / 1.5)) < 0.001);
+  assert.deepEqual(opened.file.uses, [true, true, false, true]);
+  assert.deepEqual(opened.file.parts.map(({ name, channel, isChosen }) => [name, channel, isChosen]),
+    [["Bass", 1, true], ["Chords", 2, true], ["Drums", 10, false]]);
+  assert.equal(json(ask("speed 200")).length, opened.length / 2);
+  assert.deepEqual(json(ask("parts 1")).file.parts.map(({ isChosen }) => isChosen), [false, true, false]);
+  assert.equal(json(ask("parts ")).reach.all, 0);
+  const kit = instruments.find(({ isKit }) => isKit).name;
+  assert.deepEqual(json(ask(`select ${kit}\n`)).file.parts.map(({ isChosen }) => isChosen), [false, false, true]);
+  for (const wrong of ["parts 3", "parts -1", "parts x", "speed 5", "file", "look\nMThd", "file\n<b>"]) {
+    assert(json(ask(wrong)).error, wrong);
+  }
+  assert(json(ask("look\n", midiFile([[named("Nothing")]]))).error.includes("no notes"));
+  assert(json(ask("look\n", midiFile([[[0, 0x90, 60, 1]]], 2))).error.includes("format 2"));
+  // The file stays through all of that, until there is a melody.
+  assert.equal(json(ask(`select ${instruments[0].name}\n`)).file.parts.length, 3);
+  const { file, melody } = json(ask(`melody ${instruments[0].melodies[0].name}`));
+  assert.deepEqual([file, melody], [null, instruments[0].melodies[0].name]);
+});
+
+test("the page says what a file has, and what is played of it", () => {
+  assert.equal(shownName("Moon.river.MID"), "Moon.river");
+  assert.equal(shownName(".mid"), ".mid");
+  const part = (name, track, channel, isDrums, isChosen) => ({ name, track, channel, isDrums, notes: 9, isChosen });
+  const [piano, drums] = [part("Piano", 2, 1, false, true), part("", 3, 10, true, false)];
+  const both = [part("Band", 1, 1, false, true), part("Band", 1, 2, false, true)];
+  assert.equal(partName(piano, [piano, drums]), "Piano, 9 notes");
+  assert.equal(partName(drums, [piano, drums]), "Track 3, drums, 9 notes");
+  assert.equal(partName(both[1], both), "Band, channel 2, 9 notes");
+  const say = (parts, isKit = false, isDamaged = false) => about({ isDamaged, uses: [], parts }, isKit);
+  assert.equal(say([piano]), "Your file, with 9 notes.");
+  assert.equal(say([piano, drums], false, true),
+    "This file is damaged or cut off, and plays as far as it can be read. It has 9 notes in 1 of 2 parts.");
+  assert.match(say([{ ...piano, isChosen: false }], true), /no part for drums/);
+  assert.match(say([drums]), /only a part for drums/);
+  assert.match(say([{ ...piano, isChosen: false }, drums]), /No part .* is chosen/);
 });
 
 test("changes run in the order in which they were asked for, and only the last of each", async () => {
@@ -155,6 +204,11 @@ test("the indicators show what the melody does when it is heard", () => {
   const bends = [-24, -12, -2, 0, 2, 12, 24].map(placed);
   assert.deepEqual([bends[0], bends[1], bends[3], bends[5], bends[6]], [0, 0, 0.5, 1, 1]);
   assert(bends[2] > 0.2 && bends[2] < 0.4 && Math.abs(bends[2] + bends[4] - 1) < 1e-9);
+});
+
+test("a time is short, and has hours only when it needs them", () => {
+  assert.deepEqual([0, 9.99, 59.9999999, 61, 3599, 3600, 45_296].map(clock),
+    ["0:00", "0:09", "1:00", "1:01", "59:59", "1:00:00", "12:34:56"]);
 });
 
 test("the height does not jump about", () => {

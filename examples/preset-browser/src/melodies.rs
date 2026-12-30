@@ -64,19 +64,6 @@ pub(crate) struct Press {
     pub(crate) to: f64,
 }
 
-impl Melody {
-    /// What moves in it: bend, pressure, timbre and the pedal.
-    pub(crate) fn uses(&self) -> [bool; 4] {
-        let moves = |kind: fn(&To) -> bool| self.moves.iter().any(|one| kind(&one.to));
-        [
-            moves(|to| matches!(to, To::Bend(_))),
-            moves(|to| matches!(to, To::Pressure(_))),
-            moves(|to| matches!(to, To::Timbre(_))),
-            !(self.pedal)().is_empty(),
-        ]
-    }
-}
-
 /// So many parts of a sixteenth are the unit of the pedal.
 pub(crate) const PARTS: u32 = 4;
 

@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 tonemill = { workspace = true, features = ["nodes"] }
+midly.workspace = true
 
 [lints]
 workspace = true

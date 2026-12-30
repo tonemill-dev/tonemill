@@ -2,7 +2,7 @@
 
 import address from "../program/bin/preset-browser.wasm?url";
 import { type Started, start } from "../../../docs/reports/page/wasi.ts";
-import type { FromWorker, Heading, Sound, Taken, ToWorker } from "./messages.ts";
+import type { Command, FromWorker, Heading, Sound, Taken, ToWorker } from "./messages.ts";
 import { bounded } from "./queue.ts";
 
 /// How many frames are computed at once. A command waits for no more than these.
@@ -29,13 +29,20 @@ let taken = 0;
 /// How many samples the engine has computed.
 let computed = 0;
 
-function ask(command: string): Uint8Array<ArrayBuffer> {
-  return program.call(turn, new TextEncoder().encode(command));
+function ask(command: Command): Uint8Array<ArrayBuffer> {
+  const encoded = (text: string) => new TextEncoder().encode(text);
+  if (typeof command === "string") return program.call(turn, encoded(command));
+  const line = encoded(`${command.line}\n`);
+  const bytes = new Uint8Array(line.length + command.file.length);
+  bytes.set(line);
+  bytes.set(command.file, line.length);
+  return program.call(turn, bytes);
 }
 
 function compute() {
   const printed = ask(`compute ${FRAMES}`);
-  const end = printed.indexOf(0x0a);
+  // An error is all that is printed, without the end of a line.
+  const end = printed.includes(0x0a) ? printed.indexOf(0x0a) : printed.length;
   const heading: Heading & { error?: string } = JSON.parse(new TextDecoder().decode(printed.subarray(0, end)));
   if (heading.error !== undefined) throw new Error(heading.error);
   for (const text of heading.reports) say({ kind: "report", text });
@@ -47,12 +54,12 @@ function fill() {
   const pieces: Sound[] = [];
   while (isRunning && sent - taken < Math.max(wanted, needed) * rate) {
     const { heading, left, right } = compute();
-    const { isHeldDown, isSilent } = heading;
+    const { place, isHeldDown, isSilent } = heading;
     // From the samples of the engine to the frames of the output.
     const offset = sent - computed;
     const events = heading.events.map(({ sample, ...event }) => ({ ...event, frame: sample + offset }));
     const mono = left.map((sample, index) => (sample + (right[index] ?? 0)) / 2);
-    say({ kind: "piece", piece: { frame: sent, mono, events, isHeldDown, isSilent } }, [mono.buffer]);
+    say({ kind: "piece", piece: { frame: sent, mono, events, place, isHeldDown, isSilent } }, [mono.buffer]);
     pieces.push([left, right]);
     sent += FRAMES;
     computed += FRAMES;

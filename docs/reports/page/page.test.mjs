@@ -149,15 +149,17 @@ test("what the program says about a mistake reaches the page", async () => {
   await assert.rejects(run(program, ["equalizer", "bode", "frequency=high"]), /frequency/);
 });
 
-test("the license of every library in the program is there", () => {
+test("the license of every library in the programs is there", () => {
   const licenses = String(read("public/licenses/rust.txt"));
   const tree = execFileSync("cargo", [
-    ...["tree", "--package", "tonemill-reports", "--target", "wasm32-wasip1", "--locked"],
+    ...["tree", "--package", "tonemill-reports", "--package", "preset-browser"],
+    ...["--target", "wasm32-wasip1", "--locked"],
     ...["--edges", "normal", "--prefix", "none", "--format", "{p}"],
   ], { cwd: folder, encoding: "utf8" });
-  const names = new Set(tree.trim().split("\n").map((line) => line.split(" ")[0]));
+  const names = new Set(tree.split("\n").filter((line) => line !== "").map((line) => line.split(" ")[0]));
+  const isOurs = (name) => /^(tonemill(-.*)?|preset-browser)$/.test(name);
   for (const name of names) {
-    if (!name.startsWith("tonemill-")) assert.match(licenses, new RegExp(`^${name}$`, "m"));
+    if (!isOurs(name)) assert.match(licenses, new RegExp(`^${name}$`, "m"));
   }
-  assert.ok(names.has("tonemill-core"));
+  assert.ok(names.has("tonemill-core") && names.has("midly"));
 });

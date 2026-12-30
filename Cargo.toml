@@ -21,6 +21,7 @@ tonemill-nodes = { path = "crates/tonemill-nodes", version = "0.0.1", default-fe
 libm = { version = "0.2.16", default-features = false }
 rtrb = "0.4.1"
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+midly = { version = "0.5.3", default-features = false }
 allocation-counter = "0.8.1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
