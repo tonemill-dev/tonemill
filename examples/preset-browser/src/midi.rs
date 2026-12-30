@@ -24,6 +24,11 @@ const LONGEST_NAME: usize = 60;
 const SHORTEST_LOOP: f64 = 0.5;
 /// Of values that follow each other faster than this, in seconds, only the last one counts.
 const SHORTEST_STEP: f64 = 0.005;
+/// A pedal that jumps up and down again within fewer seconds was changed by a program, and not by a foot.
+const NO_FOOT: f64 = 0.05;
+/// For so many seconds it is up instead. The dampers of the piano take 11 dB from its low strings in that
+/// time, and more than 20 from the middle on, so the old harmony is behind the new one.
+const CHANGE_OF_PEDAL: f64 = 0.2;
 /// The channel of the drums, counted from 0.
 const DRUMS: u8 = 9;
 /// The bend range of a channel that says nothing, and of one that has a single note, in semitones.
@@ -140,12 +145,6 @@ impl File {
         let is_chosen = |part: u16| chosen.get(usize::from(part)) == Some(&true);
         let notes = self.notes.iter().enumerate();
         let notes = notes.filter(|(_, note)| is_chosen(note.strike.part));
-        let notes = notes.flat_map(|(id, note)| {
-            [
-                (note.start, What::Start(id, note.strike)),
-                (note.end, What::End(id)),
-            ]
-        });
         let moves = self.moves.iter().filter(|one| match one.who {
             Who::Note(id) => is_chosen(self.notes[id].strike.part),
             Who::Part(part) => is_chosen(part),
@@ -160,20 +159,98 @@ impl File {
             let to = feet.iter().copied().fold(0.0, f64::max);
             let is_other = (to - last).abs() > 0.0;
             last = to;
-            is_other.then_some((pressed.at, What::Pedal { to, length: 0 }))
+            is_other.then_some((pressed.at, to))
         });
-        let pedals: Vec<_> = pedals.collect();
+        let mut pedals: Vec<_> = pedals.collect();
         // Each round begins without what is left of the one before.
-        let lift = pedals.last().filter(|_| last > 0.0).map(|_| {
-            let (to, length) = (0.0, 0);
-            (self.length, What::Pedal { to, length })
+        if last > 0.0 {
+            pedals.push((self.length, 0.0));
+        }
+        let changes = self.change_well(&mut pedals);
+        let pedals = pedals.into_iter();
+        let pedals = pedals.map(|(at, to)| (at, What::Pedal { to, length: 0 }));
+        let ends = self.ends(&changes);
+        let notes = notes.flat_map(|(id, note)| {
+            [
+                (note.start, What::Start(id, note.strike)),
+                (ends[id], What::End(id)),
+            ]
         });
         // Without a change, the tempo of the beginning holds for all.
         let tempos = self.paces.iter().filter(|_| self.paces.iter().len() > 1);
         let tempos = tempos.map(|(at, tempo)| (at, What::Tempo(tempo)));
-        let steps = notes.chain(moves).chain(pedals).chain(lift).chain(tempos);
+        let steps = notes.chain(moves).chain(pedals).chain(tempos);
         let steps: Vec<_> = steps.map(|(at, what)| Step { at, what }).collect();
         Score::new(self.length, &steps, self.paces.clone())
+    }
+
+    /// Notation programs write a change of pedal as up and down again within some milliseconds. No damper
+    /// does anything in that time, so the pedal goes down later, but at the latest halfway to the next
+    /// lift. Says when it goes up, when the file has it down again, and when it goes down.
+    fn change_well(&self, pedals: &mut [(i64, f64)]) -> Vec<[i64; 3]> {
+        let mut changes = Vec::new();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "exact for each file that is read"
+        )]
+        let seconds = |at: i64| self.paces.seconds(at as f64);
+        // Someone who has the pedal half down has a foot.
+        let jumps_up = |last: f64, to: f64| last >= CATCHES && to <= 0.0;
+        // The first press can follow the last lift of the round before.
+        let mut lift = match pedals {
+            [.., (_, last), (at, to)] if jumps_up(*last, *to) => Some(*at - self.length),
+            _ => None,
+        };
+        let mut last = 0.0;
+        for press in 0..pedals.len() {
+            let (at, to) = pedals[press];
+            let before = lift.take();
+            if to < CATCHES {
+                lift = jumps_up(last, to).then_some(at);
+            }
+            last = to;
+            if to < CATCHES {
+                continue;
+            }
+            let Some(lift) = before.filter(|lift| seconds(at) - seconds(*lift) < NO_FOOT) else {
+                continue;
+            };
+            let next = pedals[press..].iter().find(|(_, to)| *to < CATCHES);
+            let next = next.map_or(self.length, |(at, _)| *at);
+            #[expect(clippy::cast_possible_truncation, reason = "a tick of the file")]
+            let down = self.paces.at(seconds(lift) + CHANGE_OF_PEDAL).round() as i64;
+            let down = down.min(lift + (next - lift) / 2).max(at);
+            let late = pedals[press..].iter_mut();
+            for (at, _) in late.take_while(|(at, _)| *at < down) {
+                *at = down;
+            }
+            changes.push([lift, at, down]);
+        }
+        changes
+    }
+
+    /// When the notes end. Those that began since the pedal went up, and whose keys go up when the file
+    /// has it down again, wait for it. Otherwise they would miss it.
+    fn ends(&self, changes: &[[i64; 3]]) -> Vec<i64> {
+        let mut ends: Vec<_> = self.notes.iter().map(|note| note.end).collect();
+        for &[up, file_down, down] in changes {
+            let first = self.notes.partition_point(|note| note.start < up);
+            let end = self.notes.partition_point(|note| note.start < down);
+            // They end at the latest when their key goes down again.
+            let mut again = [down; 128];
+            for (note, end) in self.notes[first..end]
+                .iter()
+                .zip(&mut ends[first..end])
+                .rev()
+            {
+                let again = &mut again[usize::from(note.strike.key)];
+                if note.end >= file_down {
+                    *end = note.end.max(*again);
+                }
+                *again = note.start;
+            }
+        }
+        ends
     }
 }
 
@@ -900,7 +977,7 @@ mod tests {
         // The channel of the drums is one like the others here.
         assert_eq!(file.usual(false), [true, true]);
         let score = file.score(&[true, true]);
-        assert_eq!(pedals(&score), [(0, 1.0), (score.length, 0.0)]);
+        assert_eq!(pedals(&score), [(192, 1.0), (score.length, 0.0)]);
         assert_eq!(score.uses(), [true; 4]);
         for note in &file.notes {
             let Strike {
@@ -913,7 +990,7 @@ mod tests {
         }
     }
 
-    /// Whoever has the pedal down furthest holds it for all, and however short a lift is, it is one.
+    /// Whoever has the pedal down furthest holds it for all.
     #[test]
     fn there_is_one_pedal() {
         let foot = |channel, values: &[(u32, u8)]| {
@@ -931,20 +1008,84 @@ mod tests {
             ),
             foot(2, &[(960, 127), (960, 0)]),
         ]);
-        let up_and_down = [(0, 1.0), (480, 0.0), (481, 1.0)];
+        let up_and_down = [(0, 1.0), (480, 0.0), (672, 1.0)];
         assert_eq!(
             pedals(&file.score(&[true, false])),
             [&up_and_down[..], &[(1440, 0.0)]].concat()
         );
         assert_eq!(
             pedals(&file.score(&[true, true])),
-            [&up_and_down[..], &[(1920, 0.0)]].concat()
+            [(192, 1.0), (480, 0.0), (672, 1.0), (1920, 0.0)]
         );
         assert_eq!(
             pedals(&file.score(&[false, true])),
             [(960, 1.0), (1920, 0.0)]
         );
         assert_eq!(pedals(&file.score(&[false, false])), []);
+    }
+
+    /// A change of pedal that no foot can make leaves the dampers their time, and takes no note away. 480
+    /// ticks are half a second.
+    #[test]
+    fn a_change_of_pedal_is_long_enough_for_the_dampers() {
+        let presses = |all: &[(u32, u8)]| -> Vec<After> {
+            let presses = all.iter();
+            presses
+                .map(|(after, to)| (*after, control(1, 64, *to)))
+                .collect()
+        };
+        let played = |pedal: &[(u32, u8)]| {
+            // The loop has two bars.
+            let long = vec![(0, key(1, 30, 1)), (3840, key(1, 30, 0))];
+            pedals(&read(&[presses(pedal), long]).score(&[true]))
+        };
+        let changed = |down| vec![(0, 1.0), (960, 0.0), (down, 1.0), (3000, 0.0)];
+        assert_eq!(
+            played(&[(0, 127), (960, 0), (10, 127), (2030, 0)]),
+            changed(1152)
+        );
+        assert_eq!(
+            played(&[(0, 127), (960, 0), (0, 127), (2040, 0)]),
+            changed(1152)
+        );
+        // Quick ones share the time that there is, and a foot has its own.
+        assert_eq!(
+            played(&[(0, 127), (960, 0), (10, 127), (90, 0), (10, 127), (1930, 0)]),
+            [
+                (0, 1.0),
+                (960, 0.0),
+                (1010, 1.0),
+                (1060, 0.0),
+                (1252, 1.0),
+                (3000, 0.0)
+            ]
+        );
+        assert_eq!(
+            played(&[(0, 127), (960, 0), (60, 127), (1980, 0)]),
+            changed(1020)
+        );
+        let slow = played(&[(0, 127), (960, 40), (10, 0), (10, 40), (10, 127), (2010, 0)]);
+        assert_eq!(slow[4], (990, 1.0));
+        // So does the end of a round that has the pedal down, for the beginning of the next.
+        let round = [(192, 1.0), (3840, 0.0)];
+        assert_eq!(played(&[(0, 127)]), round);
+        assert_eq!(played(&[(5, 127)]), round);
+        assert_eq!(played(&[(300, 127)]), [(300, 1.0), (3840, 0.0)]);
+        assert_eq!(played(&[(0, 127), (3835, 0)]), [(187, 1.0), (3835, 0.0)]);
+
+        // The old note ends. The other keys go up while the file has the pedal down, so they wait for it.
+        let mut track = presses(&[(0, 127), (960, 0), (10, 127)]);
+        track.insert(1, (0, key(1, 50, 9)));
+        track.insert(3, (0, key(1, 60, 9)));
+        track.extend([(20, key(1, 50, 0)), (0, key(1, 60, 0)), (10, key(1, 60, 9))]);
+        track.extend([(20, key(1, 60, 0)), (2820, control(1, 64, 0))]);
+        let file = read(&[track]);
+        let steps = file.score(&[true]).steps;
+        let ends = steps.iter().filter_map(|step| match step.what {
+            What::End(note) => Some((note, step.at)),
+            _ => None,
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [(0, 990), (1, 1000), (2, 1152)]);
     }
 
     #[test]
@@ -981,7 +1122,8 @@ mod tests {
         let score = file.score(&[true]);
         assert_eq!(notes(&file)[0], (480, 490, 60, 0.0));
         assert_eq!(score.length, 1440 * 80_001);
-        assert_eq!(pedals(&score), [(0, 1.0), (score.length, 0.0)]);
+        // At this tempo, it is up for 320 ticks between two rounds.
+        assert_eq!(pedals(&score), [(320, 1.0), (score.length, 0.0)]);
         // Those in the middle stay.
         assert!((score.seconds() - 72_000.9).abs() < 1e-6);
     }

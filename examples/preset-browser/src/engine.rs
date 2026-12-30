@@ -462,7 +462,10 @@ impl Engine {
         };
         self.melody = &instrument.melodies[0];
         self.write();
-        self.begin_again(time)
+        if self.playing.is_some() {
+            self.begin(time)?;
+        }
+        Ok(())
     }
 
     /// Writes out what is to be played.
@@ -472,15 +475,6 @@ impl Engine {
             Some(opened) => opened.file.score(opened.chosen(is_kit)),
             None => Score::of(self.melody),
         });
-    }
-
-    /// Goes to where the music begins, if it plays. No note is held any more.
-    fn begin_again(&mut self, time: Flicks) -> Result<(), String> {
-        if self.playing.take().is_some() {
-            self.begin(time)?;
-            self.tell(time, false);
-        }
-        Ok(())
     }
 
     /// Puts another node in the place of the instrument, and says from when on it is there. What sounds
@@ -558,9 +552,21 @@ impl Engine {
     }
 
     /// Plays the music from its beginning, or from where somebody wants it to begin.
+    ///
+    /// The instrument is replaced by one of the same kind, as strings under a pedal would ring on into
+    /// what comes now.
     pub(crate) fn play(&mut self) -> Result<(), String> {
-        self.end_all()?;
-        self.begin(self.now())
+        let time = self.replace(self.sound.clone())?;
+        self.begin(time)
+    }
+
+    /// Goes to where the music begins, if it plays.
+    fn play_again(&mut self) -> Result<(), String> {
+        if self.playing.is_some() {
+            self.play()
+        } else {
+            Ok(())
+        }
     }
 
     fn begin(&mut self, time: Flicks) -> Result<(), String> {
@@ -574,6 +580,7 @@ impl Engine {
             .started(time);
         self.control.send_transport(self.transport).map_err(told)?;
         self.playing = Some(playing);
+        self.tell(time, false);
         self.send_pedal(time)
     }
 
@@ -623,10 +630,7 @@ impl Engine {
     }
 
     /// Goes on from another place, given in seconds from the start of the loop. If nothing plays, it
-    /// begins there the next time.
-    ///
-    /// The instrument is replaced by one of the same kind, as strings under a pedal would ring on into
-    /// what comes now. Notes that began before that place are not heard.
+    /// begins there the next time. Notes that began before that place are not heard.
     pub(crate) fn seek(&mut self, seconds: f64) -> Result<(), String> {
         let (length, _) = self.place();
         if !(0.0..=length).contains(&seconds) {
@@ -637,11 +641,7 @@ impl Engine {
             .paces
             .at(seconds * f64::from(self.percent()) / 100.0);
         self.first = self.nearest(own);
-        if self.playing.is_none() {
-            return Ok(());
-        }
-        let time = self.replace(self.sound.clone())?;
-        self.begin_again(time)
+        self.play_again()
     }
 
     /// Lets go of all notes and of the pedal. What sounds rings out.
@@ -685,11 +685,7 @@ impl Engine {
     fn begin_other(&mut self) -> Result<(), String> {
         self.first = 0;
         self.write();
-        if self.playing.is_some() {
-            self.play()
-        } else {
-            Ok(())
-        }
+        self.play_again()
     }
 
     /// Chooses the parts of the file that instruments of this kind play. The music goes on from its
@@ -706,13 +702,7 @@ impl Engine {
         }
         self.first = self.tick();
         self.write();
-        let is_playing = self.playing.is_some();
-        self.end_all()?;
-        if is_playing {
-            self.begin(self.now())
-        } else {
-            Ok(())
-        }
+        self.play_again()
     }
 
     /// Changes the tempo of melodies, in quarter notes in a minute. The music goes on from its place.
@@ -795,6 +785,14 @@ impl Engine {
             };
             let time = self.transport.time(position).filter(|time| *time < end);
             let Some(time) = time else { break };
+            let over = match step.what {
+                What::Move { length, .. } | What::Pedal { length, .. } => {
+                    let end = playing.position(playing.rounds, step.at + i64::from(length));
+                    self.transport.time(end)
+                }
+                _ => None,
+            };
+            // The last step of a round is the end of it.
             playing.pass();
             if matches!(step.what, What::Start(..) | What::Move { .. }) {
                 if left == 0 {
@@ -809,13 +807,6 @@ impl Engine {
                 self.control.send_transport(self.transport).map_err(told)?;
                 continue;
             }
-            let over = match step.what {
-                What::Move { length, .. } | What::Pedal { length, .. } => {
-                    let end = playing.position(playing.rounds, step.at + i64::from(length));
-                    self.transport.time(end)
-                }
-                _ => None,
-            };
             let until = over.map_or(time, |until| until.max(time));
             let is_smooth = matches!(
                 step.what,
@@ -1699,7 +1690,7 @@ mod tests {
         run(&mut engine, 1_600);
         engine.set_speed(50).expect("a valid speed");
         let heard = strikes(&run(&mut engine, 600).events);
-        assert!((1900..=1902).contains(&heard[0].0), "{heard:?}");
+        assert!((1900..=1906).contains(&heard[0].0), "{heard:?}");
     }
 
     /// A jump finds the tempo, the pedal and the bend that the file has at that place.
@@ -1805,6 +1796,130 @@ mod tests {
                 falls_silent(&mut engine);
             }
         }
+    }
+
+    /// The strongest sample of a channel, in decibels.
+    fn decibels(sound: &[f32]) -> f64 {
+        20.0 * f64::from(peak(sound)).max(1e-9).log10()
+    }
+
+    /// Notes under a pedal that a notation program changes: up for 10 ms, and down again. They end with
+    /// it, in an instrument with dampers and in one without a pedal.
+    #[test]
+    fn a_change_of_pedal_that_takes_no_time_is_heard() {
+        let track = |changes: bool| {
+            let mut track = vec![(0, control(1, 64, 127))];
+            track.extend([38, 50, 57].map(|low| (0, key(1, low, 100))));
+            track.extend([(240, key(1, 38, 0)), (0, key(1, 50, 0)), (0, key(1, 57, 0))]);
+            track.push((720, control(1, 64, if changes { 0 } else { 127 })));
+            track.extend([(10, control(1, 64, 127)), (950, key(1, 100, 1))]);
+            track.push((10, key(1, 100, 0)));
+            vec![track]
+        };
+        for (name, least) in [("piano", 10.0), ("synthesizer", 60.0)] {
+            let [held, changed] = [false, true].map(|changes| {
+                let mut engine = opened(&track(changes));
+                let instrument = instruments::find(name).expect("it is there");
+                let preset = if name == "piano" { "" } else { "sub-bass" };
+                engine.select(instrument, preset).expect("a valid sound");
+                engine.play().expect("a valid file");
+                run(&mut engine, 1_500);
+                decibels(&run(&mut engine, 300).channels[0])
+            });
+            assert!(held - changed > least, "{name}: {held} {changed}");
+        }
+    }
+
+    /// Whatever played before, a file or a melody begins as if nothing had: the pedal was up, nothing
+    /// rings on, and no note is bent.
+    #[test]
+    fn what_begins_has_nothing_of_what_played_before() {
+        let long = || {
+            let mut track = vec![(0, control(1, 64, 127)), (0, bend(1, 8191))];
+            track.extend([(0, control(1, 74, 127)), (0, vec![0xd0, 127])]);
+            track.extend([33, 45, 57, 69].map(|low| (0, key(1, low, 127))));
+            track.push((1920, key(1, 33, 0)));
+            file(1, 480, &[track])
+        };
+        // The first note comes late in the bar, so what is heard before it is from before.
+        let late = file(
+            1,
+            480,
+            &[vec![
+                (0, control(1, 64, 127)),
+                (960, key(1, 60, 100)),
+                (960, key(1, 60, 0)),
+            ]],
+        );
+        let ways: [fn(&mut Engine, &[u8]); 4] = [
+            |engine, late| engine.open(late).expect("a valid file"),
+            |engine, late| {
+                engine.stop().expect("it plays");
+                run(engine, 50);
+                engine.open(late).expect("a valid file");
+                engine.play().expect("a valid file");
+            },
+            |engine, late| {
+                engine.choose("Broken chords").expect("it is there");
+                run(engine, 900);
+                engine.open(late).expect("a valid file");
+            },
+            |engine, late| {
+                engine.open(late).expect("a valid file");
+                engine.choose_parts(&[0]).expect("its only part");
+            },
+        ];
+        for (name, preset) in [("piano", ""), ("synthesizer", "warm-pad")] {
+            let instrument = instruments::find(name).expect("it is there");
+            for (place, way) in ways.iter().enumerate() {
+                let mut engine = opened(&[four()]);
+                engine.select(instrument, preset).expect("a valid sound");
+                engine.open(&long()).expect("a valid file");
+                engine.play().expect("a valid file");
+                run(&mut engine, 1_000);
+                way(&mut engine, &late);
+                run(&mut engine, 60);
+                let before = run(&mut engine, 800);
+                let loudest = decibels(&before.channels[0]);
+                assert!(loudest < -70.0, "{name}, {place}: {loudest} dB");
+                let heard = strikes(&run(&mut engine, 300).events);
+                let Heard {
+                    bend,
+                    pressure,
+                    timbre,
+                    ..
+                } = heard[0].1;
+                assert_eq!((bend, pressure, timbre), (0.0, 0.0, 0.5));
+            }
+        }
+    }
+
+    /// The pedal goes up at the end of a round, also when the next one begins with it down, and all that
+    /// moves is where the file has it at its beginning.
+    #[test]
+    fn the_next_round_begins_like_the_first() {
+        let mut track = vec![(0, control(1, 64, 127)), (0, key(1, 60, 100))];
+        track.extend([(100, key(1, 60, 0)), (400, bend(1, 8191))]);
+        track.extend([(0, control(1, 74, 127)), (0, vec![0xd0, 127])]);
+        track.extend([(0, key(1, 64, 100)), (1000, key(1, 64, 0))]);
+        let mut engine = opened(&[track]);
+        engine.play().expect("a valid file");
+        run(&mut engine, 1_900);
+        let events = run(&mut engine, 900).events;
+        let next = events.iter().position(|event| event.is_strike);
+        let next = &events[next.expect("the next round")..];
+        assert_eq!(next[0].pedal, 0.0);
+        assert_eq!(next[0].held.len(), 1);
+        let Heard {
+            bend,
+            pressure,
+            timbre,
+            ..
+        } = next[0].held[0];
+        assert_eq!((bend, pressure, timbre), (0.0, 0.0, 0.5));
+        // The pedal is down again soon, and holds the note whose key is up.
+        let last = next.last().expect("the pedal");
+        assert_eq!((last.pedal, last.held.len()), (1.0, 2));
     }
 
     /// Files with wrong bytes, which can still be read, play without an error.

@@ -44,6 +44,8 @@ A file comes from the button “Open MIDI files”, or is dropped anywhere on th
 
 - **Parts** are the notes of one channel in one track. A kit plays those on channel 10, and every other instrument the rest. The button “Parts” chooses others, for kits and for instruments with pitches separately.
 - **What counts** are notes with their velocity, tempos, the sustain pedal (one for all parts, as far down as the lowest of them), pitch bend with its range, pressure of a channel or of a key, and timbre (controller 74). Files with one channel for each note (MPE) work as well. Everything else has no effect: volume, expression, modulation, pan, programs, and the velocity with which a key goes up.
+- **A change of pedal** that a notation program writes, up and down again within 50 ms, is too short for the dampers of a piano. The pedal then goes down again 200 ms after it went up, at the file's own tempo, or halfway to the next change if that is sooner. Everything else that a pedal does stays as it is in the file.
+- **What played before** is silent when a file or a melody begins, and the pedal is up.
 - **The loop** begins with the bar of the first note and ends with the bar of the last one. The slider for the tempo is in percent of the file's own.
 - **Voices**: a sound has as many as its preset says. When a file wants more, the quietest note that has ended gives way, otherwise the oldest one. No more than 128 notes are held at once.
 - **Bounds**: 2 MB, 100,000 notes, 128 parts, 500,000 changes of what moves, 24 hours, and 100 files in the list. A file beyond them is refused with a reason, and so is one of format 2, which has several pieces of music. One that is damaged or cut off plays as far as it can be read.
