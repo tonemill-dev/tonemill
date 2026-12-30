@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::parts::{Command, Part, Step};
 
@@ -136,7 +136,9 @@ fn start(root: &Path, folder: &Path, command: &Command, output: &Output<'_>) -> 
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(format!("{}: {error}", apart.display()));
             }
-            _ => process.env("CARGO_TARGET_DIR", apart),
+            // An empty folder is not enough. Outside of it, Cargo keeps the sources of packed crates by
+            // the path of the folder, and would take those of the last time.
+            _ => process.env("CARGO_TARGET_DIR", apart.join(now())),
         };
     }
     match output {
@@ -154,6 +156,12 @@ fn start(root: &Path, folder: &Path, command: &Command, output: &Output<'_>) -> 
         }
         Err(error) => Err(format!("{program}: {error}")),
     }
+}
+
+/// A name that no folder had before.
+fn now() -> String {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.unwrap_or_default().as_nanos().to_string()
 }
 
 // WASM has no processes and no threads.
