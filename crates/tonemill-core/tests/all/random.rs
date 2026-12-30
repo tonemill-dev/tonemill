@@ -20,7 +20,7 @@ use tonemill_core::node::{NodeDescription, Session, Signal};
 use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::{Choice, Description, Kind, Name, Number, Value};
 use tonemill_core::profile::ShortestLoopDelay;
-use tonemill_core::unit::Unit;
+use tonemill_core::unit::{Hertz, Octaves, QuarterNotes, Rate, Ratio, Unit};
 use tonemill_core::{
     Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
     NoteId, Pitch, Position, Sample, SampleRate, Tempo, TempoLine, Transport,
@@ -1967,6 +1967,139 @@ fn same<S: Sample>(
     prop_assert_eq!(difference, None, "{}", story());
     prop_assert_eq!(*lost, expected.lost, "{}", story());
     Ok(())
+}
+
+/// Gains that are in range each lead to more than a sample can be: on the way into a sink, into a loop
+/// delay from which nothing has come out yet, and in the sum of a node. The reference says so where the core
+/// does, and neither of them as long as it is less.
+#[test]
+fn the_reference_knows_what_is_no_number() {
+    let [from, mix, sink, wave, cv_mix, delay] = [1, 2, 3, 4, 5, 6].map(NodeId::new);
+    let mono = |kind: &str| NodeSpec::new(kind).with_setting(simple::LAYOUT, Layout::mono());
+    let steady = NodeSpec::new("wave").with_value(simple::DEPTH, Ratio(0.0));
+    let steady = steady.with_value(simple::HEIGHT, Ratio(1.0));
+    let length = u32::try_from(SAMPLES).expect("a short time");
+    let long = NodeSpec::new(loop_delay::CV_NAME).with_setting(loop_delay::LENGTH, length);
+    let nodes = BTreeMap::from([
+        (from, mono(source::NAME)),
+        (mix, NodeSpec::new("mix")),
+        (sink, mono(sink::NAME)),
+        (wave, steady),
+        (cv_mix, NodeSpec::new("cv mix")),
+        (delay, long),
+    ]);
+    let into_mix = Edge::new((from, simple::OUT), (mix, simple::INS.at(0)));
+    let into_sink = Edge::new((mix, simple::OUT), (sink, simple::IN));
+    let into_cv_mix = Edge::new((wave, simple::CV_OUT), (cv_mix, simple::CV));
+    let once_more = Edge::new((wave, simple::CV_OUT), (cv_mix, simple::CVS.at(0)));
+    let into_delay = Edge::new((cv_mix, simple::CV_OUT), (delay, simple::CV));
+    for (last, is_number) in [(0.1, true), (8.0, false)] {
+        let ways = [
+            [(&into_mix, 3e38), (&into_sink, last)],
+            [(&into_cv_mix, -3e38), (&into_delay, last)],
+            [(&into_cv_mix, -3e38), (&once_more, -3e37 * last)],
+        ];
+        for ways in ways {
+            let edges = ways.map(|(edge, gain)| edge.clone().with_gain(Ratio(gain)));
+            let mut graph = Graph::default();
+            graph.nodes.clone_from(&nodes);
+            graph.edges.extend((10..).map(EdgeId::new).zip(edges));
+            check_beyond(graph, vec![], !is_number);
+        }
+    }
+}
+
+/// The same of a new instrument that is whole from its first sample on, while what was there still goes.
+#[test]
+fn the_reference_knows_that_a_fade_can_lead_beyond_all_numbers() {
+    let [from, sink, tone] = [1, 2, 3].map(NodeId::new);
+    let mono = |kind: &str| NodeSpec::new(kind).with_setting(simple::LAYOUT, Layout::mono());
+    let way = EdgeId::new(10);
+    let time = Flicks::from_sample(960, SampleRate::new(48_000).expect("a valid rate"));
+    let start = NoteAction::Start {
+        id: NoteId(0),
+        pitch: Pitch::new(60.0).expect("in range"),
+        velocity: Amount::ONE,
+    };
+    // Alone it is less than the largest number.
+    for (gain, is_beyond) in [(1e36, false), (1.15e37, true)] {
+        let mut graph = Graph::default();
+        graph.nodes.insert(from, mono(source::NAME));
+        graph.nodes.insert(sink, mono(sink::NAME));
+        let old = Edge::new((from, simple::OUT), (sink, simple::IN));
+        graph.edges.insert(way, old.with_gain(Ratio(3e38)));
+        let new = Edge::new((tone, simple::OUT), (sink, simple::IN));
+        let edit = Edit::new([
+            Change::AddNode {
+                id: tone,
+                node: mono("tone").with_value(simple::PITCH, Hertz(20.0)),
+                group: None,
+            },
+            Change::ReplaceEdge {
+                id: way,
+                edge: new.with_gain(Ratio(gain)),
+            },
+        ]);
+        let planned = [What::Edit(edit), What::Note(tone, start)];
+        check_beyond(graph, planned.map(|what| (time, what)).into(), is_beyond);
+    }
+}
+
+/// CV that takes the place of nothing slows a rate down until its cycle lasts for the largest number.
+#[test]
+fn the_reference_knows_a_cycle_that_never_ends() {
+    let [sink, wave, swing] = [1, 2, 3].map(NodeId::new);
+    let steady = NodeSpec::new("wave").with_value(simple::DEPTH, Ratio(0.0));
+    let cycle = Rate::Cycle(QuarterNotes(8.0));
+    let mono = NodeSpec::new(sink::NAME).with_setting(simple::LAYOUT, Layout::mono());
+    let mut graph = Graph::default();
+    graph.nodes.insert(sink, mono);
+    graph
+        .nodes
+        .insert(wave, steady.with_value(simple::HEIGHT, Ratio(-1.0)));
+    graph.nodes.insert(
+        swing,
+        NodeSpec::new("swing").with_value(simple::RATE, cycle),
+    );
+    let pace = Edge::new((swing, simple::PACE), (sink, simple::IN));
+    graph.edges.insert(EdgeId::new(10), pace);
+    let to = Target::parameter(swing, simple::RATE, CvAction::Moves);
+    let slower = Edge::new((wave, simple::CV_OUT), to).with_gain(Octaves(1e6));
+    let edit = Edit::new([Change::AddEdge {
+        id: EdgeId::new(11),
+        edge: slower,
+        group: None,
+    }]);
+    let time = Flicks::from_sample(960, SampleRate::new(48_000).expect("a valid rate"));
+    check_beyond(graph, vec![(time, What::Edit(edit))], false);
+}
+
+/// Plays a graph with what is sent at these times, and compares it with the reference. With samples of 32
+/// bits something is no number or not, and with samples of 64 bits everything is one.
+fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool) {
+    let planned = planned.into_iter().map(|(time, what)| Planned {
+        time,
+        late: None,
+        what,
+    });
+    let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+    let held = Edit::default().apply(&mut graph, &registry::<f32>(), &session);
+    held.expect("a graph that makes sense");
+    let case = Case {
+        session,
+        graph,
+        planned: planned.collect(),
+        withdrawal: None,
+    };
+    let (heard, sent) = case.play::<f32>(&[SAMPLES], 0);
+    let story = || case.story(&sent);
+    assert_eq!(heard.is_none(), is_beyond, "{}", story());
+    let agree = same(heard.as_ref(), case.reference(&sent).as_ref(), &story);
+    agree.expect("they agree");
+    let (heard, sent) = case.play::<f64>(&[SAMPLES], 0);
+    assert!(heard.is_some(), "{}", story());
+    let agree = same(heard.as_ref(), case.reference(&sent).as_ref(), &story);
+    agree.expect("they agree in 64 bits");
 }
 
 proptest! {

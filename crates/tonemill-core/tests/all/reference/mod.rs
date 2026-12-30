@@ -127,6 +127,19 @@ struct Given<S> {
     notes: BTreeMap<&'static str, Vec<NoteEvent>>,
 }
 
+impl<S: Sample> World<S> {
+    /// What the core makes of a number, wherever a node gives or hears it: 0 of one that is none, and it
+    /// says so. No CV of these nodes is a level, which could be silence.
+    fn only_number(&self, number: S) -> S {
+        if number.into().is_finite() {
+            number
+        } else {
+            self.is_beyond.set(true);
+            S::ZERO
+        }
+    }
+}
+
 impl<S> World<S> {
     /// All that can be moved by what is withdrawn.
     fn moving(&mut self, what: &Stopped) -> Vec<&mut Moving> {
@@ -509,7 +522,7 @@ struct World<S> {
     /// How much was sent to somebody who is not there.
     lost: u64,
     /// Whether something was no number any more. A loop that gives more each time comes to that.
-    is_beyond: bool,
+    is_beyond: Cell<bool>,
     /// Whether more than two halves of a loop delay stored for the same sample.
     is_rounded: Cell<bool>,
     /// What those that store hear in the present control step, as far as it is known.
@@ -534,7 +547,7 @@ impl<S: Sample> Reference<'_, S> {
             stops: BTreeMap::new(),
             transports: Vec::new(),
             lost: 0,
-            is_beyond: false,
+            is_beyond: Cell::new(false),
             is_rounded: Cell::new(false),
             stored: BTreeMap::new(),
         };
@@ -590,7 +603,7 @@ impl<S: Sample> Reference<'_, S> {
                 }
             }
         }
-        (!world.is_beyond).then_some(Computed {
+        (!world.is_beyond.get()).then_some(Computed {
             sounds,
             lost: world.lost,
             is_rounded: world.is_rounded.get(),
@@ -615,7 +628,7 @@ impl<S: Sample> Reference<'_, S> {
                 players.map(|own| (own.parameters.clone(), own.voices.clone(), own.level));
             players.collect::<Vec<_>>()
         };
-        let before = (!short.is_empty()).then(|| (states(world), world.is_beyond));
+        let before = (!short.is_empty()).then(|| (states(world), world.is_beyond.get()));
         // Each time at least one more sample is right.
         for _ in 0..=self.step() + 1 {
             for player in 0..world.players.len() {
@@ -636,7 +649,7 @@ impl<S: Sample> Reference<'_, S> {
                 own.level = *level;
                 own.given.remove(&step);
             }
-            world.is_beyond = *is_beyond;
+            world.is_beyond.set(*is_beyond);
             world.stored = heard;
         }
         panic!("a node hears what comes later");
@@ -1608,7 +1621,7 @@ impl<S: Sample> Reference<'_, S> {
                         _ => sound,
                     };
                     let own = if is_whole { S::ONE } else { share };
-                    *sum = *sum * (S::ONE - share) + sound * own;
+                    *sum = world.only_number(*sum * (S::ONE - share) + sound * own);
                 }
             }
         }
@@ -1734,7 +1747,7 @@ impl<S: Sample> Reference<'_, S> {
         for (layer, begin) in self.heard(world, player, input, number, step) {
             let next = self.behind(world, layer, step);
             let next = next.map_or([S::ZERO; 2], |([a, b], [c, d], _)| {
-                [a * S::from_f64(c), b * S::from_f64(d)]
+                [a * S::from_f64(c), b * S::from_f64(d)].map(|value| world.only_number(value))
             });
             for ((sum, next), at) in sum.iter_mut().zip(next).zip([step, step + 1]) {
                 let share = begin.map(|begin| self.share(begin, at * self.step()));
@@ -1805,7 +1818,9 @@ impl<S: Sample> Reference<'_, S> {
                 return next;
             };
             let cycles = now.1.zip(next.1);
-            let cycle = cycles.map(|(from, to)| QuarterNotes(go(from.0, to.0, share)));
+            // One that never ends lasts for the largest number.
+            let between = |from, to| math::min(go(from, to, share), f64::MAX);
+            let cycle = cycles.map(|(from, to)| QuarterNotes(between(from.0, to.0)));
             (
                 go(now.0, next.0, share),
                 if is_switch { next.1 } else { cycle },
@@ -1905,16 +1920,13 @@ impl<S: Sample> Reference<'_, S> {
             // is no such CV: the gain on its way can move in that step.
             given.cv.values_mut().for_each(|ends| ends[0] = ends[1]);
         }
-        let samples = given.audio.values_mut().flatten().flatten();
-        let samples = samples.map(|sample| (sample, false));
-        let values = given.cv.values_mut().flatten().map(|value| (value, true));
-        for (sample, may_be_level) in samples.chain(values) {
-            // A level can be silence.
-            let is_silence = may_be_level && *sample == S::from_f64(f64::NEG_INFINITY);
-            // Only what is finite gives 0.
-            if *sample * S::ZERO != S::ZERO && !is_silence {
-                *sample = S::ZERO;
-                world.is_beyond = true;
+        // What a node keeps for itself is looked at when it gives it.
+        for output in own.description.outputs() {
+            let name = &*output.name;
+            let samples = given.audio.get_mut(name).into_iter().flatten().flatten();
+            let values = given.cv.get_mut(name).into_iter().flatten();
+            for number in samples.chain(values) {
+                *number = world.only_number(*number);
             }
         }
         let own = &mut world.players[player];
