@@ -28,7 +28,7 @@ fn nobody_finds_what_somebody_else_has_in_a_place() {
     let before = room.take_one();
     let mut places = places(&mut room);
     places.exchange(&mut [(before, 5)]);
-    room.give_one(before);
+    room.give(before.into());
     let next = room.take_one();
     assert_eq!(next, before, "it is the same place");
     places.exchange(&mut [(next, 6)]);
@@ -43,7 +43,7 @@ fn nobody_clears_a_place_that_somebody_else_has() {
     let mut room = Room::default();
     let before = room.take_one();
     let mut places = places(&mut room);
-    room.give_one(before);
+    room.give(before.into());
     places.exchange(&mut [(room.take_one(), 6)]);
     places.exchange(&mut [(before, 0)]);
 }

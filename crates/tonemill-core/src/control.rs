@@ -1100,10 +1100,13 @@ impl<S: Sample> ControlSide<S> {
         // Otherwise its place in the queue is for its memory.
         let is_whole = transition.number > EditNumber::FIRST && transition.pasts.is_some();
         self.on_their_way -= transition.pasts.as_ref().map_or(0, |pasts| pasts.bytes);
-        let returned = Returned::from(transition, &mut self.accounts.rooms);
+        let returned = Returned::from(transition);
         for state in &mut self.states {
             state.parts.forget(&returned);
         }
+        let last = self.last().edit;
+        self.accounts.rooms.give(returned.emptied, last);
+        self.accounts.rooms.free(self.first_not_over);
         self.queue.free(returned.curves);
         if is_whole {
             self.queue.free_edit();

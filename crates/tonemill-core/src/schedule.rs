@@ -267,6 +267,12 @@ pub(crate) struct Slots {
     count: u32,
 }
 
+impl From<Slot> for Slots {
+    fn from(first: Slot) -> Self {
+        Self { first, count: 1 }
+    }
+}
+
 impl Slots {
     pub(crate) fn iter(self) -> impl Iterator<Item = Slot> {
         let first = self.first;
@@ -576,10 +582,6 @@ impl Room {
         }
     }
 
-    pub(crate) fn give_one(&mut self, slot: Slot) {
-        self.free.entry(1).or_default().push(slot);
-    }
-
     pub(crate) const fn total(&self) -> usize {
         self.total as usize
     }
@@ -742,9 +744,6 @@ pub(crate) struct Running<S> {
     pub(crate) ran: u64,
     /// Whether it has not run yet.
     pub(crate) is_new: bool,
-    /// Whether the edit that brings it has not applied yet. Until then only that edit runs it, and
-    /// a plan that names its place means a node that was there before.
-    pub(crate) waits: bool,
     /// Whether it does nothing until something reaches it.
     pub(crate) rests: bool,
     /// Whether somebody hears later what it gives.
@@ -790,7 +789,6 @@ impl<S> Default for Running<S> {
             stirred: 0,
             ran: 0,
             is_new: false,
-            waits: false,
             stood: None,
             rests: false,
             keeps_past: false,
@@ -1197,6 +1195,7 @@ impl LiveValues {
     /// Lets all values that follow the tempo be computed again, as it may be another one.
     pub(crate) fn wake_in_music(&mut self) {
         while let Some(place) = self.in_music.pop() {
+            // It is in the list until the tempo changes, whatever is in its place by now.
             let place = self.all.present(place);
             self.all[place].is_in_music = false;
             self.wake(place);
