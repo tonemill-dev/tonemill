@@ -74,6 +74,7 @@ struck
   dark-gong
   deep-wood
   dry-wood
+  evening-lute
   glass-dust
   handbell
   hard-mallets
@@ -82,6 +83,7 @@ struck
   muted-bar
   opening-gong
   round-gong
+  rubbed-rims
   singing-bowl
   small-gong
   soft-harp

@@ -5,7 +5,8 @@
 //!
 //! What is none of the materials has partials of its own. Each is a line with its pitch as a multiple
 //! of that of the note, its level, and the seconds in which it falls by 60 dB. They are the same for low
-//! and for high notes. Some have a fourth number, the seconds in which they build up.
+//! and for high notes. Some have a fourth number, the seconds in which they build up. A few presets give their
+//! partials one by one as parameters, so that all of them can be moved by hand.
 //!
 //! C4 at full velocity has a level between -29 and -20 dB where it is loudest, and a peak below -6 dB.
 //! `LEVEL` sets it. Long tones pile up, so a bass line has to stay below full scale by some decibels too.
@@ -14,12 +15,14 @@
 //! `tests/nodes/presets.txt` has to have with the added sound.
 
 use tonemill_core::preset::Preset;
-use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds, Semitones};
 
 use super::{
-    DAMPING, DECAY, HARDNESS, LEVEL, MATERIAL, Material, NOISE, PARTIALS, PLACE, RISES, SWELL,
-    TUNING, WIDTH,
+    ATTACK, DAMPING, DECAY, DETUNE, HARDNESS, HIGH_CUT, KEY_TO_DECAY, LEVEL, MATERIAL, Material,
+    NOISE, PARTIAL_DECAY, PARTIAL_LEVEL, PARTIAL_PITCH, PARTIALS, PLACE, RISES, SWELL, TUNING,
+    WIDTH,
 };
+use crate::common::is;
 
 /// Every sound, sorted by category.
 pub(super) fn presets() -> Vec<Preset> {
@@ -208,7 +211,40 @@ fn glass_and_metal() -> Vec<Preset> {
         )
         .with_value(DAMPING, Ratio(0.2))
         .with_value(LEVEL, Decibels(-0.2)),
+        one_by_one(
+            body(
+                "rubbed-rims",
+                "Rubbed rims",
+                "Glasses that a wet finger rubs, which come without a stroke and sway slowly, for \
+                 calm lines and long notes.",
+            ),
+            &[[1.0, 0.0, 12.0], [2.0, -12.0, 8.0], [3.0, -16.0, 6.0]],
+        )
+        .with_value(NOISE, Decibels(f64::NEG_INFINITY))
+        .with_value(ATTACK, Seconds(0.35))
+        .with_value(DETUNE, Hertz(0.5))
+        .with_value(KEY_TO_DECAY, Ratio(0.5))
+        .with_value(HIGH_CUT, Hertz(2_500.0))
+        .with_value(DAMPING, Ratio(0.1))
+        .with_value(LEVEL, Decibels(-3.0)),
     ]
+}
+
+/// Gives a preset partials that can move: the pitch of each, its level in decibels and its decay. Those that
+/// lie where the parameters begin are left out.
+fn one_by_one(preset: Preset, partials: &[[f64; 3]]) -> Preset {
+    let preset = preset.with_value(MATERIAL, Material::Own);
+    let partials = partials.iter().zip(0..);
+    partials.fold(preset, |preset, ([pitch, level, decay], place)| {
+        let preset = if is(*pitch, f64::from(place) + 1.0) {
+            preset
+        } else {
+            preset.with_value(PARTIAL_PITCH.at(place), Plain(*pitch))
+        };
+        preset
+            .with_value(PARTIAL_LEVEL.at(place), Decibels(*level))
+            .with_value(PARTIAL_DECAY.at(place), Seconds(*decay))
+    })
 }
 
 /// Gives a preset partials of its own that build up.
@@ -257,6 +293,28 @@ fn strings() -> Vec<Preset> {
         .with_value(DAMPING, Ratio(0.1))
         .with_value(TUNING, Semitones(-24.0))
         .with_value(LEVEL, Decibels(-1.0)),
+        one_by_one(
+            string(
+                "evening-lute",
+                "Evening lute",
+                "Round and dark, and it sways a little while it fades, for quiet lines that leave \
+                 room.",
+            ),
+            &[
+                [1.0, 0.0, 4.0],
+                [2.0, -7.0, 2.2],
+                [3.0, -9.0, 1.3],
+                [4.0, -14.0, 0.9],
+                [5.0, -18.0, 0.7],
+                [6.0, -22.0, 0.5],
+            ],
+        )
+        .with_value(NOISE, Decibels(-12.0))
+        .with_value(ATTACK, Seconds(0.008))
+        .with_value(DETUNE, Hertz(0.45))
+        .with_value(KEY_TO_DECAY, Ratio(0.5))
+        .with_value(HIGH_CUT, Hertz(1_500.0))
+        .with_value(DAMPING, Ratio(0.15)),
     ]
 }
 
