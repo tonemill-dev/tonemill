@@ -186,7 +186,10 @@ impl Seat {
 /// The C in the middle is in the middle. In mono everything is there as without any [`WIDTH`].
 ///
 /// All pianos that are made by one value of this type, or by its clones, share what is computed of
-/// their keys.
+/// their keys. It takes much longer to compute than any other node takes to be made, and stays for as long
+/// as one of these values does, as in the [registry](tonemill_core::registry::Registry) of a core. So
+/// [prepare](tonemill_core::control::Preparer::prepare) an edit that adds a piano before the music needs one,
+/// and drop it. Every later piano with the same [`COMPUTING_RATE`] in effect is there at once.
 #[derive(Debug, Default, Clone)]
 pub struct Piano {
     grands: Library,
@@ -856,7 +859,8 @@ mod tests {
 
     use super::*;
 
-    /// It takes a while and some megabytes to compute one, so it is there once for all of them.
+    /// It takes a while and some megabytes to compute one, so it is there once for all of them, also for one
+    /// that comes back after the last one has gone.
     #[test]
     fn pianos_share_what_is_computed_of_their_keys() {
         let piano = Piano::default();
@@ -865,7 +869,7 @@ mod tests {
         let mut graph = Graph::default();
         graph.nodes.insert(NodeId::new(1), NodeSpec::new(NAME));
         let rate = SampleRate::new(48_000).expect("a valid rate");
-        let _sides = Core::new(Session::new(rate), types).start(&graph);
+        drop(Core::new(Session::new(rate), types).start(&graph));
         let is_there = || -> Grand<f32> { unreachable!("the piano in the graph has made it") };
         let _grand = piano.grands.get(rate, is_there);
     }

@@ -235,17 +235,19 @@ pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Result<Cycle<S
 mod tests {
     use super::*;
 
-    /// The waves take megabytes, so there is one copy for all synthesizers.
+    /// The waves take a while to compute and megabytes to hold, so there is one copy for all synthesizers,
+    /// also for one that comes back after the last one has gone.
     #[test]
-    fn synthesizers_share_their_waves_until_the_last_one_goes() {
+    fn the_waves_stay_for_as_long_as_the_node_type() {
         let library = Library::default();
         let [one, other] = [44_100, 48_000].map(|hz| SampleRate::new(hz).expect("a valid rate"));
         let first = library.waves::<f32>(one);
         assert!(Arc::ptr_eq(&first, &library.clone().waves(one)));
         assert!(!Arc::ptr_eq(&first, &library.waves(other)));
-        assert_eq!(Arc::strong_count(&first), 1);
-        let freed = Arc::downgrade(&first);
+        let waves = Arc::downgrade(&first);
         drop(first);
-        assert!(freed.upgrade().is_none());
+        assert!(waves.upgrade().is_some());
+        drop(library);
+        assert!(waves.upgrade().is_none());
     }
 }

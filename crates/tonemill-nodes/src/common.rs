@@ -1,7 +1,7 @@
 //! What nodes share: names, and the way from a session and its parameters to what a tool needs.
 
 use std::any::Any;
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
 use tonemill_core::node::{
     Activity, AudioInput, AudioKey, AudioOutput, Controls, NodeError, NoteInput, Place, Session,
@@ -571,14 +571,15 @@ impl<K: Copy + PartialEq, V: Copy> Latest<K, V> {
 }
 
 /// Something for a sample rate, in one sample type or the other.
-type Known = (SampleRate, Weak<dyn Any + Send + Sync>);
+type Known = (SampleRate, Arc<dyn Any + Send + Sync>);
 
 /// What nodes of a type share that takes long to compute, for all rates and sample types in use.
 ///
 /// It is only for what follows from the rate and the sample type, as it finds it by nothing else. The
-/// value of a node type owns it together with its clones, and what is in it is freed with the last node
-/// that has it, so the next one computes it again. It is locked while something is computed: a node with
-/// another rate waits for that, and `make` must not ask the same library for anything.
+/// value of a node type owns it together with its clones, and what is in it stays for as long as one of
+/// them does. So it is computed once for a node that comes and goes with the music. It is locked while
+/// something is computed: a node with another rate waits for that, and `make` must not ask the same
+/// library for anything.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Library {
     #[expect(
@@ -597,15 +598,14 @@ impl Library {
     ) -> Arc<T> {
         // Whoever failed while it was locked has left a list that still holds.
         let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|(_, one)| one.strong_count() > 0);
         let known = all.iter().filter(|(other, _)| *other == rate);
-        let mut known = known.filter_map(|(_, one)| one.upgrade()?.downcast().ok());
+        let mut known = known.filter_map(|(_, one)| Arc::clone(one).downcast().ok());
         if let Some(one) = known.next() {
             return one;
         }
         let one = Arc::new(make());
-        let weak: Weak<T> = Arc::downgrade(&one);
-        all.push((rate, weak));
+        let known: Arc<T> = Arc::clone(&one);
+        all.push((rate, known));
         one
     }
 }

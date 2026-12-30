@@ -3,7 +3,6 @@
 
 use std::sync::LazyLock;
 
-use tonemill_core::audio::AudioSide;
 use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
 use tonemill_core::node::Session;
@@ -31,14 +30,6 @@ type Case<S> = (&'static str, fn(Session) -> Rig<S>);
 fn piano<S: Sample>(session: Session) -> Rig<S> {
     static PIANO: LazyLock<Piano> = LazyLock::new(Piano::default);
     Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO)
-}
-
-/// The strings for these sessions are there for as long as this is.
-fn hold_strings<S: Sample>(sessions: &[(Session, Layout)]) -> Vec<AudioSide<S>> {
-    let sessions = sessions.iter();
-    sessions
-        .map(|(session, _)| piano(session.clone()).keep())
-        .collect()
 }
 
 /// Every one of them, with settings that take other ways through it.
@@ -224,7 +215,6 @@ fn play<S: Sample>(session: &Session) -> impl FnMut(usize, Flicks, &mut ControlS
 }
 
 fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
-    let _held = hold_strings::<S>(sessions);
     for (name, make) in instruments::<S>() {
         for (session, _) in sessions {
             let what = format!("{name} at {} Hz", session.rate().hz());
@@ -337,7 +327,6 @@ fn the_largest_samples_leave_numbers() {
 #[test]
 fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
     let sessions = sessions();
-    let _held = hold_strings::<f64>(&sessions);
     for (turn, (session, _)) in sessions.into_iter().enumerate() {
         for (name, make) in instruments::<f64>() {
             let step = session.step().samples();
