@@ -7,9 +7,10 @@ use std::sync::mpsc::{Sender, channel};
 
 use tonemill_core::audio::AudioIo;
 use tonemill_core::control::Core;
-use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use tonemill_core::node::Session;
-use tonemill_core::nodes::source;
+use tonemill_core::nodes::{loop_delay, source};
+use tonemill_core::profile::Profile;
 use tonemill_core::unit::QuarterNotes;
 use tonemill_core::{Audio, SampleRate};
 use tracing::field::{Field, Visit};
@@ -116,4 +117,30 @@ fn an_application_finds_in_the_log_what_the_tempo_holds() {
             && line.contains("\"time\"")
     };
     assert_eq!(lines.iter().filter(warning).count(), 1, "{lines:#?}");
+}
+
+#[test]
+fn an_application_finds_in_the_log_what_becomes_of_a_loop() {
+    let node = NodeId::new(5);
+    let around = Edge::new((node, loop_delay::OUT), (node, loop_delay::IN));
+    let delay = NodeSpec::new(loop_delay::NAME).with_setting(loop_delay::LENGTH, 5);
+    let mut graph = Graph::default();
+    graph.nodes.insert(node, delay);
+    graph.edges.insert(EdgeId::new(6), around);
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    // It costs time, or it lasts longer than it says.
+    for (profile, level, part) in [
+        (Profile::render(), "INFO", "samples=5"),
+        (Profile::draft(), "WARN", "cause=Profile"),
+    ] {
+        let lines = lines_of(|| {
+            let session = Session::new(rate).with_profile(profile);
+            let core = Core::<f32>::new(session, simple::registry());
+            core.start(&graph).expect("a right graph");
+        });
+        let is_it = |line: &&String| {
+            line.starts_with(level) && line.contains("0000000000005") && line.contains(part)
+        };
+        assert_eq!(lines.iter().filter(is_it).count(), 1, "{lines:#?}");
+    }
 }

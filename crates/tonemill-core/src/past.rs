@@ -6,6 +6,7 @@
 //! on with that, and looks for what is older in the one before. So nothing has to be moved, however much
 //! is kept. After so many control steps as the memory has, the one before is not needed any more.
 
+pub(crate) mod held;
 #[cfg(test)]
 mod tests;
 
@@ -114,6 +115,17 @@ impl<T> Past<T> {
     /// For how many control steps there is room.
     pub(crate) fn steps(&self) -> u64 {
         self.steps.len() as u64
+    }
+
+    /// How many bytes it takes, without what was here before, if for each control step so many lie
+    /// elsewhere.
+    pub(crate) fn bytes(&self, elsewhere: usize) -> usize {
+        self.steps.len() * (size_of::<T>() + elsewhere)
+    }
+
+    /// Any one of all, as they are alike in size.
+    pub(crate) fn first(&self) -> Option<&T> {
+        self.steps.first()
     }
 
     fn place(&self, number: u64) -> usize {
@@ -258,6 +270,13 @@ pub(crate) struct Taken<S> {
     pub(crate) is_silent: bool,
 }
 
+impl<S: Sample> Taken<S> {
+    /// How many bytes its samples take.
+    pub(crate) fn bytes(&self) -> usize {
+        self.sound.bytes()
+    }
+}
+
 /// The events that an output has given, for those that hear them later.
 ///
 /// Like a [`NoteBuffer`](crate::NoteBuffer), it takes a fixed number of events and loses no end of a
@@ -288,6 +307,11 @@ impl NotePast {
 
     pub(crate) const fn is_empty(&self) -> bool {
         self.most == 0
+    }
+
+    /// How many bytes its events take.
+    pub(crate) fn bytes(&self) -> usize {
+        self.events.capacity() * size_of::<NoteEvent>()
     }
 
     /// Takes the place of another one, with what that keeps, as far as there is room. There is as much
@@ -373,9 +397,11 @@ pub(crate) fn arrive<'a>(
 /// Since when something is heard.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Onset {
-    /// The first sample of the present sound, before which it was silent for as many samples as a
-    /// control step has. `u64::MAX` if it is silent.
-    pub(crate) first: u64,
+    /// The first sample before which it had been silent for as many as a control step has, ahead of the
+    /// last sound.
+    silent: u64,
+    /// The first sample of that sound. `u64::MAX` if there was none.
+    first: u64,
     /// The first sample after the last one at which it sounded.
     end: u64,
 }
@@ -383,6 +409,7 @@ pub(crate) struct Onset {
 impl Default for Onset {
     fn default() -> Self {
         Self {
+            silent: 0,
             first: u64::MAX,
             end: 0,
         }
@@ -390,14 +417,14 @@ impl Default for Onset {
 }
 
 impl Onset {
-    /// Finds out more from the first and the last sample of a control step at which there is something
-    /// to hear.
+    /// Finds out more from the first and the last sample at which there is something to hear in the next
+    /// ones, which are no more than a control step has.
     pub(crate) fn go_on(&mut self, heard: Option<[u64; 2]>, step: u64) {
         let Some([first, last]) = heard else {
-            self.first = u64::MAX;
             return;
         };
         if self.first == u64::MAX || first.saturating_sub(self.end) >= step {
+            self.silent = self.after(step);
             self.first = first;
         }
         self.end = last + 1;
@@ -406,8 +433,32 @@ impl Onset {
     /// Something that sounded up to a sample before anybody listened for its beginning.
     pub(crate) const fn sounding_until(last: u64) -> Self {
         Self {
+            silent: 0,
             first: 0,
             end: last + 1,
+        }
+    }
+
+    /// The first sample from `begin` on before which it had been silent for a control step, if that is
+    /// known by the sample `now`. From there on it can be heard at once, as nothing of it is cut off.
+    pub(crate) fn silent_from(&self, begin: u64, now: u64, step: u64) -> Option<u64> {
+        if now < begin {
+            // It can still sound before that.
+            return None;
+        }
+        if begin <= self.first {
+            return Some(self.silent.max(begin));
+        }
+        let after = self.after(step).max(begin);
+        (after < now).then_some(after)
+    }
+
+    /// The first sample at which the silence after the last sound is as long as a control step.
+    fn after(&self, step: u64) -> u64 {
+        if self.first == u64::MAX {
+            0
+        } else {
+            self.end + step
         }
     }
 }

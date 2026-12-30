@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use tracing::debug;
 
+use crate::condition::{Condition, Lengthening, Phase};
+use crate::crossing::step_of;
 use crate::graph::{
     CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, Index, NodeId, NodeSpec,
     Target,
@@ -17,12 +19,15 @@ use crate::node::{
     Channels, EndDescription, EndLayouts, NodeDescription, NodeError, NodeLayouts, Session, Signal,
 };
 use crate::parameter::{CheckedValue, ValueError, Values, ValuesError};
-use crate::parts::{LinkPlace, PartKind};
-use crate::past::{events_for, steps_for};
+use crate::parts::{LinkPlace, PartKey, PartKind};
+use crate::past::held::{Held, StoredValues, steps_to_hold};
+use crate::past::{Taken, events_for, steps_for};
+use crate::profile::ShortestLoopDelay;
 use crate::registry::{Make, Registry, TypeError};
+use crate::schedule::loops::{self, Halves, Holding, LinedUp, LoopRules};
 use crate::schedule::{self, GAIN, NotePlace};
 use crate::unit::Unit;
-use crate::{Flicks, Layout, Layouts, NoteEvent, Sample};
+use crate::{ControlStep, Flicks, Layout, Layouts, NoteEvent, Sample};
 
 /// Changes of a graph that belong together: all of them are made, or none.
 ///
@@ -456,7 +461,19 @@ pub enum Refusal {
     },
     /// Edges lead from these nodes back to them, each to the next one, without a loop delay.
     LoopWithoutDelay(Vec<NodeId>),
-    /// To line up all paths takes more memory than the session
+    /// A node that is always called with [whole control
+    /// steps](NodeDescription::needs_whole_steps) is part of a loop in which no loop delay is as long
+    /// as one of these.
+    #[non_exhaustive]
+    LoopTooShort {
+        /// The node.
+        id: NodeId,
+        /// The loop delays of its loop.
+        loop_delays: Vec<NodeId>,
+        /// How many samples a control step has.
+        step: usize,
+    },
+    /// To line up all paths, and what loop delays hold, takes more memory than the session
     /// [allows](Session::with_delay_memory).
     #[non_exhaustive]
     DelayMemory {
@@ -521,12 +538,30 @@ impl fmt::Display for Refusal {
                 f.write_str("a loop without a loop delay:")?;
                 nodes.iter().try_for_each(|id| write!(f, " {id}"))
             }
+            Self::LoopTooShort {
+                id,
+                loop_delays,
+                step,
+            } => {
+                write!(
+                    f,
+                    "node {id} needs whole control steps, so its loop needs a loop delay of at least \
+                     {step} samples, and its loop delays are all shorter:"
+                )?;
+                loop_delays.iter().enumerate().try_for_each(|(place, id)| {
+                    let comma = if place > 0 { "," } else { "" };
+                    write!(f, "{comma} node {id}")
+                })
+            }
             Self::DelayMemory { bytes, most } => {
                 match bytes {
                     Some(bytes) => write!(f, "it takes about {bytes} bytes")?,
                     None => f.write_str("it takes more bytes than can be counted")?,
                 }
-                write!(f, " to line up all paths, and there are {most}")
+                write!(
+                    f,
+                    " to line up all paths and for loop delays, and there are {most}"
+                )
             }
         }
     }
@@ -562,7 +597,8 @@ impl Graph {
 /// A graph that makes sense, without groups and names, ready for a schedule.
 #[derive(Debug, Default)]
 pub(crate) struct Checked {
-    /// In the order of their ids.
+    /// In the order of their ids. After them come the halves of loop delays that store, in the order of
+    /// the other halves.
     pub(crate) nodes: Vec<CheckedNode>,
     /// Those of each node, in the same order.
     pub(crate) layouts: Vec<NodeLayouts>,
@@ -570,9 +606,10 @@ pub(crate) struct Checked {
     pub(crate) edges: Vec<CheckedEdge>,
     /// The places of the nodes in the order in which they run.
     pub(crate) order: Vec<usize>,
-    /// By how many samples each node hears the music [later](schedule::lags), in the order of their
-    /// ids.
+    /// By how many samples each node hears the music [later](schedule::lags), in their order.
     pub(crate) lags: Vec<u64>,
+    /// The loop delays in the order of their ids, and what there is of each.
+    pub(crate) loop_delays: Vec<(Halves, Holding)>,
     /// By how much all sinks do. 0 without a sink.
     pub(crate) latency: Flicks,
 }
@@ -584,6 +621,12 @@ pub(crate) struct CheckedNode {
     pub(crate) description: Arc<NodeDescription>,
     /// The first values of all parameters.
     pub(crate) values: Values,
+}
+
+impl CheckedNode {
+    pub(crate) const fn key(&self) -> PartKey {
+        PartKey::new(self.id, self.kind)
+    }
 }
 
 #[derive(Debug)]
@@ -604,6 +647,47 @@ pub(crate) struct CheckedEdge {
     pub(crate) gain_unit: Unit,
     /// How many samples it waits for others that lead to the same node.
     pub(crate) delay: u64,
+}
+
+/// From where to where edges lead, without those that come from loop delays of at least so many samples.
+fn lead_without<S>(
+    makes: &[Make<S>],
+    edges: &[CheckedEdge],
+    shortest: u32,
+) -> impl Iterator<Item = (usize, usize)> {
+    let is_cut = move |node: usize| match makes[node] {
+        Make::LoopDelay { length } => length >= shortest,
+        _ => false,
+    };
+    let edges = edges.iter().filter(move |edge| !is_cut(edge.from));
+    edges.map(|edge| (edge.from, edge.to))
+}
+
+/// The nodes that need whole control steps and are on a loop which has no loop delay of that length.
+fn loops_too_short<S>(
+    nodes: &[CheckedNode],
+    makes: &[Make<S>],
+    edges: &[CheckedEdge],
+    step: ControlStep,
+) -> Vec<Refusal> {
+    let is_loop_delay = |make: &Make<S>| matches!(make, Make::LoopDelay { .. });
+    if !makes.iter().any(is_loop_delay) {
+        return Vec::new();
+    }
+    let edges: Vec<_> = lead_without(makes, edges, step.get()).collect();
+    let loops = schedule::clusters(nodes.len(), &edges);
+    let whole = nodes.iter().zip(&loops);
+    let whole = whole.filter(|(node, own)| node.description.needs_whole_steps() && own.is_some());
+    let refusals = whole.map(|(node, own)| {
+        let delays = nodes.iter().zip(&loops).zip(makes);
+        let delays = delays.filter(|((_, other), make)| *other == own && is_loop_delay(make));
+        Refusal::LoopTooShort {
+            id: node.id,
+            loop_delays: delays.map(|((delay, _), _)| delay.id).collect(),
+            step: step.samples(),
+        }
+    });
+    refusals.collect()
 }
 
 impl Checked {
@@ -657,12 +741,16 @@ impl Checked {
                 refusals.push(Refusal::SecondEdge { id, other });
             }
         }
-        let pairs = edges.iter().map(|edge| (edge.from, edge.to));
-        let order = schedule::order(nodes.len(), pairs).unwrap_or_else(|loops| {
+        // What a loop delay gives does not wait for what it hears.
+        let order = schedule::order(nodes.len(), lead_without(&makes, &edges, 0));
+        let order = order.unwrap_or_else(|loops| {
             let ids = |places: Vec<usize>| places.into_iter().map(|node| nodes[node].id).collect();
             refusals.extend(loops.into_iter().map(ids).map(Refusal::LoopWithoutDelay));
             Vec::new()
         });
+        if !order.is_empty() {
+            refusals.extend(loops_too_short(&nodes, &makes, &edges, session.step()));
+        }
         Refusals::unless_empty(refusals)?;
         let layouts = match find_layouts(&index, &nodes, &makes, &edges) {
             Ok(layouts) => layouts,
@@ -677,8 +765,10 @@ impl Checked {
             edges,
             order,
             lags: Vec::new(),
+            loop_delays: Vec::new(),
             latency: Flicks::ZERO,
         };
+        checked.split_loop_delays(&makes, session);
         checked.line_up(session);
         let (bytes, most) = (checked.delay_memory::<S>(session), session.delay_memory());
         if bytes.is_none_or(|bytes| bytes > most) {
@@ -688,8 +778,42 @@ impl Checked {
         Ok((checked, makes))
     }
 
-    /// Finds out how much later each node hears the music, and how long each edge waits. All sinks are
-    /// lined up with each other.
+    /// Makes two nodes of each loop delay: one that gives, in the place of the loop delay, and one that
+    /// stores.
+    fn split_loop_delays<S>(&mut self, makes: &[Make<S>], session: &Session) {
+        let mut storers = BTreeMap::new();
+        for (giver, make) in makes.iter().enumerate() {
+            let Make::LoopDelay { length } = make else {
+                continue;
+            };
+            let node = &self.nodes[giver];
+            let is_cv = node.description.needs_whole_steps();
+            let storer = CheckedNode {
+                id: node.id,
+                kind: PartKind::Storer,
+                description: Arc::new(node.description.without_outputs()),
+                values: Values::new(),
+            };
+            let place = self.nodes.len();
+            storers.insert(giver, place);
+            self.nodes[giver].description = Arc::new(node.description.without_inputs());
+            self.nodes.push(storer);
+            self.layouts.push(self.layouts[giver].clone());
+            let delay = Halves {
+                giver,
+                storer: place,
+                length: u64::from(*length),
+                least: if is_cv { step_of(session) } else { 1 },
+            };
+            self.loop_delays.push((delay, Holding::default()));
+        }
+        for edge in &mut self.edges {
+            edge.to = storers.get(&edge.to).copied().unwrap_or(edge.to);
+        }
+    }
+
+    /// Finds out how much later each node hears the music, how long each edge waits, and for how long
+    /// each loop delay holds what it gets. All sinks are lined up with each other.
     fn line_up(&mut self, session: &Session) {
         let latencies = self.nodes.iter().map(|node| node.description.latency());
         let latencies: Vec<_> = latencies.map(|samples| samples as u64).collect();
@@ -697,7 +821,35 @@ impl Checked {
         let sinks = self.nodes.iter().enumerate();
         let sinks = sinks.filter(|(_, node)| node.kind == PartKind::Sink);
         let sinks = sinks.map(|(place, _)| place);
-        self.lags = schedule::lags(&self.order, &latencies, edges, sinks.clone());
+        if self.loop_delays.is_empty() {
+            self.lags = schedule::lags(&self.order, &latencies, edges, sinks.clone());
+        } else {
+            let edges: Vec<_> = edges.collect();
+            let whole_steps = self
+                .nodes
+                .iter()
+                .map(|node| node.description.needs_whole_steps());
+            let whole_steps: Vec<_> = whole_steps.collect();
+            let step = step_of(session);
+            let rules = LoopRules {
+                shortest: match session.profile().shortest_loop_delay() {
+                    ShortestLoopDelay::Sample => 1,
+                    ShortestLoopDelay::ControlStep => step,
+                },
+                step,
+                whole_steps: &whole_steps,
+            };
+            let delays: Vec<_> = self.loop_delays.iter().map(|(delay, _)| *delay).collect();
+            let LinedUp {
+                lags,
+                holdings,
+                order,
+            } = loops::line_up(&latencies, &edges, &delays, sinks.clone(), &rules);
+            (self.lags, self.order) = (lags, order);
+            for ((_, own), holding) in self.loop_delays.iter_mut().zip(holdings) {
+                *own = holding;
+            }
+        }
         let lag = sinks.map(|sink| self.lags[sink]).next();
         self.latency = Flicks::from_sample(lag.unwrap_or(0), session.rate());
         for edge in &mut self.edges {
@@ -715,6 +867,21 @@ impl Checked {
         for (node, lag) in self.nodes.iter().zip(&self.lags) {
             let given = lag.checked_add(node.description.latency() as u64)?;
             i32::try_from(given).ok()?;
+        }
+        let mut held: usize = 0;
+        for (delay, Holding { samples, .. }) in &self.loop_delays {
+            i32::try_from(*samples).ok()?;
+            let node = &self.nodes[delay.giver];
+            let each = node.description.outputs().map(|end| {
+                let layout = self.layouts[delay.giver].of(end);
+                let channels = layout.map(|layout| layout.channels().len());
+                channels.map_or(Held::<StoredValues<S>>::EACH, |channels| {
+                    let sound = channels * session.step().samples() * size_of::<S>();
+                    Held::<Taken<S>>::EACH + sound
+                })
+            });
+            let steps = usize::try_from(steps_to_hold(*samples, step)).ok()?;
+            held = held.checked_add(steps.checked_mul(each.sum())?)?;
         }
         let sample: usize = size_of::<S>();
         let steps = |delay: u64| usize::try_from(steps_for(delay, step)).ok();
@@ -737,6 +904,7 @@ impl Checked {
         // All that is kept for one node can arrive together, and the nodes run one after the other.
         let heard = heard.into_iter().max().unwrap_or(0);
         let mut sum = heard.checked_mul(size_of::<NoteEvent>() + size_of::<NotePlace>())?;
+        sum = sum.checked_add(held)?;
         for &(delay, edge) in outputs.values() {
             let (count, each) = match edge.signal {
                 Signal::Audio => {
@@ -745,7 +913,7 @@ impl Checked {
                         .map_or(0, |layout| layout.channels().len());
                     let frames = session.step().samples();
                     let frames = channels * frames;
-                    (steps(delay)?, frames * sample)
+                    (steps(delay)?, size_of::<Taken<S>>() + frames * sample)
                 }
                 Signal::Cv(_) => (steps(delay)?, sample),
                 Signal::Notes => (events(delay)?, size_of::<NoteEvent>()),
@@ -764,6 +932,41 @@ impl Checked {
         Some(sum)
     }
 
+    /// What the application may want to know of the loops, for as long as the graph plays.
+    pub(crate) fn loop_conditions(&self, session: &Session) -> Vec<Condition> {
+        let phase = Phase::Begins;
+        let mut conditions = Vec::new();
+        for (delay, holding) in &self.loop_delays {
+            let node = self.nodes[delay.giver].id;
+            if holding.is_in_stretches {
+                conditions.push(Condition::LoopInStretches {
+                    node,
+                    samples: holding.samples,
+                    phase,
+                });
+            }
+            let by_profile = (holding.by_profile > 0).then(|| {
+                let shortest = delay.length + holding.by_profile;
+                (Lengthening::Profile, holding.by_profile, shortest)
+            });
+            let by_latency = holding.by_latency.map(|own| {
+                let slowest = self.nodes[own.slowest].id;
+                (Lengthening::Latency { slowest }, own.by, own.shortest)
+            });
+            let time = |samples| Flicks::from_sample(samples, session.rate());
+            for (cause, by, shortest) in by_profile.into_iter().chain(by_latency) {
+                conditions.push(Condition::LoopLengthened {
+                    node,
+                    by: time(by),
+                    shortest: time(shortest),
+                    cause,
+                    phase,
+                });
+            }
+        }
+        conditions
+    }
+
     /// The layout that an edge brings. `None` if it brings no sound.
     pub(crate) fn layout(&self, edge: &CheckedEdge) -> Option<&Layout> {
         let (node, output) = (&self.nodes[edge.from], edge.output);
@@ -776,7 +979,8 @@ impl Checked {
         let mut changed = Vec::new();
         graph.visit_mut(&mut |graph| {
             for (&id, spec) in &mut graph.nodes {
-                let place = self.nodes.binary_search_by_key(&id, |node| node.id);
+                let nodes = &self.nodes[..self.nodes.len() - self.loop_delays.len()];
+                let place = nodes.binary_search_by_key(&id, |node| node.id);
                 let layouts = &self.layouts[place.expect("every node was checked")];
                 if spec.layouts.as_ref() != Some(layouts) {
                     spec.layouts = Some(layouts.clone());
@@ -921,6 +1125,7 @@ fn check_node<S: Sample>(
         kind: match ready.make {
             Make::Source => PartKind::Source,
             Make::Sink => PartKind::Sink,
+            Make::LoopDelay { .. } => PartKind::Giver,
             Make::Node(_) => PartKind::Node,
         },
         description: Arc::new(ready.description),

@@ -15,24 +15,27 @@ use crate::graph::NodeId;
 use crate::live::{LiveValue, Stand};
 use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::Kind;
-use crate::parts::{Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms};
+use crate::parts::{Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms, Storing};
+use crate::past::held::{Held, StoredValues, steps_to_hold};
 use crate::past::{NotePast, Past, Taken, events_for, steps_for};
+use crate::schedule::loops::{Arranged, ShortDelay, arrange};
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, LiveValues, NodePast, Output, Outputs,
-    Plan, Playing, Pool, Role, Running, Schedule, Slot, Timed, Turn, Wiring, describe_gain, order,
+    Plan, Playing, Pool, Role, Running, Schedule, Slot, Storer, Timed, Turn, Wiring, describe_gain,
 };
-use crate::{AudioBuffer, Flicks, Sample, Transport};
+use crate::{AudioBuffer, Flicks, Layout, Sample, Transport};
 
 impl Parts {
     /// The nodes in an order in which they can run from this control step on until all fades are over.
     /// And whether that [relies](Transition::relies) on what other edits have brought being gone.
-    fn arrange(&mut self, start: u64, length: u64) -> (Vec<Slot>, bool) {
-        if let Ok(order) = self.all.order() {
+    fn arrange(&mut self, start: u64, session: &Session) -> (Vec<Arranged<Slot>>, bool) {
+        let step = step_of(session);
+        if let Some(order) = self.all.arranged(step) {
             return (order, false);
         }
         // Edges form loops, but not at the same time.
-        self.cut_silent(start, length);
-        let order = self.all.order();
+        self.cut_silent(start, length(session));
+        let order = self.all.arranged(step);
         (order.expect("nodes between places were exchanged"), true)
     }
 
@@ -61,17 +64,45 @@ impl BySlot<Arc<Part>> {
         })
     }
 
-    /// The nodes in an order in which they can run.
-    ///
-    /// # Errors
-    ///
-    /// If edges form loops, which old and new ones can do together.
-    fn order(&self) -> Result<Vec<Slot>, Vec<Vec<usize>>> {
-        let slots: Vec<_> = self.iter().map(|(slot, _)| slot).collect();
+    /// The loop delays that hold everything for less than a control step of so many samples.
+    pub(crate) fn short_loop_delays(&self, step: u64) -> impl Iterator<Item = ShortDelay<Slot>> {
+        self.iter().filter_map(move |(storer, part)| {
+            let Storing { giver, samples } = part.storing?;
+            (samples < step).then_some(ShortDelay {
+                storer,
+                giver,
+                samples,
+            })
+        })
+    }
+
+    /// The nodes in an order in which they can run. `None` if there is none, which can be so while old
+    /// edges are there together with new ones: they form loops, or a node that needs whole control steps
+    /// is on a loop that is shorter than that.
+    fn arranged(&self, step: u64) -> Option<Vec<Arranged<Slot>>> {
+        // Slots say when an earlier edit was over for the application, and the order must not depend on
+        // that: it decides how the sound is rounded that several halves store in the same place.
+        let mut slots: Vec<_> = self.iter().map(|(slot, _)| slot).collect();
+        slots.sort_by_key(|slot| self[*slot].serial);
         let places: BySlot<usize> = slots.iter().copied().zip(0..).collect();
         let edges = self.edges().map(|(from, to)| (places[from], places[to]));
-        let order = order(slots.len(), edges)?;
-        Ok(order.into_iter().map(|place| slots[place]).collect())
+        let short = self.short_loop_delays(step);
+        let short = short.map(|delay| delay.map(|slot| places[slot]));
+        let (mut edges, mut short): (Vec<_>, Vec<_>) = (edges.collect(), short.collect());
+        edges.sort_by_key(|(_, to)| *to);
+        short.sort_unstable();
+        let arranged = arrange(slots.len(), &edges, &short).ok()?;
+        let arranged = arranged
+            .into_iter()
+            .map(|own| own.map(&|place| slots[place]));
+        let arranged: Vec<_> = arranged.collect();
+        let is_right = |own: &Arranged<Slot>| match own {
+            Arranged::Node(_) => true,
+            own @ Arranged::Loop { .. } => {
+                own.all(&|slot| !self[*slot].description.needs_whole_steps())
+            }
+        };
+        arranged.iter().all(is_right).then_some(arranged)
     }
 }
 
@@ -163,6 +194,8 @@ pub(crate) struct Pasts<S> {
     /// The number of the control step in which it can go.
     until: u64,
     pub(crate) edit: EditNumber,
+    /// How many bytes of it are for what is kept.
+    pub(crate) bytes: usize,
 }
 
 impl<S: Sample> Memories<S> {
@@ -176,6 +209,9 @@ impl<S: Sample> Memories<S> {
             match place {
                 Kept::Sound(output) | Kept::Cv(output) | Kept::Notes(output) => {
                     nodes.insert(output.node);
+                }
+                Kept::Held(node) => {
+                    nodes.insert(node);
                 }
                 Kept::Value(value) => {
                     values.insert(value);
@@ -200,9 +236,20 @@ impl<S: Sample> Memories<S> {
         }
     }
 
+    /// How many bytes it takes to keep all that.
+    fn bytes(&self) -> usize {
+        let nodes = self.nodes.iter().map(|(_, past)| past.bytes());
+        let values = self.values.iter().map(|(_, past)| past.bytes(0));
+        nodes.chain(values).sum()
+    }
+
     /// Takes its places. Those of nodes and values that are gone by now stay empty for the next ones: an
     /// edit can come before the control side knows of that.
-    fn take_places(&mut self, schedule: &mut Schedule<S>) {
+    ///
+    /// This is before the control step with this number. Says from which one on nobody needs what was there
+    /// before.
+    fn take_places(&mut self, schedule: &mut Schedule<S>, number: u64) -> u64 {
+        let mut until = number + self.steps;
         let Schedule { nodes, memory, .. } = schedule;
         for (slot, past) in &mut self.nodes {
             let node = &mut nodes[*slot];
@@ -210,7 +257,7 @@ impl<S: Sample> Memories<S> {
                 continue;
             }
             let there = &mut memory.pasts[*slot];
-            past.take_place(there);
+            until = past.take_place(there, number).max(until);
             node.keeps_past = !there.is_empty();
         }
         for (slot, past) in &mut self.values {
@@ -221,13 +268,15 @@ impl<S: Sample> Memories<S> {
             past.take_place(&mut playing.past);
             memory.values.wake(*slot);
         }
+        until
     }
 
-    /// Takes away what was in its places before, if nobody looks back to it any more.
-    fn release(&mut self, schedule: &mut Schedule<S>) {
+    /// Takes away what was in its places before, if nobody needs it from the control step with this
+    /// number on.
+    fn release(&mut self, schedule: &mut Schedule<S>, number: u64) {
         let memory = &mut schedule.memory;
         for (slot, past) in &mut self.nodes {
-            memory.pasts[*slot].release(past);
+            memory.pasts[*slot].release(past, number);
         }
         for (slot, past) in &mut self.values {
             memory.values.all[*slot].past.release(past);
@@ -241,8 +290,8 @@ impl<S: Sample> Memories<S> {
         schedule: &mut Schedule<S>,
         (last, end): (u64, Flicks),
         transport: &Transport,
-    ) {
-        self.take_places(schedule);
+    ) -> u64 {
+        let until = self.take_places(schedule, last + 1);
         let Schedule { nodes, memory, .. } = schedule;
         for (slot, _) in &self.nodes {
             if nodes[*slot].is_new {
@@ -261,6 +310,7 @@ impl<S: Sample> Memories<S> {
                 playing.past.keep(last, playing.value.stand(end, transport));
             }
         }
+        until
     }
 }
 
@@ -270,13 +320,20 @@ impl<S: Sample> NodePast<S> {
         let step = step_of(session);
         let output = |place| Output { node: slot, place };
         let mut own = Self::default();
+        let taken = |layout: &Layout| Taken {
+            sound: AudioBuffer::new(layout.channels().len(), session.step().samples()),
+            is_silent: true,
+        };
+        if part.kind == PartKind::Giver {
+            let steps = steps_to_hold(reach.at(Kept::Held(slot)), step);
+            match part.audio_outputs().next() {
+                Some(layout) => own.held_sound = Held::new(steps, || taken(layout)),
+                None => own.held_cv = Held::new(steps, StoredValues::default),
+            }
+        }
         for (layout, place) in part.audio_outputs().zip(0..) {
             let steps = steps_for(reach.at(Kept::Sound(output(place))), step);
-            let empty = || Taken {
-                sound: AudioBuffer::new(layout.channels().len(), session.step().samples()),
-                is_silent: true,
-            };
-            own.audio.push(Past::new(steps, empty));
+            own.audio.push(Past::new(steps, || taken(layout)));
         }
         for given in part.description.outputs() {
             match given.signal {
@@ -296,6 +353,18 @@ impl<S: Sample> NodePast<S> {
         own
     }
 
+    /// How many bytes it takes to keep all that.
+    fn bytes(&self) -> usize {
+        let audio = self.audio.iter();
+        let audio = audio.map(|past| past.bytes(past.first().map_or(0, Taken::bytes)));
+        let held = self.held_sound.first().map_or(0, Taken::bytes);
+        audio
+            .chain(self.cv.iter().map(|past| past.bytes(0)))
+            .chain(self.notes.iter().map(NotePast::bytes))
+            .chain([self.held_sound.bytes(held), self.held_cv.bytes(0)])
+            .sum()
+    }
+
     /// The most control steps for which it keeps anything.
     fn steps(&self) -> u64 {
         let audio = self.audio.iter().map(Past::steps);
@@ -303,10 +372,12 @@ impl<S: Sample> NodePast<S> {
         steps.max().unwrap_or(0)
     }
 
-    fn take_place(&mut self, there: &mut Self) {
+    /// Takes the place of another one, before the control step with this number. Says from which one on
+    /// nobody needs what that holds for loop delays.
+    fn take_place(&mut self, there: &mut Self, number: u64) -> u64 {
         if there.is_empty() {
             std::mem::swap(self, there);
-            return;
+            return number;
         }
         for (own, there) in self.audio.iter_mut().zip(&mut there.audio) {
             own.take_place(there);
@@ -317,9 +388,14 @@ impl<S: Sample> NodePast<S> {
         for (own, there) in self.notes.iter_mut().zip(&mut there.notes) {
             own.take_place(there);
         }
+        let sound = self.held_sound.take_place(&mut there.held_sound, number);
+        let cv = self.held_cv.take_place(&mut there.held_cv, number);
+        sound.max(cv)
     }
 
-    fn release(&mut self, into: &mut Self) {
+    fn release(&mut self, into: &mut Self, number: u64) {
+        self.held_sound.release(&mut into.held_sound, number);
+        self.held_cv.release(&mut into.held_cv, number);
         for (own, into) in self.audio.iter_mut().zip(&mut into.audio) {
             own.release(into);
         }
@@ -336,8 +412,8 @@ impl<S: Sample> Pasts<S> {
         if number < self.until {
             return false;
         }
-        self.first.release(schedule);
-        self.rest.release(schedule);
+        self.first.release(schedule, number);
+        self.rest.release(schedule, number);
         true
     }
 }
@@ -409,7 +485,7 @@ impl<S: Sample> Transition<S> {
         let mut pool = Pool::new(session);
         let (fade, step) = (edited.fade, step_of(session));
         let start = fade.sample - fade.sample % step;
-        let (mut order, relies) = to.arrange(start, length(session));
+        let (mut order, relies) = to.arrange(start, session);
         let plan = Plan::new(&to.all, &order, &mut pool);
         let mut first = Exchange::between(from, &to, plan, &mut pool);
         // The audio side can have finished these fades by then, which the plan does not know.
@@ -425,7 +501,7 @@ impl<S: Sample> Transition<S> {
                 .add_node(slot, &to, &mut ingredients, place, &mut pool);
         }
         let slots: BTreeSet<_> = edited.fresh.iter().map(|(_, slot)| *slot).collect();
-        let turns = first.plan.turns.iter().copied();
+        let turns = first.plan.nodes().copied();
         let turns = turns.filter(|turn| slots.contains(&turn.node)).collect();
         let first_pasts = Memories::between(&edited.before, (&to, &to.reach), session);
         for &(place, slot) in &edited.gains {
@@ -437,7 +513,13 @@ impl<S: Sample> Transition<S> {
         }
         let settled = to.settled(|_| true);
         to.rest = Reach::of(&settled.all);
-        order.retain(|slot| settled.all.get(*slot).is_some());
+        if to.all.iter().any(|(_, part)| part.storing.is_some()) {
+            // Loops can be shorter while old edges are there.
+            let own = settled.all.arranged(step);
+            order = own.expect("the graph was checked");
+        } else {
+            order.retain(|own| own.all(&|slot| settled.all.get(*slot).is_some()));
+        }
         let plan = Plan::new(&settled.all, &order, &mut pool);
         let after = Exchange::between(&to, &settled, plan, &mut pool);
         let before = std::slice::from_ref(&to.reach);
@@ -458,6 +540,7 @@ impl<S: Sample> Transition<S> {
             heirs: edited.heirs,
             pasts: Some(Box::new(Pasts {
                 edit: fade.edit,
+                bytes: first_pasts.bytes() + rest.bytes(),
                 first: first_pasts,
                 rest,
                 until: 0,
@@ -519,8 +602,7 @@ impl<S: Sample> Transition<S> {
             values.go_along(to, from, last);
         }
         if let Some(pasts) = &mut self.pasts {
-            pasts.first.join(schedule, (number - 1, last), transport);
-            pasts.until = number + pasts.first.steps;
+            pasts.until = pasts.first.join(schedule, (number - 1, last), transport);
         }
     }
 
@@ -546,8 +628,7 @@ impl<S: Sample> Transition<S> {
         self.after.places.exchange(schedule);
         self.after.exchange(schedule);
         if let Some(pasts) = &mut self.pasts {
-            pasts.rest.take_places(schedule);
-            pasts.until = pasts.until.max(number + pasts.rest.steps);
+            pasts.until = pasts.rest.take_places(schedule, number).max(pasts.until);
         }
     }
 }
@@ -658,6 +739,16 @@ impl<S: Sample> Filling<S> {
                 Role::Source(Gathered::new(layout, session))
             }
             PartKind::Sink => Role::Sink,
+            PartKind::Giver => Role::Giver,
+            PartKind::Storer => {
+                let storing = part.storing.expect("it stores for its other half");
+                let coming = part.lags.last().and_then(|lag| lag.coming);
+                Role::Storer(Storer {
+                    storing,
+                    coming,
+                    number: part.serial,
+                })
+            }
             PartKind::Node => {
                 let made = ingredients.made.remove(&node.id);
                 Role::Node(made.expect("it was made before"))

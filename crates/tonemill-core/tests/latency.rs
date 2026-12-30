@@ -1309,7 +1309,7 @@ fn a_graph_that_needs_too_much_memory_for_delays_is_refused() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "it takes about {bytes} bytes to line up all paths, and there are {}",
+            "it takes about {bytes} bytes to line up all paths and for loop delays, and there are {}",
             bytes - 1
         )
     );
@@ -1337,7 +1337,7 @@ fn a_latency_that_is_too_long_to_be_counted_is_refused() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "it takes more bytes than can be counted to line up all paths, and there are {}",
+            "it takes more bytes than can be counted to line up all paths and for loop delays, and there are {}",
             usize::MAX
         )
     );

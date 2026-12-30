@@ -193,7 +193,7 @@ fn edit(from: &Graph, to: &Graph, next: &Next) -> Edit {
 
 /// Fails if a node hears another one in this control step that is computed after it.
 fn check(parts: &Parts, plan: &Plan, start: u64, session: &Session) -> Result<(), TestCaseError> {
-    let turns = plan.turns.iter().map(|turn| turn.node).zip(0usize..);
+    let turns = plan.nodes().map(|turn| turn.node).zip(0usize..);
     let turns: BySlot<usize> = turns.collect();
     let step = start..start + step_of(session);
     for (reader, part) in parts.all.iter() {
@@ -279,7 +279,7 @@ fn play(all: &[Next]) -> Result<(), TestCaseError> {
         let edited = settled.edited(&fitted, fade, &session, &mut accounts);
         let mut to = edited.parts;
         let mut now = step_with(sample, &session);
-        let (order, _) = to.arrange(now, length(&session));
+        let (order, _) = to.arrange(now, &session);
         let plan = Plan::new(&to.all, &order, &mut Pool::<f32>::new(&session));
         while now < to.over + step_of(&session) {
             check(&to, &plan, now, &session)?;

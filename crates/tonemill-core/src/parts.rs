@@ -138,7 +138,7 @@ impl Rooms {
 pub(crate) struct Parts {
     pub(crate) all: BySlot<Arc<Part>>,
     /// Those of the graph.
-    pub(crate) nodes: BTreeMap<NodeId, Slot>,
+    pub(crate) nodes: BTreeMap<PartKey, Slot>,
     /// Those of the graph.
     pub(crate) edges: BTreeMap<EdgeId, Gain>,
     /// The gains of edges that are gone, for as long as somebody hears through them.
@@ -164,6 +164,8 @@ pub(crate) enum Kept {
     Sound(Output),
     Cv(Output),
     Notes(Output),
+    /// What the half of a loop delay that is in this place still has to give.
+    Held(Slot),
     /// A parameter or a gain.
     Value(Slot),
 }
@@ -178,6 +180,12 @@ impl Reach {
             }
         };
         for (_, part) in parts.iter() {
+            if let Some(storing) = part.storing {
+                // So that a small change needs no other memory.
+                let samples = storing.samples.checked_next_power_of_two();
+                let samples = samples.unwrap_or(storing.samples);
+                look(&mut of_edges, Kept::Held(storing.giver), samples);
+            }
             for lag in part.lags.iter().filter(|lag| lag.samples > 0) {
                 for parameter in part.parameters.iter() {
                     look(&mut of_nodes, Kept::Value(parameter), lag.samples);
@@ -250,6 +258,7 @@ impl Reach {
                 Kept::Sound(output) | Kept::Cv(output) | Kept::Notes(output) => {
                     !nodes.contains(&output.node)
                 }
+                Kept::Held(node) => !nodes.contains(node),
                 Kept::Value(value) => !values.contains(value),
             });
         }
@@ -283,6 +292,39 @@ pub(crate) struct Part {
     /// The edit that has taken it out of the graph. Once the fades of that one are over, which is when
     /// those of all earlier ones are, it is of no use any more.
     pub(crate) leaves: Option<EditNumber>,
+    /// What it does if it is the half of a loop delay that stores. If that changes, another part takes
+    /// its place.
+    pub(crate) storing: Option<Storing>,
+}
+
+/// Where the half of a loop delay that stores leaves what it hears, and for how many samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Storing {
+    /// The other half.
+    pub(crate) giver: Slot,
+    pub(crate) samples: u64,
+}
+
+/// Which node of a graph a part is. Both halves of a loop delay have its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PartKey {
+    pub(crate) id: NodeId,
+    /// Whether it is the half of a loop delay that stores.
+    pub(crate) stores: bool,
+}
+
+impl PartKey {
+    pub(crate) const fn new(id: NodeId, kind: PartKind) -> Self {
+        let stores = matches!(kind, PartKind::Storer);
+        Self { id, stores }
+    }
+}
+
+impl From<NodeId> for PartKey {
+    /// The one that has the parameters and gives something.
+    fn from(id: NodeId) -> Self {
+        Self { id, stores: false }
+    }
 }
 
 /// By how many samples a node hears the music later, from some moment on.
@@ -298,6 +340,10 @@ pub(crate) struct Lag {
 pub(crate) enum PartKind {
     Source,
     Sink,
+    /// The half of a loop delay that gives what was stored.
+    Giver,
+    /// The half of a loop delay that stores.
+    Storer,
     Node,
 }
 
@@ -441,6 +487,15 @@ impl Way {
 }
 
 impl Part {
+    pub(crate) const fn key(&self) -> PartKey {
+        PartKey::new(self.id, self.kind)
+    }
+
+    /// Whether it is the half of a loop delay for CV that stores.
+    pub(crate) fn stores_cv(&self) -> bool {
+        self.kind == PartKind::Storer && self.audio_inputs().next().is_none()
+    }
+
     /// The layout of the input for each edge that brings sound, whether it still does or not.
     pub(crate) fn sound_layers(&self) -> impl Iterator<Item = &Layout> {
         let layout = |input: usize| {
@@ -595,9 +650,9 @@ impl Parts {
         self.all.get(slot).map_or(0, |part| part.lag)
     }
 
-    /// The node under an id.
-    pub(crate) fn node(&self, id: NodeId) -> Option<&Part> {
-        Some(&*self.all[*self.nodes.get(&id)?])
+    /// The node under an id, or one half of a loop delay.
+    pub(crate) fn node(&self, key: impl Into<PartKey>) -> Option<&Part> {
+        Some(&*self.all[*self.nodes.get(&key.into())?])
     }
 
     /// Forgets what has come back from the audio side.

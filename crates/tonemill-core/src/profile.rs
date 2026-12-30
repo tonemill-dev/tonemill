@@ -25,6 +25,17 @@ pub struct Profile {
     fidelity: Fidelity,
     oversampling: u32,
     rest_level: Decibels,
+    shortest_loop_delay: ShortestLoopDelay,
+}
+
+/// The shortest loop delay that a profile allows in a loop.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShortestLoopDelay {
+    /// One sample, so that every loop delay lasts as long as it says.
+    #[default]
+    Sample,
+    /// One control step.
+    ControlStep,
 }
 
 /// Which way a node takes where it has two.
@@ -45,16 +56,21 @@ impl Profile {
             fidelity: Fidelity::Full,
             oversampling: 32,
             rest_level: Decibels(f64::NEG_INFINITY),
+            shortest_loop_delay: ShortestLoopDelay::Sample,
         }
     }
 
     /// A faster one, for work in progress and for slow computers.
+    ///
+    /// Its shortest [loop delay](Self::with_shortest_loop_delay) is a control step. So what depends on a
+    /// shorter one sounds different, such as a string that is tuned by its loop.
     #[must_use]
     pub const fn draft() -> Self {
         Self {
             fidelity: Fidelity::Reduced,
             oversampling: 4,
             rest_level: Decibels(-100.0),
+            shortest_loop_delay: ShortestLoopDelay::ControlStep,
         }
     }
 
@@ -96,6 +112,26 @@ impl Profile {
         }
     }
 
+    /// The same with another shortest [loop delay](crate::nodes::loop_delay).
+    ///
+    /// A loop that is shorter than a control step takes more time, as its nodes are computed in
+    /// stretches that are as short. With a control step as the shortest loop delay, there are such loops
+    /// only where latency takes up most of it.
+    ///
+    /// A graph with a shorter loop delay is not refused. It plays with a longer one instead, so that its
+    /// loop lasts longer than the graph says: an echo comes later, and a loop that has a pitch sounds
+    /// lower. The application learns of it through a
+    /// [condition](crate::condition::Condition::LoopLengthened) that says by how much, and has to tell
+    /// the listener, who otherwise hears a difference without a reason. A loop delay that is on no loop
+    /// keeps its length.
+    #[must_use]
+    pub const fn with_shortest_loop_delay(self, shortest: ShortestLoopDelay) -> Self {
+        Self {
+            shortest_loop_delay: shortest,
+            ..self
+        }
+    }
+
     /// Which way a node takes where it has two.
     #[must_use]
     pub const fn fidelity(&self) -> Fidelity {
@@ -113,6 +149,13 @@ impl Profile {
     #[must_use]
     pub const fn rest_level(&self) -> Decibels {
         self.rest_level
+    }
+
+    /// The shortest loop delay in a loop. Shorter ones are
+    /// [lengthened](Self::with_shortest_loop_delay).
+    #[must_use]
+    pub const fn shortest_loop_delay(&self) -> ShortestLoopDelay {
+        self.shortest_loop_delay
     }
 }
 

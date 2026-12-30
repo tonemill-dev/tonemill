@@ -103,6 +103,32 @@ pub enum Condition {
         /// Whether it begins or is over. It is over after a second in which it was not held.
         phase: Phase,
     },
+    /// A loop holds sound for less than a control step, so its nodes are computed in stretches as short
+    /// as that. This changes nothing of the sound, but takes more time.
+    #[non_exhaustive]
+    LoopInStretches {
+        /// The loop delay.
+        node: NodeId,
+        /// How many samples a stretch has at most.
+        samples: u64,
+        /// Whether it begins or is over.
+        phase: Phase,
+    },
+    /// A loop lasts longer than its loop delays say. Every time around in it takes as much longer.
+    #[non_exhaustive]
+    LoopLengthened {
+        /// The loop delay that is longer. If several on a loop could be, it is the last one in the order of
+        /// their ids.
+        node: NodeId,
+        /// By how much.
+        by: Flicks,
+        /// How long it has to last at least, for it to be as long as it says. The `cause` says what.
+        shortest: Flicks,
+        /// Why.
+        cause: Lengthening,
+        /// Whether it begins or is over.
+        phase: Phase,
+    },
     /// The application brought too few samples for a source, which was silent for the rest.
     #[non_exhaustive]
     SourceTooShort {
@@ -119,6 +145,26 @@ pub enum Condition {
 /// It stands for a name because the audio side cannot hand one over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ParameterNumber(pub(crate) u32);
+
+/// Why a loop lasts longer than its loop delays say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Lengthening {
+    /// The [profile](crate::profile::Profile::with_shortest_loop_delay) of the session allows no loop
+    /// delay as short as this one. It has to last for the shortest time itself.
+    Profile,
+    /// The nodes of the loop have more latency than fits into its loop delays, which have to last for the
+    /// shortest time together. What a loop delay holds has to be there for one sample at least, and for a
+    /// control step if the loop has a node that needs
+    /// [whole ones](crate::node::NodeDescription::needs_whole_steps).
+    #[non_exhaustive]
+    Latency {
+        /// The node with the most latency in the loop. Of several loops through the loop delay, it is the one
+        /// that needs the longest time. Of several nodes with as much latency, it is the first one in the
+        /// order of their ids.
+        slowest: NodeId,
+    },
+}
 
 /// Which end of a condition that lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -166,6 +212,24 @@ impl fmt::Display for Recipient {
     }
 }
 
+impl Condition {
+    /// The end of something that lasts, if this is its beginning.
+    pub(crate) const fn end(mut self) -> Option<Self> {
+        match &mut self {
+            Self::NotANumber { phase, .. }
+            | Self::Held { phase, .. }
+            | Self::LoopInStretches { phase, .. }
+            | Self::LoopLengthened { phase, .. }
+                if matches!(phase, Phase::Begins) =>
+            {
+                *phase = Phase::Ends;
+                Some(self)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The conditions for which the application has not asked yet, each once.
 #[derive(Debug, Default)]
 pub(crate) struct Conditions(Vec<Condition>);
@@ -174,29 +238,12 @@ impl Conditions {
     /// Adds a condition to what is there of its kind. The names are for the log.
     pub(crate) fn add(&mut self, condition: Condition, names: &Names) {
         use Condition::{
-            EditApplied, EditOver, Held, Late, NotANumber, NotFound, NotesDropped, NotesMisplaced,
-            SourceTooShort, TransportSkipped,
+            EditApplied, EditOver, Late, NotFound, NotesDropped, NotesMisplaced, SourceTooShort,
+            TransportSkipped,
         };
 
         // The end of what lasts was not told yet, and it goes on.
-        let phase = Phase::Ends;
-        let end = match condition {
-            NotANumber {
-                node,
-                phase: Phase::Begins,
-            } => Some(NotANumber { node, phase }),
-            Held {
-                node,
-                parameter,
-                phase: Phase::Begins,
-            } => Some(Held {
-                node,
-                parameter,
-                phase,
-            }),
-            _ => None,
-        };
-        if let Some(end) = end {
+        if let Some(end) = condition.end() {
             if let Some(place) = self.0.iter().position(|known| *known == end) {
                 self.0.remove(place);
                 return;
@@ -313,6 +360,21 @@ fn log(condition: Condition, names: &Names) {
         } => {
             let (name, place) = names.name_of(parameter).unzip();
             warn!(%node, name, place, ?phase, "the tempo brings a time or a rate beyond its range");
+        }
+        Condition::LoopInStretches {
+            node,
+            samples,
+            phase,
+        } => info!(%node, samples, ?phase, "a loop runs in stretches shorter than a control step"),
+        Condition::LoopLengthened {
+            node,
+            by,
+            shortest,
+            cause,
+            phase,
+        } => {
+            let (by_flicks, shortest_flicks) = (by.get(), shortest.get());
+            warn!(%node, by_flicks, shortest_flicks, ?cause, ?phase, "a loop lasts longer than it says");
         }
         Condition::SourceTooShort { source, samples } => {
             warn!(node = %source, samples, "a source got too few samples");

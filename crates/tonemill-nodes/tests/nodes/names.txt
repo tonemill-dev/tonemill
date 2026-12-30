@@ -4,6 +4,15 @@ source, late by 32
 sink, late by 0
   input "in": audio
   setting "layout": any layout; stereo
+loop delay, late by 0
+  input "in": audio
+  output "out": audio
+  setting "length": 1 to 2147483647; 1024
+cv loop delay, late by 0
+  input "cv": CV in plain number
+  output "cv out": CV in plain number
+  setting "length": 1 to 2147483647; 1024
+  setting "unit": plain number | hertz | decibels | seconds | quarter notes | semitones | octaves | degrees | ratio; plain number
 gain, late by 0
   input "in": audio
   output "out": audio

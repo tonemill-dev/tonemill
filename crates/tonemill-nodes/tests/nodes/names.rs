@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use tonemill_core::data::Content;
 use tonemill_core::node::{Channels, EndDescription, NodeDescription, NodeType, Session, Signal};
+use tonemill_core::nodes::loop_delay::{CvLoopDelay, LoopDelay};
 use tonemill_core::nodes::{Sink, Source};
 use tonemill_core::parameter::{Description, Descriptions, Kind, Scale, Value, Values};
 #[cfg(not(target_family = "wasm"))]
@@ -186,6 +187,8 @@ fn every_type() -> Vec<Shown> {
     vec![
         show::<Source>(&first),
         show::<Sink>(&first),
+        show::<LoopDelay>(&first),
+        show::<CvLoopDelay>(&first),
         show::<Gain>(&first),
         show::<Mix>(&first),
         show::<Convert>(&first),

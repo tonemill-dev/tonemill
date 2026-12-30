@@ -36,6 +36,7 @@ pub(crate) fn registry<S: Sample>() -> Registry<S> {
     types.insert(ToAudio).expect("a new name");
     types.insert(Swing).expect("a new name");
     types.insert(Late).expect("a new name");
+    types.insert(Behind).expect("a new name");
     types
 }
 
@@ -108,7 +109,7 @@ impl Choice for Carried {
 }
 
 impl Carried {
-    const fn unit(self) -> Unit {
+    pub(crate) const fn unit(self) -> Unit {
         match self {
             Self::Plain => Unit::Plain,
             Self::Semitones => Unit::Semitones,
@@ -251,14 +252,15 @@ impl<T: Copy> Kept<T> {
     }
 }
 
-/// Declares a node type whose nodes are made of its places, with names for what the compiler does
-/// not need to be told each time.
+/// Declares a node type whose nodes are made of its places, and of what they [keep](Kept), with names for
+/// what the compiler does not need to be told each time.
 macro_rules! node_type {
     (
         $(#[$doc:meta])*
         $name:ident as $text:literal, $settings:ty: $list:expr, $read:expr;
         $describe:expr;
         $running:ident { $($field:ident: $kind:ty = $key:expr,)* }
+        $(keeps $kept:ty)?
     ) => {
         $(#[$doc])*
         pub(crate) struct $name;
@@ -295,12 +297,13 @@ macro_rules! node_type {
 
         impl<S: Sample> MakeNode<S> for $name {
             fn make(&self, _: &$settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
-                Ok($running { $($field: start.place($key)?,)* })
+                Ok($running { $($field: start.place($key)?,)* $(kept: Kept::<$kept>(None))? })
             }
         }
 
         struct $running {
             $($field: Place<$kind>,)*
+            $(kept: Kept<$kept>,)?
         }
     };
 }
@@ -316,12 +319,14 @@ node_type! {
         Ok(description.with_parameters(Descriptions::parameters([ratio(LEVEL)?])?))
     };
     LevelNode { input: AudioInput = IN, output: AudioOutput = OUT, level: Ratio = LEVEL, }
+    keeps Reading<Ratio>
 }
 
 impl<S: Sample> Node<S> for LevelNode {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let input = stretch.input(self.input);
-        let level = line(stretch, stretch.parameter(self.level));
+        let read = || stretch.parameter(self.level);
+        let level = line(stretch, self.kept.read(&stretch.controls(), read));
         // It fills its output with zeros where a silent input could spare it that, which must make
         // no difference.
         for (output, input) in stretch
@@ -1012,6 +1017,12 @@ struct LateNode<S> {
 
 impl<S: Sample> Node<S> for LateNode<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let step = stretch.session().step().samples();
+        assert_eq!(
+            stretch.frames(),
+            step,
+            "a node that gives CV computes whole steps"
+        );
         let (level, mut cv) = self.kept.read(&stretch.controls(), || {
             (stretch.parameter(self.level), stretch.cv(self.cv))
         });
@@ -1045,6 +1056,65 @@ impl<S: Sample> Node<S> for LateNode<S> {
         while self.events.front().is_some_and(|event| event.sample < end) {
             let event = self.events.pop_front().expect("it was seen");
             stretch.send_note(self.notes_out, event);
+        }
+    }
+}
+
+/// Gives sound so many samples later, and says so. It can be called with stretches of any length.
+pub(crate) struct Behind;
+
+impl NodeType for Behind {
+    type Settings = By;
+
+    fn name(&self) -> &'static str {
+        "behind"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        Late.settings()
+    }
+
+    fn read(&self, settings: &Values) -> Result<By, NodeError> {
+        Late.read(settings)
+    }
+
+    fn describe(&self, by: &By, _: &Session) -> Result<NodeDescription, NodeError> {
+        let mono = || Channels::Fixed(Layout::mono());
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, "The sound that it hears.", mono())
+            .with_audio_output(OUT, "The sound that it gives.", mono())
+            .with_latency(by.samples()))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Behind {
+    fn make(&self, by: &By, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(BehindNode {
+            input: start.place(IN)?,
+            output: start.place(OUT)?,
+            sound: std::iter::repeat_n(S::ZERO, by.samples()).collect(),
+        })
+    }
+}
+
+struct BehindNode<S> {
+    input: Place<AudioInput>,
+    output: Place<AudioOutput>,
+    sound: VecDeque<S>,
+}
+
+impl<S: Sample> Node<S> for BehindNode<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let input = stretch.input(self.input);
+        let mut output = stretch.output(self.output);
+        let [output] = output.channel_array_mut().expect("mono");
+        let [input] = input.channel_array().expect("mono");
+        for (output, input) in output.iter_mut().zip(input) {
+            *output = go_through(&mut self.sound, *input);
         }
     }
 }

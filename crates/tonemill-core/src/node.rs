@@ -371,9 +371,10 @@ impl Session {
     ///
     /// What a graph needs is counted closely, but not to the byte. After an edit, the memory of the
     /// graph before it is there as well for as long as somebody can look back to it, which is about as
-    /// long as the latency. That is not counted, for none of the edits that are still on their way. So
-    /// many edits that change long delays in a short time can take several times as much as this
-    /// allows, and more time in each control step than one of them.
+    /// long as the latency. So edits that change long delays in a short time take several times as much as
+    /// this allows, and more time in each control step than one of them. Once they have brought four times
+    /// as much, the next edit is [refused](crate::control::EditErrorReason::DelayMemory) until some of it
+    /// has come back.
     #[must_use]
     pub fn with_delay_memory(self, bytes: usize) -> Self {
         Self {
@@ -715,6 +716,7 @@ pub struct NodeDescription {
     parameters: Descriptions,
     latency: usize,
     layouts: Layouts,
+    whole_steps: bool,
 }
 
 impl NodeDescription {
@@ -1010,6 +1012,20 @@ impl NodeDescription {
         Self { latency, ..self }
     }
 
+    /// The same for a node that is always called with whole control steps. In a loop, others can be
+    /// called with shorter stretches, down to one sample.
+    ///
+    /// Every loop that such a node is part of needs a [loop delay](crate::nodes::loop_delay) of at
+    /// least a control step, or the graph is [refused](crate::edit::Refusal::LoopTooShort). A node with
+    /// an output for CV is always such a node, and does not have to say so.
+    #[must_use]
+    pub fn with_whole_steps(self) -> Self {
+        Self {
+            whole_steps: true,
+            ..self
+        }
+    }
+
     /// The last input becomes one to which the node only listens.
     fn listening(mut self) -> Self {
         if let Some((_, end)) = self.inputs.last_mut() {
@@ -1087,6 +1103,28 @@ impl NodeDescription {
     #[must_use]
     pub const fn latency(&self) -> usize {
         self.latency
+    }
+
+    /// Whether the node is always called with [whole control steps](Self::with_whole_steps).
+    #[must_use]
+    pub fn needs_whole_steps(&self) -> bool {
+        self.whole_steps || self.outputs().any(|end| end.signal.unit().is_some())
+    }
+
+    /// The same without its outputs, for the half of a loop delay that stores.
+    pub(crate) fn without_outputs(&self) -> Self {
+        Self {
+            outputs: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The same without its inputs, for the half of a loop delay that gives.
+    pub(crate) fn without_inputs(&self) -> Self {
+        Self {
+            inputs: Vec::new(),
+            ..self.clone()
+        }
     }
 
     pub(crate) fn hears_notes(&self) -> bool {

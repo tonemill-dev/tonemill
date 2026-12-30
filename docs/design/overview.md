@@ -144,7 +144,7 @@ A snapshot holds the whole state of the core, with everything that was sent and 
 
 Preparing an edit and sending it are two calls, so that preparation can run on another thread and holds up no notes. Sending checks again whether the edit still fits, and refuses it if not. As edits apply in the order of sending, one that was sent always finds the graph it was made for.
 
-**Order within a block** (protects latency and one result). A loop delay counts as two parts: it gives what it stored earlier, and takes in what comes back. So the graph can be sorted. Where paths meet, the earlier one is delayed to match the later one. Sums add in the order of the inputs. A loop runs in stretches no longer than its longest loop delay, so its sound depends neither on the block nor on the control step. No latency is compensated inside a loop.
+**Order within a block** (protects latency and one result). A loop delay counts as two parts: it gives what it stored earlier, and takes in what comes back. So the graph can be sorted. Where paths meet, the earlier one is delayed to match the later one. Sums add in the order of the inputs. A loop runs in stretches no longer than its longest loop delay, so its sound depends neither on the block nor on the control step. Latency inside a loop is taken off its loop delays, so a repeat comes when they say, unless they are shorter than that latency.
 
 ## Decisions
 

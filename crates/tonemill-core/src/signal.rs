@@ -46,9 +46,15 @@ impl<S: Sample> AudioBuffer<S> {
         }
     }
 
-    /// The samples of all channels, one channel after the other.
-    pub(crate) fn samples_mut(&mut self) -> &mut [S] {
-        &mut self.samples
+    /// How many bytes the samples take.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&self.samples[..])
+    }
+
+    /// The samples of all channels, one channel after the other, if these are all samples of each.
+    pub(crate) fn whole_mut(&mut self, frames: &Range<usize>) -> Option<&mut [S]> {
+        let is_whole = frames.start == 0 && frames.end >= self.frames;
+        is_whole.then_some(&mut self.samples)
     }
 
     fn all(&self) -> Stretch {

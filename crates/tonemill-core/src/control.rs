@@ -186,7 +186,7 @@ impl<S: Sample> Workshop<S> {
             touched,
             renewed,
         };
-        let between = fitted.between_places(base);
+        let between = fitted.between_places(base, &self.session);
         if !between.is_empty() {
             debug!(nodes = ?between, "places change");
             fitted.renew(&between);
@@ -250,7 +250,9 @@ impl<S: Sample> Core<S> {
     /// The same with room for so many messages that wait, instead of 1,024. A note is among them until
     /// its node hears it, which is later behind [latency](ControlSide::latency_of), or goes, and a curve
     /// until it is over. An edit is until its fades are over and nobody hears any more, by latency, what was
-    /// before it. Edits take three quarters of the room at most, so that messages find some.
+    /// before it. One that changes how much memory a [loop delay](crate::nodes::loop_delay) takes is
+    /// until everything has come out that was in there. Edits take three quarters of the room at most, so
+    /// that messages find some.
     #[must_use]
     pub fn with_queue_size(mut self, messages: usize) -> Self {
         self.messages = messages;
@@ -311,12 +313,14 @@ impl<S: Sample> Core<S> {
             messages,
             queue: control,
             conditions: Conditions::default(),
+            lasting: Vec::new(),
             accounts: Accounts::default(),
             states: VecDeque::new(),
             heard: Heard::new(&session, checked.latency.sample(session.rate())),
             hands: HandSize::default(),
             next_edit: EditNumber::FIRST,
             first_not_over: EditNumber::FIRST,
+            on_their_way: 0,
             withdrawing_from: None,
         };
         let fitted = Fitted {
@@ -337,6 +341,7 @@ impl<S: Sample> Core<S> {
             before: Parts::default(),
         };
         let (first, _) = control.transition(&fitted, made, start);
+        control.go_on_with(fitted.checked.loop_conditions(&session));
         Ok((
             control,
             AudioSide::new(
@@ -405,6 +410,10 @@ impl From<Flicks> for When {
     }
 }
 
+/// Once edits on their way have brought more than so many times the memory for delays that the session
+/// allows, the next one has to wait.
+const MOST_ON_THEIR_WAY: usize = 4;
+
 /// The side of the core that an application talks to, from [`Core::start`].
 ///
 /// What is sent applies [now or at a time](When) on the clock. A curve and a transport say
@@ -420,6 +429,8 @@ pub struct ControlSide<S> {
     messages: usize,
     queue: ControlEnd<S>,
     conditions: Conditions,
+    /// What lasts for as long as the graph plays that has applied last, each as it begins.
+    lasting: Vec<Condition>,
     accounts: Accounts,
     /// What the audio side has after each edit, from the one on that a message can still reach.
     states: VecDeque<State>,
@@ -429,6 +440,8 @@ pub struct ControlSide<S> {
     next_edit: EditNumber,
     /// The fades of all edits before this one are over.
     first_not_over: EditNumber,
+    /// How many bytes for delays are in edits that have not come back.
+    on_their_way: usize,
     /// The first of the edits that are to come back, until the audio side has answered.
     withdrawing_from: Option<EditNumber>,
 }
@@ -443,6 +456,8 @@ struct State {
     parts: Parts,
     /// That of the graph.
     latency: Flicks,
+    /// What lasts for as long as the graph plays, each as it begins.
+    lasting: Vec<Condition>,
     /// How many samples after the edit the music begins to be heard with that. `None` if it was so
     /// before.
     heard_after: Option<u64>,
@@ -854,7 +869,8 @@ impl<S: Sample> ControlSide<S> {
     /// # Errors
     ///
     /// If it was prepared for another core, if its time is before that of an edit that waits, if the
-    /// queue is full, or if edits are being [withdrawn](Self::withdraw_edits). If another edit was sent
+    /// queue is full, if the edits before it have brought too much
+    /// [memory for delays](EditErrorReason::DelayMemory), or if edits are being [withdrawn](Self::withdraw_edits). If another edit was sent
     /// since it was prepared, also if it no longer fits the graph, or if a node cannot be made that it
     /// has to exchange. The error gives the edit back, which can be sent again.
     #[expect(
@@ -980,6 +996,7 @@ impl<S: Sample> ControlSide<S> {
                     }
                 }
                 Back::Past(pasts) => {
+                    self.on_their_way -= pasts.bytes;
                     if pasts.edit > EditNumber::FIRST {
                         self.queue.free_edit();
                     }
@@ -1021,10 +1038,12 @@ impl<S: Sample> ControlSide<S> {
     fn note_applied(&mut self, edit: EditNumber, sample: u64) {
         let rate = self.session().rate();
         let at = Flicks::from_sample(sample, rate);
+        let mut lasting = Vec::new();
         let mut states = self.states.iter_mut();
         let state = states.find(|state| state.edit == edit);
         let moment = state.map(|state| {
             state.applies = Some(sample);
+            lasting = std::mem::take(&mut state.lasting);
             if let Some(after) = state.heard_after {
                 let (latency, now) = (state.latency.sample(rate), self.queue.next_sample());
                 self.heard.change(sample + after, latency, now);
@@ -1040,11 +1059,25 @@ impl<S: Sample> ControlSide<S> {
             });
         }
         self.report(Condition::EditApplied { edit, at });
+        self.go_on_with(lasting);
+    }
+
+    /// Tells what is over now that another graph plays, and what begins.
+    fn go_on_with(&mut self, lasting: Vec<Condition>) {
+        let before = std::mem::replace(&mut self.lasting, lasting);
+        let over = before.iter().filter(|own| !self.lasting.contains(own));
+        let over: Vec<_> = over.filter_map(|own| own.end()).collect();
+        let begins = self.lasting.iter().filter(|own| !before.contains(own));
+        let begins: Vec<_> = begins.copied().collect();
+        for condition in over.into_iter().chain(begins) {
+            self.report(condition);
+        }
     }
 
     fn free(&mut self, transition: Transition<S>) {
         // Otherwise its place in the queue is for its memory.
         let is_whole = transition.number > EditNumber::FIRST && transition.pasts.is_some();
+        self.on_their_way -= transition.pasts.as_ref().map_or(0, |pasts| pasts.bytes);
         let returned = Returned::from(transition, &mut self.accounts.rooms);
         for state in &mut self.states {
             state.parts.forget(&returned);
@@ -1076,6 +1109,11 @@ impl<S: Sample> ControlSide<S> {
             return Err(EditErrorReason::Full);
         }
         let session = self.session();
+        let most = session.delay_memory().saturating_mul(MOST_ON_THEIR_WAY);
+        if self.on_their_way > most {
+            let bytes = self.on_their_way;
+            return Err(EditErrorReason::DelayMemory { bytes, most });
+        }
         let (last, time) = (self.last(), when.time());
         let asked = time.map_or(self.queue.next_sample(), |time| time.sample(session.rate()));
         // One that is late applies as soon as it arrives, which is after all that are late as well.
@@ -1168,10 +1206,12 @@ impl<S: Sample> ControlSide<S> {
         };
         let (transition, parts) =
             Transition::new(from, edited, &mut self.accounts.rooms, ingredients);
+        self.on_their_way += transition.pasts.as_ref().map_or(0, |pasts| pasts.bytes);
         debug!(
             nodes = transition.first.places.nodes.len(),
             wirings = transition.first.wiring.len(),
             buffers = transition.buffers.len(),
+            bytes_on_their_way = self.on_their_way,
             "scheduled"
         );
         self.states.push_back(State {
@@ -1181,6 +1221,7 @@ impl<S: Sample> ControlSide<S> {
             graph: Arc::clone(&fitted.graph),
             parts,
             latency,
+            lasting: fitted.checked.loop_conditions(&self.workshop.session),
             heard_after,
         });
         (Box::new(transition), times)
@@ -1389,6 +1430,16 @@ pub enum EditErrorReason {
     OtherCore,
     /// The queue is full, as in [`SendError::Full`], or three quarters of it are full of edits.
     Full,
+    /// Those before it have brought more memory for delays than can be on its way at once, which is four
+    /// times what the session [allows](Session::with_delay_memory). There is room again when some of it
+    /// has come back, which takes up to twice as long as the longest of these delays.
+    #[non_exhaustive]
+    DelayMemory {
+        /// How much is on its way.
+        bytes: usize,
+        /// Up to how much an edit can be sent.
+        most: usize,
+    },
     /// Edits are being withdrawn, and the audio side has not answered yet.
     Withdrawing,
     /// An edit that waits has this later time. Edits apply in the order in which they are sent.
@@ -1402,6 +1453,10 @@ impl fmt::Display for EditErrorReason {
         match self {
             Self::OtherCore => f.write_str("the edit was prepared for another core"),
             Self::Full => SendError::Full.fmt(f),
+            Self::DelayMemory { bytes, most } => write!(
+                f,
+                "edits on their way hold {bytes} bytes for delays, which is more than {most}"
+            ),
             Self::Withdrawing => SendError::Withdrawing.fmt(f),
             Self::BeforeLastEdit(time) => {
                 write!(f, "the last edit is for a later time: {}", time.get())

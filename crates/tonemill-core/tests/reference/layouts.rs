@@ -1,7 +1,7 @@
-//! The layouts of a graph without loops, found in the most obvious way: from each node back to what
-//! it hears.
+//! The layouts of a graph, found in the most obvious way: all nodes look at what they hear, over and over
+//! until nothing changes any more.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tonemill_core::graph::{End, Graph, NodeId, NodeSpec};
 use tonemill_core::node::{Channels, EndDescription, NodeDescription, NodeLayouts, Signal};
@@ -17,11 +17,14 @@ pub(crate) fn layouts_of(
     nodes: &BTreeMap<NodeId, NodeDescription>,
 ) -> Option<Found> {
     let search = |keeps| {
-        let search = Search {
+        let mut search = Search {
             graph,
             nodes,
             keeps,
+            reached: BTreeSet::new(),
+            found: BTreeMap::new(),
         };
+        search.settle();
         let layouts = nodes.keys().map(|&id| {
             let inputs = nodes[&id].inputs();
             let inputs = inputs.filter(|end| end.channels == Some(Channels::Own));
@@ -32,7 +35,7 @@ pub(crate) fn layouts_of(
                 (end.name.to_string(), layout)
             });
             let inputs = inputs.collect();
-            let node = search.node(id);
+            let node = search.found[&id].clone();
             (id, NodeLayouts { node, inputs })
         });
         let layouts = layouts.collect();
@@ -45,9 +48,42 @@ struct Search<'a> {
     graph: &'a Graph,
     nodes: &'a BTreeMap<NodeId, NodeDescription>,
     keeps: bool,
+    /// The nodes to which a sound leads that does not follow from what nodes had before.
+    reached: BTreeSet<NodeId>,
+    /// What each node has so far.
+    found: BTreeMap<NodeId, Layout>,
 }
 
 impl Search<'_> {
+    fn settle(&mut self) {
+        // As many rounds as the longest way has nodes.
+        for _ in self.nodes {
+            let reached = self.nodes.keys().copied();
+            self.reached = reached.filter(|id| self.is_reached(*id, counts)).collect();
+        }
+        // First only what is certain, and then what the others make of it.
+        for ids in [
+            self.reached.clone(),
+            self.nodes.keys().copied().collect::<BTreeSet<_>>(),
+        ] {
+            loop {
+                let before = self.found.clone();
+                for &id in &ids {
+                    let kept = self.kept(id).map(|kept| &kept.node);
+                    let supports = self.nodes[&id].layouts();
+                    let layout = self.taken(id, counts, supports, kept);
+                    let own = self.found.entry(id).or_insert_with(|| layout.clone());
+                    if size(own) < size(&layout) {
+                        *own = layout;
+                    }
+                }
+                if self.found == before {
+                    break;
+                }
+            }
+        }
+    }
+
     fn kept(&self, id: NodeId) -> Option<&NodeLayouts> {
         let spec: &NodeSpec = &self.graph.nodes[&id];
         spec.layouts.as_ref().filter(|_| self.keeps)
@@ -67,7 +103,7 @@ impl Search<'_> {
     /// The layouts that lead to those inputs of a node for sound that are wanted.
     fn arriving(&self, id: NodeId, is_wanted: impl Fn(&EndDescription) -> bool) -> Vec<Layout> {
         let edges = self.edges_to(id, is_wanted);
-        let layouts = edges.map(|(from, output)| self.of_output(from, output));
+        let layouts = edges.filter_map(|(from, output)| self.of_output(from, output));
         layouts.collect()
     }
 
@@ -86,23 +122,19 @@ impl Search<'_> {
         edges.map(|edge| self.output(&edge.from))
     }
 
-    fn of_output(&self, id: NodeId, output: &EndDescription) -> Layout {
+    /// `None` as long as nobody knows.
+    fn of_output(&self, id: NodeId, output: &EndDescription) -> Option<Layout> {
         match output.channels.as_ref().expect("it carries sound") {
-            Channels::Fixed(layout) => layout.clone(),
-            _ => self.node(id),
+            Channels::Fixed(layout) => Some(layout.clone()),
+            _ => self.found.get(&id).cloned(),
         }
     }
 
     /// Whether a sound that does not follow from what a node had before leads to these inputs.
     fn is_reached(&self, id: NodeId, is_wanted: impl Fn(&EndDescription) -> bool) -> bool {
         self.edges_to(id, is_wanted).any(|(from, output)| {
-            matches!(output.channels, Some(Channels::Fixed(_))) || self.is_reached(from, counts)
+            matches!(output.channels, Some(Channels::Fixed(_))) || self.reached.contains(&from)
         })
-    }
-
-    fn node(&self, id: NodeId) -> Layout {
-        let kept = self.kept(id).map(|kept| &kept.node);
-        self.taken(id, counts, self.nodes[&id].layouts(), kept)
     }
 
     /// The layout that comes of all that leads to these inputs.

@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use reference::{Reference, Sent, Sounds, Stopped, What, layouts_of};
+use reference::{Computed, Reference, Sent, Sounds, Stopped, What, layouts_of};
 use simple::{By, Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
@@ -20,9 +20,11 @@ use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, End, Graph, NodeId, NodeSpec, Target};
+use tonemill_core::math;
 use tonemill_core::node::{NodeDescription, Session, Signal};
-use tonemill_core::nodes::{sink, source};
+use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::{Choice, Description, Kind, Name, Number, Value};
+use tonemill_core::profile::ShortestLoopDelay;
 use tonemill_core::unit::Unit;
 use tonemill_core::{
     Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
@@ -45,6 +47,8 @@ struct Recipe {
     rate: u32,
     /// Samples in a control step.
     step: usize,
+    /// Whether loop delays may be shorter than that.
+    is_exact: bool,
     /// That of the last way out.
     layout: Layout,
     nodes: Vec<(u64, usize, Chosen, f64)>,
@@ -63,6 +67,8 @@ struct Chosen {
     supported: Supported,
     carried: Carried,
     by: By,
+    /// Of a loop delay, in samples.
+    length: u32,
 }
 
 /// The application takes back what it sent ahead, and sends it again.
@@ -133,6 +139,8 @@ enum StepKind {
     RemoveEdge,
     /// Two nodes that follow each other change places.
     Swap,
+    /// With a loop delay from a node back to one that leads to it.
+    AddLoop,
 }
 
 #[derive(Debug, Clone)]
@@ -182,7 +190,11 @@ fn recipe() -> impl Strategy<Value = Recipe> {
     let output = proptest::option::weighted(0.9, any::<Index>());
     let edge = (id(), output, 1u32..4, gain);
     (
-        (select(vec![44_100, 48_000]), select(vec![8, 32, 64])),
+        (
+            select(vec![44_100, 48_000]),
+            select(vec![8, 32, 64]),
+            prop::bool::weighted(0.8),
+        ),
         select(layouts.to_vec()),
         vec(node, 2..7),
         vec(edge, 80),
@@ -190,9 +202,10 @@ fn recipe() -> impl Strategy<Value = Recipe> {
         proptest::option::weighted(0.8, withdrawal()),
     )
         .prop_map(
-            |((rate, step), layout, nodes, edges, events, withdrawal)| Recipe {
+            |((rate, step, is_exact), layout, nodes, edges, events, withdrawal)| Recipe {
                 rate,
                 step,
+                is_exact,
                 layout,
                 nodes,
                 edges,
@@ -212,11 +225,20 @@ fn chosen() -> impl Strategy<Value = Chosen> {
     ];
     let supported = prop_oneof![4 => Just(Supported::Every), 1 => select(Supported::ALL)];
     let (carried, by) = (select(Carried::ALL), select(By::ALL));
-    (layout, supported, carried, by).prop_map(|(layout, supported, carried, by)| Chosen {
+    // Some are shorter than a control step, some take the latency of their loop, and some do not.
+    let length = prop_oneof![
+        2 => 1..8u32,
+        2 => 8..70u32,
+        1 => select(vec![32, 64, 128]),
+        2 => 70..900u32,
+    ];
+    let all = (layout, supported, carried, by, length);
+    all.prop_map(|(layout, supported, carried, by, length)| Chosen {
         layout,
         supported,
         carried,
         by,
+        length,
     })
 }
 
@@ -239,21 +261,22 @@ fn withdrawal() -> impl Strategy<Value = Withdrawal> {
 }
 
 fn step() -> impl Strategy<Value = Step> {
-    let [add, clear, remove, other_way, swap] = if mostly_edits() {
-        [1, 3, 2, 6, 6]
+    let [add, clear, remove, other_way, swap, around] = if mostly_edits() {
+        [1, 3, 2, 6, 6, 3]
     } else {
-        [3, 1, 1, 3, 3]
+        [3, 1, 1, 3, 3, 3]
     };
     let kinds = prop_oneof![
         add => Just(StepKind::AddNode),
         2 => Just(StepKind::ReplaceNode),
-        1 => Just(StepKind::ChangeSettings),
+        2 => Just(StepKind::ChangeSettings),
         clear => Just(StepKind::ClearNode),
         remove => Just(StepKind::RemoveNode),
         2 => Just(StepKind::AddEdge),
         other_way => Just(StepKind::ReplaceEdge),
         1 => Just(StepKind::RemoveEdge),
         swap => Just(StepKind::Swap),
+        around => Just(StepKind::AddLoop),
     ];
     let node = (0..EDITED.len(), chosen(), -1.0..1.0);
     let gain = prop_oneof![2 => Just(1.0), 1 => -2.0..2.0];
@@ -325,7 +348,7 @@ fn change() -> impl Strategy<Value = Turn> {
 }
 
 /// The types of the nodes. Those that connect others are there more often.
-const KINDS: [&str; 23] = [
+const KINDS: [&str; 29] = [
     source::NAME,
     "late",
     "late",
@@ -349,10 +372,16 @@ const KINDS: [&str; 23] = [
     "to audio",
     "swing",
     "swing",
+    loop_delay::NAME,
+    loop_delay::NAME,
+    loop_delay::NAME,
+    loop_delay::CV_NAME,
+    "behind",
+    "behind",
 ];
 
 /// The types that edits add: as above, and also other ways out.
-const EDITED: [&str; 18] = [
+const EDITED: [&str; 22] = [
     source::NAME,
     "late",
     "late",
@@ -371,7 +400,15 @@ const EDITED: [&str; 18] = [
     "follower",
     "to audio",
     "swing",
+    loop_delay::NAME,
+    loop_delay::NAME,
+    loop_delay::CV_NAME,
+    "behind",
 ];
+
+/// By how much less there is of everything each time that it goes around in a loop, as more than all of
+/// it would soon be more than any number.
+const AROUND: f64 = 1.0 / 1024.0;
 
 /// A graph, a session and all that is sent.
 struct Case {
@@ -394,9 +431,20 @@ impl Case {
     fn new(recipe: &Recipe) -> Self {
         let rate = SampleRate::new(recipe.rate).expect("a valid rate");
         let step = ControlStep::new(recipe.step).expect("a power of two");
-        let session = Session::new(rate).with_step(step).with_note_events(2048);
+        let shortest = if recipe.is_exact {
+            ShortestLoopDelay::Sample
+        } else {
+            ShortestLoopDelay::ControlStep
+        };
+        // Many edits are on their way at once, each with memory for so many notes.
+        let session = Session::new(rate)
+            .with_step(step)
+            .with_note_events(2048)
+            .with_delay_memory(1 << 30);
+        let profile = session.profile().clone().with_shortest_loop_delay(shortest);
+        let session = session.with_profile(profile);
         let mut graph = Graph::default();
-        // Edges lead only from one to a later one, so that there are no loops. The ids are in
+        // Edges lead only from one to a later one, except for those to loop delays. The ids are in
         // another order.
         let mut nodes: Vec<(NodeId, NodeDescription)> = Vec::new();
         let wanted = recipe.nodes.iter();
@@ -408,6 +456,7 @@ impl Case {
             supported: Supported::Every,
             carried: Carried::Plain,
             by: By::Hundred,
+            length: 1,
         };
         let givers = [(3, source::NAME), (6, "harmony"), (4, "tone"), (5, "wave")];
         let givers = givers.map(|(id, kind)| (id, kind, usual(Layout::stereo()), 0.5));
@@ -427,13 +476,19 @@ impl Case {
                 let Some(&(id, output, distance, gain)) = picks.next() else {
                     break;
                 };
-                let outputs = outputs(&nodes[..place], &signals);
+                let is_around = is_loop_delay(&graph.nodes[&nodes[place].0].type_name);
+                let before = if is_around {
+                    &nodes[..]
+                } else {
+                    &nodes[..place]
+                };
+                let outputs = outputs(before, &signals);
                 let Some(output) = output.filter(|_| !outputs.is_empty()) else {
                     continue;
                 };
                 let mut edge = Edge::new(output.get(&outputs).clone(), target);
                 edge.gain = Value::Number {
-                    number: gain,
+                    number: if is_around { gain * AROUND } else { gain },
                     unit: unit_of_gain(&edge, &nodes),
                 };
                 if let Target::Input { number: own, .. } = &mut edge.to {
@@ -456,6 +511,7 @@ impl Case {
                 }
             }
         }
+        close_loops(&mut graph, &nodes, picks, &session);
         let held = Edit::default().apply(&mut graph, &types, &session);
         held.expect("a graph that makes sense");
         let planned = plan(&recipe.events, &graph, &session);
@@ -469,7 +525,13 @@ impl Case {
 
     /// Plays the graph in a core that is asked for so many samples at a time, over and over. Gives
     /// what the sinks gave, all that was accepted, and how much of it found nobody.
-    fn play<S: Sample>(&self, calls: &[usize], ahead: u64) -> (Sounds<S>, Vec<Sent>, u64) {
+    ///
+    /// Nothing is what the sinks gave if some of it was no number, which only a loop comes to.
+    fn play<S: Sample>(
+        &self,
+        calls: &[usize],
+        ahead: u64,
+    ) -> (Option<(Sounds<S>, u64)>, Vec<Sent>) {
         let core = Core::new(self.session.clone(), registry::<S>());
         let (control, audio) = core.start(&self.graph).expect("a graph that makes sense");
         let mut player = Player {
@@ -643,7 +705,7 @@ impl Case {
                 sounds.entry((sink, channels)).or_insert_with(silence);
             }
         }
-        let difference = first_difference(&sounds[0], &sounds[1]);
+        let difference = first_difference(&sounds[0], &sounds[1], 0.0);
         difference.filter(|(_, _, sample, ..)| (*sample as u64) < until)
     }
 
@@ -662,7 +724,7 @@ impl Case {
         story
     }
 
-    fn reference<S: Sample>(&self, sent: &[Sent]) -> (Sounds<S>, u64) {
+    fn reference<S: Sample>(&self, sent: &[Sent]) -> Option<Computed<S>> {
         let types = registry();
         let reference = Reference {
             types: &types,
@@ -876,11 +938,11 @@ impl<S: Sample> Player<'_, S> {
         }
     }
 
-    fn finish(mut self) -> (Sounds<S>, Vec<Sent>, u64) {
+    fn finish(mut self) -> (Option<(Sounds<S>, u64)>, Vec<Sent>) {
         self.device
             .conditions
             .extend(self.control.take_conditions());
-        let mut lost = 0;
+        let (mut lost, mut is_beyond) = (0, false);
         let step = self.case.session.step().samples() as u64;
         let is_early = |number: &EditNumber| {
             let mut graphs = self.graphs.iter();
@@ -900,14 +962,14 @@ impl<S: Sample> Player<'_, S> {
                     ..
                 } if is_early(number) => {}
                 Condition::Late { .. } => assert!(is_late, "{condition:?}"),
-                Condition::NotesDropped { .. } | Condition::NotANumber { .. } => {
-                    panic!("{condition:?}")
-                }
+                Condition::NotANumber { .. } => is_beyond = true,
+                Condition::NotesDropped { .. } => panic!("{condition:?}"),
                 _ => {}
             }
         }
         // Everything comes back when an edit is over.
-        (self.device.sinks, self.sent, lost)
+        let heard = (!is_beyond).then_some((self.device.sinks, lost));
+        (heard, self.sent)
     }
 }
 
@@ -1215,6 +1277,18 @@ fn targets((id, node): &(NodeId, NodeDescription)) -> Vec<(Target, Vec<Signal>)>
     targets
 }
 
+fn is_loop_delay(type_name: &str) -> bool {
+    [loop_delay::NAME, loop_delay::CV_NAME].contains(&type_name)
+}
+
+/// Whether an edge leads to a loop delay.
+fn leads_around(graph: &Graph, edge: &Edge) -> bool {
+    let is_reader = |(id, node): (&NodeId, &NodeSpec)| {
+        edge.to.end().of == (*id).into() && is_loop_delay(&node.type_name)
+    };
+    graph.nodes.iter().any(is_reader)
+}
+
 /// The outputs of these nodes that carry one of these signals.
 fn outputs(nodes: &[(NodeId, NodeDescription)], signals: &[Signal]) -> Vec<End> {
     let all = nodes.iter().flat_map(|(id, node)| {
@@ -1250,6 +1324,17 @@ fn node_spec(
     if settings.get(simple::BY.name()).is_some() {
         spec = spec.with_setting(simple::BY, chosen.by);
     }
+    if is_loop_delay(kind) {
+        let least = if kind == loop_delay::CV_NAME {
+            u32::try_from(session.step().samples()).expect("a few")
+        } else {
+            1
+        };
+        spec = spec.with_setting(loop_delay::LENGTH, chosen.length.max(least));
+    }
+    if kind == loop_delay::CV_NAME {
+        spec = spec.with_setting(loop_delay::UNIT, chosen.carried.unit());
+    }
     let description = types.describe(kind, &spec.settings, session);
     let description = description.expect("the type is right");
     for parameter in description.parameters() {
@@ -1260,6 +1345,79 @@ fn node_spec(
 }
 
 type Described = Vec<(NodeId, NodeDescription)>;
+
+fn ratio(number: f64) -> Value {
+    Value::Number {
+        number,
+        unit: Unit::Ratio,
+    }
+}
+
+/// The nodes to which one leads, by whatever way, and itself.
+fn reached(graph: &Graph, from: NodeId) -> BTreeSet<NodeId> {
+    let mut reached = BTreeSet::from([from]);
+    loop {
+        let edges = graph.edges.values();
+        let next = edges.filter(|edge| reached.iter().any(|id| edge.from.of == (*id).into()));
+        let next: Vec<_> = next.map(|edge| edge.to.end().of).collect();
+        let nodes = graph.nodes.keys();
+        let next = nodes.filter(|id| next.contains(&(**id).into()));
+        let all: BTreeSet<_> = next.copied().chain(reached.clone()).collect();
+        if all == reached {
+            return reached;
+        }
+        reached = all;
+    }
+}
+
+/// Puts as many loop delays on a loop as there are picks for. By chance alone it would be few.
+fn close_loops<'a>(
+    graph: &mut Graph,
+    nodes: &Described,
+    picks: impl Iterator<Item = &'a (u64, Option<Index>, u32, f64)>,
+    session: &Session,
+) {
+    let types = registry::<f32>();
+    let is_delay = |id: &NodeId| is_loop_delay(&graph.nodes[id].type_name);
+    let delays: Vec<_> = nodes.iter().filter(|(id, _)| is_delay(id)).collect();
+    for (delay, (id, output, _, gain)) in delays.into_iter().zip(picks) {
+        let edge = output.and_then(|output| edge_back(nodes, delay, output, graph));
+        let Some(mut edge) = edge else { continue };
+        edge.gain = ratio(gain * AROUND);
+        let to = place_of(&edge);
+        let present = graph.edges.iter().find(|(_, own)| place_of(own) == to);
+        let present = present.map(|(id, own)| (*id, own.clone()));
+        if let Some((id, _)) = &present {
+            graph.edges.remove(id);
+        }
+        let id = EdgeId::new(*id);
+        graph.edges.insert(id, edge);
+        if let Err(refusals) = graph.check(&types, session) {
+            check_layouts(&refusals, graph, session);
+            graph.edges.remove(&id);
+            graph.edges.extend(present);
+        }
+    }
+}
+
+/// An edge to a loop delay from one of those to which it leads.
+fn edge_back(
+    nodes: &Described,
+    (id, delay): &(NodeId, NodeDescription),
+    place: Index,
+    graph: &Graph,
+) -> Option<Edge> {
+    let reached = reached(graph, *id);
+    let mut outputs = all_outputs(nodes);
+    let input = delay.inputs().next()?;
+    outputs.retain(|(end, signal)| {
+        let is_own = end.of == (*id).into();
+        *signal == input.signal && !is_own && reached.iter().any(|id| end.of == (*id).into())
+    });
+    let (from, _) = pick(place, &outputs)?;
+    let to = End::new(*id, input.name.clone());
+    Some(Edge::new(from, Target::Input { end: to, number: 0 }))
+}
 
 fn describe(graph: &Graph, session: &Session) -> Described {
     let types = registry::<f32>();
@@ -1309,8 +1467,18 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
         .collect();
     let (kind, chosen, value) = &step.node;
     let with_gain = |mut edge: Edge, nodes: &Described| {
+        let is_new = edge.to.end().of == NodeId::new(step.id).into();
+        let is_around = if is_new {
+            is_loop_delay(EDITED[*kind])
+        } else {
+            leads_around(graph, &edge)
+        };
         edge.gain = Value::Number {
-            number: step.gain,
+            number: if is_around {
+                step.gain * AROUND
+            } else {
+                step.gain
+            },
             unit: unit_of_gain(&edge, nodes),
         };
         edge
@@ -1385,6 +1553,53 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
             edge.from = pick(second, &from)?.0;
             let edge = with_gain(edge, &nodes);
             vec![Change::ReplaceEdge { id, edge }]
+        }
+        StepKind::AddLoop => {
+            // For sound or for CV, whatever the first one gives.
+            let mut outputs = all_outputs(&nodes);
+            outputs.retain(|(_, signal)| *signal != Signal::Notes);
+            let (from, signal) = pick(first, &outputs)?;
+            let (kind, input, output) = match signal {
+                Signal::Audio => (loop_delay::NAME, "in", "out"),
+                _ => (loop_delay::CV_NAME, "cv", "cv out"),
+            };
+            let (mut node, _) = node_spec(kind, chosen, *value, session);
+            if let Signal::Cv(unit) = signal {
+                node = node.with_setting(loop_delay::UNIT, unit);
+            }
+            let before = |(own, _): &&(NodeId, NodeDescription)| {
+                let reached = reached(graph, *own);
+                reached.iter().any(|id| from.of == (*id).into())
+            };
+            let before: Described = nodes.iter().filter(before).cloned().collect();
+            let back = edge_to(&(End::new(id, output), signal), &before, second, graph)?;
+            let mut own = nodes.clone();
+            let types = registry::<f32>();
+            let description = types.describe(kind, &node.settings, session);
+            own.push((id, description.expect("the type is right")));
+            let to = Target::Input {
+                end: End::new(id, input),
+                number: 0,
+            };
+            let mut into = Edge::new(from, to);
+            into.gain = ratio(step.gain * AROUND);
+            vec![
+                Change::AddNode {
+                    id,
+                    node,
+                    group: None,
+                },
+                Change::AddEdge {
+                    id: EdgeId::new(step.id.wrapping_add(1)),
+                    edge: into,
+                    group: None,
+                },
+                Change::AddEdge {
+                    id: EdgeId::new(step.id.wrapping_add(2)),
+                    edge: with_gain(back, &own),
+                    group: None,
+                },
+            ]
         }
         StepKind::RemoveEdge => vec![Change::RemoveEdge {
             id: pick(first, &edges)?.0,
@@ -1546,8 +1761,14 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
         for (id, edge) in &graph.edges {
             if !known.contains(&id.get()) {
                 let unit = unit_of_gain(edge, &nodes);
+                let most = if leads_around(graph, edge) {
+                    2.0 * AROUND
+                } else {
+                    2.0
+                };
+                let (range, first) = (-most..=most, most / 2.0);
                 let gain =
-                    Description::number_in(unit, Name("gain"), "What it does.", -2.0..=2.0, 1.0);
+                    Description::number_in(unit, Name("gain"), "What it does.", range, first);
                 values.push((Err(*id), gain.expect("a valid range").kind().clone()));
             }
         }
@@ -1685,7 +1906,11 @@ fn unit_of_gain(edge: &Edge, nodes: &[(NodeId, NodeDescription)]) -> Unit {
 /// The sink, the channel and the sample at which two sounds begin to differ, with both samples.
 type Difference<S> = (NodeId, usize, usize, S, S);
 
-fn first_difference<S: Sample>(sounds: &Sounds<S>, expected: &Sounds<S>) -> Option<Difference<S>> {
+fn first_difference<S: Sample>(
+    sounds: &Sounds<S>,
+    expected: &Sounds<S>,
+    most: f64,
+) -> Option<Difference<S>> {
     assert!(sounds.keys().eq(expected.keys()));
     let channels = sounds
         .iter()
@@ -1698,8 +1923,39 @@ fn first_difference<S: Sample>(sounds: &Sounds<S>, expected: &Sounds<S>) -> Opti
         let samples = a.iter().zip(b).enumerate();
         samples.map(move |(at, (a, b))| (sink, channel, at, *a, *b))
     });
-    let differing = samples.filter(|(.., a, b)| a != b);
+    let differing = samples.filter(|(.., a, b)| {
+        let [heard, expected]: [f64; 2] = [*a, *b].map(Into::into);
+        a != b && (heard - expected).abs() > most
+    });
     differing.min_by_key(|(_, _, at, ..)| *at)
+}
+
+/// Compares what the sinks gave and how many messages found nobody. Both have to agree as well on
+/// whether some of the sound was no number.
+fn same<S: Sample>(
+    heard: Option<&(Sounds<S>, u64)>,
+    expected: Option<&Computed<S>>,
+    story: &dyn Fn() -> String,
+) -> Result<(), TestCaseError> {
+    prop_assert_eq!(heard.is_some(), expected.is_some(), "a number, {}", story());
+    let (Some((sounds, lost)), Some(expected)) = (heard, expected) else {
+        return Ok(());
+    };
+    let sinks = [sounds, &expected.sounds].map(|sounds| sounds.keys().collect::<Vec<_>>());
+    prop_assert_eq!(&sinks[0], &sinks[1], "{}", story());
+    let samples = expected.sounds.values().flatten().flatten();
+    let levels = samples.map(|sample| Into::<f64>::into(*sample).abs());
+    let loudest = levels.fold(0.0, math::max);
+    // Rounding is far below that.
+    let most = if expected.is_rounded {
+        loudest * if size_of::<S>() == 4 { 1e-5 } else { 1e-13 }
+    } else {
+        0.0
+    };
+    let difference = first_difference(sounds, &expected.sounds, most);
+    prop_assert_eq!(difference, None, "{}", story());
+    prop_assert_eq!(*lost, expected.lost, "{}", story());
+    Ok(())
 }
 
 proptest! {
@@ -1710,30 +1966,27 @@ proptest! {
         recipe in recipe(),
         odd in vec(1usize..150, 1..6),
         // Much of what is sent long before its time can be withdrawn.
-        ahead in prop_oneof![0u64..100, 100..800u64],
+        ahead in prop_oneof![0u64..100, 100..800u64, 800..3000u64],
     ) {
         let case = Case::new(&recipe);
-        let mut known = Vec::new();
+        let mut known: Vec<(Vec<Sent>, _, _)> = Vec::new();
         for calls in [&[SAMPLES][..], &[32], &odd] {
-            let (sound, sent, lost) = case.play::<f32>(calls, ahead);
+            let (heard, sent) = case.play::<f32>(calls, ahead);
             // What comes in time gives the same whenever it was sent.
-            let place = known.iter().position(|(known, _)| *known == sent);
+            let place = known.iter().position(|(known, ..)| *known == sent);
             let place = place.unwrap_or_else(|| {
-                known.push((sent.clone(), case.reference(&sent)));
+                known.push((sent.clone(), case.reference(&sent), heard.clone()));
                 known.len() - 1
             });
-            let (expected, expected_lost) = &known[place].1;
             let story = || format!("in calls of {calls:?}, {}", case.story(&sent));
-            let sinks = [&sound, expected].map(|sounds| sounds.keys().collect::<Vec<_>>());
-            prop_assert_eq!(&sinks[0], &sinks[1], "{}", story());
-            prop_assert_eq!(first_difference(&sound, expected), None, "{}", story());
-            prop_assert_eq!(lost, *expected_lost, "{}", story());
+            let (_, expected, before) = &known[place];
+            same(heard.as_ref(), expected.as_ref(), &story)?;
+            // The rounding is always the same as well.
+            prop_assert!(heard == *before, "{}", story());
         }
-        let (sound, sent, lost) = case.play::<f64>(&odd, ahead);
-        let (expected, expected_lost) = case.reference::<f64>(&sent);
+        let (heard, sent) = case.play::<f64>(&odd, ahead);
         let story = || format!("in f64, in calls of {odd:?}, {}", case.story(&sent));
-        prop_assert_eq!(first_difference(&sound, &expected), None, "{}", story());
-        prop_assert_eq!(lost, expected_lost);
+        same(heard.as_ref(), case.reference::<f64>(&sent).as_ref(), &story)?;
     }
 
     #[test]
