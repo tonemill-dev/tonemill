@@ -1,7 +1,7 @@
 //! Values to begin with. What a preset does not name is at its default.
 //!
-//! `../struck.rs` explains each parameter. To add a sound, copy one that is close, and change its name,
-//! its sentence and its values. Values that are the default are left out.
+//! `../struck.rs` explains each parameter. To add a sound, copy one that is close, and change its id, its
+//! name, its sentence and its values. Values that are the default are left out.
 //!
 //! What is none of the materials has partials of its own. Each is a line with its pitch as a multiple
 //! of that of the note, its level, and the seconds in which it falls by 60 dB. They are the same for low
@@ -28,9 +28,10 @@ pub(super) fn presets() -> Vec<Preset> {
 }
 
 fn bars() -> Vec<Preset> {
-    let bar = |name, text| Preset::new(name).with_category("bars").with_text(text);
+    let bar = |id, name, text| Preset::new(id, name).with_category("bars").with_text(text);
     vec![
         bar(
+            "soft-mallets",
             "Soft mallets",
             "Bars of metal under felt, round and without a stroke, and they ring on after each \
              note, for calm chords.",
@@ -40,6 +41,7 @@ fn bars() -> Vec<Preset> {
         .with_value(DAMPING, Ratio(0.15))
         .with_value(LEVEL, Decibels(-2.0)),
         bar(
+            "hard-mallets",
             "Hard mallets",
             "Bars of metal under hard mallets, bright at the stroke and round soon after, for \
              melodies that lead.",
@@ -48,6 +50,7 @@ fn bars() -> Vec<Preset> {
         .with_value(PLACE, Ratio(0.2))
         .with_value(LEVEL, Decibels(5.0)),
         bar(
+            "muted-bar",
             "Muted bar",
             "Short and dull like a bar with a hand on it, for patterns that stay behind.",
         )
@@ -55,6 +58,7 @@ fn bars() -> Vec<Preset> {
         .with_value(HARDNESS, Ratio(0.4))
         .with_value(LEVEL, Decibels(4.5)),
         bar(
+            "deep-wood",
             "Deep wood",
             "Large bars of wood under soft mallets, warm and low, for bass lines and slow \
              patterns.",
@@ -64,6 +68,7 @@ fn bars() -> Vec<Preset> {
         .with_value(TUNING, Semitones(-12.0))
         .with_value(LEVEL, Decibels(-4.0)),
         bar(
+            "dry-wood",
             "Dry wood",
             "Small bars of wood under hard mallets, high, knocking and gone at once, for fast \
              figures.",
@@ -75,6 +80,7 @@ fn bars() -> Vec<Preset> {
         .with_value(TUNING, Semitones(12.0))
         .with_value(LEVEL, Decibels(3.0)),
         bar(
+            "steel-bars",
             "Steel bars",
             "Two octaves above the key, thin and glittering, to double a melody.",
         )
@@ -82,6 +88,7 @@ fn bars() -> Vec<Preset> {
         .with_value(TUNING, Semitones(24.0))
         .with_value(LEVEL, Decibels(2.0)),
         bar(
+            "music-box",
             "Music box",
             "Small and clear with a faint click, and notes ring into each other, for lullabies.",
         )
@@ -94,9 +101,10 @@ fn bars() -> Vec<Preset> {
 }
 
 fn bells() -> Vec<Preset> {
-    let bell = |name, text| Preset::new(name).with_category("bells").with_text(text);
+    let bell = |id, name, text| Preset::new(id, name).with_category("bells").with_text(text);
     vec![
         bell(
+            "tower-bell",
             "Tower bell",
             "Heavy and dark with a minor third in its ring, for single strokes that have time to \
              fade.",
@@ -107,12 +115,14 @@ fn bells() -> Vec<Preset> {
         .with_value(TUNING, Semitones(-12.0))
         .with_value(LEVEL, Decibels(-7.5)),
         bell(
+            "handbell",
             "Handbell",
             "Bright for a moment and then nearly one pure tone, for clear and simple melodies.",
         )
         .with_value(MATERIAL, Material::SmallBell)
         .with_value(LEVEL, Decibels(-1.0)),
         bell(
+            "tube-chimes",
             "Tube chimes",
             "Solemn and bright, with a pitch that seems to come from below, for accents.",
         )
@@ -124,12 +134,13 @@ fn bells() -> Vec<Preset> {
 }
 
 fn glass_and_metal() -> Vec<Preset> {
-    let body = |name, text| {
-        let preset = Preset::new(name).with_category("glass and metal");
+    let body = |id, name, text| {
+        let preset = Preset::new(id, name).with_category("glass and metal");
         preset.with_text(text)
     };
     vec![
         body(
+            "wine-glasses",
             "Wine glasses",
             "Thin and clear with a slight waver and short highs, for sparse notes.",
         )
@@ -137,6 +148,7 @@ fn glass_and_metal() -> Vec<Preset> {
         .with_value(DAMPING, Ratio(0.3))
         .with_value(TUNING, Semitones(12.0)),
         body(
+            "singing-bowl",
             "Singing bowl",
             "A few tones that swell and ebb slowly for half a minute, for moments of rest.",
         )
@@ -147,6 +159,7 @@ fn glass_and_metal() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(-7.5)),
         rising(
             body(
+                "dark-gong",
                 "Dark gong",
                 "Deep, dense and without a clear pitch, and its highs go long before its lows, for the \
                  start of something large.",
@@ -160,6 +173,7 @@ fn glass_and_metal() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(-4.0)),
         rising(
             body(
+                "round-gong",
                 "Round gong",
                 "One clear pitch that sways slowly under a soft stroke, for a slow pulse or a \
                  calm bass line.",
@@ -172,6 +186,7 @@ fn glass_and_metal() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(-2.1)),
         rising(
             body(
+                "small-gong",
                 "Small gong",
                 "High, bright and clanging, and gone after two seconds, for accents that cut \
                  through.",
@@ -184,6 +199,7 @@ fn glass_and_metal() -> Vec<Preset> {
         .with_value(LEVEL, Decibels(0.9)),
         rising(
             body(
+                "opening-gong",
                 "Opening gong",
                 "A dull stroke out of which a bright shimmer opens, for a change that announces \
                  itself.",
@@ -205,12 +221,15 @@ fn rising(preset: Preset, partials: &[[f64; 4]]) -> Preset {
 }
 
 fn strings() -> Vec<Preset> {
-    let string = |name, text| {
-        let preset = Preset::new(name).with_category("strings").with_text(text);
+    let string = |id, name, text| {
+        let preset = Preset::new(id, name)
+            .with_category("strings")
+            .with_text(text);
         preset.with_value(MATERIAL, Material::PluckedString)
     };
     vec![
         string(
+            "steel-string",
             "Steel string",
             "Plucked near its end, thin and bright, for broken chords that cut through.",
         )
@@ -218,6 +237,7 @@ fn strings() -> Vec<Preset> {
         .with_value(PLACE, Ratio(0.15))
         .with_value(LEVEL, Decibels(1.0)),
         string(
+            "soft-harp",
             "Soft harp",
             "Plucked nearer to the middle with a soft finger, round and ringing on, for slow \
              figures.",
@@ -226,6 +246,7 @@ fn strings() -> Vec<Preset> {
         .with_value(PLACE, Ratio(0.7))
         .with_value(DAMPING, Ratio(0.1)),
         string(
+            "long-wire",
             "Long wire",
             "Two octaves below the key, buzzing with all its overtones and slow to fall, for \
              drones.",
@@ -240,9 +261,14 @@ fn strings() -> Vec<Preset> {
 }
 
 fn textures() -> Vec<Preset> {
-    let texture = |name, text| Preset::new(name).with_category("texture").with_text(text);
+    let texture = |id, name, text| {
+        Preset::new(id, name)
+            .with_category("texture")
+            .with_text(text)
+    };
     vec![
         texture(
+            "undertones",
             "Undertones",
             "Its partials lie below the key instead of above it and add up to a minor chord, for \
              strange and dark melodies.",
@@ -253,6 +279,7 @@ fn textures() -> Vec<Preset> {
         .with_value(DAMPING, Ratio(0.2))
         .with_value(LEVEL, Decibels(-6.0)),
         texture(
+            "glass-dust",
             "Glass dust",
             "Only fine high tones that shimmer without a clear pitch, to lay over other sounds.",
         )

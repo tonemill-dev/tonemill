@@ -1,4 +1,4 @@
-//! Every preset can be used as it is, does what its category says, and has a name that stays.
+//! Every preset can be used as it is, does what its category says, and has an id that stays.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -62,11 +62,10 @@ fn loudest_moment(sound: &[Vec<f32>]) -> f64 {
     db((2.0 * pieces.map(power).fold(0.0, math::max)).sqrt())
 }
 
-/// Lists of favourites hold the names, and people know them, so a name stays. The rest of
-/// `presets.txt` is not promised. It is there so that nobody changes it unnoticed, and to read all of
-/// it at once.
+/// Lists of favourites, links and tables of translations hold the ids, so an id stays. What people read
+/// may change, so `presets.txt` has nothing of it.
 #[test]
-fn names_stay() {
+fn ids_stay() {
     let mut list = String::new();
     let types = tonemill_nodes::registry::<f32>();
     for type_name in types.names() {
@@ -74,26 +73,46 @@ fn names_stay() {
         if !presets.is_empty() {
             writeln!(list, "{type_name}").expect("text");
         }
-        let mut names = BTreeSet::new();
-        let mut categories = Vec::new();
+        let mut ids = BTreeSet::new();
         for one in presets {
-            if categories.last() != Some(&one.category) {
-                let is_back = categories.contains(&one.category);
-                assert!(!is_back, "{}: its category is not in one piece", one.name);
-                categories.push(one.category.clone());
-            }
-            check_sentence(&one.name, &one.text);
-            writeln!(list, "  {} ({})\n    {}", one.name, one.category, one.text).expect("text");
-            assert!(
-                names.insert(one.name.clone()),
-                "{} is there twice",
-                one.name
-            );
+            let is_letter = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
+            let is_word = |word: &str| !word.is_empty() && word.chars().all(is_letter);
+            assert!(one.id.split('-').all(is_word), "{type_name}: {:?}", one.id);
+            let is_free = ids.insert(one.id.clone());
+            assert!(is_free, "{type_name}: {} is there twice", one.id);
+        }
+        // Sorted, as the order in which a type lists them may change.
+        for id in ids {
+            writeln!(list, "  {id}").expect("text");
         }
     }
     // By lines, as Git may change their ends.
     let known = include_str!("presets.txt").lines();
     assert!(list.lines().eq(known), "not as in presets.txt:\n{list}");
+}
+
+#[test]
+fn people_can_tell_presets_apart() {
+    let types = tonemill_nodes::registry::<f32>();
+    for type_name in types.names() {
+        let mut names = BTreeSet::new();
+        let mut categories = Vec::new();
+        for one in types.presets(type_name).expect("a type that is there") {
+            if categories.last() != Some(&one.category) {
+                let is_back = categories.contains(&one.category);
+                assert!(!is_back, "{}: its category is not in one piece", one.id);
+                categories.push(one.category.clone());
+            }
+            let is_label = |text: &str| !text.is_empty() && text.trim() == text;
+            let is_name = is_label(&one.name) && one.name.starts_with(char::is_uppercase);
+            assert!(is_name, "{type_name}, {}: {:?}", one.id, one.name);
+            let is_category = is_label(&one.category) && !one.category.contains(char::is_uppercase);
+            assert!(is_category, "{}: {:?}", one.id, one.category);
+            check_sentence(&one.id, &one.text);
+            let is_free = names.insert(one.name.clone());
+            assert!(is_free, "{type_name}: two are called {}", one.name);
+        }
+    }
 }
 
 /// A value that is the default says nothing, and hides which ones make the sound.
@@ -205,7 +224,7 @@ fn sounds_of_the_piano_are_about_equally_loud() {
         };
         [36.0, 60.0, 84.0].map(level).iter().sum::<f64>() / 3.0
     };
-    let usual = mean(&Preset::new("as it is"));
+    let usual = mean(&Preset::new("", ""));
     for preset in piano.presets() {
         let differs = mean(&preset) - usual;
         assert!(differs.abs() < 1.5, "{}: {differs} dB", preset.name);
@@ -274,7 +293,7 @@ fn every_key_of_a_kit_is_heard() {
         let is_silent = |key: &u32| levels(&strike(&kit, &[(0, f64::from(*key))])).1 < -60.0;
         let silent: Vec<_> = (35..=81).filter(is_silent).collect();
         // It has nothing but the cymbals of a set, and says so.
-        let first = if kit.name == "Only cymbals" { 60 } else { 82 };
+        let first = if kit.id == "only-cymbals" { 60 } else { 82 };
         let expected: Vec<_> = (first..=81).collect();
         assert_eq!(silent, expected, "{}", kit.name);
     }

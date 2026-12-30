@@ -37,7 +37,7 @@ Fonts, colors, sliders and the few system calls for the program are those of the
 
 - **A preset** or **a parameter** of an instrument needs nothing here. Both appear by themselves.
 - **An instrument** needs an entry in the list in `src/instruments.rs`: its type, what it plays, and headings for its parameters.
-- **A melody that suits** a category, a preset or the defaults can be named in the same entry. Without one, the page suggests nothing.
+- **A melody that suits** a category, a preset, by its id, or the defaults can be named in the same entry. Without one, the page suggests nothing.
 - **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre, and it can press the sustain pedal. An instrument that has such a pedal needs to name it in its entry. For all others, `src/engine.rs` holds the notes.
 
 ## From a text to a preset
@@ -48,7 +48,7 @@ The page gives each sound as a text that people can read:
 Tonemill settings 1
 
 instrument = synthesizer
-preset = Round bass
+preset = round-bass
 
 [settings]
 voices = 4
@@ -65,7 +65,7 @@ It holds every value that differs from the defaults of the instrument, whatever 
 - Where there are several, they count from 1. `wave 2` is the parameter `wave` with `.at(1)`.
 - `[settings]` are settings of the node, and `[parameters]` are its parameters.
 - Units are written out. `silence` is a level of minus infinity.
-- `preset` says from which preset the sound came. It changes nothing.
+- `preset` says from which preset the sound came, by its id. It changes nothing. A preset of your own needs another id, which then stays, and a name.
 - What plays the sound is not part of it: melody, tempo, transposition and volume.
 
 `src/text.rs` says how a text is read that is damaged, or from another version.

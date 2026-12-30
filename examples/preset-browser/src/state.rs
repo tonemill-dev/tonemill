@@ -21,6 +21,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
         let presets = types.presets(instrument.name).unwrap_or_default();
         let presets = presets.iter().map(|preset| {
             Json::Object(vec![
+                ("id", Json::text(&*preset.id)),
                 ("name", Json::text(&*preset.name)),
                 ("category", Json::text(&*preset.category)),
                 ("text", Json::text(&*preset.text)),
@@ -42,7 +43,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
                 Json::text(types.text(instrument.name).unwrap_or_default()),
             ),
             ("isKit", Json::Bool(instrument.is_kit)),
-            suggestion(&Preset::new("")),
+            suggestion(&Preset::new("", "")),
             ("presets", Json::list(presets)),
             ("melodies", Json::list(melodies)),
         ])
@@ -96,7 +97,7 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
     }
     Ok(Json::Object(vec![
         ("instrument", Json::text(instrument.name)),
-        ("preset", Json::text(&*engine.sound().values.name)),
+        ("preset", Json::text(&*engine.sound().values.id)),
         ("melody", Json::text(engine.melody().name)),
         ("reach", reach(engine.reach())),
         ("controls", Json::List(controls)),

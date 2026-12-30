@@ -1,4 +1,4 @@
-//! Presets: ready values for a node, with a name and a sentence for people.
+//! Presets: ready values for a node, with an id, and a name and a sentence for people.
 //!
 //! A [node type](crate::node::NodeType::presets) lists its own, and a
 //! [`Registry`](crate::registry::Registry::presets) has those of every type. An application shows the
@@ -27,6 +27,11 @@
 //! [replaced](crate::edit::Change::ReplaceNode), as with its values alone something of the sound before
 //! would stay. And data stays in the store only as long as there is a handle for it, so an application
 //! with an undo keeps the one that [`insert`](crate::data::DataStore::insert) gives.
+//!
+//! What an application keeps of a preset, as in a list of favourites or a link, is its
+//! [id](Preset::id) with the name of the type. Its name, its category and its text can be others in
+//! each version. To translate them, an application has a table of its own by type and id, and shows
+//! what the preset says where that has no entry.
 
 use std::borrow::Cow;
 
@@ -44,7 +49,7 @@ use crate::parameter::{Key, ParameterType, ValueType, Values};
 /// use tonemill_core::unit::Hertz;
 ///
 /// const CUTOFF: Key<Hertz> = Key::new("cutoff");
-/// let preset = Preset::new("Dusk")
+/// let preset = Preset::new("dusk", "Dusk")
 ///     .with_category("pad")
 ///     .with_text("Dark and calm, for chords that stay behind a voice.")
 ///     .with_value(CUTOFF, Hertz(400.0));
@@ -52,8 +57,11 @@ use crate::parameter::{Key, ParameterType, ValueType, Values};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Preset {
-    /// Its name, which no other preset of the type has. It is permanent, like the name of a
-    /// parameter, so that an application can keep it, as in a list of favourites.
+    /// What programs know it by. No other preset of the type has the same id, and it is permanent,
+    /// like the name of a parameter. It is short and can be read, in small letters and digits of ASCII
+    /// with hyphens between the words, as in `round-bass`.
+    pub id: Cow<'static, str>,
+    /// Its name for people. It may change, and an application may show another one.
     pub name: Cow<'static, str>,
     /// What kind of sound it is, or for an effect what it is for. An application can sort by it.
     pub category: Cow<'static, str>,
@@ -69,10 +77,12 @@ pub struct Preset {
 }
 
 impl Preset {
-    /// A preset of this name, with everything at its default. Its category and its text are empty.
+    /// A preset with this [id](Self::id) and this name, and with everything at its default. Its
+    /// category and its text are empty.
     #[must_use]
-    pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
+    pub fn new(id: impl Into<Cow<'static, str>>, name: impl Into<Cow<'static, str>>) -> Self {
         Self {
+            id: id.into(),
             name: name.into(),
             category: Cow::Borrowed(""),
             text: Cow::Borrowed(""),

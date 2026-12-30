@@ -50,6 +50,8 @@ export interface State {
 }
 
 export interface Preset {
+  /// Permanent, unlike all that people read.
+  id: string;
   name: string;
   category: string;
   text: string;

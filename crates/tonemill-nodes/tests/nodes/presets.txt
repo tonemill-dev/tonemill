@@ -1,266 +1,138 @@
 compressor
-  Gentle levelling (voice)
-    Evens out loud and soft phrases and is hardly noticed, for voices and melodies.
-  Mix glue (mix)
-    Moves all parts a little together and does not react to the deepest bass, for a whole mix.
-  Punchy drums (drums)
-    Lets each stroke through and holds down what follows, so that the attack stands out.
-  Parallel drums (drums)
-    Adds a copy without any peaks under the drums, for weight without losing strokes.
-  Even bass (bass)
-    Firm, so that soft and hard notes of a bass line come much closer to each other.
-  Peak catcher (repair)
-    Turns down only the highest peaks just before they come, and nothing else.
-  Duck to the kick (sidechain)
-    Pushes a pad or a bass down on each beat of a kick at the sidechain, for dance music.
+  duck-to-the-kick
+  even-bass
+  gentle-levelling
+  mix-glue
+  parallel-drums
+  peak-catcher
+  punchy-drums
 delay
-  Ping-pong (rhythm)
-    Dotted eighths that jump between left and right and get quieter, for leads and plucks.
-  Walking taps (rhythm)
-    Four echoes in an uneven rhythm wander across the room and repeat quieter, for sparse notes.
-  Slapback (voice)
-    One quick echo right behind the sound, for voices and guitars that should stay close.
-  Worn tape (colour)
-    Echoes that get darker, denser and thinner each time, and slide when the time moves.
-  Metal tube (colour)
-    Echoes so close that they ring with a pitch of their own, for drums and noise.
-  Endless echoes (space)
-    Echoes whose middle stays until the feedback is turned down, to build walls of sound.
-  Doubling (insert)
-    A copy on each side, too soon to be heard as an echo, to make a sound wide where mono does not matter.
+  doubling
+  endless-echoes
+  metal-tube
+  ping-pong
+  slapback
+  walking-taps
+  worn-tape
 drums
-  Dry and close (acoustic)
-    Damped skins and short cymbals with clear strokes, for tight grooves and small rooms.
-  High and tight (acoustic)
-    Small drums tuned high, bright and snapping, for fast beats with many strokes.
-  Loose and loud (acoustic)
-    Rattling wires, open skins and cymbals that wash over everything, for choruses.
-  Deep and heavy (acoustic)
-    Large skins tuned low that ring for long under dark cymbals, for slow music.
-  Under felt (quiet)
-    Dark and round, as if a cloth lay on every drum, for calm music.
-  Wire brushes (quiet)
-    Taps and sweeps of brushes on the snare, with a soft kick and cymbals that are hardly touched, for ballads and quiet swing.
-  Swept skins (quiet)
-    Soft noise that sweeps in place of a snare, rather than brushes, with a gentle kick and a ride with hardly any stroke, for calm electronic beats.
-  Drum machine (electronic)
-    A long humming kick, toms that sweep and thin cymbals, each stroke like the one before, for electronic beats.
-  Clicks and hiss (electronic)
-    Tiny ticks, blips and puffs of noise in place of drums, for sparse electronic music.
-  Played by hand (percussion)
-    Congas, bongos, shakers and jingles on the keys of a drum kit, to turn any beat into a lighter one.
-  Bare metal (percussion)
-    Bells, bars and plates of metal on every key, for sparse and cold patterns.
-  Only cymbals (percussion)
-    Plates of metal from a low clang to a short splash, with nothing from key 60 up, for swells and restless backgrounds.
+  bare-metal
+  clicks-and-hiss
+  deep-and-heavy
+  drum-machine
+  dry-and-close
+  high-and-tight
+  loose-and-loud
+  only-cymbals
+  played-by-hand
+  swept-skins
+  under-felt
+  wire-brushes
 equalizer
-  Clear voice (voice)
-    Less rumble and boom and more of the consonants, for speech and singing.
-  Full bottom (tone)
-    More weight and less mud, for drums and mixes that sound small.
-  Open top (tone)
-    Raises the air above everything and thins the low mids, for dull recordings.
-  No rumble (repair)
-    Takes away what lies below the deepest notes, which only costs power and headroom.
-  Less harsh (repair)
-    Lowers the range where sound hurts, and only while it does, for cymbals and voices.
-  Steady lows (repair)
-    Holds back the deepest notes of a bass where they get loud, and hardly touches quiet ones.
-  Telephone (colour)
-    Only the narrow middle is left, for a voice from far away or a break in a song.
-  Room for a voice (sidechain)
-    Dips the middle of a backing while a voice at the sidechain sounds, so both are clear.
+  clear-voice
+  full-bottom
+  less-harsh
+  no-rumble
+  open-top
+  room-for-a-voice
+  steady-lows
+  telephone
 limiter
-  Smooth master (mix)
-    Stays down between dense peaks and so pumps less, for a finished mix that should stay calm.
-  Loud master (mix)
-    Comes back at once after each peak, which keeps more of the loudness of a dense mix.
-  Lossy files (mix)
-    Leaves more room below full scale, as files with lossy compression add peaks.
-  Single track (repair)
-    Holds a drum or a voice that jumps out well below full scale, and delays it very little.
+  lossy-files
+  loud-master
+  single-track
+  smooth-master
 piano
-  Under the lid (solo)
-    Wide and full, with near hammers, and with the pedal many strings that ring along, for playing alone.
-  From the hall (solo)
-    Round and further away, where notes melt together, for slow pieces with much pedal.
-  Soft and close (solo)
-    Dark and near, so that one hears each hammer knock, for calm pieces.
-  Bright edge (mix)
-    Hard and clear at each stroke, to be heard through drums and guitars.
-  Dry and short (mix)
-    Firm strokes that soon make room again, for quick chords and rhythms.
-  Narrow and even (mix)
-    In the middle, with soft and hard notes close to each other, to stay behind a voice.
-  Out of tune (character)
-    Octaves that rub against each other, knocking and short like an old piano in a corner, for rags and sad waltzes.
-  Muted strings (character)
-    Dull and stopped at once, as with a hand on the strings, for patterns that tick along.
-  Deep and huge (character)
-    An octave below the key with long, growling strings, for bass lines and single dark notes.
-  Small and thin (character)
-    An octave above the key, short and glassy, for playful melodies.
-  Endless (atmosphere)
-    Soft strokes that go on long after their end and pile up, for few and slow notes.
-  Shimmer (atmosphere)
-    High strings that hardly stop, with octaves a little too wide, for sparse chords above everything else.
+  bright-edge
+  deep-and-huge
+  dry-and-short
+  endless
+  from-the-hall
+  muted-strings
+  narrow-and-even
+  out-of-tune
+  shimmer
+  small-and-thin
+  soft-and-close
+  under-the-lid
 reverb
-  Drum room (drums)
-    Short, bright and without boom, to give drums a place without blurring them.
-  Plate (voice)
-    Dense and bright at once and lean in the bass, for voices and snares.
-  Hall (instruments)
-    Wide and warm, and it lets the highs go first, for chords, strings and a piano.
-  Chamber (instruments)
-    Small, soft and nearly in the middle, to bring a dry recording into the same room as the rest.
-  Cathedral (space)
-    Vast and slow with a long bass, for single lines that have time to fade.
-  Dark cave (space)
-    Only the warm part of the sound comes back, far behind it, for a hidden depth.
-  Endless space (space)
-    Keeps notes for up to half a minute, which turns a few of them into a pad.
-  Light ambience (insert)
-    Mostly the sound as it came, with a small room around it, to use without a send.
+  cathedral
+  chamber
+  dark-cave
+  drum-room
+  endless-space
+  hall
+  light-ambience
+  plate
 saturation
-  Tape (warmth)
-    A little denser and still clean, for a mix or a group of instruments.
-  Tube (warmth)
-    Fuller by even harmonics, for a voice, a bass or keys that sound thin.
-  Crunch (distortion)
-    Strokes lose their peaks and get a rough edge, for drums that should be loud.
-  Fuzz (distortion)
-    Loud, dense and rough with softened highs, for solos and for drums that should fall apart.
-  Bright edge (colour)
-    Bends and lifts the highs more than the rest, which wakes up dull drums and strings.
-  Bass for small speakers (bass)
-    Gives a deep bass overtones, by which a telephone or a laptop lets it be heard.
+  bass-for-small-speakers
+  bright-edge
+  crunch
+  fuzz
+  tape
+  tube
 struck
-  Soft mallets (bars)
-    Bars of metal under felt, round and without a stroke, and they ring on after each note, for calm chords.
-  Hard mallets (bars)
-    Bars of metal under hard mallets, bright at the stroke and round soon after, for melodies that lead.
-  Muted bar (bars)
-    Short and dull like a bar with a hand on it, for patterns that stay behind.
-  Deep wood (bars)
-    Large bars of wood under soft mallets, warm and low, for bass lines and slow patterns.
-  Dry wood (bars)
-    Small bars of wood under hard mallets, high, knocking and gone at once, for fast figures.
-  Steel bars (bars)
-    Two octaves above the key, thin and glittering, to double a melody.
-  Music box (bars)
-    Small and clear with a faint click, and notes ring into each other, for lullabies.
-  Tower bell (bells)
-    Heavy and dark with a minor third in its ring, for single strokes that have time to fade.
-  Handbell (bells)
-    Bright for a moment and then nearly one pure tone, for clear and simple melodies.
-  Tube chimes (bells)
-    Solemn and bright, with a pitch that seems to come from below, for accents.
-  Wine glasses (glass and metal)
-    Thin and clear with a slight waver and short highs, for sparse notes.
-  Singing bowl (glass and metal)
-    A few tones that swell and ebb slowly for half a minute, for moments of rest.
-  Dark gong (glass and metal)
-    Deep, dense and without a clear pitch, and its highs go long before its lows, for the start of something large.
-  Round gong (glass and metal)
-    One clear pitch that sways slowly under a soft stroke, for a slow pulse or a calm bass line.
-  Small gong (glass and metal)
-    High, bright and clanging, and gone after two seconds, for accents that cut through.
-  Opening gong (glass and metal)
-    A dull stroke out of which a bright shimmer opens, for a change that announces itself.
-  Steel string (strings)
-    Plucked near its end, thin and bright, for broken chords that cut through.
-  Soft harp (strings)
-    Plucked nearer to the middle with a soft finger, round and ringing on, for slow figures.
-  Long wire (strings)
-    Two octaves below the key, buzzing with all its overtones and slow to fall, for drones.
-  Undertones (texture)
-    Its partials lie below the key instead of above it and add up to a minor chord, for strange and dark melodies.
-  Glass dust (texture)
-    Only fine high tones that shimmer without a clear pitch, to lay over other sounds.
+  dark-gong
+  deep-wood
+  dry-wood
+  glass-dust
+  handbell
+  hard-mallets
+  long-wire
+  music-box
+  muted-bar
+  opening-gong
+  round-gong
+  singing-bowl
+  small-gong
+  soft-harp
+  soft-mallets
+  steel-bars
+  steel-string
+  tower-bell
+  tube-chimes
+  undertones
+  wine-glasses
 synthesizer
-  Round bass (bass)
-    Round and short of highs, for lines that carry a song without drawing attention.
-  Sub bass (bass)
-    Almost only the lowest tone, to feel more than to hear, under a brighter sound.
-  Reedy bass (bass)
-    Warm and nasal, and its colour keeps moving, for held notes under sparse chords.
-  Rubber bass (bass)
-    Short and springy, for lines that bounce between the strokes of the drums.
-  Muted bass (bass)
-    A short and dull thump with a pitch, for tight rhythms.
-  Woody bass (bass)
-    Woody and round with a light knock at the start, and it fades while a key is held, for walking lines.
-  Hollow bass (bass)
-    Hollow and soft without an edge, for long ground notes.
-  Squelching bass (bass)
-    A narrow peak that closes with each note and slides where notes overlap, for repeated patterns.
-  Growling bass (bass)
-    Two saws that beat against each other and are driven hard, for dark and heavy music.
-  Singing lead (lead)
-    Soft with a light vibrato that comes in late, sliding between notes that overlap, for calm melodies.
-  Gliding reed (lead)
-    Hollow and a little nasal, and it slides to every note, for melodies that stand apart.
-  Broad saws (lead)
-    Many bright saws spread wide, for melodies and chords that should fill the room.
-  Distorted lead (lead)
-    Driven far, dense and rough, and longer steps take longer slides, for solos.
-  Whistling filter (lead)
-    The pure tone of the filter itself with a little breath and a vibrato that comes in late, for high and lonely melodies.
-  Warm pad (pad)
-    Many saws behind a dark filter that opens slowly, for chords that carry a whole song.
-  Drifting pulse (pad)
-    The overtones of each note come and go one after the other, for long and still chords.
-  Bowed metal (pad)
-    Swells slowly with few and widely spaced overtones, cool and glassy, for open chords.
-  Hollow wood (pad)
-    Hollow, plain and calm, for chords that leave room for a voice.
-  Thin air (pad)
-    Saws without their bass, light and wide, for chords that float above a full mix.
-  Wandering vowels (pad)
-    A narrow band moves up and down as if a mouth opened and closed, for restless chords.
-  Open fifth (pad)
-    One key holds a ground note with its fifth, dark and slowly moving, for endless notes.
-  Synth strings (strings and brass)
-    Synthetic strings, silky and wide with a gentle vibrato that comes in late, for chords and long lines.
-  Synth brass (strings and brass)
-    Synthetic brass that blares when played hard and stays dark when played softly, for chords.
-  Distant horns (strings and brass)
-    Dark synthetic horns that open over some seconds, for chords that lead somewhere.
-  Clear flute (winds)
-    A synthetic flute, light and with a little breath in the tone, for calm melodies.
-  Dark flute (winds)
-    A synthetic flute, round and with few highs, for lines that stay behind a voice.
-  Airy flute (winds)
-    A synthetic flute with plenty of breath in the tone and air around it, for slow and sparse notes.
-  Blown bottle (winds)
-    Hollow and soft with breath around it, as if blown across a bottle, for low and slow notes.
-  Simple organ (keys)
-    Nine sines for each key, as steady as an organ and swaying slightly, for chords that hold.
-  Nasal keys (keys)
-    Thin, nasal and percussive, for busy rhythms that should cut through.
-  Tremolo keys (keys)
-    Bright at the stroke, then soft and round with a steady tremolo, for slow and sparse chords.
-  Chord stab (keys)
-    Wide, and gone at once, for short chords on the offbeat, also with a delay after it.
-  Slow pluck (plucks and bells)
-    Soft, and each note takes a moment to speak, for sparse figures.
-  Crisp pluck (plucks and bells)
-    Bright at the start and dark at once, for fast figures, also with a delay after it.
-  Metal chime (plucks and bells)
-    Bare and metallic with a pitch that is blurred, for single accents.
-  Struck glass (plucks and bells)
-    A clear synthetic bell whose overtones fade first, for slow melodies above a pad.
-  Pulsing chords (rhythm)
-    Opens on every eighth and falls back, in time with the music, for held chords.
-  Chopped chords (rhythm)
-    Cut into even sixteenths that follow the tempo, for held chords in fast music.
-  Random steps (rhythm)
-    Its colour jumps by chance on every sixteenth, for one long held note.
-  Deep kick (rhythm)
-    A sine that falls to its pitch within a moment, for the beat of electronic music.
-  Rising wind (effect)
-    Noise that climbs for some seconds and wobbles a little, to lead into another part.
-  Falling zap (effect)
-    Drops through four octaves at once, for accents and games.
-  Two tone alarm (effect)
-    Jumps between the key and a third above it from the first moment of each note, for signals.
+  airy-flute
+  blown-bottle
+  bowed-metal
+  broad-saws
+  chopped-chords
+  chord-stab
+  clear-flute
+  crisp-pluck
+  dark-flute
+  deep-kick
+  distant-horns
+  distorted-lead
+  drifting-pulse
+  falling-zap
+  gliding-reed
+  growling-bass
+  hollow-bass
+  hollow-wood
+  metal-chime
+  muted-bass
+  nasal-keys
+  open-fifth
+  pulsing-chords
+  random-steps
+  reedy-bass
+  rising-wind
+  round-bass
+  rubber-bass
+  simple-organ
+  singing-lead
+  slow-pluck
+  squelching-bass
+  struck-glass
+  sub-bass
+  synth-brass
+  synth-strings
+  thin-air
+  tremolo-keys
+  two-tone-alarm
+  wandering-vowels
+  warm-pad
+  whistling-filter
+  woody-bass

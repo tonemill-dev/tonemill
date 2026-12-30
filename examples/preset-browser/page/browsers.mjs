@@ -128,7 +128,7 @@ async function test(browser, name) {
   await page.locator('#instruments label:has(input[value="synthesizer"])').click();
   // The defaults have two oscillators that beat, so their waveform changes all the time, and seems to
   // move a little.
-  for (const [preset, limit] of [["Sub bass", 1], ["Round bass", 1], ["", 9]]) {
+  for (const [preset, limit] of [["sub-bass", 1], ["round-bass", 1], ["", 9]]) {
     await choose(preset);
     // The long note begins again for each, and lasts longer than the pictures take.
     await page.locator("#melody").selectOption("Chords");
@@ -143,7 +143,7 @@ async function test(browser, name) {
   }
 
   // A sound that moves changes the picture.
-  await choose("Warm pad");
+  await choose("warm-pad");
   await page.waitForTimeout(500);
   assert(new Set((await pictures(page, 30)).map(String)).size > 5, "the picture stands still for everything");
 
@@ -223,7 +223,7 @@ async function test(browser, name) {
   await page.locator('#instruments label:has(input[value="synthesizer"])').click();
 
   // A value goes into the text and comes back, and a stranger's text stays a text.
-  await choose("Round bass");
+  await choose("round-bass");
   await page.locator("#settings > summary").click();
   await page.locator("#find").fill("cutoff");
   const cutoff = page.getByRole("textbox", { name: "Cutoff", exact: true });
@@ -330,7 +330,7 @@ async function take(browser, name) {
       await page.addInitScript(silence);
       await page.goto(address);
       await page.getByRole("button", { name: "Play" }).click();
-      await page.locator('#presets label:has(input[value="Singing lead"])').click();
+      await page.locator('#presets label:has(input[value="singing-lead"])').click();
       await page.locator("#melody").selectOption("Bends and pressure");
       await page.waitForTimeout(1500);
       await page.screenshot({ path: `${process.env.PICTURES}/${name}-${size}-${colorScheme}.png` });

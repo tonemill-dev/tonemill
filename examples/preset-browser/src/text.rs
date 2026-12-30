@@ -5,7 +5,7 @@
 //! Tonemill settings 1
 //!
 //! instrument = synthesizer
-//! preset = Round bass
+//! preset = round-bass
 //!
 //! [settings]
 //! voices = 4
@@ -49,7 +49,7 @@ const SILENCE: &str = "silence";
 #[derive(Debug, Clone)]
 pub(crate) struct Sound {
     pub(crate) instrument: &'static Instrument,
-    /// Its name is that of the preset from which this sound began, or empty.
+    /// Its id is that of the preset from which this sound began, or empty.
     pub(crate) values: Preset,
 }
 
@@ -206,8 +206,8 @@ impl Sound {
             "{HEAD} {VERSION}\n\ninstrument = {}\n",
             self.instrument.name
         );
-        if !self.values.name.is_empty() {
-            let _ = writeln!(text, "preset = {}", self.values.name);
+        if !self.values.id.is_empty() {
+            let _ = writeln!(text, "preset = {}", self.values.id);
         }
         text.push_str(
             "\n# What is not here is at the default of the instrument, whatever the preset says.\n\
@@ -341,7 +341,7 @@ fn read_numbers(text: &str) -> Result<Option<(Value, Option<Data>)>, String> {
         return Err("one of its numbers is not finite".to_owned());
     }
     // The core has the rule by which the id follows from the numbers.
-    let list = Preset::new("").with_numbers(Key::new("numbers"), &numbers);
+    let list = Preset::new("", "").with_numbers(Key::new("numbers"), &numbers);
     let data = list.data.into_iter().next();
     Ok(data.map(|(id, data)| (Value::Data(id), Some(data))))
 }
@@ -380,7 +380,7 @@ pub(crate) fn read(
             .map(|(key, value)| (key.trim(), value.trim()))
         {
             Some(("instrument", name)) => head[0] = Some(name),
-            Some(("preset", name)) => head[1] = Some(name),
+            Some(("preset", id)) => head[1] = Some(id),
             Some((key, value)) => values.push((key, value)),
             None if matches!(line, "[settings]" | "[parameters]") => {}
             None => problems.push(format!("“{}” is not understood.", short(line))),
@@ -393,12 +393,12 @@ pub(crate) fn read(
         .ok_or_else(|| format!("There is no instrument “{}” here.", short(name)))?;
     let mut sound = Sound {
         instrument,
-        values: Preset::new(""),
+        values: Preset::new("", ""),
     };
     if let Some(preset) = preset {
         let presets = types.presets(name).unwrap_or_default();
-        if presets.iter().any(|known| known.name == preset) {
-            sound.values.name = preset.to_owned().into();
+        if presets.iter().any(|known| known.id == preset) {
+            sound.values.id = preset.to_owned().into();
         } else {
             problems.push(format!("There is no preset “{}” here.", short(preset)));
         }
@@ -463,20 +463,20 @@ mod tests {
                 let described = Described::new(&sound, &types, &session).expect("a valid sound");
                 let text = sound.write(&described);
                 // A link holds it.
-                assert!(text.len() < 4_000, "{}: {}", preset.name, text.len());
+                assert!(text.len() < 4_000, "{}: {}", preset.id, text.len());
                 let (back, problems) = read(&text, &types, &session).expect("a valid text");
-                assert_eq!(problems, [""; 0], "{}", preset.name);
+                assert_eq!(problems, [""; 0], "{}", preset.id);
                 let [one, other] = [&preset, &back.values];
-                assert_eq!(one.name, other.name);
-                assert_eq!(one.settings, other.settings, "{}", preset.name);
-                assert_eq!(one.values, other.values, "{}", preset.name);
+                assert_eq!(one.id, other.id);
+                assert_eq!(one.settings, other.settings, "{}", preset.id);
+                assert_eq!(one.values, other.values, "{}", preset.id);
                 // Their order says nothing, as each is named by its id.
                 let sorted = |preset: &Preset| {
                     let mut data = preset.data.clone();
                     data.sort_by_key(|(id, _)| *id);
                     data
                 };
-                assert_eq!(sorted(one), sorted(other), "{}", preset.name);
+                assert_eq!(sorted(one), sorted(other), "{}", preset.id);
             }
         }
     }
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn a_text_from_before_an_addition_keeps_its_sound() {
         let (types, session) = known();
-        let text = "Tonemill settings 1\n\ninstrument = synthesizer\npreset = Struck glass\n\n\
+        let text = "Tonemill settings 1\n\ninstrument = synthesizer\npreset = struck-glass\n\n\
                     [parameters]\nstart phase = fixed\nwave 1 = sine\nwave 2 = sine\n\
                     tuning 2 = 21 semitones\nfine tuning 2 = 0.7 semitones\n\
                     oscillator level 1 = 0 decibels\noscillator level 2 = silence\n\

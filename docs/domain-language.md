@@ -74,7 +74,7 @@ A number, time, rate, choice or switch of a node that can change at any time. A 
 **Not:** a setting.
 
 ## Preset
-Ready values for a node, with a name, a category and a sentence, as a place to start from. A graph holds a copy of them, and nothing of the preset.
+Ready values for a node, with a permanent id, and a name, a category and a sentence for people, as a place to start from. A graph holds a copy of them, and nothing of the preset.
 **Not:** the defaults of a node type, or a saved graph.
 
 ## Quality profile
