@@ -41,7 +41,8 @@ function ask(command: Command): Uint8Array<ArrayBuffer> {
 
 function compute() {
   const printed = ask(`compute ${FRAMES}`);
-  const end = printed.indexOf(0x0a);
+  // An error is all that is printed, without the end of a line.
+  const end = printed.includes(0x0a) ? printed.indexOf(0x0a) : printed.length;
   const heading: Heading & { error?: string } = JSON.parse(new TextDecoder().decode(printed.subarray(0, end)));
   if (heading.error !== undefined) throw new Error(heading.error);
   for (const text of heading.reports) say({ kind: "report", text });

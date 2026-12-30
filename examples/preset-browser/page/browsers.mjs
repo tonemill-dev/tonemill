@@ -587,6 +587,16 @@ async function testFiles(browser, name) {
   await waits.said("is removed");
   assert.deepEqual(await waits.listed(), []);
   await slow.close();
+
+  // If the engine cannot compute any more, the page says why.
+  const broken = await browser.newPage();
+  await broken.route("**/worker-*.js", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, body: (await answer.text()).replace("compute 512", "compute x") });
+  });
+  await broken.goto(address);
+  await on(broken).message("The engine has stopped. Load the page again. (“x” is no number.)");
+  await broken.close();
   console.log(`${name}: files passed`);
 }
 
