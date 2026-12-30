@@ -117,6 +117,7 @@ pub(crate) struct Rooms {
 
 /// Places in which nothing is any more.
 #[derive(Debug, Default)]
+#[must_use = "nobody gets a place again that is not freed"]
 pub(crate) struct Emptied {
     pub(crate) nodes: Vec<Slot>,
     /// Those of the parameters of each node, and of each gain.
