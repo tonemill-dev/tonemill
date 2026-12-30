@@ -9,13 +9,20 @@
 //!   `Outputs::give`)
 //! - The half of a loop delay that stores sound wakes the other half until that has given all of it.
 //!   (`Running::end_turn`)
-//! - Whatever else reaches a node from outside its turn changes something in it, and there is no way to
-//!   that but [`Nodes::reach`], which wakes it. So it is with notes that were sent, with values and gains
-//!   that move, with what it takes over from the node before it, and with what an edit brings.
+//! - Whatever else changes something in a node from outside its turn does so through [`Nodes::reach`], which
+//!   wakes it. So it is with notes that were sent, with what it takes over from the node before it, and with what
+//!   an edit brings. [`Nodes::in_turn`] wakes nobody, and is only for a node that is awake.
 //! - Where the music goes on in another way, all nodes wake. ([`Plan::wake_all`])
 //!
-//! Some have something to do without any of this, such as one that still sounds. They stay awake.
-//! (`Running::is_busy`)
+//! Values, gains and what loop delays hold lie outside the nodes. Whoever changes something in one of these places
+//! has to wake the node that reads it, and only the tests notice if it does not:
+//!
+//! - `Schedule::rewire` says which node each gain of CV belongs to, and `LiveValues::stir` wakes the owner of each
+//!   value and gain that moves.
+//! - `Running::end_turn` holds the giving half of a loop delay awake until all that was stored has been given.
+//!
+//! Some have something to do without any of this, such as one that still sounds, or one with a time or a rate that
+//! the tempo holds at the end of its range. They stay awake. (`Running::is_busy`)
 //!
 //! What a node gives is kept for those that hear it later, in a place for each of the last control steps. While
 //! it is left out nothing is kept, and what lies in those places counts as what it gave. So it stays awake until
