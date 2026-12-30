@@ -41,3 +41,32 @@ fn a_place_takes_its_turns_for_as_long_as_something_can_be_on_its_way_to_it() {
     }
     assert_eq!(turns(&mut awake, 10), [0; 0]);
 }
+
+#[test]
+fn a_place_takes_its_turns_until_the_last_that_gives_something_has_stopped() {
+    let mut awake = Awake::new(3, 2);
+    awake.begin_step(5);
+    assert!(awake.turns_to(1, true));
+    assert!(!awake.turns_to(1, true));
+    awake.begin(0);
+    awake.begin(0);
+    assert_eq!(turns(&mut awake, 5), [0]);
+    assert_eq!(turns(&mut awake, 6), [0]);
+    // What it gave in step 6 is on its way for 2 more.
+    awake.begin_step(7);
+    awake.stop(0, None);
+    assert_eq!(awake.until(0), 8);
+    for number in 7..=20 {
+        assert_eq!(turns(&mut awake, number), [0], "{number}");
+    }
+    // This one looks back for 3 steps.
+    awake.begin_step(21);
+    awake.stop(0, Some(3));
+    for number in 21..=23 {
+        assert_eq!(turns(&mut awake, number), [0], "{number}");
+    }
+    assert_eq!(turns(&mut awake, 24), [0; 0]);
+    assert!(awake.gives(1));
+    assert!(awake.turns_to(1, false));
+    assert!(!awake.gives(1));
+}

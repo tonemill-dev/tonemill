@@ -3,8 +3,9 @@
 //! A node with nothing to do is left out, and costs nothing. Everything that gives it something to do wakes
 //! it:
 //!
-//! - Another node that gives sound, notes, or CV that moves wakes all that hear it. They come after it, so
-//!   they hear it in the same control step, or as many later as it is on its way. (`Running::end_turn` and
+//! - Another node that begins to give sound, notes, or CV that moves wakes all that hear it. They come after
+//!   it, so they hear it in the same control step. They count who gives something, and stay awake until the
+//!   last one has stopped and nothing is on its way any more. (`Running::end_turn`, `Plan::count_giver` and
 //!   `Outputs::give`)
 //! - The half of a loop delay that stores sound wakes the other half until that has given all of it.
 //!   (`Running::end_turn`)
