@@ -1,6 +1,6 @@
 //! The control side: it checks, makes and frees, and sends to the audio side what is to be heard.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, PoisonError};
@@ -174,6 +174,18 @@ impl<S: Sample> Workshop<S> {
         let (checked, makes) = self.check(&graph)?;
         edit.check_values_taken_away(base, &checked)?;
         let mut renewed = checked.keep_layouts(&mut graph);
+        let given: BTreeSet<_> = edit.given_layouts().collect();
+        if !given.is_empty() {
+            // The graph has these already, and what counts is whether the node had others.
+            let (before, after) = (base.all_nodes(), graph.all_nodes());
+            let is_other = |id: &NodeId| {
+                let [before, after] = [&before, &after].map(|nodes| nodes.get(id));
+                before.map(|node| &node.layouts) != after.map(|node| &node.layouts)
+            };
+            renewed.retain(|id| !given.contains(id));
+            renewed.extend(given.into_iter().filter(is_other));
+            renewed.sort_unstable();
+        }
         let mut touched = Touched::by(edit);
         renewed.retain(|id| !touched.node(*id));
         if !renewed.is_empty() {

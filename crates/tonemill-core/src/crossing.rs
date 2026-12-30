@@ -71,6 +71,8 @@ impl Touched {
                 | Change::RemoveEdge { .. }
                 | Change::RemoveGroup { .. }
                 | Change::Move { .. }
+                // What that exchanges follows from the graph before.
+                | Change::ChangeLayouts { .. }
                 | Change::ChangeText { .. } => {}
             }
         }

@@ -114,6 +114,15 @@ pub enum Change {
         /// All its settings. What is missing takes its default.
         settings: Values,
     },
+    /// Gives a node the [layouts](NodeSpec::layouts) that it keeps where no sound reaches it. If it had
+    /// others, it is exchanged as if a setting had changed. Where sound reaches it, what arrives counts,
+    /// and this changes nothing.
+    ChangeLayouts {
+        /// The node.
+        id: NodeId,
+        /// The layouts.
+        layouts: NodeLayouts,
+    },
     /// Moves a parameter to a value at the time of the edit, as if it was
     /// [sent](crate::control::ControlSide::send_value) for that time. The graph holds it as the first
     /// value from here on. The node stays.
@@ -250,6 +259,14 @@ impl Edit {
         Ok(())
     }
 
+    /// The nodes to which it gives layouts.
+    pub(crate) fn given_layouts(&self) -> impl Iterator<Item = NodeId> {
+        self.changes.iter().filter_map(|change| match change {
+            Change::ChangeLayouts { id, .. } => Some(*id),
+            _ => None,
+        })
+    }
+
     /// The graph that comes of another one. Nobody knows yet whether it makes sense.
     pub(crate) fn applied(&self, graph: &Graph) -> Result<Graph, Refusals> {
         let mut edited = graph.clone();
@@ -334,6 +351,9 @@ impl Change {
             Self::ReplaceNode { id, node } => *node_mut(graph, *id)? = node.clone(),
             Self::ChangeSettings { id, settings } => {
                 node_mut(graph, *id)?.settings = settings.clone();
+            }
+            Self::ChangeLayouts { id, layouts } => {
+                node_mut(graph, *id)?.layouts = Some(layouts.clone());
             }
             Self::ChangeValue {
                 id,

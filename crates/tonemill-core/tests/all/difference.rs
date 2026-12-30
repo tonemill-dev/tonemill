@@ -18,10 +18,10 @@ use tonemill_core::node::{
 };
 use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::{Choice, Description, Descriptions, Key, Value, Values};
-use tonemill_core::unit::{Ratio, Unit};
+use tonemill_core::unit::{Hertz, Ratio, Semitones, Unit};
 use tonemill_core::{Amount, Audio, Flicks, Layout, NoteAction, NoteId, Pitch, Sample, SampleRate};
 
-use crate::simple::{CARRIES, Carried, IN, LEVEL, OUT, registry};
+use crate::simple::{CARRIES, CV_OUT, Carried, IN, LEVEL, OUT, PITCH, registry};
 
 fn session() -> Session {
     Session::new(SampleRate::new(48_000).expect("a valid rate"))
@@ -313,23 +313,15 @@ fn needless_change(edit: &Edit, from: &Graph, to: &Graph) -> Option<Change> {
         let change = less.changes.remove(place);
         let mut graph = from.clone();
         let applied = less.apply(&mut graph, &registry::<f32>(), &session());
-        // A name can go by itself with what it leads to, but then so do the edges through it.
-        let is_named = matches!(change, Change::ChangeNames { .. });
-        let is_same =
-            !is_named && applied.is_ok() && without_layouts(&graph) == without_layouts(to);
+        // A name can go by itself with what it leads to, but then so do the edges through it. And
+        // only the node types tell to which nodes sound comes, which find their layouts themselves.
+        let is_careful = matches!(
+            change,
+            Change::ChangeNames { .. } | Change::ChangeLayouts { .. }
+        );
+        let is_same = !is_careful && applied.is_ok() && graph == *to;
         is_same.then_some(change)
     })
-}
-
-fn without_layouts(graph: &Graph) -> Graph {
-    let mut graph = graph.clone();
-    for node in graph.nodes.values_mut() {
-        node.layouts = None;
-    }
-    for group in graph.groups.values_mut() {
-        group.graph = without_layouts(&group.graph);
-    }
-    graph
 }
 
 proptest! {
@@ -348,7 +340,7 @@ proptest! {
         for (from, to) in [(&first, &second), (&second, &first), (&first, &first)] {
             let edit = from.edit_to(to);
             let edited = apply(&edit, from);
-            prop_assert_eq!(&without_layouts(&edited), &without_layouts(to), "{:#?}", edit);
+            prop_assert_eq!(&edited, to, "{:#?}", edit);
             prop_assert_eq!(needless_change(&edit, from, to), None, "{:#?}", edit);
             let (before, after) = (from.all_nodes(), to.all_nodes());
             for change in &edit.changes {
@@ -802,6 +794,76 @@ fn nobody_hears_that_something_comes_into_a_group_or_gets_a_name() {
     }
 }
 
+#[test]
+fn what_rang_in_a_node_does_not_come_back_with_it() {
+    let [tone, echo, last] = [1, 2, 3].map(NodeId::new);
+    let mut before = Graph::default();
+    before.nodes.insert(tone, NodeSpec::new("tone"));
+    let node = NodeSpec::new(loop_delay::NAME).with_setting(loop_delay::LENGTH, 1000);
+    before.nodes.insert(echo, node);
+    before.nodes.insert(last, NodeSpec::new(sink::NAME));
+    let into = Edge::new((tone, OUT), (echo, loop_delay::IN));
+    let out = Edge::new((echo, OUT), (last, IN));
+    before.edges = [(EdgeId::new(10), into), (EdgeId::new(11), out)].into();
+    let before = apply(&Edit::default(), &before);
+    let removal = Edit::new([Change::RemoveNode { id: echo }]);
+    let after = apply(&removal, &before);
+
+    // The instrument has just stopped, and all that is to be heard is still in the echo.
+    let stop = |control: &mut ControlSide<f32>| {
+        let end = control.send_note(tone, When::Now, NoteAction::AllEnd);
+        end.expect("there is room");
+    };
+    let untouched = play(&before, stop);
+    assert!(untouched[1300..].iter().any(|sample| *sample != 0.0));
+    // Also if both edits are for the same time.
+    for back in [700, 710, 1400] {
+        let sound = play(&before, |control| {
+            stop(control);
+            send(control, time_of(700), before.edit_to(&after));
+            send(control, time_of(back), after.edit_to(&before));
+        });
+        assert!(sound[1300..].iter().all(|sample| *sample == 0.0));
+    }
+    // An edit that waits can be taken back instead.
+    let sound = play(&before, |control| {
+        stop(control);
+        let waiting = send(control, time_of(700), before.edit_to(&after));
+        control
+            .withdraw_edits(waiting.number)
+            .expect("there is room");
+    });
+    assert_eq!(sound, untouched);
+}
+
+#[test]
+fn a_node_that_no_sound_reaches_gets_the_layouts_of_the_other_graph() {
+    let mut before = grouped();
+    let first = NodeId::new(1);
+    before.nodes.insert(NodeId::new(4), NodeSpec::new("tone"));
+    let mut plugged = before.clone();
+    let way = Edge::new((NodeId::new(4), OUT), (first, IN));
+    plugged.edges.insert(EdgeId::new(22), way);
+    let [before, plugged] = [before, plugged].map(|graph| apply(&Edit::default(), &graph));
+    let core = Core::<f32>::new(session(), registry());
+    let (mut control, _audio) = core.start(&plugged).expect("it makes sense");
+    let present = control.preparer().expect("nothing is withdrawn");
+    let renewed = |graph: &Graph| {
+        let prepared = present.prepare(plugged.edit_to(graph));
+        prepared.expect("it fits").renewed().to_vec()
+    };
+    assert_eq!(renewed(&before), [1, 2].map(NodeId::new));
+
+    // The application has made this one itself.
+    let mut unchecked = before.clone();
+    for node in group_of(&mut unchecked).graph.nodes.values_mut() {
+        node.layouts = None;
+    }
+    assert_eq!(renewed(&unchecked), []);
+    let edited = apply(&plugged.edit_to(&unchecked), &plugged);
+    assert_eq!(edited.all_nodes()[&first], plugged.all_nodes()[&first]);
+}
+
 /// Gives as many values as a setting says as one sound, the second one ten times.
 struct Levels;
 
@@ -964,5 +1026,146 @@ fn an_edit_finds_a_value_by_its_place_and_refuses_one_that_the_node_does_not_hav
                 "{refused}"
             );
         }
+    }
+}
+
+#[test]
+fn a_value_counts_that_comes_with_another_setting() {
+    let before = sounding();
+    let mut after = before.clone();
+    let node = after.nodes.get_mut(&NodeId::new(4)).expect("it is there");
+    node.settings.insert(source::LAYOUT, Layout::stereo());
+    let changes = before.edit_to(&after).changes;
+    assert!(matches!(changes[..], [Change::ChangeSettings { .. }]));
+    after
+        .nodes
+        .get_mut(&NodeId::new(4))
+        .expect("it is there")
+        .values
+        .insert(PITCH, Hertz(660.0));
+    let time = time_of(700);
+    let edited = play(&before, |control| {
+        let sent = send(control, time, before.edit_to(&after));
+        assert_eq!(sent.renewed, []);
+    });
+    let sent = play(&before, |control| {
+        send(control, time, Edit::new(changes));
+        control
+            .send_value(NodeId::new(4), PITCH, time, Hertz(660.0))
+            .expect("room");
+    });
+    assert_eq!(edited, sent);
+}
+
+/// Two effects in a group, one behind the other through its names alone, and the same with both the other
+/// way around.
+fn around_by_names() -> [Graph; 2] {
+    let [tone, first, second, last] = [1, 2, 3, 4].map(NodeId::new);
+    let id = GroupId::new(10);
+    [[first, second], [second, first]].map(|[near, far]| {
+        let mut graph = Graph::default();
+        graph.nodes.insert(tone, NodeSpec::new("tone"));
+        graph.nodes.insert(last, NodeSpec::new(sink::NAME));
+        let mut group = Group::default();
+        for (name, node) in [("near", near), ("far", far)] {
+            group.graph.nodes.insert(node, NodeSpec::new("level"));
+            group.inputs.insert(name.into(), End::new(node, IN.name()));
+            group
+                .outputs
+                .insert(name.into(), End::new(node, OUT.name()));
+        }
+        graph.groups.insert(id, group);
+        let end = |name: &str| End::new(id, name);
+        let to = |name: &str| Target::Input {
+            end: end(name),
+            number: 0,
+        };
+        let edges = [
+            Edge::new((tone, OUT), to("near")),
+            Edge::new(end("near"), to("far")),
+            Edge::new(end("far"), (last, IN)),
+        ];
+        graph.edges = (20..).map(EdgeId::new).zip(edges).collect();
+        apply(&Edit::default(), &graph)
+    })
+}
+
+#[test]
+fn effects_can_change_places_by_the_names_of_their_group() {
+    let [before, after] = around_by_names();
+    let edit = before.edit_to(&after);
+    assert!(matches!(edit.changes[..], [Change::ChangeNames { .. }]));
+    let sound = play(&before, |control| {
+        let prepared = control.preparer().expect("nothing is withdrawn");
+        let prepared = prepared.prepare(edit).expect("it fits");
+        assert_eq!(prepared.renewed(), [2, 3].map(NodeId::new));
+        let sent = control.send_edit(prepared, When::Now);
+        sent.expect("there is room");
+    });
+    // Both do the same, so nobody hears which one comes first.
+    let mut both = sound.iter().zip(play(&before, |_| {}));
+    assert!(both.all(|(a, b)| (a - b).abs() <= b.abs() * 1e-5));
+}
+
+#[test]
+fn a_depth_gets_another_unit_with_the_parameter_behind_a_name() {
+    let [wave, tone, level] = [1, 2, 3].map(NodeId::new);
+    let (group, edge) = (GroupId::new(10), EdgeId::new(20));
+    let with = |end: End, gain: Value| {
+        let mut inside = Group::default();
+        inside.graph.nodes.insert(tone, NodeSpec::new("tone"));
+        inside.graph.nodes.insert(level, NodeSpec::new("level"));
+        inside.parameters.insert("depth".into(), end);
+        let mut graph = Graph::default();
+        graph.groups.insert(group, inside);
+        let plain = NodeSpec::new("wave").with_setting(CARRIES, Carried::Plain);
+        graph.nodes.insert(wave, plain);
+        let to = Target::Parameter {
+            end: End::new(group, "depth"),
+            place: 0,
+            action: CvAction::Moves,
+        };
+        let way = Edge::new((wave, CV_OUT), to).with_gain(gain);
+        graph.edges.insert(edge, way);
+        apply(&Edit::default(), &graph)
+    };
+    let pitch = with(End::new(tone, PITCH.name()), Semitones(3.0).into());
+    let level = with(End::new(level, LEVEL.name()), Ratio(0.5).into());
+    let core = Core::<f32>::new(session(), registry());
+    let (mut control, _audio) = core.start(&pitch).expect("it makes sense");
+    let prepared = control.preparer().expect("nothing is withdrawn");
+    let prepared = prepared.prepare(pitch.edit_to(&level)).expect("it fits");
+    control
+        .send_edit(prepared, When::Now)
+        .expect("there is room");
+    let sent = control.send_gain(edge, When::Now, Semitones(1.0));
+    assert!(sent.is_err());
+    control
+        .send_gain(edge, When::Now, Ratio(0.25))
+        .expect("it is a ratio");
+}
+
+#[test]
+fn a_curve_ends_where_an_edit_moves_its_value_and_gives_its_room_back() {
+    let before = sounding();
+    let mut after = before.clone();
+    let first = NodeId::new(1);
+    let node = group_of(&mut after).graph.nodes.get_mut(&first);
+    node.expect("it is there").values.insert(LEVEL, Ratio(0.25));
+    let core = Core::new(session(), registry()).with_queue_size(4);
+    let (mut control, mut audio) = core.start(&before).expect("it makes sense");
+    let hour = Flicks::new(Flicks::PER_SECOND * 3600);
+    let curve = Curve::new(Flicks::ZERO, [Point::new(hour, Ratio(1.0), Shape::Linear)]);
+    let curve = curve.expect("it goes ahead");
+    control
+        .send_curve(first, LEVEL, &curve)
+        .expect("there is room");
+    send(&mut control, time_of(700), before.edit_to(&after));
+    let mut speakers = Speakers(Vec::with_capacity(4096));
+    let used = allocation_counter::measure(|| audio.compute(4096, &mut speakers));
+    assert_eq!((used.count_total, used.count_current), (0, 0));
+    for _ in 0..4 {
+        let sent = control.send_value(first, LEVEL, When::Now, Ratio(0.5));
+        sent.expect("the room of the curve and of the edit is there again");
     }
 }

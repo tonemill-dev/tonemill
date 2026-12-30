@@ -8,9 +8,19 @@ use crate::edit::{Change, Edit, remove};
 use crate::graph::{Edge, EdgeId, Graph, Group, GroupId, Id, NodeId, NodeSpec};
 
 impl Graph {
-    /// The edit that makes another graph of this one. Whatever is the same in both stays, and goes on
-    /// playing. What gives its number to something of another kind, as a group to a node, goes with all that
-    /// it holds, and what the other graph has of that is added anew.
+    /// The edit that makes another graph of this one, if a core would take both. Whatever is the same in
+    /// both stays, and goes on playing. Only a node with another type, other settings or other layouts is
+    /// exchanged, and effects that [change places](crate::control::ControlSide::send_edit). What gives its
+    /// number to something of another kind, as a group to a node, goes with all that it holds, and what the
+    /// other graph has of that is added anew.
+    ///
+    /// A node that only the other graph has begins as after silence, also if a node with its id was
+    /// there before. If the edit that took that one away still waits, it is better
+    /// [withdrawn](crate::control::ControlSide::withdraw_edits): then the node has never been away.
+    ///
+    /// Both graphs hold the [layouts](NodeSpec::layouts) of their nodes if an
+    /// [edit](Edit::apply) or a core has made them. If the other one does not, nodes that no sound
+    /// reaches keep those that they have.
     ///
     /// What was [sent](crate::control::ControlSide::send_value) for a parameter or a gain is in no
     /// graph. So an application that has moved some writes their present values into its graphs, and
@@ -164,7 +174,7 @@ fn node_changes(present: &Contents<'_>, wanted: &Contents<'_>) -> Vec<Change> {
             type_name,
             settings,
             values,
-            layouts: _,
+            layouts,
             text,
         } = node;
         if before.type_name != *type_name {
@@ -175,6 +185,10 @@ fn node_changes(present: &Contents<'_>, wanted: &Contents<'_>) -> Vec<Change> {
         if before.settings != *settings {
             let settings = settings.clone();
             changes.push(Change::ChangeSettings { id, settings });
+        }
+        // A graph that was never checked has none, which says nothing of what the node should keep.
+        if let Some(layouts) = layouts.clone().filter(|_| before.layouts != *layouts) {
+            changes.push(Change::ChangeLayouts { id, layouts });
         }
         let known = before.values.iter().chain(values.iter());
         let known: BTreeSet<_> = known.map(|(name, place, _)| (name, place)).collect();
