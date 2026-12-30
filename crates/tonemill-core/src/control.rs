@@ -1017,7 +1017,7 @@ impl<S: Sample> ControlSide<S> {
                     self.first_not_over = edit.next();
                     let emptied = self.free(*transition);
                     let last = self.last().edit;
-                    self.accounts.rooms.wait_for(last, emptied);
+                    self.accounts.rooms.hold(emptied, last);
                     self.accounts.rooms.free_before(self.first_not_over);
                     if edit > EditNumber::FIRST {
                         self.report(Condition::EditOver { edit });

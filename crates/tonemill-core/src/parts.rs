@@ -141,7 +141,7 @@ impl Rooms {
 
     /// Places have become empty while this edit is the last one that was sent and not withdrawn. It and those
     /// before it were made when something was there, so they can still lead to it.
-    pub(crate) fn wait_for(&mut self, last: EditNumber, emptied: Emptied) {
+    pub(crate) fn hold(&mut self, emptied: Emptied, last: EditNumber) {
         self.named.push_back((last, emptied));
     }
 

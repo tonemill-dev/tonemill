@@ -199,7 +199,7 @@ pub(crate) struct Slot {
 ///
 /// Whoever still names a place after somebody else has got it has made a mistake that is hard to hear: the
 /// sound changes, but only in a graph in which somebody else came there at that moment. So with debug
-/// assertions, each place knows for whom it is, and nobody else finds anything in it.
+/// assertions, each place knows for whom it is, and whoever else looks into it panics.
 #[derive(Debug, Default, Clone, Copy)]
 struct Given {
     #[cfg(debug_assertions)]
@@ -223,19 +223,28 @@ impl Given {
         *self
     }
 
-    /// Makes sure that it is not an earlier time than another one, or that it is the same.
+    /// Panics if it is not the same time as the one that somebody names.
     #[inline]
     #[track_caller]
-    fn check(self, other: Self, is_right: Ordering) {
+    fn check_same(self, named: Self) {
         #[cfg(debug_assertions)]
-        {
-            let order = self.count.cmp(&other.count);
-            assert!(
-                order == is_right || order == Ordering::Equal,
-                "somebody else has this place: {self:?} and {other:?}"
-            );
-        }
-        let _ = (self, other, is_right);
+        assert!(
+            self.count == named.count,
+            "somebody else has this place: {self:?} and not {named:?}"
+        );
+        let _ = (self, named);
+    }
+
+    /// Panics if it is a later time than the one that somebody names.
+    #[inline]
+    #[track_caller]
+    fn check_not_after(self, named: Self) {
+        #[cfg(debug_assertions)]
+        assert!(
+            self.count <= named.count,
+            "somebody else has this place: {self:?} and not {named:?}"
+        );
+        let _ = (self, named);
     }
 }
 
@@ -302,20 +311,23 @@ impl<T> Default for BySlot<T> {
 }
 
 impl<T> BySlot<T> {
+    #[track_caller]
     pub(crate) fn get(&self, slot: Slot) -> Option<&T> {
         let segment = self.0.get(slot.segment as usize)?;
         let (given, value) = segment.get(slot.index as usize)?.as_ref()?;
-        given.check(slot.given, Ordering::Equal);
+        given.check_same(slot.given);
         Some(value)
     }
 
+    #[track_caller]
     pub(crate) fn get_mut(&mut self, slot: Slot) -> Option<&mut T> {
         let segment = self.0.get_mut(slot.segment as usize)?;
         let (given, value) = segment.get_mut(slot.index as usize)?.as_mut()?;
-        given.check(slot.given, Ordering::Equal);
+        given.check_same(slot.given);
         Some(value)
     }
 
+    #[track_caller]
     pub(crate) fn insert(&mut self, slot: Slot, value: T) {
         let (segment, index) = (slot.segment as usize, slot.index as usize);
         if self.0.len() <= segment {
@@ -324,12 +336,20 @@ impl<T> BySlot<T> {
         if self.0[segment].len() <= index {
             self.0[segment].resize_with(index + 1, || None);
         }
-        self.0[segment][index] = Some((slot.given, value));
+        let place = &mut self.0[segment][index];
+        if let Some((given, _)) = place {
+            given.check_not_after(slot.given);
+        }
+        *place = Some((slot.given, value));
     }
 
+    #[track_caller]
     pub(crate) fn remove(&mut self, slot: Slot) {
         let segment = self.0.get_mut(slot.segment as usize);
         if let Some(place) = segment.and_then(|segment| segment.get_mut(slot.index as usize)) {
+            if let Some((given, _)) = place {
+                given.check_same(slot.given);
+            }
             *place = None;
         }
     }
@@ -353,6 +373,7 @@ impl<T> BySlot<T> {
 impl<T> Index<Slot> for BySlot<T> {
     type Output = T;
 
+    #[track_caller]
     fn index(&self, slot: Slot) -> &T {
         self.get(slot).expect("something is there")
     }
@@ -383,6 +404,9 @@ pub(crate) struct Segment<T> {
 }
 
 /// For each of some places, which time it was that it was given to whoever has it.
+///
+/// Not a list of its own in each segment: that would make each larger also without debug assertions, and every
+/// look into a place slower.
 #[derive(Debug, Default)]
 struct Owners {
     #[cfg(debug_assertions)]
@@ -449,6 +473,7 @@ impl<T> Places<T> {
         self.segments.append(segments);
     }
 
+    #[track_caller]
     pub(crate) fn all(&self, slots: Slots) -> &[T] {
         if slots.count > 0 {
             self.check(slots.first);
@@ -459,10 +484,11 @@ impl<T> Places<T> {
     }
 
     /// Gives this place to those who name it as this one does, and to nobody else.
+    #[track_caller]
     pub(crate) fn hand_to(&mut self, slot: Slot) -> &mut T {
         let segment = &mut self.segments[slot.segment as usize];
         // Nobody clears it for those who have it now but they themselves.
-        segment.owners.of(slot).check(slot.given, Ordering::Less);
+        segment.owners.of(slot).check_not_after(slot.given);
         segment.owners.hand_to(slot);
         &mut segment.values[slot.index as usize]
     }
@@ -475,6 +501,7 @@ impl<T> Places<T> {
     }
 
     /// Puts something in each of these places, and keeps what was there instead.
+    #[track_caller]
     pub(crate) fn exchange(&mut self, others: &mut [(Slot, T)]) {
         for (slot, other) in others {
             std::mem::swap(self.hand_to(*slot), other);
@@ -485,7 +512,7 @@ impl<T> Places<T> {
     #[track_caller]
     fn check(&self, slot: Slot) {
         let owners = &self.segments[slot.segment as usize].owners;
-        owners.of(slot).check(slot.given, Ordering::Equal);
+        owners.of(slot).check_same(slot.given);
     }
 }
 

@@ -21,8 +21,8 @@ fn a_place_is_free_once_all_edits_are_over_that_can_name_it() {
     let edits = edits();
     let mut rooms = Rooms::default();
     let [one, other] = [rooms.nodes.take_one(), rooms.nodes.take_one()];
-    rooms.wait_for(edits[2], emptied(one));
-    rooms.wait_for(edits[3], emptied(other));
+    rooms.hold(emptied(one), edits[2]);
+    rooms.hold(emptied(other), edits[3]);
     // The third edit still fades.
     rooms.free_before(edits[2]);
     let next = rooms.nodes.take_one();

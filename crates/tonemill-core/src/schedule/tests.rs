@@ -1,3 +1,6 @@
+#[cfg(all(debug_assertions, panic = "unwind"))]
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use super::*;
 
 /// Places in which there is nothing yet.
@@ -21,19 +24,37 @@ fn whoever_has_a_place_finds_what_is_in_it() {
 }
 
 #[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "somebody else has this place")]
-fn nobody_finds_what_somebody_else_has_in_a_place() {
+#[cfg(all(debug_assertions, panic = "unwind"))]
+fn whoever_looks_for_somebody_else_in_a_place_panics() {
     let mut room = Room::default();
     let before = room.take_one();
     let mut places = places(&mut room);
-    places.exchange(&mut [(before, 5)]);
     room.give(before.into());
     let next = room.take_one();
     assert_eq!(next, before, "it is the same place");
     places.exchange(&mut [(next, 6)]);
     assert_eq!(places[places.present(before)], 6);
-    let _ = places[before];
+    let mut by_slot = BySlot::default();
+    by_slot.insert(before, 5);
+    by_slot.insert(next, 6);
+
+    let look = |name: &str, look: &mut dyn FnMut()| {
+        let looked = catch_unwind(AssertUnwindSafe(look));
+        let said = looked.err().and_then(|said| said.downcast::<String>().ok());
+        let said = said.unwrap_or_else(|| panic!("{name} finds something"));
+        assert!(
+            said.starts_with("somebody else has this place"),
+            "{name}: {said}"
+        );
+    };
+    look("index", &mut || _ = places[before]);
+    look("index_mut", &mut || places[before] = 0);
+    look("all", &mut || _ = places.all(before.into()));
+    look("get", &mut || _ = by_slot.get(before));
+    look("get_mut", &mut || _ = by_slot.get_mut(before));
+    look("insert", &mut || by_slot.insert(before, 0));
+    look("remove", &mut || by_slot.remove(before));
+    assert_eq!((places[next], by_slot[next]), (6, 6));
 }
 
 #[test]
