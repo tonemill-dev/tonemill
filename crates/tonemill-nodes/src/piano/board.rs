@@ -184,11 +184,15 @@ impl<S: Sample, const INPUTS: usize> Group<S, INPUTS> {
 pub(super) struct Crossing {
     /// How far each turn holds back.
     holds: f64,
-    parts: [Part; CROSSINGS],
+    parts: [[Part; AT_ONCE]; PASSES],
 }
 
 /// The parts of the way that waves take across the soundboard. Each one turns a sound twice.
-const CROSSINGS: usize = 6;
+const CROSSINGS: usize = PASSES * AT_ONCE;
+/// How many of them are computed in one pass over the sound. Each one has to wait for its last sample, and
+/// the processor computes the others meanwhile. It does not look far enough ahead for all of them.
+const AT_ONCE: usize = 3;
+const PASSES: usize = 2;
 
 /// What came last before the first turn of a part, after it, and after the second one, in the middle and
 /// at the sides. They are in `f64` for every type of sample: at so low a pitch `f32` would add noise.
@@ -217,17 +221,20 @@ impl Crossing {
 
     pub(super) fn process<S: Sample>(&mut self, [middle, side]: [&mut [S]; 2]) {
         let holds = self.holds;
-        // Part by part, as the processor would wait for each of them with every sample otherwise.
-        for part in &mut self.parts {
-            let [mut came, mut between, mut went] = *part;
+        for parts in &mut self.parts {
+            let mut now = *parts;
             for (middle, side) in middle.iter_mut().zip(&mut *side) {
-                let comes: [f64; 2] = [(*middle).into(), (*side).into()];
-                let turned = [0, 1].map(|of| holds * (comes[of] - between[of]) + came[of]);
-                went = [0, 1].map(|of| holds * (turned[of] - went[of]) + between[of]);
-                (came, between) = (comes, turned);
-                [*middle, *side] = went.map(S::from_f64);
+                let mut sound = [*middle, *side];
+                for [came, between, went] in &mut now {
+                    let comes: [f64; 2] = sound.map(S::into);
+                    let turned = [0, 1].map(|of| holds * (comes[of] - between[of]) + came[of]);
+                    *went = [0, 1].map(|of| holds * (turned[of] - went[of]) + between[of]);
+                    (*came, *between) = (comes, turned);
+                    sound = went.map(S::from_f64);
+                }
+                [*middle, *side] = sound;
             }
-            *part = [came, between, went];
+            *parts = now;
         }
     }
 
