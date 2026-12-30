@@ -84,6 +84,12 @@ impl<S: Sample> Points<S> {
         up: Four::ZERO,
     };
 
+    /// Sets one of them.
+    pub(super) fn set(&mut self, lane: usize, point: Point) {
+        self.across.0[lane] = S::from_f64(point.across);
+        self.up.0[lane] = S::from_f64(point.up);
+    }
+
     /// These after a turn.
     #[inline]
     pub(super) fn by(self, turn: Self) -> Self {
@@ -118,9 +124,7 @@ impl<S: Sample> Lanes<S> {
 
     /// Sets one of them.
     pub(super) fn set(&mut self, lane: usize, point: Point) {
-        let four = &mut self.0[lane / 4];
-        four.across.0[lane % 4] = S::from_f64(point.across);
-        four.up.0[lane % 4] = S::from_f64(point.up);
+        self.0[lane / 4].set(lane % 4, point);
     }
 
     /// These after a turn.

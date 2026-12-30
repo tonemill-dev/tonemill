@@ -31,13 +31,22 @@ pub(super) struct Bank<S, const INPUTS: usize> {
 
 #[derive(Debug, Clone, Copy)]
 struct Group<S, const INPUTS: usize> {
-    /// Where each one is on its circle, for each sound, and how each sample moves it.
-    places: [Lanes<S>; INPUTS],
-    moves: Lanes<S>,
-    /// How it is heard in the middle and at the sides.
-    gains: [[Four<S>; FOURS]; 2],
-    /// The square of the highest of these gains.
+    fours: [Tones<S, INPUTS>; FOURS],
+    /// The square of the highest gain of them.
     loudest: f64,
+}
+
+/// Four tones, with all that a sample needs of them.
+#[derive(Debug, Clone, Copy)]
+struct Tones<S, const INPUTS: usize> {
+    /// Where each one is on its circle, for each sound.
+    places: [Points<S>; INPUTS],
+    /// How each sample moves it by itself.
+    alone: Points<S>,
+    /// The same with what all of them lose beside that, as of the last stretch.
+    moves: Points<S>,
+    /// How it is heard in the middle and at the sides.
+    gains: [Four<S>; 2],
 }
 
 /// One tone of a [`Bank`].
@@ -57,10 +66,14 @@ pub(super) fn turn(hertz: f64, loss: f64, rate: SampleRate) -> Point {
 
 impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
     pub(super) fn new(tones: &[Tone]) -> Self {
+        const { assert!(INPUTS == 1 || INPUTS == 2) };
         let empty = Group {
-            places: [Lanes::ZERO; INPUTS],
-            moves: Lanes::ZERO,
-            gains: [[Four::ZERO; FOURS]; 2],
+            fours: [Tones {
+                places: [Points::ZERO; INPUTS],
+                alone: Points::ZERO,
+                moves: Points::ZERO,
+                gains: [Four::ZERO; 2],
+            }; FOURS],
             loudest: 0.0,
         };
         let mut bank = Self {
@@ -70,8 +83,9 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         };
         for (group, tones) in bank.groups.iter_mut().zip(tones.chunks(LANES)) {
             for (lane, tone) in tones.iter().enumerate() {
-                for (gains, gain) in group.gains.iter_mut().zip(tone.gains) {
-                    gains[lane / 4].0[lane % 4] = S::from_f64(gain);
+                let gains = &mut group.fours[lane / 4].gains;
+                for (gains, gain) in gains.iter_mut().zip(tone.gains) {
+                    gains.0[lane % 4] = S::from_f64(gain);
                     group.loudest = math::max(group.loudest, gain * gain);
                 }
             }
@@ -87,7 +101,7 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         let mut turns = turns.into_iter();
         for group in &mut self.groups {
             for (lane, turn) in (0..LANES).zip(turns.by_ref()) {
-                group.moves.set(lane, turn - Point::ONE);
+                group.fours[lane / 4].alone.set(lane % 4, turn - Point::ONE);
             }
         }
     }
@@ -111,70 +125,88 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
             return;
         }
         self.is_silent = false;
+        let [kept, lost] = self.kept.map(Four::all);
+        for tones in self.groups.iter_mut().flat_map(|group| &mut group.fours) {
+            tones.moves = Points {
+                across: tones.alone.across * kept + lost,
+                up: tones.alone.up * kept,
+            };
+        }
         let frames = output[0].len();
         for from in (0..frames).step_by(BLOCK) {
-            let inputs = inputs.map(|input| &input[from..frames.min(from + BLOCK)]);
-            let mut sums = [[Four::ZERO; BLOCK]; 2];
-            for group in &mut self.groups {
-                group.add(inputs, self.kept, &mut sums);
+            let block = from..frames.min(from + BLOCK);
+            let mut sums = [[Four::ZERO; 2]; BLOCK];
+            for (sums, at) in sums.iter_mut().zip(block.clone()) {
+                *sums = self.next(inputs.map(|input| input[at]));
             }
-            for (output, sums) in output.iter_mut().zip(&sums) {
-                for ((sample, sum), at) in output[from..].iter_mut().zip(sums).zip(from..) {
-                    *sample += gain(at) * sum.sum();
+            // In a loop of its own. In the one above, the compiler would also compute all that leads to a
+            // sum in the halves that it begins with.
+            for (sums, at) in sums.iter().zip(block) {
+                for (output, sum) in output.iter_mut().zip(sums) {
+                    output[at] += gain(at) * sum.sum();
                 }
             }
         }
+    }
+
+    /// The next sample in the middle and at the sides, each in four parts.
+    ///
+    /// To compute many samples of some tones and then those of others would be slower. Each sample needs
+    /// the one before, so a processor that computes much at once would wait for that, and others have too
+    /// few registers for the tones.
+    #[expect(
+        clippy::inline_always,
+        reason = "a call for each sample hands the sums over in memory"
+    )]
+    #[inline(always)]
+    fn next(&mut self, inputs: [S; INPUTS]) -> [Four<S>; 2] {
+        let inputs = inputs.map(Four::all);
+        let [mut middle, mut side] = [Four::ZERO; 2];
+        for group in &mut self.groups {
+            let mut apart = [Four::ZERO; FOURS];
+            for (tones, apart) in group.fours.iter_mut().zip(&mut apart) {
+                let [in_middle, at_sides] = tones.gains;
+                let mut ups = [Four::ZERO; INPUTS];
+                for ((up, place), input) in ups.iter_mut().zip(&mut tones.places).zip(inputs) {
+                    *place = place.moved(tones.moves);
+                    place.across += input;
+                    *up = place.up;
+                }
+                middle += ups[0] * in_middle;
+                side += ups[0] * at_sides;
+                if INPUTS > 1 {
+                    *apart = ups[1] * in_middle;
+                }
+            }
+            // Behind all that the first sound gives, as the order decides how the sum is rounded.
+            if INPUTS > 1 {
+                for apart in apart {
+                    side += apart;
+                }
+            }
+        }
+        [middle, side]
     }
 }
 
 impl<S: Sample, const INPUTS: usize> Memory for Bank<S, INPUTS> {
     fn reset(&mut self) {
-        for group in &mut self.groups {
-            group.places = [Lanes::ZERO; INPUTS];
+        for tones in self.groups.iter_mut().flat_map(|group| &mut group.fours) {
+            tones.places = [Points::ZERO; INPUTS];
         }
         self.is_silent = true;
     }
 
     fn end_step(&mut self) -> bool {
         let is_over = |group: &Group<S, INPUTS>| {
-            let power: f64 = group.places.iter().map(Lanes::power).sum();
+            let of = |which: usize| Lanes(group.fours.map(|tones| tones.places[which])).power();
+            let power: f64 = (0..INPUTS).map(of).sum();
             group.loudest * power < OVER * OVER
         };
         if !self.is_silent && self.groups.iter().all(is_over) {
             self.reset();
         }
         self.is_silent
-    }
-}
-
-impl<S: Sample, const INPUTS: usize> Group<S, INPUTS> {
-    #[inline]
-    fn add(&mut self, inputs: [&[S]; INPUTS], kept: [S; 2], sums: &mut [[Four<S>; BLOCK]; 2]) {
-        let [kept, lost] = kept.map(Four::all);
-        let moves = Lanes(self.moves.0.map(|by| Points {
-            across: by.across * kept + lost,
-            up: by.up * kept,
-        }));
-        let [middle_gains, side_gains] = &self.gains;
-        let [middle, side] = sums;
-        for (which, (input, places)) in inputs.into_iter().zip(&mut self.places).enumerate() {
-            let mut now = *places;
-            for ((input, middle), side) in input.iter().zip(&mut *middle).zip(&mut *side) {
-                let input = Four::all(*input);
-                now = now.moved(&moves);
-                for four in 0..FOURS {
-                    now.0[four].across += input;
-                    let up = now.0[four].up;
-                    if which == 0 {
-                        *middle += up * middle_gains[four];
-                        *side += up * side_gains[four];
-                    } else {
-                        *side += up * middle_gains[four];
-                    }
-                }
-            }
-            *places = now;
-        }
     }
 }
 
