@@ -300,14 +300,14 @@ fn run_awake<S: Sample>(
             Planned::Turn(turn) => {
                 let node = nodes.in_turn(turn.node);
                 node.take_turn(&turn, step, &plan.buffers, memory, hands, queue);
-                node.end_turn(&turn, place, step, memory, plan);
+                node.end_turn(&turn, [place; 2], step, memory, plan);
             }
             Planned::Loop { .. } => {
                 let own = &plan.turns[places.clone()];
                 run_all(own, &plan.buffers, step, nodes, memory, hands, queue);
                 for at in places {
                     if let Planned::Turn(turn) = plan.turns[at] {
-                        nodes[turn.node].end_turn(&turn, place, step, memory, plan);
+                        nodes[turn.node].end_turn(&turn, [at, place], step, memory, plan);
                     }
                 }
             }
@@ -924,32 +924,30 @@ impl<S: Sample> Running<S> {
     }
 
     /// Wakes who hears what it gave in a control step, and stays awake for as long as it has something to
-    /// do itself. `place` is that of its turn, or of the loop that it is on.
+    /// do itself. The places are that of its turn, and the same or that of the loop that it is on.
     #[inline]
     fn end_turn(
         &self,
         turn: &Turn,
-        place: usize,
+        [own, place]: [usize; 2],
         step: &Step<'_, true>,
         memory: &Memory<S>,
         plan: &mut Plan,
     ) {
-        let next = step.number + 1;
-        if memory.outputs[turn.node].give() {
-            let [first, end] = turn.readers;
-            for &reader in &plan.readers[first..end] {
-                plan.awake.wake(reader);
-            }
-            // Its outputs stay as they are until it empties them, and so does all that is kept of them.
-            let last = step.number + memory.pasts[turn.node].steps();
-            plan.awake.hold(place, last.max(next));
+        let gives = memory.outputs[turn.node].give();
+        if plan.awake.turns_to(own, gives) {
+            plan.count_giver(turn, place, gives, memory.pasts[turn.node].steps());
+        }
+        if gives {
+            // That keeps it awake, whatever else it has to do.
+            return;
         }
         if let Role::Storer(storer) = &self.role {
-            let giver = storer.storing.giver;
-            plan.hold(giver, memory.pasts[giver].sounds_until);
+            let other = storer.storing.giver;
+            plan.hold(other, memory.pasts[other].sounds_until);
         }
         if self.is_busy(turn.node, step, memory) {
-            plan.awake.hold(place, next);
+            plan.awake.hold(place, step.number + 1);
         }
     }
 

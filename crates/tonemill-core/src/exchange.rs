@@ -752,7 +752,8 @@ fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Run
 impl<S: Sample> Exchange<S> {
     fn exchange(&mut self, schedule: &mut Schedule<S>) {
         std::mem::swap(&mut schedule.plan, &mut self.plan);
-        schedule.plan.go_on_from(&self.plan);
+        let pasts = &schedule.memory.pasts;
+        schedule.plan.go_on_from(&self.plan, pasts);
         for (slot, wiring) in &mut self.wiring {
             // If the one for whom this is has faded out, it goes into an empty place.
             schedule.rewire(*slot, |node| {

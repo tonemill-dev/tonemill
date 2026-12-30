@@ -1655,6 +1655,28 @@ impl Plan {
         }
     }
 
+    /// Lets all that hear a node take their turns from now on, as it begins to give something. Once it stops,
+    /// they do so until all of that has arrived.
+    ///
+    /// The node itself does so too. Its outputs stay as they are until it empties them, and so does all that
+    /// is kept of them for so many control steps.
+    #[inline(never)]
+    pub(crate) fn count_giver(&mut self, turn: &Turn, place: usize, gives: bool, steps: u64) {
+        let [first, end] = turn.readers;
+        for &reader in &self.readers[first..end] {
+            if gives {
+                self.awake.begin(reader);
+            } else {
+                self.awake.stop(reader, None);
+            }
+        }
+        if gives {
+            self.awake.begin(place);
+        } else {
+            self.awake.stop(place, Some(steps));
+        }
+    }
+
     /// Lets all nodes take their turns.
     pub(crate) fn wake_all(&mut self) {
         let mut place = 0;
@@ -1664,15 +1686,22 @@ impl Plan {
         }
     }
 
-    /// Lets those take their turns that would do so in the plan before this one, for as long.
-    pub(crate) fn go_on_from(&mut self, before: &Self) {
+    /// Lets those take their turns that would do so in the plan before this one, for as long. Who gives
+    /// something is counted anew with the next turns.
+    pub(crate) fn go_on_from<S: Sample>(&mut self, before: &Self, pasts: &Places<NodePast<S>>) {
         self.awake.begin_step(before.awake.now());
         let mut next = 0;
         while let Some(places) = before.next_turn(next) {
             next = places.end;
             let until = before.awake.until(places.start);
-            for planned in &before.turns[places] {
-                if let Planned::Turn(turn) = planned {
+            for at in places {
+                if let Planned::Turn(turn) = &before.turns[at] {
+                    let mut until = until;
+                    if before.awake.gives(at) {
+                        // It has to say in the next step whether it goes on.
+                        let steps = pasts[turn.node].steps().max(1);
+                        until = until.max((before.awake.now() + steps).saturating_sub(1));
+                    }
                     self.hold(turn.node, until);
                 }
             }

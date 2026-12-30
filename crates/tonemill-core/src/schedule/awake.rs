@@ -35,12 +35,23 @@ use crate::crossing::Heir;
 pub(crate) struct Awake {
     /// A bit for each place. Those of a loop take their turns together, and only its first place counts.
     words: Vec<u64>,
-    /// For each place the last control step in which it takes its turn, unless something wakes it again.
-    until: Vec<u64>,
+    places: Vec<Place>,
     /// The number of the present control step.
     now: u64,
     /// For how many control steps something can be on its way from one node to the next.
     way: u64,
+}
+
+/// What keeps one of these places awake.
+#[derive(Debug, Default, Clone)]
+struct Place {
+    /// The last control step in which it takes its turn, unless something wakes it again.
+    until: u64,
+    /// How many give something at present that it hears, and one more while it gives something itself. It
+    /// takes its turns for as long as there is one.
+    givers: u32,
+    /// Whether the node of this turn gave something when it took it last. On a loop, each has its own.
+    gives: bool,
 }
 
 impl Awake {
@@ -48,7 +59,7 @@ impl Awake {
     pub(crate) fn new(count: usize, way: u64) -> Self {
         Self {
             words: vec![0; count.div_ceil(64)],
-            until: vec![0; count],
+            places: vec![Place::default(); count],
             now: 0,
             way,
         }
@@ -86,14 +97,39 @@ impl Awake {
     pub(crate) fn hold(&mut self, place: usize, number: u64) {
         if number >= self.now {
             self.words[place / 64] |= 1 << (place % 64);
-            self.until[place] = self.until[place].max(number);
+            let own = &mut self.places[place];
+            own.until = own.until.max(number);
         }
+    }
+
+    /// Whether a node begins to give something, or stops, with the turn at this place.
+    #[inline]
+    pub(crate) fn turns_to(&mut self, turn: usize, gives: bool) -> bool {
+        std::mem::replace(&mut self.places[turn].gives, gives) != gives
+    }
+
+    /// Lets a node take its turns until this one more that gives something stops.
+    pub(crate) fn begin(&mut self, place: usize) {
+        self.words[place / 64] |= 1 << (place % 64);
+        self.places[place].givers += 1;
+    }
+
+    /// One of those has stopped, and gave something for the last time in the control step before this one. It
+    /// can be on its way for so many steps, or for as long as from any node to the next.
+    pub(crate) fn stop(&mut self, place: usize, way: Option<u64>) {
+        self.places[place].givers -= 1;
+        self.hold(place, self.last_given(way));
+    }
+
+    fn last_given(&self, way: Option<u64>) -> u64 {
+        (self.now + way.unwrap_or(self.way)).saturating_sub(1)
     }
 
     /// Leaves a node out that has taken its turn, if that was the last one.
     #[inline]
     pub(crate) fn rest(&mut self, place: usize) {
-        if self.until[place] <= self.now {
+        let own = &self.places[place];
+        if own.givers == 0 && own.until <= self.now {
             self.words[place / 64] &= !(1 << (place % 64));
         }
     }
@@ -102,9 +138,20 @@ impl Awake {
         self.now
     }
 
-    /// Up to which control step a node takes its turns.
+    /// Up to which control step a node takes its turns if nobody has given anything since the last one.
     pub(crate) fn until(&self, place: usize) -> u64 {
-        self.until[place]
+        let own = &self.places[place];
+        let given = if own.givers > 0 {
+            self.last_given(None)
+        } else {
+            0
+        };
+        own.until.max(given)
+    }
+
+    /// Whether the node of this turn gave something when it took it last.
+    pub(crate) fn gives(&self, turn: usize) -> bool {
+        self.places[turn].gives
     }
 }
 
