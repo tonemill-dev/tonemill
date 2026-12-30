@@ -15,7 +15,9 @@ use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::live::{LiveValue, Stand};
 use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::{self, Description, Descriptions};
-use crate::parts::{Coming, EdgeKey, Layer, LinkPlace, Name, Part, PartKind, Parts, Storing, Way};
+use crate::parts::{
+    Coming, EdgeKey, Entrance, Layer, LinkPlace, Name, Part, PartKind, Parts, Storing, Way,
+};
 use crate::past::held::{Held, StoredValues};
 use crate::past::{NotePast, Onset, Past, Taken};
 use crate::unit::Unit;
@@ -1501,6 +1503,46 @@ impl<S: Sample> Wiring<S> {
         let behind = (!self.lags.is_empty()).then(|| parameters.iter());
         let steered = self.steered.iter().map(|steered| steered.parameter);
         behind.into_iter().flatten().chain(steered)
+    }
+
+    /// Finds out what has always been there for the node, of all that came [after
+    /// it](Entrance::WithReader). Whether an edit applies at the same moment as one before it is only
+    /// known when it does.
+    pub(crate) fn settle_entrances(
+        &mut self,
+        applies_with: impl Fn(EditNumber, EditNumber) -> bool,
+    ) {
+        let was_there = |coming: &mut Option<Coming>| {
+            let Some(coming) = coming else { return false };
+            let Entrance::WithReader(reader) = coming.entrance else {
+                return false;
+            };
+            let was_there = applies_with(coming.fade.edit, reader);
+            coming.entrance = if was_there {
+                Entrance::WasThere
+            } else {
+                Entrance::Fades
+            };
+            was_there
+        };
+        for edge in &mut self.steered {
+            was_there(&mut edge.arrival.coming);
+        }
+        for edge in self.inputs.cv.iter_mut().flatten() {
+            was_there(&mut edge.arrival.coming);
+        }
+        for edge in &mut self.inputs.notes {
+            was_there(&mut edge.coming);
+        }
+        // The node has never heard the music by those before it.
+        let mut lags = self.lags.iter_mut();
+        if let Some(first) = lags.rposition(|lag| was_there(&mut lag.arrival.coming)) {
+            self.lags.drain(..first);
+            // Without latency it hears the music as it is, from its first step on.
+            if self.lags[0].samples == 0 {
+                self.lags[0].arrival.coming = None;
+            }
+        }
     }
 
     /// Goes on where another wiring of the same node was, with what it knows of the beginning of each

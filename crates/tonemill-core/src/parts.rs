@@ -408,6 +408,28 @@ pub(crate) enum Entrance {
     AtOnce,
     /// It has always been there for its reader, which is new as well.
     WasThere,
+    /// Its reader has come with an earlier edit, this one. If both apply at the same moment, it has
+    /// always been there as well. Otherwise the reader has heard something else before, and it fades in.
+    /// Only the audio side [knows](crate::schedule::Wiring::settle_entrances).
+    WithReader(EditNumber),
+}
+
+impl Entrance {
+    /// How something enters that takes the place of `last`. Without that, it would enter like this.
+    pub(crate) const fn after(self, last: Option<Coming>) -> Self {
+        match last {
+            Some(Coming {
+                entrance: Self::WasThere,
+                fade,
+                ..
+            }) => Self::WithReader(fade.edit),
+            Some(Coming {
+                entrance: Self::WithReader(edit),
+                ..
+            }) => Self::WithReader(edit),
+            _ => self,
+        }
+    }
 }
 
 /// By what an edge is the same as another one, which can have another delay: its output and its gain.

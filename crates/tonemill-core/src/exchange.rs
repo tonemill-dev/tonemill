@@ -445,8 +445,8 @@ pub(crate) struct Transition<S> {
     /// Whether its plans leave out what other edits have brought and should be gone by then. So that
     /// this is so, it applies later by at least as much as they do.
     pub(crate) relies: bool,
-    /// Whether another edit was to apply at the same sample and has done so before this one.
-    pub(crate) is_behind: bool,
+    /// The first of all edits that apply at that moment, which can be this one.
+    pub(crate) applies_with: EditNumber,
     /// How many samples later its fades are over.
     pub(crate) length: u64,
     pub(crate) growth: Growth<S>,
@@ -546,7 +546,7 @@ impl<S: Sample> Transition<S> {
             moment: 0,
             order: 0,
             relies,
-            is_behind: false,
+            applies_with: fade.edit,
             length: edited.fades.end,
             growth: Growth::new(rooms, ingredients.hands, session, ingredients.transport),
             first,
@@ -644,6 +644,17 @@ impl<S: Sample> Transition<S> {
 
     /// Leads to what it has brought, in a control step that ends at this time.
     pub(crate) fn apply(&mut self, schedule: &mut Schedule<S>, end: Flicks) {
+        let fades = &schedule.memory.fades;
+        let applies_with = |edit, before| {
+            if edit == self.number {
+                self.applies_with <= before
+            } else {
+                fades.applies_with(edit, before)
+            }
+        };
+        for (_, wiring) in &mut self.first.wiring {
+            wiring.settle_entrances(applies_with);
+        }
         self.first.exchange(schedule);
         for turn in &self.turns {
             schedule.nodes[turn.node].waits = false;

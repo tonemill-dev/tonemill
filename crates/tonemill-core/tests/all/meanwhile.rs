@@ -1,21 +1,31 @@
 //! Edits that are sent while the audio side computes, as another thread can. They apply later than the
 //! control side has planned, and the fades of others are not as far as it takes them to be.
 
+use std::collections::BTreeMap;
+
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core, When};
+use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit};
 use tonemill_core::graph::{CvAction, Edge, EdgeId, Graph, NodeId, NodeSpec, Target};
-use tonemill_core::node::Session;
+use tonemill_core::node::{
+    Channels, CvInput, CvOutput, MakeNode, Node, NodeDescription, NodeError, NodeType, Place,
+    Session, Start, Stretch,
+};
 use tonemill_core::nodes::{loop_delay, sink, source};
-use tonemill_core::parameter::Choice as _;
-use tonemill_core::unit::Ratio;
-use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate, math};
+use tonemill_core::parameter::{Choice as _, Description, Descriptions, Values};
+use tonemill_core::unit::{Plain, Ratio, Semitones};
+use tonemill_core::{
+    Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, Sample, SampleRate,
+    Tempo, Transport, math,
+};
 
 use crate::simple::{
-    BY, By, CV_OUT, DEPTH, HEIGHT, IN, LAYOUT, LEVEL, OUT, PLAIN_CV, PLAIN_CV_OUT, registry,
+    BY, By, CV_OUT, DEPTH, HEIGHT, IN, LAYOUT, LEVEL, OUT, PITCH, PLAIN_CV, PLAIN_CV_OUT,
+    SIDECHAIN, registry,
 };
 
 const SOURCE: u64 = 1;
@@ -84,7 +94,9 @@ impl AudioIo<f32> for Device {
 
 impl Device {
     fn start(graph: &Graph) -> (Self, AudioSide<f32>) {
-        let core = Core::new(Session::new(rate()), registry());
+        let mut types = registry();
+        types.insert(Witness).expect("a new name");
+        let core = Core::new(Session::new(rate()), types);
         let (control, audio) = core.start(graph).expect("a right graph");
         let device = Self {
             control,
@@ -509,6 +521,373 @@ fn cv_fades_if_all_but_the_first_of_three_edits_for_one_moment_come_late() {
     let (size, sample) = device.largest_step(1000);
     assert!(size < STEEPEST, "{size} at {sample}");
     assert_eq!(device.heard.last(), Some(&0.5));
+}
+
+/// What is heard if an effect comes behind another one with latency, and a second edit for the same sample
+/// takes that latency away. The level of the effect rises meanwhile. The second edit is sent
+/// during a call, and so arrives with the next one, which begins at this sample. Gives the device and
+/// how late that edit has applied.
+fn latency_that_comes_and_goes(arrives: usize, late: By, with_cv: bool) -> (Device, u64) {
+    let (before, first) = (vec![], vec![(3, Some(late)), (4, None)]);
+    let mut second = changes(&first, &vec![(4, None)]);
+    let mut first = changes(&before, &first);
+    if with_cv {
+        let to = Target::parameter(NodeId::new(4), LEVEL, CvAction::Moves);
+        let cv = Edge::new((NodeId::new(6), PLAIN_CV_OUT), to).with_gain(Ratio(-0.25 / 32.0));
+        let other = cv.clone().with_gain(Ratio(-0.5 / 32.0));
+        first.extend([
+            add(6, NodeSpec::new("follower")),
+            connect(into(6), way(SOURCE, 6)),
+            connect(7, cv),
+        ]);
+        second.push(lead(7, other));
+    }
+    let (mut device, mut audio) = Device::start(&graph(&before));
+    let rises = |control: &mut ControlSide<f32>| {
+        let level = NodeId::new(4);
+        let nothing = control.send_value(level, LEVEL, at(3000), Ratio(0.0));
+        nothing.expect("there is room");
+        let points = [Point::new(at(3600), Ratio(1.0), Shape::Linear)];
+        let rises = Curve::new(at(3000), points).expect("a possible curve");
+        let sent = control.send_curve(level, LEVEL, &rises);
+        sent.expect("there is room");
+    };
+    device.waiting = vec![
+        (0, edit(3000, first)),
+        (0, Box::new(rises)),
+        (2901, edit(3000, second)),
+    ];
+    device.send_due();
+    for frames in [2900, arrives - 2900, 5000] {
+        device.play(&mut audio, frames);
+    }
+    let applied = device.applied();
+    assert_eq!((applied.len(), applied[0]), (2, 3000));
+    (device, applied[1] - 3000)
+}
+
+#[test]
+fn latency_fades_if_an_edit_takes_it_away_that_should_have_come_with_the_node() {
+    for late in [By::Hundred, By::MoreThanAFade] {
+        for with_cv in [false, true] {
+            // In time, and so late that the node has heard the music later before.
+            for arrives in [2930, 3100, 3300, 3500, 3900] {
+                let (device, behind) = latency_that_comes_and_goes(arrives, late, with_cv);
+                assert_eq!(behind > 0, arrives > 3000, "{arrives}: {behind}");
+                let (size, sample) = device.largest_step(2000);
+                let about = (late, with_cv, arrives);
+                assert!(size < STEEPEST, "{about:?}: {size} at {sample}");
+            }
+        }
+    }
+}
+
+/// An edit that changes how much later new nodes hear the music.
+#[derive(Debug, Clone)]
+struct Turn {
+    /// The latency of what comes before them from then on.
+    late: Option<By>,
+    /// How much CV each of them hears from then on.
+    amount: f64,
+    /// How many samples after the edit before it this one is to apply.
+    after: usize,
+}
+
+fn turn() -> impl Strategy<Value = Turn> {
+    let late = prop_oneof![1 => Just(None), 4 => select(By::ALL).prop_map(Some)];
+    let after = prop_oneof![3 => Just(0), 1 => 1..300usize];
+    let turn = (late, -0.1..0.1, after);
+    turn.prop_map(|(late, amount, after)| Turn {
+        late,
+        amount,
+        after,
+    })
+}
+
+/// Gives the sum of all that it has heard: CV, a parameter, where the music is and how often it has jumped.
+/// So whatever was wrong once can be heard from then on. The first control step does not count, as that is
+/// before the edit that brings the node.
+struct Witness;
+
+impl NodeType for Witness {
+    type Settings = ();
+
+    fn name(&self) -> &'static str {
+        "witness"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn read(&self, _: &Values) -> Result<(), NodeError> {
+        Ok(())
+    }
+
+    fn describe(&self, (): &(), _: &Session) -> Result<NodeDescription, NodeError> {
+        let range = Ratio(-2.0)..=Ratio(2.0);
+        let level = Description::number(LEVEL, "What it does.", range, Ratio(1.0))?;
+        Ok(NodeDescription::new()
+            .with_audio_input(
+                IN,
+                "The sound that it hears.",
+                Channels::Fixed(Layout::mono()),
+            )
+            .with_cv_input(PLAIN_CV, "The value that it hears.")
+            .with_cv_output(PLAIN_CV_OUT, "The value that it gives.")
+            .with_parameters(Descriptions::parameters([level])?))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Witness {
+    fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(WitnessNode {
+            cv: start.place(PLAIN_CV)?,
+            level: start.place(LEVEL)?,
+            output: start.place(PLAIN_CV_OUT)?,
+            sum: None,
+        })
+    }
+}
+
+struct WitnessNode {
+    cv: Place<CvInput<Plain>>,
+    level: Place<Ratio>,
+    output: Place<CvOutput<Plain>>,
+    sum: Option<f64>,
+}
+
+impl<S: Sample> Node<S> for WitnessNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let transport = *stretch.transports().at_end();
+        let end = stretch.sample() + stretch.frames() as u64;
+        let end = Flicks::from_sample(end, stretch.session().rate());
+        let place = transport.position(end).as_quarter_notes_f64();
+        let changes = stretch.transports().changes.iter();
+        let jumps = changes.filter(|change| change.is_jump).count();
+        let jumps = f64::from(u8::try_from(jumps).expect("a few"));
+        let heard = place + jumps + stretch.parameter(self.level).now.0 + stretch.cv(self.cv).now.0;
+        let sum = self.sum.map_or(0.0, |sum| sum + heard);
+        self.sum = Some(sum);
+        stretch.set_cv(self.output, Plain(sum));
+    }
+}
+
+const TONE: u64 = 10;
+const WITNESS: u64 = 11;
+const WAVE: u64 = 20;
+/// This one is always there, and lets CV of the new nodes be heard.
+const TO_AUDIO: u64 = 21;
+
+/// What the new nodes hear after a number of edits, each edge with its place: CV for parameters and for an
+/// input, and sound that comes later. Without latency there is no sound, as that of a source always comes
+/// later by a control step.
+fn heard_after(turns: &[Turn]) -> BTreeMap<u64, Edge> {
+    let Some(last) = turns.last() else {
+        return BTreeMap::new();
+    };
+    let cv = |to| Edge::new((NodeId::new(WAVE), CV_OUT), to);
+    let amount = Ratio(last.amount);
+    let level = Target::parameter(NodeId::new(WITNESS), LEVEL, CvAction::Moves);
+    let pitch = Target::parameter(NodeId::new(TONE), PITCH, CvAction::Moves);
+    let input = (NodeId::new(WITNESS), PLAIN_CV).into();
+    let mut edges = BTreeMap::from([
+        (30, cv(level).with_gain(amount)),
+        (31, cv(pitch).with_gain(Semitones(20.0 * last.amount))),
+        (32, cv(input).with_gain(amount)),
+    ]);
+    if last.late.is_some() {
+        let late = 100 + turns.len() as u64;
+        let sidechain = (NodeId::new(TONE), SIDECHAIN);
+        edges.insert(33, Edge::new((NodeId::new(late), OUT), sidechain));
+        edges.insert(34, way(late, WITNESS));
+    }
+    edges
+}
+
+/// The edits. The first one brings the nodes, and all others change what these hear. The sound of the one
+/// that plays notes goes to a new sink, if it is to be heard.
+fn turned(turns: &[Turn], with_sound: bool) -> Vec<Vec<Change>> {
+    let mono = |name: &str| NodeSpec::new(name).with_setting(LAYOUT, Layout::mono());
+    let edits = (1..=turns.len()).map(|count| {
+        let (id, late) = (100 + count as u64, turns[count - 1].late);
+        let mut changes = Vec::new();
+        if late.is_some() {
+            changes.push(add(id, spec(late)));
+            changes.push(connect(into(id), way(SOURCE, id)));
+        }
+        if count == 1 {
+            changes.push(add(TONE, mono("tone")));
+            changes.push(add(WITNESS, NodeSpec::new("witness")));
+            let cv = (NodeId::new(WITNESS), PLAIN_CV_OUT);
+            let cv = Edge::new(cv, (NodeId::new(TO_AUDIO), PLAIN_CV));
+            changes.push(connect(40, cv));
+            if with_sound {
+                changes.push(add(50, mono(sink::NAME)));
+                changes.push(connect(51, way(TONE, 50)));
+            }
+        }
+        let mut before = heard_after(&turns[..count - 1]);
+        for (id, edge) in heard_after(&turns[..count]) {
+            changes.push(match before.remove(&id) {
+                Some(_) => lead(id, edge),
+                None => connect(id, edge),
+            });
+        }
+        let gone = before.into_keys().map(EdgeId::new);
+        changes.extend(gone.map(|id| Change::RemoveEdge { id }));
+        if count > 1 && turns[count - 2].late.is_some() {
+            changes.push(remove(id - 1));
+        }
+        changes
+    });
+    edits.collect()
+}
+
+/// What is heard of such edits, each of them for a time, and when they have applied. Some are sent during a
+/// call, and so arrive only when that is over, at this sample.
+fn play_turns(
+    edits: &[Vec<Change>],
+    times: &[usize],
+    (late, arrive): (usize, usize),
+) -> (Vec<f32>, Vec<usize>) {
+    let mut graph = graph(&vec![]);
+    for (id, name) in [(WAVE, "wave"), (TO_AUDIO, "to audio")] {
+        graph.nodes.insert(NodeId::new(id), NodeSpec::new(name));
+    }
+    let heard = way(TO_AUDIO, SINK);
+    graph.edges.insert(EdgeId::new(into(SINK)), heard);
+    let (mut device, mut audio) = Device::start(&graph);
+    let mut sent: Vec<_> = edits.iter().zip(times).collect();
+    let during = sent.split_off(sent.len() - late);
+    let mut sent: Vec<_> = sent.into_iter().map(|own| (0, own)).collect();
+    sent.extend(during.into_iter().map(|own| (901, own)));
+    let sent = sent.into_iter().map(|(sent, (changes, time))| {
+        let sending: (usize, Sending) = (sent, edit(*time, changes.clone()));
+        sending
+    });
+    device.waiting = sent.collect();
+    let transport = Transport::new(
+        rate(),
+        Tempo::from_bpm(120).expect("not 0"),
+        Meter::new(4, 4).expect("valid"),
+    );
+    let playing = transport.started(Flicks::ZERO);
+    device
+        .control
+        .send_transport(playing)
+        .expect("there is room");
+    let (first, begin) = (device.waiting[0].0, times[0]);
+    let play = move |control: &mut ControlSide<f32>| {
+        for (number, time) in (0..12u8).zip((begin..).step_by(97)) {
+            let start = NoteAction::Start {
+                id: NoteId(number.into()),
+                pitch: Pitch::new(60.0 + f64::from(number)).expect("in range"),
+                velocity: Amount::clamped(0.5),
+            };
+            let sent = control.send_note(NodeId::new(TONE), at(time), start);
+            sent.expect("there is room");
+        }
+        let points = [Point::new(at(begin + 900), Ratio(-1.0), Shape::Linear)];
+        let falls = Curve::new(at(begin), points).expect("a possible curve");
+        let sent = control.send_curve(NodeId::new(WITNESS), LEVEL, &falls);
+        sent.expect("there is room");
+    };
+    device.waiting.insert(1, (first, Box::new(play)));
+    device.send_due();
+    for until in [900, arrive, 5000] {
+        let frames = until - device.heard.len();
+        device.play(&mut audio, frames);
+    }
+    let applied = device.applied().into_iter();
+    let applied = applied.map(|at| usize::try_from(at).expect("a short time"));
+    let applied = applied.collect();
+    (device.heard, applied)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    #[test]
+    fn what_a_new_node_hears_later_depends_on_when_its_edits_apply(
+        turns in proptest::collection::vec(turn(), 2..5),
+        late in 1..4usize,
+        arrive in 901..2000usize,
+    ) {
+        let edits = turned(&turns, true);
+        let mut time = 1000;
+        let times: Vec<_> = turns.iter().map(|turn| {
+            time += turn.after;
+            time
+        }).collect();
+        let late = late.min(turns.len() - 1);
+        let (sound, applied) = play_turns(&edits, &times, (late, arrive));
+        prop_assert_eq!(applied.len(), edits.len());
+        let (in_time, again) = play_turns(&edits, &applied, (0, 901));
+        prop_assert_eq!(&again, &applied);
+        let differs = sound.iter().zip(&in_time).position(|(one, other)| (one - other).abs() > 0.0);
+        prop_assert_eq!(differs, None, "for {:?}, at {:?}", times, applied);
+    }
+
+    #[test]
+    fn edits_that_apply_with_the_one_that_brings_a_node_are_like_one_edit(
+        first in select(By::ALL),
+        turns in proptest::collection::vec(turn(), 1..4),
+        (later, after) in (turn(), 1..700usize),
+    ) {
+        // Behind latency from the beginning.
+        let first = Turn { late: Some(first), amount: 0.1, after: 0 };
+        let mut turns = [&[first], &turns[..]].concat();
+        // While it grows, there would be something to hear by the shorter one already.
+        turns.sort_by_key(|turn| std::cmp::Reverse(turn.late.map(By::samples)));
+        // The first control step is over before any of them applies, so there it counts how much CV comes.
+        for turn in &mut turns {
+            turn.amount = 0.1;
+        }
+        // One more takes the place of these before or after they have faded in.
+        turns.push(later);
+        let play = |turns: &[Turn]| {
+            // Without their sound, as each edit that lets it come through later lets it fade in.
+            let edits = turned(turns, false);
+            let mut times = vec![1000; turns.len()];
+            times[turns.len() - 1] += after;
+            let (heard, applied) = play_turns(&edits, &times, (0, 901));
+            assert_eq!(applied, times);
+            heard
+        };
+        let (many, one) = (play(&turns), play(&turns[turns.len() - 2..]));
+        // Sound that fades from an edge to itself is rounded.
+        let is_other = |(one, other): (&f32, &f32)| (one - other).abs() > 1e-5 * math::max(one.abs(), 1.0);
+        let differs = many.iter().zip(&one).position(is_other);
+        prop_assert_eq!(differs, None);
+    }
+}
+
+#[test]
+fn a_new_node_forgets_latency_that_goes_and_comes_back_before_it_is_heard() {
+    let turns = [Some(By::Twenty), None, Some(By::One)].map(|late| {
+        let (amount, after) = (0.1, 0);
+        Turn {
+            late,
+            amount,
+            after,
+        }
+    });
+    let play = |turns: &[Turn]| {
+        let edits = turned(turns, false);
+        play_turns(&edits, &vec![1000; turns.len()], (0, 901))
+    };
+    let (many, applied) = play(&turns);
+    assert_eq!(applied, [1000; 3]);
+    let (one, _) = play(&turns[2..]);
+    // Until then the sink, which was there before, fades from one latency to the next.
+    let [many, one] = [many, one].map(|heard| heard[1000 + 2 * FADE..].to_vec());
+    assert!(one.iter().any(|sample| *sample > 1.0));
+    let differs = many
+        .iter()
+        .zip(&one)
+        .position(|(one, other)| (one - other).abs() > 0.0);
+    assert_eq!(differs, None);
 }
 
 #[test]

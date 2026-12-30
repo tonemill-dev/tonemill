@@ -15,7 +15,7 @@ use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
 use tonemill_core::graph::{
-    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Target,
+    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Owner, Target,
 };
 use tonemill_core::math;
 use tonemill_core::node::{NodeDescription, Session, Signal};
@@ -700,7 +700,9 @@ impl Case {
             control,
             waiting: edits.into(),
             sent: Vec::new(),
+            graph: self.graph.clone(),
             latencies,
+            empty: Vec::new(),
         };
         for frames in calls.iter().cycle() {
             let first = player.device.first;
@@ -745,12 +747,9 @@ impl Case {
     /// Where the sound begins to differ from that of the same edits if each is sent long before, for
     /// the time at which it has applied.
     ///
-    /// There are three exceptions, and what follows from the control step of the first of them on is not
+    /// There are two exceptions, and what follows from the control step of the first of them on is not
     /// compared:
     ///
-    /// - New nodes count as if they had always been there for others that come at the same time. The
-    ///   core counts on that only for edits that were sent for one time, and only if none of these has
-    ///   applied before the others.
     /// - If a node hears the music less late from an edit on, what was taken away from it before ends
     ///   earlier as well. Whether that is so follows from the planned times.
     /// - Where effects change places, an edit exchanges more nodes if one that was replaced still fades at
@@ -770,21 +769,14 @@ impl Case {
         let in_time = self.play_meanwhile(&[SAMPLES], in_time.collect());
         let again = in_time.applied().into_iter().map(Some);
         let again = again.chain(repeat(None));
-        let mut last: Option<&Accepted<'_>> = None;
-        let (mut is_late, mut is_behind) = (false, false);
+        let mut is_late = false;
         let differs = applied.iter().zip(again).find(|(edit, again)| {
-            let is_planned_with = last.is_some_and(|last| last.planned == edit.planned);
-            let applies_with = last.is_some_and(|last| last.applied == edit.applied);
-            let falls_together = applies_with && (!is_planned_with || is_behind);
-            is_behind = is_planned_with && (is_behind || !applies_with);
             let is_same = again.as_ref().is_some_and(|again| {
                 (again.applied, again.fades) == (edit.applied, edit.fades)
                     && again.renewed == edit.renewed
             });
             is_late |= edit.applied != edit.planned;
-            let differs = falls_together || !is_same || is_late && edit.shortens;
-            last = Some(edit);
-            differs
+            !is_same || is_late && edit.shortens
         });
         // CV has one value for each step, and so differs from the beginning of the step on.
         let step = self.session.step().samples() as u64;
@@ -1124,8 +1116,11 @@ struct Meanwhile<'a> {
     control: ControlSide<f32>,
     waiting: VecDeque<Late<'a>>,
     sent: Vec<Accepted<'a>>,
-    /// Those after the last edit.
+    /// The graph after the last edit, and its latencies.
+    graph: Graph,
     latencies: BTreeMap<NodeId, Flicks>,
+    /// Where something was taken away, and nothing leads since.
+    empty: Vec<Target>,
 }
 
 fn latencies(control: &ControlSide<f32>, graph: &Graph) -> BTreeMap<NodeId, Flicks> {
@@ -1145,7 +1140,8 @@ struct Accepted<'a> {
     applied: u64,
     /// When its fades begin and end, from the time for which it was planned on.
     fades: [Flicks; 2],
-    /// Whether a node hears the music less late from then on.
+    /// Whether a node hears the music less late from then on, from which something was taken away
+    /// before.
     shortens: bool,
     /// The nodes that it exchanges without naming them.
     renewed: Vec<NodeId>,
@@ -1165,8 +1161,21 @@ impl<'a> Meanwhile<'a> {
             let sent = sent.expect("in order, and not too many");
             let sample = sent.at.sample(self.control.session().rate());
             let latencies = latencies(&self.control, &sent.graph);
-            let mut nodes = latencies.iter();
-            let shortens = nodes.any(|(id, latency)| Some(latency) < self.latencies.get(id));
+            let shortens = self.empty.iter().any(|to| {
+                let is_less = |(node, latency): (&NodeId, &Flicks)| {
+                    Some(latency) < self.latencies.get(node)
+                };
+                match to.end().of {
+                    Owner::Node(node) => latencies.get_key_value(&node).is_some_and(is_less),
+                    // It leads on to one of its nodes.
+                    Owner::Group(_) => latencies.iter().any(is_less),
+                }
+            });
+            let before = self.graph.edges.values().map(|edge| edge.to.clone());
+            self.empty.extend(before);
+            let is_empty = |to: &Target| sent.graph.edges.values().all(|edge| edge.to != *to);
+            self.empty.retain(is_empty);
+            self.graph = (*sent.graph).clone();
             self.latencies = latencies;
             self.sent.push(Accepted {
                 number: sent.number,
