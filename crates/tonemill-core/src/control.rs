@@ -1,5 +1,8 @@
 //! The control side: it checks, makes and frees, and sends to the audio side what is to be heard.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
@@ -19,7 +22,7 @@ use crate::graph::{EdgeId, Graph, Index, NodeId};
 use crate::heard::Heard;
 use crate::node::{AnyNode, EndLayouts, NodeDescription, NodeLayouts, Session, Start};
 use crate::parameter::{Descriptions, Key, ParameterType, Value, ValueError, Values};
-use crate::parts::{Accounts, Fade, Part, PartKind, Parts};
+use crate::parts::{Accounts, Emptied, Fade, Part, PartKind, Parts};
 use crate::queue::{Address, Back, Content, ControlEnd, Full, Message, Selected, queue};
 use crate::registry::{Make, Registry, TypeError};
 use crate::schedule::{GAIN, HandSize, describe_gain};
@@ -1012,7 +1015,10 @@ impl<S: Sample> ControlSide<S> {
                     self.collect_conditions();
                     let edit = transition.number;
                     self.first_not_over = edit.next();
-                    self.free(*transition);
+                    let emptied = self.free(*transition);
+                    let last = self.last().edit;
+                    self.accounts.rooms.wait_for(last, emptied);
+                    self.accounts.rooms.free_before(self.first_not_over);
                     if edit > EditNumber::FIRST {
                         self.report(Condition::EditOver { edit });
                     }
@@ -1025,7 +1031,10 @@ impl<S: Sample> ControlSide<S> {
                 }
                 Back::Unused(transition) => {
                     self.states.retain(|state| state.edit != transition.number);
-                    self.free(*transition);
+                    // Only this edit and later ones name what it would have brought. Those have come back before
+                    // it, and none can be sent until all that are withdrawn have.
+                    let emptied = self.free(*transition);
+                    self.accounts.rooms.free(emptied);
                 }
                 Back::Withdrawn(applied) => {
                     if let Some(from) = self.withdrawing_from.take() {
@@ -1096,7 +1105,8 @@ impl<S: Sample> ControlSide<S> {
         }
     }
 
-    fn free(&mut self, transition: Transition<S>) {
+    /// Frees what a transition has brought back, and gives the places in which nothing is any more.
+    fn free(&mut self, transition: Transition<S>) -> Emptied {
         // Otherwise its place in the queue is for its memory.
         let is_whole = transition.number > EditNumber::FIRST && transition.pasts.is_some();
         self.on_their_way -= transition.pasts.as_ref().map_or(0, |pasts| pasts.bytes);
@@ -1104,9 +1114,6 @@ impl<S: Sample> ControlSide<S> {
         for state in &mut self.states {
             state.parts.forget(&returned);
         }
-        let last = self.last().edit;
-        self.accounts.rooms.give(returned.emptied, last);
-        self.accounts.rooms.free(self.first_not_over);
         self.queue.free(returned.curves);
         if is_whole {
             self.queue.free_edit();
@@ -1114,6 +1121,7 @@ impl<S: Sample> ControlSide<S> {
         for condition in returned.conditions {
             self.report(condition);
         }
+        returned.emptied
     }
 
     /// What there is after all that was sent.

@@ -509,8 +509,8 @@ impl<T> IndexMut<Slot> for Places<T> {
     }
 }
 
-/// Which places are free, as the control side keeps account of them. A place is free again when what
-/// was in it has come back.
+/// Which places are free, as the control side keeps account of them. A place is free again once nobody names
+/// it any more: see [`Rooms`](crate::parts::Rooms).
 #[derive(Debug, Default)]
 pub(crate) struct Room {
     /// Places of all segments together.

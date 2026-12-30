@@ -21,14 +21,14 @@ fn a_place_is_free_once_all_edits_are_over_that_can_name_it() {
     let edits = edits();
     let mut rooms = Rooms::default();
     let [one, other] = [rooms.nodes.take_one(), rooms.nodes.take_one()];
-    rooms.give(emptied(one), edits[2]);
-    rooms.give(emptied(other), edits[3]);
+    rooms.wait_for(edits[2], emptied(one));
+    rooms.wait_for(edits[3], emptied(other));
     // The third edit still fades.
-    rooms.free(edits[2]);
+    rooms.free_before(edits[2]);
     let next = rooms.nodes.take_one();
     assert!(![one, other].contains(&next), "{next:?}");
-    rooms.free(edits[3]);
+    rooms.free_before(edits[3]);
     assert_eq!(rooms.nodes.take_one(), one);
-    rooms.free(edits[4]);
+    rooms.free_before(edits[4]);
     assert_eq!(rooms.nodes.take_one(), other);
 }

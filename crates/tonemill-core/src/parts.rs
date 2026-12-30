@@ -110,7 +110,8 @@ impl Names {
 pub(crate) struct Rooms {
     pub(crate) nodes: Room,
     pub(crate) values: Room,
-    /// Places with nothing in them that some edits can still name, those up to the one with this number.
+    /// Places with nothing in them that edits can still name which are not over, but none after the one with
+    /// this number.
     named: VecDeque<(EditNumber, Emptied)>,
 }
 
@@ -138,24 +139,29 @@ impl Rooms {
         self.values.make(values);
     }
 
-    /// Places have become empty after the edit with this number was sent, which is the last one so far. It and
-    /// those before it were made when something was there, so they can still lead to it.
-    pub(crate) fn give(&mut self, emptied: Emptied, last: EditNumber) {
+    /// Places have become empty while this edit is the last one that was sent and not withdrawn. It and those
+    /// before it were made when something was there, so they can still lead to it.
+    pub(crate) fn wait_for(&mut self, last: EditNumber, emptied: Emptied) {
         self.named.push_back((last, emptied));
     }
 
-    /// All edits before this one are over or were withdrawn. What only they name can have something else in it.
-    pub(crate) fn free(&mut self, first: EditNumber) {
+    /// All edits before this one are over or were withdrawn, so nobody names what waits for them.
+    pub(crate) fn free_before(&mut self, first: EditNumber) {
         while self.named.front().is_some_and(|(last, _)| *last < first) {
             let Some((_, emptied)) = self.named.pop_front() else {
                 return;
             };
-            for slot in emptied.nodes {
-                self.nodes.give(slot.into());
-            }
-            for slots in emptied.values {
-                self.values.give(slots);
-            }
+            self.free(emptied);
+        }
+    }
+
+    /// Something else can come into these places, as nobody names them any more.
+    pub(crate) fn free(&mut self, emptied: Emptied) {
+        for slot in emptied.nodes {
+            self.nodes.give(slot.into());
+        }
+        for slots in emptied.values {
+            self.values.give(slots);
         }
     }
 }
