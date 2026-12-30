@@ -1,5 +1,5 @@
-//! What the struck instrument, the piano and the drum kit share: what is heard of a partial, and the
-//! sounds of all strikes.
+//! What the struck instrument, the piano, the drum kit and tuned noise share: what is heard of a partial,
+//! and the sounds of all strikes.
 
 use tonemill_core::node::Activity;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
@@ -173,6 +173,11 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
     /// The same to look at it.
     pub(crate) fn peek(&self, place: usize) -> &T {
         &self.all[place].0
+    }
+
+    /// Whether the sound in a place has given way to another one, and is gone in a moment.
+    pub(crate) fn is_fading(&self, place: usize) -> bool {
+        matches!(self.all[place].1, Stage::Fading(_))
     }
 
     /// The sounds in all places, among them what is left in free ones.

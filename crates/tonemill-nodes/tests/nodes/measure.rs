@@ -1,6 +1,6 @@
 //! Measuring what only nodes do to a sound.
 
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use tonemill_core::{ControlStep, math};
 use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
@@ -69,4 +69,53 @@ pub(crate) fn lines(sound: &[f64], hz: u32, [low, high]: [f64; 2]) -> Vec<f64> {
         (low..high).contains(&here)
     });
     within.map(|(_, level)| level * level).collect()
+}
+
+/// How the power of a sound is spread over the pitches.
+pub(crate) struct Powers {
+    /// The power around each multiple of `apart`, in hertz.
+    lines: Vec<f64>,
+    apart: f64,
+}
+
+impl Powers {
+    pub(crate) fn new(sound: &[f64], hz: u32) -> Self {
+        const LENGTH: usize = 1 << 14;
+
+        let parts = sound.chunks_exact(LENGTH);
+        // The window leaves 3/8 of the power, and a line stands for that of a sine.
+        let share = 1.0 / (0.75 * number(parts.len()));
+        let mut powers = vec![0.0; LENGTH / 2 + 1];
+        for part in parts {
+            // It keeps strong lows out of the highs.
+            let window = part.iter().enumerate().map(|(place, sample)| {
+                let sine = math::sin(PI * number(place) / number(LENGTH));
+                sample * sine * sine
+            });
+            let lines = spectrum(&window.collect::<Vec<_>>());
+            for (power, line) in powers.iter_mut().zip(lines) {
+                *power += share * line * line;
+            }
+        }
+        Self {
+            lines: powers,
+            apart: f64::from(hz) / number(LENGTH),
+        }
+    }
+
+    /// The mean power of a hertz between two pitches, in decibels.
+    pub(crate) fn density(&self, [low, high]: [f64; 2]) -> f64 {
+        let lines = self.lines.iter().enumerate();
+        let lines = lines.filter(|(line, _)| (low..high).contains(&(number(*line) * self.apart)));
+        let power: f64 = lines.map(|(_, power)| power).sum();
+        0.5 * db(power / (high - low))
+    }
+}
+
+/// How much of one sound is in another, from -1 to 1.
+pub(crate) fn likeness(one: &[f64], other: &[f64]) -> f64 {
+    let product = |one: &[f64], other: &[f64]| -> f64 {
+        one.iter().zip(other).map(|(one, other)| one * other).sum()
+    };
+    product(one, other) / (product(one, one) * product(other, other)).sqrt()
 }

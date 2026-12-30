@@ -5,7 +5,8 @@ use tonemill::nodes::drums::Drums;
 use tonemill::nodes::piano::Piano;
 use tonemill::nodes::struck::Struck;
 use tonemill::nodes::synthesizer::Synthesizer;
-use tonemill::nodes::{drums, piano, struck, synthesizer};
+use tonemill::nodes::tuned_noise::TunedNoise;
+use tonemill::nodes::{drums, piano, struck, synthesizer, tuned_noise};
 use tonemill::parameter::Key;
 use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
@@ -156,6 +157,34 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("velocity", "Notes and level"),
             ("pressure", PRESSED_KEYS),
             ("width", "Notes and level"),
+        ],
+    },
+    Instrument {
+        name: tuned_noise::NAME,
+        add: |types| types.insert(TunedNoise),
+        melodies: TUNES,
+        is_kit: false,
+        pedal: None,
+        suggestions: &[
+            ("", "Chords"),
+            ("blown-pipes", "Slow line"),
+            ("whispered-chords", "Short chords"),
+            ("night-wind", "Long note"),
+            ("half-voice", "Chords"),
+            ("thin-ice", "Slow line"),
+            ("deep-pipe", "Low line"),
+            ("air", "Slow chords"),
+            ("wind harps", "Slow chords"),
+        ],
+        headings: &[
+            ("voices", "Notes and level"),
+            ("band tuning", "Bands"),
+            ("movement", "Movement"),
+            ("width", "Notes and level"),
+            ("attack", "Envelope"),
+            ("velocity to level", "Notes and level"),
+            ("pressure to level", PRESSED_KEYS),
+            ("level", "Notes and level"),
         ],
     },
     Instrument {

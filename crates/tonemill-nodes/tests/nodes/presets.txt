@@ -136,3 +136,14 @@ synthesizer
   warm-pad
   whistling-filter
   woody-bass
+tuned noise
+  blown-pipes
+  deep-pipe
+  far-breath
+  half-voice
+  hollow-harp
+  night-wind
+  thin-ice
+  tides
+  whispered-chords
+  wind-harp

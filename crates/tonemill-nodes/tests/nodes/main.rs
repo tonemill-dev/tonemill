@@ -25,3 +25,4 @@ mod struck;
 #[path = "../tools/support.rs"]
 mod support;
 mod synthesizer;
+mod tuned_noise;

@@ -2,8 +2,9 @@
 
 use std::f64::consts::{FRAC_PI_4, SQRT_2, TAU};
 
-use tonemill_core::{Sample, SampleRate, Side, math};
+use tonemill_core::{ControlStep, Sample, SampleRate, Side, math};
 
+use crate::common::Following;
 use crate::strike::audible;
 use crate::tools::{QUIETEST, TIMES, Voices, number, settle};
 
@@ -48,24 +49,16 @@ pub(super) struct Pace {
     pub(super) rate: f64,
     /// Its samples.
     step: usize,
-    /// The part of its way that a level still has before it.
-    late: f64,
+    pub(super) following: Following,
 }
 
 impl Pace {
-    pub(super) fn new(rate: SampleRate, step: usize) -> Self {
-        /// The seconds after which 37% of the way are left. A leap would tick.
-        const GLIDE: f64 = 0.01;
-
-        let rate = f64::from(rate.hz());
-        let late = math::exp(-number(step) / (GLIDE * rate));
-        Self { rate, step, late }
-    }
-
-    /// Lets a level go towards another one. If nothing can tick it is there at once.
-    pub(super) fn glide(&self, level: f64, wanted: f64, at_once: bool) -> f64 {
-        let late = if at_once { 0.0 } else { self.late };
-        wanted + (level - wanted) * late
+    pub(super) fn new(rate: SampleRate, step: ControlStep) -> Self {
+        Self {
+            rate: f64::from(rate.hz()),
+            step: step.samples(),
+            following: Following::new(rate, step),
+        }
     }
 }
 
@@ -295,7 +288,8 @@ impl Ring {
                 };
                 let below = math::clamp((0.5 - pitches[lane] / pace.rate) / LAST, 0.0, 1.0);
                 let wanted = pan * shared.levels[lane] * audible(pitches[lane]) * below;
-                pace.glide(channel.levels[lane], wanted, self.is_silent)
+                pace.following
+                    .go(channel.levels[lane], wanted, self.is_silent)
             });
             let to = std::array::from_fn(|lane| channel.levels[lane] * self.gains[lane]);
             let from = if self.is_silent { to } else { from };
@@ -378,7 +372,7 @@ impl Ring {
             for (part, power) in [self.came[lane], ringing[lane]].into_iter().enumerate() {
                 let mean = &mut self.means[part][lane];
                 *mean = power + (*mean - power) * (self.left * self.left);
-                self.even[part][lane] = pace.glide(self.even[part][lane], *mean, false);
+                self.even[part][lane] = pace.following.go(self.even[part][lane], *mean, false);
             }
         }
 

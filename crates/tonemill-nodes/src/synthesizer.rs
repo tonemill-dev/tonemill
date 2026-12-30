@@ -51,7 +51,7 @@ use tonemill_core::{Layout, Sample};
 
 use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
-use crate::common::{level, ratio, semitones};
+use crate::common::{decibels, level, octaves, ratio, seconds, semitones};
 pub use crate::tools::SlowWave;
 use crate::tools::{GlideNotes, GlideTime, NoiseColour, Slope, VoiceMode};
 use instrument::Running;
@@ -428,41 +428,6 @@ impl NodeType for Synthesizer {
 }
 
 type Described = Result<Vec<Description>, NodeError>;
-
-/// A number of decibels from 0 on.
-fn decibels(
-    key: Key<Decibels>,
-    text: &'static str,
-    highest: f64,
-    default: f64,
-) -> Result<Description, NodeError> {
-    let range = Decibels(0.0)..=Decibels(highest);
-    let number = Description::number(key, text, range, Decibels(default))?;
-    Ok(number.in_steps_of(Decibels(0.1))?)
-}
-
-fn octaves(
-    key: Key<Octaves>,
-    text: &'static str,
-    range: [f64; 2],
-    default: f64,
-) -> Result<Description, NodeError> {
-    let range = Octaves(range[0])..=Octaves(range[1]);
-    let number = Description::number(key, text, range, Octaves(default))?;
-    Ok(number.in_steps_of(Octaves(0.1))?)
-}
-
-fn seconds(
-    key: Key<Seconds>,
-    text: &'static str,
-    range: [f64; 2],
-    step: f64,
-    default: f64,
-) -> Result<Description, NodeError> {
-    let range = Seconds(range[0])..=Seconds(range[1]);
-    let number = Description::number(key, text, range, Seconds(default))?;
-    Ok(number.logarithmic()?.in_steps_of(Seconds(step))?)
-}
 
 /// How notes follow each other.
 fn playing() -> Described {

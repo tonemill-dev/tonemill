@@ -317,6 +317,25 @@ synthesizer, late by 0
   parameter "timbre to cutoff": 0 to 6 octaves, by 0.1 octaves; 2
   parameter "timbre to width": 0 to 0.48 ratio, by 0.01 ratio; 0.2
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
+tuned noise, late by 0
+  input "notes": notes
+  output "out": audio in stereo
+  setting "voices": 1 to 64; 16
+  parameter "band tuning", 4 times: -24 to 48 semitones, by 1 semitones; 0, 12, 24, 36
+  parameter "band level", 4 times: -inf to 0 decibels, by 0.1 decibels; 0, -2, -7, -15
+  parameter "ringing": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "bandwidth": 50 to 500 hertz, logarithmic, by 1 hertz; 70
+  parameter "high cut": 100 to 40000 hertz, logarithmic, by 1 hertz; 1800
+  parameter "movement": 0 to 1 ratio, by 0.01 ratio; 0.5
+  parameter "gusts": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "movement time": 1 to 300 seconds, logarithmic, by 0.1 seconds; 24
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.9
+  parameter "attack": 0.001 to 30 seconds, logarithmic, by 0.001 seconds; 0.3
+  parameter "release": 0.001 to 60 seconds, logarithmic, by 0.001 seconds; 1.5
+  parameter "velocity to level": 0 to 60 decibels, by 0.1 decibels; 20
+  parameter "pressure to level": 0 to 24 decibels, by 0.1 decibels; 6
+  parameter "timbre to high cut": 0 to 6 octaves, by 0.1 octaves; 2
+  parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
 slow oscillator, late by 0
   input "notes": notes
   output "out": CV in plain number

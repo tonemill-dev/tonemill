@@ -31,6 +31,7 @@ use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::struck::Struck;
 use tonemill_nodes::synthesizer::Synthesizer;
+use tonemill_nodes::tuned_noise::TunedNoise;
 
 fn value(kind: &Kind, value: Option<&Value>) -> String {
     match value {
@@ -214,6 +215,7 @@ fn every_type() -> Vec<Shown> {
         show::<Piano>(&first),
         show::<Struck>(&first),
         show::<Synthesizer>(&first),
+        show::<TunedNoise>(&first),
         show::<SlowOscillator>(&first),
         show::<Envelope>(&first),
         show::<Follower>(&first),

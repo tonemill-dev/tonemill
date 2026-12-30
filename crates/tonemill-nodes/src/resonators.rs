@@ -12,6 +12,9 @@
 //!     .with_value(resonators::RELEASE, Seconds(6.0))
 //!     .with_value(resonators::FIFTH, Ratio(0.6));
 //! ```
+//!
+//! If nothing but plain noise is to go in, [`tuned_noise`](crate::tuned_noise) makes its own. It costs less,
+//! stays equally loud, and can also be a breath.
 
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
@@ -209,7 +212,7 @@ impl<S: Sample> MakeNode<S> for Resonators {
                 start.place(MIX)?,
             ],
             step,
-            pace: Pace::new(rate, step.samples()),
+            pace: Pace::new(rate, step),
             mix: Gliding::default(),
             shared: Shared::default(),
             is_silent: true,
@@ -312,13 +315,20 @@ impl<S: Sample> Node<S> for Running<S> {
         // Each note follows them in the same way, so that a leap begins without a corner either.
         let wanted = levels(octaves, fifth, brightness);
         let before = self.shared.levels;
-        let glide = |lane| self.pace.glide(before[lane], wanted[lane], self.is_silent);
+        let glide = |lane| {
+            self.pace
+                .following
+                .go(before[lane], wanted[lane], self.is_silent)
+        };
         self.shared = Shared {
             decay,
             release,
             width,
             levels: std::array::from_fn(glide),
-            crowd: self.pace.glide(self.shared.crowd, crowd, self.is_silent),
+            crowd: self
+                .pace
+                .following
+                .go(self.shared.crowd, crowd, self.is_silent),
         };
 
         let end = controls.sample() + self.step.samples() as u64;

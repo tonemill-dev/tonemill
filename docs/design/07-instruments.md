@@ -36,6 +36,8 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 | Piano | Hammer, strings and one soundboard, computed from what is known of them | Many long notes at once, a pedal, an instrument that is the same in every session |
 | Drum kit | A sound for each pitch: tuned decay, noise, click | Exact attacks, chance, noise at every rate |
 
+**Tuned noise** is a fifth one, for breaths of air at the pitch of a note and for strings in the wind. None of the four can make it: the synthesizer has a single filter for each voice, and its noise trembles once that is narrow.
+
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
 **Noise without notes.** Wind, surf and the air of a room have no notes. The node `noise` sounds as long as it is in a graph, and its level is a parameter that a curve, a hand or an envelope moves.
@@ -54,15 +56,19 @@ In `crates/tonemill-nodes/src`:
 | `tools/noise.rs` | White noise, pink noise, which has the same strength in each octave, and brown noise, which is darker still. All sound equally loud at every rate |
 | `tools/moving_noise.rs` | Noise for left and right whose colour moves and whose loudness stays |
 | `tools/partials.rs` | Many decaying sines at once |
+| `tools/carriers.rs` | Sines that carry something slow, such as noise: two gains for each side move the level and the phase |
+| `tools/slow_noise.rs` | The noise that a sine carries, which makes a band around its pitch |
+| `tools/meetings.rs` | Which tones of a chord give way, as they would tremble with a stronger one |
 | `tools/burst.rs` | Short noise, as of a stick or of wires |
 | `tools/tail.rs` | The ends of voices that lost their place |
-| `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs` | One instrument each, with a folder for its parts |
+| `sustained.rs` | The sound of a note that lasts, made of such sines, and which of its tones give way |
+| `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs`, `tuned_noise.rs` | One instrument each, with a folder for its parts |
 | `noise.rs` | The node for noise |
 | `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
 | `piano/strings.rs`, `piano/board.rs`, `piano/sound.rs` | The keys with their strings and hammers, the soundboard, and the sound of one note |
-| `strike.rs` | What the struck instrument, the piano and the drum kit share |
+| `strike.rs` | What the struck instrument, the piano, the drum kit and tuned noise share |
 
 ## Boundaries and contracts
 
@@ -84,6 +90,7 @@ In `crates/tonemill-nodes/src`:
 | Struck | Damps the note | Changes its brightness |
 | Piano | Damps the note, with a depth that begins at 0, as a key does nothing more once it is down | Changes its brightness |
 | Drum kit | Chokes the sound | Moves its tone |
+| Tuned noise | Raises the level | Moves the high cut |
 
 **Chords** in the note signal are ignored by these instruments. They are there for nodes that follow the harmony.
 
@@ -200,6 +207,20 @@ Noise in stereo with a slope from white, at 0 dB for each octave, over pink to b
 
 It has no input that could wake it, so it never rests. While its level is silence it computes no sound, and what was heard before has no part in what follows.
 
+### Tuned noise
+
+Each note has four bands of noise. Each lies so many semitones above or below the note, by default at the note and its octaves. A band is air, from 50 to 500 Hz wide, or rings, which makes it a tone that swells and fades by chance. One parameter fades between both, at the same power. No band has a width in between, because noise in a band of some hertz trembles.
+
+The [resonators](06-effects.md) make something close to it from the sound that they hear, and are the ones to take if that is a drum, a voice or a mix. Tuned noise makes its own noise. It costs a fraction of plain noise through the resonators, keeps its loudness, and can be as wide as a breath.
+
+**Bands as sines.** Noise around a pitch is a sine whose level and phase move slowly at random. So what is random needs about a thousand values in a second, with lines between them, and for each sample only sines are computed. A bend turns the sines faster, and nothing rings in a filter that moves.
+
+**Loudness.** Only the level is a volume, as in the node `noise`. A note is as loud with one band as with four, dark or bright, as air or ringing. A chord is about as loud as its loudest note, as in the resonators.
+
+**Movement.** Each band of each note swells and fades by itself. Gusts do the same with each of the four bands in all notes together. Both have one pace.
+
+**Notes that beat.** Where ringing bands of two notes are so close that they would tremble with each other, the weaker one fades within about two seconds, and comes back once it is alone. A note that comes slowly counts for as much as is heard of it, and one that has ended for little. Air trembles anyway, so there nothing gives way.
+
 ## Critical procedures
 
 **Taking a voice** (protects exact attacks without clicks).
@@ -224,6 +245,7 @@ It has no input that could wake it, so it never rests. While its level is silenc
 | Four instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
 | A piano of its own | A material of the struck instrument; recordings | What makes a piano is what its parts do to each other: hammer and string, strings and bridge, all notes and one soundboard. A list of partials for each note has none of this. Recordings need files and memory |
 | A node for noise without notes | Noise as an instrument with voices; the noise of the synthesizer | Wind has no beginning that a note could give. Held notes would each add a noise of their own, and a player would have to hold one all the time. The synthesizer has three colours and no movement in them, and computes much that such a noise does not need |
+| Tuned noise as an instrument | More noise in the synthesizer; only a recipe of `noise` and resonators | Four bands with swells of their own are more than one filter can give. The recipe rings, but gives no breath, its loudness follows the chord, and a scene of several costs too much |
 | Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
 
 Smaller choices: [decisions file](07-instruments.decisions.md).
@@ -240,6 +262,7 @@ Smaller choices: [decisions file](07-instruments.decisions.md).
 | `tools/noise.rs` | Strength in each octave at every rate; the same chance gives the same noise | 95% |
 | `tools/partials.rs` | Pitch and decay over a minute, in both sample types | 95% |
 | `noise.rs` | The slope and the cuts at every rate, the same loudness whatever moves, no tick and no burst when a parameter leaps | 90% |
+| `tuned_noise.rs` | Where the bands lie and how wide they are at every rate, the same loudness whatever moves, which bands give way, no tick when a parameter leaps | 90% |
 | Each instrument | Its parameters at their ends, its modes, notes with changes | 90% |
 
 **Integration tests**
