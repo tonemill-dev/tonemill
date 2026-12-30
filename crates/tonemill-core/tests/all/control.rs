@@ -624,6 +624,39 @@ fn a_device_gets_only_numbers() {
     );
 }
 
+/// A new instrument that begins with a note is whole from its first sample on, while what was there
+/// before still goes. Each of them alone is no more than a sample can be.
+#[test]
+fn a_fade_gives_only_numbers() {
+    let mut graph = microphone();
+    let way = graph.edges.get_mut(&WAY).expect("it is there");
+    way.gain = Ratio(3e38).into();
+    let (mut control, mut audio) = core().start(&graph).expect("a right graph");
+    let edit = Edit::new([
+        Change::AddNode {
+            id: VOICE,
+            node: mono("tone").with_value(PITCH, Hertz(20.0)),
+            group: None,
+        },
+        Change::ReplaceEdge {
+            id: WAY,
+            edge: Edge::new((VOICE, OUT), (SINK, sink::IN)).with_gain(Ratio(1e37)),
+        },
+    ]);
+    let preparer = control.preparer().expect("nothing is withdrawn");
+    let edit = preparer.prepare(edit).expect("it makes sense");
+    let moment = 2 * FADE;
+    control.send_edit(edit, at(moment as u64)).expect("room");
+    let sent = control.send_note(VOICE, at(moment as u64), start(0));
+    sent.expect("room");
+    let sound = play(&mut audio, 4 * FADE);
+    assert_eq!(sound[moment - 1], 3e38);
+    assert_eq!(sound[moment], 0.0);
+    assert!(sound.iter().all(|sample| sample.is_finite()));
+    assert!(sound[moment + FADE..].iter().all(|sample| *sample > 9e37));
+    assert_eq!(faults(&mut control, SINK), [Phase::Begins]);
+}
+
 #[test]
 fn a_node_that_goes_says_what_became_of_its_notes_and_faults() {
     let mut graph = microphone();
