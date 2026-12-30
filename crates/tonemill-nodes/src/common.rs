@@ -8,12 +8,12 @@ use tonemill_core::node::{
     Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Key};
-use tonemill_core::unit::{Decibels, Hertz, QuarterNotes, Ratio, Seconds, Semitones};
+use tonemill_core::unit::{Decibels, Hertz, Octaves, QuarterNotes, Ratio, Seconds, Semitones};
 use tonemill_core::{
     Audio, AudioBuffer, AudioMut, Channel, ControlStep, Flicks, Line, Sample, SampleRate, math,
 };
 
-use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand};
+use crate::tools::{Band, DelayLine, Filter, FilterKind, Memory, MovingBand, QUIETEST, number};
 
 /// The sound that a node hears.
 pub const IN: Key<AudioInput> = Key::new("in");
@@ -129,6 +129,43 @@ pub(crate) fn semitones(
     let range = Semitones(low)..=Semitones(high);
     let interval = Description::number(key, text, range, Semitones(default))?;
     Ok(interval.in_steps_of(Semitones(step))?)
+}
+
+/// Describes how many decibels something changes.
+pub(crate) fn decibels(
+    key: Key<Decibels>,
+    text: &'static str,
+    highest: f64,
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Decibels(0.0)..=Decibels(highest);
+    let number = Description::number(key, text, range, Decibels(default))?;
+    Ok(number.in_steps_of(Decibels(0.1))?)
+}
+
+/// Describes how many octaves something moves.
+pub(crate) fn octaves(
+    key: Key<Octaves>,
+    text: &'static str,
+    range: [f64; 2],
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Octaves(range[0])..=Octaves(range[1]);
+    let number = Description::number(key, text, range, Octaves(default))?;
+    Ok(number.in_steps_of(Octaves(0.1))?)
+}
+
+/// Describes a time.
+pub(crate) fn seconds(
+    key: Key<Seconds>,
+    text: &'static str,
+    range: [f64; 2],
+    step: f64,
+    default: f64,
+) -> Result<Description, NodeError> {
+    let range = Seconds(range[0])..=Seconds(range[1]);
+    let number = Description::number(key, text, range, Seconds(default))?;
+    Ok(number.logarithmic()?.in_steps_of(Seconds(step))?)
 }
 
 /// The samples that come closest to a time.
@@ -273,6 +310,36 @@ impl Gliding {
 
     pub(crate) fn line<S: Sample>(self, step: ControlStep) -> Line<S> {
         line(self.way, step)
+    }
+}
+
+/// Lets levels follow others so softly that nothing ticks, whenever they leap.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Following {
+    /// The part of its way that a level still has before it after a control step.
+    late: f64,
+}
+
+impl Following {
+    pub(crate) fn new(rate: SampleRate, step: ControlStep) -> Self {
+        /// The seconds after which 37% of the way are left. A leap would tick.
+        const GLIDE: f64 = 0.01;
+
+        let samples = GLIDE * f64::from(rate.hz());
+        Self {
+            late: math::exp(-number(step.samples()) / samples),
+        }
+    }
+
+    /// Goes on for a control step. If nothing can tick it is there at once.
+    pub(crate) fn go(self, level: f64, wanted: f64, at_once: bool) -> f64 {
+        let late = if at_once { 0.0 } else { self.late };
+        let away = (level - wanted) * late;
+        if away.abs() < QUIETEST {
+            wanted
+        } else {
+            wanted + away
+        }
     }
 }
 

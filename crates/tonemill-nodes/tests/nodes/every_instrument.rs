@@ -16,6 +16,7 @@ use tonemill_nodes::piano::{self, Piano};
 use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::struck::{self, Material, Struck};
 use tonemill_nodes::synthesizer::{self, Synthesizer};
+use tonemill_nodes::tuned_noise::{self, TunedNoise};
 
 use crate::every_node::{bits, differs, digest, sessions, slices, sounds};
 use crate::rig::{NODE, Rig, Way, chance};
@@ -83,6 +84,14 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         }),
         ("resonators with two voices", |session| {
             Rig::in_session::<Resonators>(session, Layout::stereo()).set(resonators::VOICES, 2)
+        }),
+        ("tuned noise", |session| {
+            Rig::in_session::<TunedNoise>(session, Layout::stereo()).still(tuned_noise::ATTACK)
+        }),
+        ("tuned noise with two voices", |session| {
+            Rig::in_session::<TunedNoise>(session, Layout::stereo())
+                .set(tuned_noise::VOICES, 2)
+                .still(tuned_noise::ATTACK)
         }),
     ]
 }
@@ -185,7 +194,10 @@ fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
             let whole = run(Way::Whole);
             for channel in &whole.sound {
                 let loudest = channel.iter().map(|one| one.abs()).fold(S::ZERO, math::max);
-                assert!(loudest > S::from_f64(0.01), "{what}");
+                // With two voices, most notes of tuned noise lose their place before they have come.
+                let is_soft = name == "tuned noise with two voices";
+                let least = if is_soft { 0.003 } else { 0.01 };
+                assert!(loudest > S::from_f64(least), "{what}: {loudest:?}");
             }
             let whole = bits(&whole);
             let other = bits(&run(Way::CutAndSkipped));
@@ -206,7 +218,7 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 10] = [
+const DIGESTS: [&str; 12] = [
     "piano: 3F98739B4B4E08BE",
     "piano with two voices: A42314D622806939",
     "struck: 5E6D3A38CD7480EB",
@@ -217,6 +229,8 @@ const DIGESTS: [&str; 10] = [
     "synthesizer with two voices: C865E523A99A90A4",
     "synthesizer without drive: 37B6AFF87FA297AA",
     "resonators with two voices: 1A9F7F19FF2F4143",
+    "tuned noise: 787EF04A290E8355",
+    "tuned noise with two voices: 90F81F0E144E84BC",
 ];
 
 #[test]
@@ -362,11 +376,12 @@ fn a_thousand_notes_at_once_stay_in_bounds() {
             let highest = channel
                 .iter()
                 .fold(0.0, |most, one| math::max(most, one.abs()));
-            // The resonators ring out of white noise, of which only a small part is near a pitch.
-            let least = if name.starts_with("resonators") {
-                0.02
-            } else {
-                0.05
+            // The resonators ring out of white noise, of which only a small part is near a pitch, and tuned
+            // noise takes longer to come.
+            let least = match name {
+                name if name.starts_with("resonators") => 0.02,
+                name if name.starts_with("tuned noise") => 0.01,
+                _ => 0.05,
             };
             assert!((least..8.0).contains(&highest), "{name}: {highest}");
         }

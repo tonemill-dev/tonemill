@@ -39,3 +39,9 @@
 | 35 | Left and right share the lows of the node `noise` below 200 Hz | noise | Lows that differ get lost in mono, and brown noise is nearly all lows. Two simple filters that add up to the whole keep the power at any width |
 | 36 | The node `noise` has no presets | noise | An application that shows presets plays them with notes, which it does not hear. The documentation shows one use |
 | 37 | The cuts of the node `noise` glide, and the level acts behind them | noise | A high cut that opened at once would let out white noise with the gain that suited what little was left before |
+| 38 | Two simple low-passes in a row shape a band of tuned noise | tuned noise | With one, the skirts of low bands reach far into the highs and hiss. More would cost as much again for what nobody hears |
+| 39 | A band is never wider than its pitch in hertz | tuned noise | Around a low note it would reach below 0 Hz and rumble |
+| 40 | The high cut of tuned noise is a gain for each band | tuned noise | A filter behind the bands would shape next to nothing within one, and cost more. The gain follows each note, so its loudness can be made up for |
+| 41 | A ringing band is 0.3 Hz wide, and there is no parameter for it | tuned noise | It swells within some seconds. Narrower ones stand still, and wider ones tremble |
+| 42 | Which bands give way is looked for when a note starts and four times a second. Of two that are equally strong the lower one stays | tuned noise | One that gives way fades within about two seconds, so more often would not be heard. The lower one carries the chord |
+| 43 | A sine and the noise that it carries are two tools | tuned noise | A second sine close by is a level and a phase that move slowly as well, so the same sines can carry it |

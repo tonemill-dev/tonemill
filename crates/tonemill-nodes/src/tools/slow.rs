@@ -147,6 +147,11 @@ impl Swings {
         self.0.begin(time.map(|time| 1.0 / time), seconds, None);
     }
 
+    /// Begins anew with a note that nothing came before.
+    pub(crate) fn restart(&mut self) {
+        self.0.restart(0.0, None);
+    }
+
     /// Where one of them is at the end of the control step, from -1 to 1. Chance says where each
     /// began.
     pub(crate) fn value(&self, member: usize, chance: Chance) -> f64 {
@@ -158,6 +163,13 @@ impl Swings {
         let phase = self.0.at(1.0) * pace + begin;
         self.0.value(SlowWave::Sine, phase, chance)
     }
+}
+
+/// The gain of something that swells and fades with a swing from -1 to 1. Its mean power is 1.
+pub(crate) fn swell(depth: f64, swing: f64) -> f64 {
+    let middle = 1.0 - 0.5 * depth;
+    let power = middle * middle + 0.125 * depth * depth;
+    (middle + 0.5 * depth * swing) / power.sqrt()
 }
 
 /// From -1 to 1, and back within the step at the end.

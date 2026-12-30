@@ -17,8 +17,10 @@ pub mod reverb;
 pub mod saturation;
 mod strike;
 pub mod struck;
+mod sustained;
 pub mod synthesizer;
 pub mod tools;
+pub mod tuned_noise;
 
 use tonemill_core::Sample;
 use tonemill_core::registry::{Registry, RegistryError};
@@ -68,5 +70,6 @@ fn fill<S: Sample>() -> Result<Registry<S>, RegistryError> {
     types.insert(saturation::Saturation)?;
     types.insert(struck::Struck)?;
     types.insert(synthesizer::Synthesizer::default())?;
+    types.insert(tuned_noise::TunedNoise)?;
     Ok(types)
 }

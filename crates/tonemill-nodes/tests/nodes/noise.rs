@@ -11,9 +11,9 @@ use tonemill_nodes::noise::{
     COLOUR, HIGH_CUT, LEVEL, LOW_CUT, MOVEMENT, MOVEMENT_TIME, Noise, WIDTH,
 };
 
-use crate::measure::tick;
+use crate::measure::{Powers, likeness, tick};
 use crate::rig::{NODE, Rig};
-use crate::support::{db, number, spectrum};
+use crate::support::{db, number};
 
 const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
 
@@ -35,47 +35,6 @@ fn heard(rig: Rig<f64>, samples: usize) -> [Vec<f64>; 2] {
     let sides = sound.map(|channel| channel[first..first + samples].to_vec());
     let sides = sides.collect::<Vec<_>>().try_into();
     sides.expect("stereo")
-}
-
-/// How the power of a sound is spread over the pitches.
-struct Powers {
-    /// The power around each multiple of `apart`, in hertz.
-    lines: Vec<f64>,
-    apart: f64,
-}
-
-impl Powers {
-    fn new(sound: &[f64], hz: u32) -> Self {
-        const LENGTH: usize = 1 << 14;
-
-        let parts = sound.chunks_exact(LENGTH);
-        // The window leaves 3/8 of the power, and a line stands for that of a sine.
-        let share = 1.0 / (0.75 * number(parts.len()));
-        let mut powers = vec![0.0; LENGTH / 2 + 1];
-        for part in parts {
-            // It keeps strong lows out of the highs.
-            let window = part.iter().enumerate().map(|(place, sample)| {
-                let sine = math::sin(PI * number(place) / number(LENGTH));
-                sample * sine * sine
-            });
-            let lines = spectrum(&window.collect::<Vec<_>>());
-            for (power, line) in powers.iter_mut().zip(lines) {
-                *power += share * line * line;
-            }
-        }
-        Self {
-            lines: powers,
-            apart: f64::from(hz) / number(LENGTH),
-        }
-    }
-
-    /// The mean power of a hertz between two pitches, in decibels.
-    fn density(&self, [low, high]: [f64; 2]) -> f64 {
-        let lines = self.lines.iter().enumerate();
-        let lines = lines.filter(|(line, _)| (low..high).contains(&(number(*line) * self.apart)));
-        let power: f64 = lines.map(|(_, power)| power).sum();
-        0.5 * db(power / (high - low))
-    }
 }
 
 /// Pitches an octave apart that a rate can hold with room to spare.
@@ -210,14 +169,6 @@ fn only_the_level_changes_how_loud_it_is() {
     for (usual, softer) in usual.iter().zip(&softer) {
         assert!((0.1 * usual - softer).abs() < 1e-12);
     }
-}
-
-/// How much of one sound is in another, from -1 to 1.
-fn likeness(one: &[f64], other: &[f64]) -> f64 {
-    let product = |one: &[f64], other: &[f64]| -> f64 {
-        one.iter().zip(other).map(|(one, other)| one * other).sum()
-    };
-    product(one, other) / (product(one, one) * product(other, other)).sqrt()
 }
 
 #[test]

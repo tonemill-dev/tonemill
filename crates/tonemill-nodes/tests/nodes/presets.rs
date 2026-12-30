@@ -19,6 +19,7 @@ use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::struck::{MATERIAL, Material, PARTIALS, Struck};
 use tonemill_nodes::synthesizer::{OWN_WAVE, START_PHASE, StartPhase, Synthesizer, WAVE, Waveform};
+use tonemill_nodes::tuned_noise::TunedNoise;
 
 use crate::every_instrument::{end, start};
 use crate::measure::pad;
@@ -202,6 +203,23 @@ fn a_bass_line_of_the_struck_instrument_leaves_headroom() {
         let rig = rig.play(notes.clone()).steps(4_000);
         let loudest = loudest_moment(&rig.run(&[]).sound);
         assert!(loudest < -8.5, "{name} has {loudest} dB");
+    }
+}
+
+/// As loud as the others in the middle of what moves in them.
+#[test]
+fn sounds_of_tuned_noise_are_about_equally_loud() {
+    for (name, rig) in rigs::<f32, TunedNoise>() {
+        let rig = rig.play([(0, start(1, 60.0, 1.0))]).steps(60 * 1_500);
+        let sound = rig.run(&[]).sound;
+        // The slowest ones take some seconds to open.
+        let late = sound.iter().flat_map(|channel| &channel[10 * 48_000..]);
+        let power: f64 = late.map(|one| f64::from(one * one)).sum();
+        let mean = db((power / number(2 * 50 * 48_000)).sqrt());
+        let (peak, _) = levels(&sound);
+        // Noise has rare peaks far above its level, and more so in gusts.
+        assert!(peak < -3.0, "{name} has a peak of {peak} dB");
+        assert!((-29.0..-20.0).contains(&mean), "{name} has {mean} dB");
     }
 }
 

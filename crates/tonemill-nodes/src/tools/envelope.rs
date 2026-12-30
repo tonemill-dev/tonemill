@@ -197,6 +197,11 @@ impl Envelope {
         self.part == Part::Rest
     }
 
+    /// Whether it is on its way up.
+    pub(crate) const fn is_rising(&self) -> bool {
+        matches!(self.part, Part::Attack | Part::ShortAttack(_))
+    }
+
     /// Whether it is in the same part as at another moment of the same note.
     pub(crate) fn is_in_part_of(&self, other: &Self) -> bool {
         std::mem::discriminant(&self.part) == std::mem::discriminant(&other.part)
