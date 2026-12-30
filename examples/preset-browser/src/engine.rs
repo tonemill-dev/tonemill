@@ -1895,8 +1895,8 @@ mod tests {
         20.0 * f64::from(peak(sound)).max(1e-9).log10()
     }
 
-    /// Notes under a pedal that a notation program changes: up, and down again at the same time or 10 ms
-    /// later. They end with it in an instrument without a pedal, and one with dampers hears of it.
+    /// Notes under a pedal that goes up, and down again at the same time or a moment later. They end as if
+    /// it had stayed up, in an instrument without a pedal and in one with dampers.
     #[test]
     fn a_change_of_pedal_that_takes_no_time_is_heard() {
         let track = |change: Option<u32>| {
@@ -1909,18 +1909,26 @@ mod tests {
             track.push((10, key(1, 100, 0)));
             vec![track]
         };
-        for (name, least) in [("piano", 0.02), ("synthesizer", 60.0)] {
-            let [held, at_once, soon] = [None, Some(0), Some(10)].map(|change| {
+        for (name, preset) in [("piano", ""), ("synthesizer", "sub-bass")] {
+            let level = |change| {
                 let mut engine = opened(&track(change));
                 let instrument = instruments::find(name).expect("it is there");
-                let preset = if name == "piano" { "" } else { "sub-bass" };
                 engine.select(instrument, preset).expect("a valid sound");
                 engine.play().expect("a valid file");
                 run(&mut engine, 1_500);
                 decibels(&run(&mut engine, 300).channels[0])
-            });
-            let losses = [at_once, soon].map(|changed| held - changed);
-            assert!(losses[0] > least && losses[1] > least, "{name}: {losses:?}");
+            };
+            // The last one is down again only after what is measured.
+            let [held, up] = [None, Some(1920)].map(level);
+            assert!(held > up + 30.0, "{name}: {held} {up}");
+            // 58 ticks are 60 ms, and 96 are 100 ms.
+            for ticks in [0, 10, 58, 96] {
+                let changed = level(Some(ticks));
+                assert!(
+                    (changed - up).abs() < 0.1,
+                    "{name}, {ticks}: {changed} {up}"
+                );
+            }
         }
     }
 
