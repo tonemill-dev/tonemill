@@ -1,7 +1,8 @@
 //! What the control side writes into the log of an application.
 //!
-//! These tests are a program of their own. If a thread that has no log is the first to come to a line that
-//! writes, `tracing` can switch that line off for all others as well. Here each thread has a log.
+//! These tests are a program of their own, as that is the simplest way to give each thread a log. If a thread
+//! without one is the first to come to a line that writes, `tracing` can switch that line off for all others
+//! as well.
 
 use std::fmt::{Debug, Write};
 use std::sync::mpsc::{Sender, channel};
