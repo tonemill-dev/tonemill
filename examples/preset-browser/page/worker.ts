@@ -2,7 +2,7 @@
 
 import address from "../program/bin/preset-browser.wasm?url";
 import { type Started, start } from "../../../docs/reports/page/wasi.ts";
-import type { FromWorker, Heading, Sound, Taken, ToWorker } from "./messages.ts";
+import type { Command, FromWorker, Heading, Sound, Taken, ToWorker } from "./messages.ts";
 import { bounded } from "./queue.ts";
 
 /// How many frames are computed at once. A command waits for no more than these.
@@ -29,8 +29,14 @@ let taken = 0;
 /// How many samples the engine has computed.
 let computed = 0;
 
-function ask(command: string): Uint8Array<ArrayBuffer> {
-  return program.call(turn, new TextEncoder().encode(command));
+function ask(command: Command): Uint8Array<ArrayBuffer> {
+  const encoded = (text: string) => new TextEncoder().encode(text);
+  if (typeof command === "string") return program.call(turn, encoded(command));
+  const line = encoded(`${command.line}\n`);
+  const bytes = new Uint8Array(line.length + command.file.length);
+  bytes.set(line);
+  bytes.set(command.file, line.length);
+  return program.call(turn, bytes);
 }
 
 function compute() {

@@ -36,10 +36,31 @@ export interface Reach {
   all: number;
 }
 
+/// The notes of one channel in one track of a file. Both count from 1.
+export interface MidiPart {
+  /// The name of the track, which can be empty.
+  name: string;
+  track: number;
+  channel: number;
+  isDrums: boolean;
+  notes: number;
+  isChosen: boolean;
+}
+
+export interface OpenedFile {
+  /// Whether some of it is missing or cannot be read.
+  isDamaged: boolean;
+  /// Whether bend, pressure, timbre and the pedal move in it.
+  uses: boolean[];
+  parts: MidiPart[];
+}
+
 export interface State {
   instrument: string;
   preset: string;
-  melody: string;
+  /// The name of the melody, unless a file is chosen.
+  melody: string | null;
+  file: OpenedFile | null;
   /// How long the melody is, and where it is or will begin, in seconds.
   length: number;
   place: number;
@@ -79,6 +100,10 @@ export interface Catalog {
   /// The lengths of notes that have a name, in quarter notes.
   notes: [name: string, quarterNotes: number][];
   tempos: [slowest: number, fastest: number];
+  /// Of a file, in percent of its own tempo.
+  speeds: [slowest: number, fastest: number];
+  /// The largest file that the engine reads.
+  mostBytes: number;
   /// In semitones.
   transpositions: [lowest: number, highest: number];
 }
@@ -118,9 +143,12 @@ export interface Piece {
   isSilent: boolean;
 }
 
+/// What the engine is asked: a line of text, and sometimes more text or a file after it.
+export type Command = string | { line: string; file: Uint8Array<ArrayBuffer> };
+
 export type ToWorker =
   | { kind: "start"; rate: number; speaker: MessagePort }
-  | { kind: "command"; number: number; command: string }
+  | { kind: "command"; number: number; command: Command }
   /// Whether the output takes sound, and how many seconds to keep ready for it.
   | { kind: "output"; isRunning: boolean; ahead: number };
 

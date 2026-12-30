@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { preview } from "vite";
+import { midiFile, named, song } from "./midi-files.mjs";
 
 const folder = process.env.PLAYWRIGHT
   ?? join(execFileSync("npm", ["root", "--global"], { encoding: "utf8" }).trim(), "playwright");
@@ -69,6 +70,7 @@ for (const name of names) {
   const browser = await playwright[name].launch(options[name]);
   try {
     await test(browser, name);
+    await testFiles(browser, name);
   } catch (error) {
     failed += 1;
     console.error(`${name}: ${error.stack}`);
@@ -365,6 +367,167 @@ async function test(browser, name) {
   assert.deepEqual(missing(), []);
   if (process.env.PICTURES) await take(browser, name);
   console.log(`${name}: passed`);
+}
+
+/// Files that somebody opens, in a browser that keeps them and in one that does not.
+async function testFiles(browser, name) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+  const told = [];
+  page.on("console", (message) => message.text().includes("AudioContext") || told.push(message.text()));
+  page.on("pageerror", (error) => told.push(`error: ${error.message}`));
+  // Nothing may leave the browser, and the page needs nothing more once it is there.
+  const asked = [];
+  page.on("request", (request) => asked.push(`${request.method()} ${request.url()}`));
+  await page.addInitScript(silence);
+  await page.goto(address);
+  const on = (page) => ({
+    open: (...files) => page.locator("#midi").setInputFiles(files.map(([name, bytes]) => ({ name, mimeType: "audio/midi", buffer: Buffer.from(bytes) }))),
+    said: (text) => page.locator("#filed").filter({ hasText: text }).waitFor(),
+    message: (text) => page.locator("#message").filter({ hasText: text }).waitFor(),
+    listed: () => page.locator('#melody optgroup[label="Your MIDI files"] option').allTextContents(),
+    chosen: () => page.locator("#melody").evaluate((list) => list.selectedOptions[0].textContent),
+    instrument: (name) => page.locator(`#instruments label:has(input[value="${name}"])`).click(),
+  });
+  const { open, said, message, listed, chosen, instrument } = on(page);
+  const places = () => page.evaluate(() => [...document.querySelectorAll(".desk *")]
+    .filter((part) => !part.closest("svg, select, .track, [popover], [hidden]") && part.tagName !== "SPAN")
+    .map((part) => ["x", "y", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
+  const parts = page.getByRole("button", { name: /^Parts/ });
+  const remove = page.getByRole("button", { name: "Remove", exact: true });
+  await page.locator("#play:enabled").waitFor();
+  await said("stay in this browser and are never sent anywhere");
+  await message("A calm melody");
+  assert(await parts.isDisabled() && await remove.isDisabled());
+  const before = await places();
+  asked.length = 0;
+
+  // Several files at once: the first good one is chosen, and the others say what is wrong with them. A
+  // name is only a text.
+  const evil = "<img src=x onerror=alert(1)>";
+  await open(["Song.mid", song()], [`${evil}.mid`, song().slice(0, -30)], [`${evil}.txt`, [60, 33]], ["empty.mid", midiFile([[named("Nothing")]])], ["huge.mid", new Uint8Array(2_000_001)]);
+  await said("too large");
+  const problems = await page.locator("#filed").textContent();
+  for (const text of [`“${evil}.txt”: This is no MIDI file.`, "“empty”: There are no notes", "“huge”: Files of more than 2 MB"]) {
+    assert(problems.includes(text), problems);
+  }
+  assert.deepEqual(await listed(), ["Song", evil]);
+  assert.equal(await page.locator("#instruments ~ * img, .desk img").count(), 0);
+  assert.equal(await chosen(), "Song");
+  await message("Your file, with 160 notes in 2 of 3 parts.");
+  assert.deepEqual(await places(), before, "a file moves something");
+  assert.equal(await page.locator("#passed").textContent(), "0:00 of 0:18");
+
+  // It plays with everything, and moves the indicators.
+  await page.getByRole("button", { name: "Play" }).click();
+  await page.waitForTimeout(1500);
+  assert(await peak(page) > 0.001, "a file is silent");
+  assert.deepEqual(await page.locator("#moves li").evaluateAll((rows) => rows.map((row) => row.classList.contains("idle"))), [false, false, true, false]);
+  await instrument("drums");
+  await message("Your file, with 64 notes in 1 of 3 parts.");
+  assert.equal(await chosen(), "Song");
+  await page.waitForTimeout(1000);
+  assert(await peak(page) > 0.001, "a file is silent in the kit");
+  await instrument("piano");
+  await message("2 of 3 parts");
+
+  // Its parts can be chosen with the keyboard, also none of them.
+  await parts.focus();
+  await page.keyboard.press("Enter");
+  const bass = page.getByRole("checkbox", { name: "Bass, 32 notes" });
+  await bass.press("Space");
+  await message("128 notes in 1 of 3 parts");
+  assert.equal(await parts.textContent(), "Parts: 1 of 3");
+  await page.getByRole("button", { name: "None", exact: true }).click();
+  await message("No part of this file is chosen");
+  await page.locator("#reach").filter({ hasText: "No notes" }).waitFor();
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await message("224 notes in 3 of 3 parts");
+  if (process.env.PICTURES) await page.screenshot({ path: `${process.env.PICTURES}/${name}-parts.png` });
+  await page.keyboard.press("Escape");
+  assert(await bass.isHidden());
+
+  // It has tempos of its own, so the slider says how much faster. That of the melodies stays as it was.
+  const tempo = page.getByRole("spinbutton", { name: "Tempo" });
+  assert.equal(await tempo.inputValue(), "100");
+  await tempo.fill("200");
+  await tempo.press("Enter");
+  await page.locator("#passed").filter({ hasText: "of 0:09" }).waitFor();
+  await page.getByRole("slider", { name: "Place in the melody" }).focus();
+  await page.keyboard.press("End");
+  await page.waitForTimeout(700);
+  assert(await page.locator("#place").evaluate((slider) => slider.valueAsNumber) < 3, "it does not begin again");
+  assert.deepEqual(await places(), before, "a file that plays moves something");
+  await page.locator("#melody").selectOption("Long note");
+  await page.waitForFunction(() => document.querySelector("#remove").disabled);
+  assert.equal(await tempo.inputValue(), "96");
+
+  // The damaged one plays as far as it goes, and what is shared has nothing of it.
+  await page.locator("#melody").selectOption({ label: evil });
+  await message("damaged or cut off");
+  await page.locator("#share > summary").click();
+  await page.waitForFunction(() => document.querySelector("#text").value.includes("piano"));
+  assert(!(await page.locator("#text").inputValue()).includes("img"));
+  assert.deepEqual(asked, [], "something was sent");
+
+  // They are there after a reload, until they are removed.
+  await page.reload();
+  await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
+  assert.deepEqual(await listed(), ["Song", evil]);
+  await page.locator("#play:enabled").waitFor();
+  await page.locator("#melody").selectOption({ label: evil });
+  await remove.click();
+  await said("is removed");
+  assert.deepEqual(await listed(), ["Song"]);
+  await page.waitForFunction(() => document.querySelector("#remove").disabled && document.querySelector("#melody").value !== "");
+  await page.reload();
+  await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
+  assert.deepEqual(await listed(), ["Song"]);
+  await page.locator("#play:enabled").waitFor();
+
+  // One that is dropped anywhere on the page, and the same one again.
+  const drag = (type) => page.evaluate(([type, bytes]) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([Uint8Array.from(bytes)], "Dropped.mid"));
+    const event = new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true });
+    document.querySelector("#presets").dispatchEvent(event);
+    return [event.defaultPrevented, document.body.classList.contains("dropping")];
+  }, [type, [...song()]]);
+  const undropped = await places();
+  assert.deepEqual(await drag("dragover"), [true, true]);
+  assert.deepEqual(await places(), undropped, "a file over the page moves something");
+  assert.deepEqual(await drag("drop"), [true, false]);
+  await said("Kept in this browser");
+  assert.equal(await chosen(), "Dropped");
+  await drag("drop");
+  await page.waitForTimeout(500);
+  assert.deepEqual(await listed(), ["Song", "Dropped"]);
+  assert.deepEqual(told, [], "messages");
+  await page.close();
+
+  // Where the browser forbids to keep something, or has no room, files play all the same.
+  for (const [where, method] of [["IDBFactory", "open"], ["IDBObjectStore", "add"]]) {
+    const other = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+    await other.addInitScript(silence);
+    await other.addInitScript(([where, method]) => {
+      globalThis[where].prototype[method] = () => {
+        throw new DOMException("No room", "QuotaExceededError");
+      };
+    }, [where, method]);
+    await other.goto(address);
+    await other.locator("#play:enabled").waitFor();
+    const { open, said, message, listed } = on(other);
+    await open(["Song.mid", song()]);
+    await said("did not let the page keep “Song”");
+    await message("2 of 3 parts");
+    await other.getByRole("button", { name: "Play" }).click();
+    await other.waitForTimeout(1500);
+    assert(await peak(other) > 0.001, "a file that is not kept is silent");
+    await other.getByRole("button", { name: "Remove", exact: true }).click();
+    await said("is removed");
+    assert.deepEqual(await listed(), []);
+    await other.close();
+  }
+  console.log(`${name}: files passed`);
 }
 
 async function take(browser, name) {

@@ -43,6 +43,19 @@
           <span id="suits"></span>
           <select id="melody"></select>
         </div>
+        <div class="files">
+          <button type="button" id="open-midi">Open MIDI files</button>
+          <button type="button" id="choose-parts" popovertarget="parts" disabled>Parts</button>
+          <button type="button" id="remove" disabled>Remove</button>
+          <input type="file" id="midi" accept=".mid,.midi,.kar,audio/midi,audio/x-midi" multiple hidden />
+        </div>
+        <p class="note" id="filed" role="status"></p>
+        <div id="parts" popover role="dialog" aria-labelledby="parts-of">
+          <h2 id="parts-of">Parts of the file</h2>
+          <div class="tools"></div>
+          <ul role="list"></ul>
+          <button type="button" popovertarget="parts">Close</button>
+        </div>
         <div class="control" id="placed">
           <label for="place">Place</label>
           <span class="unit" id="passed"></span>

@@ -1,6 +1,6 @@
 /// Brings the sound of the engine to the loudspeaker, and tells the page what is heard.
 
-import type { FromWorker, Moves, State, Taken, ToWorker } from "./messages.ts";
+import type { Command, FromWorker, Moves, State, Taken, ToWorker } from "./messages.ts";
 import type { Passed } from "./place.ts";
 import { Height, Memory, Scope, type View, drawn } from "./scope.ts";
 import speakerAddress from "./speaker.ts?worker&url";
@@ -84,7 +84,7 @@ export class Player {
   }
 
   /// Sends a command to the engine. The answer is JSON.
-  async ask<Answer>(command: string): Promise<Answer> {
+  async ask<Answer>(command: Command): Promise<Answer> {
     this.#count += 1;
     const number = this.#count;
     const answer = await new Promise<string>((resolve) => {

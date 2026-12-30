@@ -1,6 +1,6 @@
 # The preset browser
 
-A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
+A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
 
 ## Build and open
 
@@ -21,6 +21,8 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 |---|---|
 | `src/instruments.rs` | The list of instruments |
 | `src/melodies.rs` | What they play, as data |
+| `src/midi.rs` | What a MIDI file says, checked and within bounds |
+| `src/score.rs` | Melodies and files as one list of steps in time |
 | `src/engine.rs` | A core with one instrument, and what changes while it plays |
 | `src/text.rs` | The sound as text |
 | `src/main.rs` | The commands with which the page asks for all this |
@@ -29,10 +31,24 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 | `page/scope.ts` | Which part of the sound the picture shows, so that a steady note stands still |
 | `page/moves.ts` | The indicators below the picture: bend, pressure, timbre and pedal, as the melody moves them |
 | `page/place.ts` | The slider for the place in the melody |
+| `page/midi.ts` | MIDI files: opening, choosing parts, removing |
+| `page/store.ts` | Where the browser keeps them |
 | `page/changes.ts` | The order in which changes happen |
 | `page/settings.ts` | The panel, built from what the engine says about its parameters |
 
 Fonts, colors, sliders and the few system calls for the program are those of the [reports](../../docs/reports).
+
+## MIDI files
+
+A file comes from the button “Open MIDI files”, or is dropped anywhere on the page. It then stands in the list of melodies until somebody removes it, also after a reload, and every sound plays it. It stays in the browser: nothing is sent anywhere, and “Share or keep this sound” gives the sound without the file.
+
+- **Parts** are the notes of one channel in one track. A kit plays those on channel 10, and every other instrument the rest. The button “Parts” chooses others, for kits and for instruments with pitches separately.
+- **What counts** are notes with their velocity, tempos, the sustain pedal (one for all parts, as far down as the lowest of them), pitch bend with its range, pressure of a channel or of a key, and timbre (controller 74). Files with one channel for each note (MPE) work as well. Everything else has no effect: volume, expression, modulation, pan, programs, and the velocity with which a key goes up.
+- **The loop** begins with the bar of the first note and ends with the bar of the last one. The slider for the tempo is in percent of the file's own.
+- **Voices**: a sound has as many as its preset says. When a file wants more, the quietest note that has ended gives way, otherwise the oldest one. No more than 128 notes are held at once.
+- **Bounds**: 2 MB, 100,000 notes, 128 parts, 500,000 changes of what moves, 24 hours, and 100 files in the list. A file beyond them is refused with a reason, and so is one of format 2, which has several pieces of music. One that is damaged or cut off plays as far as it can be read.
+
+The engine reads the files, in `src/midi.rs`, and the page keeps them as they are in IndexedDB. It holds bytes, and many more of them than the few megabytes of text in the local storage. Where a browser forbids to keep them or has no room, they play until the page is closed, and the page says so. Private windows forget them when they are closed. The page asks the browser to keep them for good. Firefox asks the listener about that, and without a yes they stay as long as there is room. Safari forgets what a page keeps after a week of use without a visit to that page.
 
 ## Adding to it
 

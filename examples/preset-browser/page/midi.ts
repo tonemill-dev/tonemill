@@ -1,0 +1,260 @@
+/// The MIDI files that somebody opens: from a button or dropped on the page, in the list of melodies, with
+/// their parts, until they are removed.
+///
+/// They come from strangers. The engine checks each one, and the page shows their names as text only.
+
+import { button, element } from "../../../docs/reports/page/controls.ts";
+import type { MidiPart, OpenedFile } from "./messages.ts";
+import { part } from "./parts.ts";
+import { allKept, forget, keep, type Kept } from "./store.ts";
+
+/// The most files in the list. All of them are in memory.
+const MOST = 100;
+/// The longest name that is kept, in characters.
+const LONGEST_NAME = 100;
+const PRIVATE = "MIDI files stay in this browser and are never sent anywhere.";
+
+/// A file in the list. Its value is the one of its line there.
+export interface MidiFile extends Kept {
+  value: string;
+  /// Without one, the browser did not keep it.
+  key?: IDBValidKey;
+}
+
+/// How the list calls a file.
+export function shownName(name: string): string {
+  const short = name.replace(/\.(midi?|kar)$/i, "").trim();
+  return (short || name || "Without a name").slice(0, LONGEST_NAME);
+}
+
+/// What tells a part from the others of its file.
+export function partName({ name, track, channel, isDrums, notes }: MidiPart, all: MidiPart[]): string {
+  const isAlone = all.filter((other) => other.track === track).length === 1;
+  const places = [
+    ...(name ? [] : [`Track ${track}`]),
+    ...(isAlone ? [] : [`channel ${channel}`]),
+    ...(isDrums ? ["drums"] : []),
+    notes === 1 ? "1 note" : `${notes} notes`,
+  ];
+  return [...(name ? [name] : []), ...places].join(", ");
+}
+
+/// What the page says about a file while it is chosen.
+export function about({ isDamaged, parts }: OpenedFile, isKit: boolean): string {
+  const played = parts.filter(({ isChosen }) => isChosen);
+  if (played.length === 0) {
+    const fits = parts.some(({ isDrums }) => isDrums === isKit);
+    if (fits) return "No part of this file is chosen, so it is silent.";
+    return isKit
+      ? "This file has no part for drums. With “Parts” you can let the kit play the others."
+      : "This file has only a part for drums. With “Parts” you can hear it all the same.";
+  }
+  const notes = played.reduce((sum, part) => sum + part.notes, 0);
+  const all = parts.length === 1 ? "" : ` in ${played.length} of ${parts.length} parts`;
+  const damaged = isDamaged ? "This file is damaged or cut off, and plays as far as it can be read. " : "";
+  return `${damaged}${damaged ? "It has" : "Your file, with"} ${notes === 1 ? "1 note" : `${notes} notes`}${all}.`;
+}
+
+interface Page {
+  /// The largest file that the engine reads, in bytes.
+  mostBytes: number;
+  /// Says why the engine cannot play a file, by an error.
+  check: (bytes: Uint8Array<ArrayBuffer>) => Promise<void>;
+  choose: (file: MidiFile) => void;
+  /// Plays something else than this file, if it is chosen.
+  leave: (file: MidiFile) => void;
+  /// Plays only these parts.
+  play: (parts: number[]) => void;
+  /// The list of files is another one.
+  listed: () => void;
+}
+
+export class MidiFiles {
+  readonly #page: Page;
+  readonly #parts = part("parts");
+  readonly #choice = part<HTMLButtonElement>("choose-parts");
+  readonly #remove = part<HTMLButtonElement>("remove");
+  #files: MidiFile[] = [];
+  #count = 0;
+  /// The one that is chosen.
+  #present: MidiFile | undefined;
+  /// The parts that the panel shows.
+  #shown = "";
+
+  constructor(page: Page) {
+    this.#page = page;
+    const input = part<HTMLInputElement>("midi");
+    part("open-midi").addEventListener("click", () => input.click());
+    input.addEventListener("change", () => {
+      const files = [...(input.files ?? [])];
+      input.value = "";
+      void this.add(files);
+    });
+    this.#remove.addEventListener("click", () => void this.#removePresent());
+    this.#takeDrops();
+    this.#say(PRIVATE);
+    void this.#bringBack();
+  }
+
+  /// The files as lines of the list of melodies.
+  options(): HTMLOptGroupElement[] {
+    if (this.#files.length === 0) return [];
+    const options = this.#files.map(({ value, name }) => element("option", { value }, shownName(name)));
+    return [element("optgroup", { label: "Your MIDI files" }, ...options)];
+  }
+
+  /// The file with this value in the list.
+  find(value: string): MidiFile | undefined {
+    return this.#files.find((file) => file.value === value);
+  }
+
+  /// Checks files, puts them into the list, and chooses the first of them.
+  async add(files: File[]) {
+    const [added, problems]: [MidiFile[], string[]] = [[], []];
+    for (const file of files) {
+      try {
+        added.push(await this.#read(file));
+      } catch (error) {
+        problems.push(`“${shownName(file.name)}”: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    const [first] = added;
+    if (first) {
+      this.#page.listed();
+      this.#page.choose(first);
+    }
+    const lost = added.filter(({ key }) => key === undefined);
+    if (lost.length > 0) {
+      const names = lost.map(({ name }) => `“${shownName(name)}”`).join(", ");
+      problems.push(`This browser did not let the page keep ${names}. You can play it until you close the page.`);
+    }
+    if (problems.length > 0) this.#say(problems.join(" "), true);
+    else if (first) this.#say("Kept in this browser until you remove it, and never sent anywhere.");
+  }
+
+  /// Shows what is chosen, a file or not.
+  show(present: MidiFile | undefined, opened: OpenedFile | null) {
+    this.#present = present;
+    this.#remove.disabled = !present;
+    const parts = opened?.parts ?? [];
+    this.#choice.disabled = parts.length < 2;
+    const count = parts.filter(({ isChosen }) => isChosen).length;
+    this.#choice.textContent = parts.length < 2 ? "Parts" : `Parts: ${count} of ${parts.length}`;
+    const names = parts.map((one) => partName(one, parts));
+    const shown = JSON.stringify(names);
+    // The boxes stay while one of them has the focus.
+    if (shown !== this.#shown) {
+      this.#shown = shown;
+      const boxes = names.map((name, index) => {
+        const box = element("input", { type: "checkbox", value: index });
+        box.addEventListener("change", () => this.#play());
+        return element("li", {}, element("label", {}, box, element("span", {}, name)));
+      });
+      const all = (isChosen: boolean) => () => {
+        for (const box of this.#boxes()) box.checked = isChosen;
+        this.#play();
+      };
+      this.#parts.querySelector("ul")?.replaceChildren(...boxes);
+      this.#parts.querySelector(".tools")?.replaceChildren(button("All", all(true)), button("None", all(false)));
+    }
+    for (const [index, box] of this.#boxes().entries()) box.checked = parts[index]?.isChosen ?? false;
+  }
+
+  #boxes(): HTMLInputElement[] {
+    return [...this.#parts.querySelectorAll<HTMLInputElement>("li input")];
+  }
+
+  #play() {
+    this.#page.play(this.#boxes().flatMap((box, index) => (box.checked ? [index] : [])));
+  }
+
+  async #read(file: File): Promise<MidiFile> {
+    if (this.#files.length >= MOST) throw new Error(`There are ${MOST} files already. Remove one of them first.`);
+    if (file.size > this.#page.mostBytes) {
+      throw new Error(`Files of more than ${this.#page.mostBytes / 1e6} MB are too large.`);
+    }
+    const buffer = await file.arrayBuffer().catch(() => {
+      throw new Error("This cannot be read as a file.");
+    });
+    const bytes = new Uint8Array(buffer);
+    await this.#page.check(bytes);
+    const name = file.name.slice(-LONGEST_NAME);
+    const same = this.#files.find((other) =>
+      other.name === name && other.bytes.length === bytes.length && other.bytes.every((byte, at) => byte === bytes[at]));
+    if (same) return same;
+    const kept: Kept = { name, bytes };
+    try {
+      return this.#list(kept, await keep(kept));
+    } catch (error) {
+      console.warn(error);
+      return this.#list(kept);
+    }
+  }
+
+  #list(file: Kept, key?: IDBValidKey): MidiFile {
+    this.#count += 1;
+    const listed = { ...file, value: `file ${this.#count}`, key };
+    this.#files.push(listed);
+    return listed;
+  }
+
+  async #bringBack() {
+    try {
+      const kept = await allKept();
+      const before = this.#files;
+      this.#files = [];
+      for (const [key, file] of kept) {
+        // One that was opened in this moment may be there already.
+        if (!before.some((other) => other.key === key)) this.#list(file, key);
+      }
+      this.#files.push(...before);
+    } catch (error) {
+      // Somebody who opens a file is told.
+      console.warn(error);
+    }
+    if (this.#files.length > 0) this.#page.listed();
+  }
+
+  async #removePresent() {
+    const file = this.#present;
+    if (!file) return;
+    this.#files = this.#files.filter((other) => other !== file);
+    this.#page.leave(file);
+    this.#page.listed();
+    // The button goes to sleep, and the keyboard would start again at the top of the page.
+    part("melody").focus();
+    this.#say(`“${shownName(file.name)}” is removed.`);
+    try {
+      if (file.key !== undefined) await forget(file.key);
+    } catch (error) {
+      this.#say(`“${shownName(file.name)}” cannot be removed for good, and comes back with the page. (${error})`, true);
+    }
+  }
+
+  #takeDrops() {
+    const isFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+    const mark = (isOver: boolean) => document.body.classList.toggle("dropping", isOver);
+    document.addEventListener("dragover", (event) => {
+      if (!isFiles(event)) return;
+      event.preventDefault();
+      mark(true);
+    });
+    document.addEventListener("dragleave", (event) => {
+      if (!event.relatedTarget) mark(false);
+    });
+    document.addEventListener("drop", (event) => {
+      mark(false);
+      if (!isFiles(event)) return;
+      // The browser would go to the file, away from the page.
+      event.preventDefault();
+      void this.add([...(event.dataTransfer?.files ?? [])]);
+    });
+  }
+
+  #say(text: string, isWrong = false) {
+    const line = part("filed");
+    line.textContent = text;
+    line.classList.toggle("wrong", isWrong);
+    line.scrollTop = 0;
+  }
+}

@@ -14,16 +14,22 @@
 //! | `set <name> = <value>`, as in a text | The state |
 //! | `reset <name>` | The state |
 //! | `text` | The sound as a text |
-//! | `play`, `stop`, `melody <name>`, `tempo <number>`, `transpose <number>` | The state |
+//! | `look`, with a MIDI file from the next line on | Nothing, if it can be played |
+//! | `file`, with a MIDI file from the next line on | The state, with this file in the place of a melody |
+//! | `parts <numbers>` | The state, with only these parts of the file |
+//! | `play`, `stop`, `melody <name>`, `tempo <number>`, `speed <percent>`, `transpose <number>` | The state |
 //! | `seek <seconds>` | The state, with the melody at this place |
 //! | `compute <samples>` | A line of JSON, and the sound: 32-bit floats, first left and then right |
 //!
-//! All answers are JSON. That to a command which fails has a field `error`.
+//! All answers are JSON. That to a command which fails has a field `error`. A command is a text, but
+//! a file in it can be anything.
 
 mod engine;
 mod instruments;
 mod json;
 mod melodies;
+mod midi;
+mod score;
 mod state;
 mod text;
 
@@ -36,6 +42,7 @@ use tonemill::SampleRate;
 
 use engine::{Computed, Engine};
 use json::Json;
+use midi::File;
 
 thread_local! {
     /// There is one thread, and one engine for as long as the page is open.
@@ -67,10 +74,9 @@ fn main() -> ExitCode {
 extern "C" fn turn() {
     let mut command = Vec::new();
     let read = io::stdin().read_to_end(&mut command);
-    let command = read.ok().and_then(|_| String::from_utf8(command).ok());
-    let answer = ENGINE.with_borrow_mut(|engine| match (engine, command) {
-        (Some(engine), Some(command)) => answer(engine, &command),
-        _ => Err("The engine has not started, or the command is no text.".to_owned()),
+    let answer = ENGINE.with_borrow_mut(|engine| match (engine, read) {
+        (Some(engine), Ok(_)) => answer(engine, &command),
+        _ => Err("The engine has not started, or the command cannot be read.".to_owned()),
     });
     print(&answer.unwrap_or_else(|error| {
         let error = Json::Object(vec![("error", Json::Text(error))]);
@@ -84,8 +90,11 @@ fn print(bytes: &[u8]) {
     let _ = output.write_all(bytes).and_then(|()| output.flush());
 }
 
-fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
-    let (line, rest) = command.split_once('\n').unwrap_or((command, ""));
+fn answer(engine: &mut Engine, command: &[u8]) -> Result<Vec<u8>, String> {
+    let mut halves = command.splitn(2, |byte| *byte == b'\n');
+    let [line, file] = [(); 2].map(|()| halves.next().unwrap_or_default());
+    let as_text = |bytes| std::str::from_utf8(bytes).map_err(|_| "The command is no text.");
+    let line = as_text(line)?;
     let (word, argument) = line.split_once(' ').unwrap_or((line, ""));
     let no_number = || format!("“{argument}” is no number.");
     let number = || argument.parse().map_err(|_| no_number());
@@ -102,9 +111,19 @@ fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
         "select" => {
             let instrument = instruments::find(argument);
             let instrument = instrument.ok_or_else(|| format!("There is no “{argument}”."))?;
-            engine.select(instrument, rest)?;
+            engine.select(instrument, as_text(file)?)?;
         }
-        "load" => problems = engine.load(rest)?,
+        "load" => problems = engine.load(as_text(file)?)?,
+        "look" => {
+            File::read(file)?;
+            return Ok(Json::Object(Vec::new()).to_string().into_bytes());
+        }
+        "file" => engine.open(file)?,
+        "parts" => {
+            let parts = argument.split_whitespace().map(str::parse);
+            let parts: Result<Vec<_>, _> = parts.collect();
+            engine.choose_parts(&parts.map_err(|_| no_number())?)?;
+        }
         "set" => {
             let (key, value) = argument.split_once('=').ok_or("A value is missing.")?;
             problems = engine.set(key.trim(), value)?;
@@ -115,6 +134,7 @@ fn answer(engine: &mut Engine, command: &str) -> Result<Vec<u8>, String> {
         "melody" => engine.choose(argument)?,
         "tempo" => engine.set_tempo(number()?)?,
         "seek" => engine.seek(argument.parse().map_err(|_| no_number())?)?,
+        "speed" => engine.set_speed(number()?)?,
         "transpose" => engine.transpose(argument.parse().map_err(|_| no_number())?)?,
         _ => return Err(format!("There is no command “{word}”.")),
     }
