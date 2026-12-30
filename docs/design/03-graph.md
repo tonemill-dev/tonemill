@@ -123,11 +123,11 @@ An edit has one moment, to the sample.
 
 ### Latency
 
-Each node declares its latency for given settings and profile. It cannot change while the node exists. The core delays every path that arrives early, for audio, notes and CV. All sinks are lined up with each other, so the core has one latency to report. It also knows the latency up to every output. A node declares its latency in samples, and the core reports times. In a bounce, taps are delayed to the highest of them, outside the graph.
+Each node declares its latency for given settings and profile. It cannot change while the node exists. The core delays every path that arrives early, for audio, notes and CV. All sinks are lined up with each other, so the core has one latency to report. It also knows the latency up to every output. A node declares its latency in samples, and the core reports times. In a bounce, every tap waits until it is as late as the delay that the [bounce](05-state-and-files.md#bounces) has fixed at its start, outside the graph.
 
 Where CV or a curve arrives between two control steps, the core reads its straight line at the end of each step. So every value is exact, and only a corner of the line is rounded within a step.
 
-When an edit changes a delay, the old and the new one fade over like everything else, and the taps of a bounce all together. Where latency rises, a short part is heard twice, and where it falls, one is left out. What a display shows meanwhile is in [Time and signals](02-time-and-signals.md). In a fade between two delays some tones can become quieter for a few milliseconds.
+When an edit changes a delay, the old and the new one fade over like everything else. The taps of a bounce wait for as much less or more, so nothing moves in its files as long as the latency stays below their one delay. If it goes beyond that, they all fade together to a later place. Where latency rises, a short part is heard twice, and where it falls, one is left out. What a display shows meanwhile is in [Time and signals](02-time-and-signals.md). In a fade between two delays some tones can become quieter for a few milliseconds.
 
 Notes reach a node in the order of their times, each exactly once, also when an edit changes a delay. Those that a shorter delay would leave behind come together when the fade begins, as do messages. Values and curves of a node whose latency changes fade from one time to the other.
 
