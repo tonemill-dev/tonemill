@@ -1,6 +1,6 @@
 # Tests
 
-All tests are one program, `all/main.rs`, as each program has to be linked with the whole core. Each file tests what its name says, from outside. Two kinds of nodes are for tests only: those in `simple/`, which several files share, and those that a file declares for itself.
+All tests but those in `log.rs` are one program, `all/main.rs`, as each program has to be linked with the whole core. What the core writes into a log can only be tested where no other thread runs it without one. Each file tests what its name says, from outside. Two kinds of nodes are for tests only: those in `simple/`, which several files share, and those that a file declares for itself.
 
 `random.rs` plays random graphs in which much happens, and compares each sample with `reference/`, which computes the same in the most obvious way and shares nothing with the schedule, the fades or the queue. It also sends edits in the middle of calls, and compares the sound with that of the same edits sent long before the times at which those have applied. About half of the cases also get edits that lead back to an earlier graph or change its groups, and half get edits that move a value or a gain, with something that is sent for the same shortly before and after. The reference plays a graph with groups without them. The usual run has 80 cases, after those in `proptest-regressions/random.txt`, which a change has once broken. Two variables of the environment change it:
 
