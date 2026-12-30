@@ -23,6 +23,7 @@ use tonemill_core::node::{NodeDescription, Session, Signal};
 use tonemill_core::nodes::{loop_delay, sink, source};
 use tonemill_core::parameter::{Choice, Description, Kind, Name, Number, Value};
 use tonemill_core::profile::ShortestLoopDelay;
+use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Hertz, Octaves, QuarterNotes, Rate, Ratio, Unit};
 use tonemill_core::{
     Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
@@ -33,12 +34,14 @@ use crate::reference::{
     Computed, Reference, Sent, Sounds, Stopped, What, layouts_of, without_groups,
 };
 use crate::simple;
-use crate::simple::{By, Carried, Supported, registry};
+use crate::simple::{By, Carried, Supported, registry, restless};
 
 /// The length of one test in samples.
 const SAMPLES: usize = 3072;
 /// In flicks.
 const FIVE_MS: u64 = Flicks::PER_SECOND / 200;
+/// How many times as long it takes when little happens.
+const QUIET: usize = 10;
 /// How long a source has sound.
 const SOURCE: u64 = 1400;
 /// For how many samples after that the device has too little. The core tells it of every source in each
@@ -55,13 +58,15 @@ struct Recipe {
     is_exact: bool,
     /// That of the last way out.
     layout: Layout,
-    nodes: Vec<(u64, usize, Chosen, f64)>,
+    nodes: Vec<(u64, &'static str, Chosen, f64)>,
     /// Each says for one input or parameter what leads there: which of the outputs that fit, by
     /// which gain, and by how much its number is higher than the one before. Without an index,
     /// nothing does.
     edges: Vec<(u64, Option<Index>, u32, f64)>,
     events: Vec<Event>,
     withdrawal: Option<Withdrawal>,
+    /// Whether little happens in a long time, so that most nodes rest for most of it.
+    is_quiet: bool,
 }
 
 /// The settings of a node, of which each type has one at most.
@@ -145,7 +150,7 @@ struct Step {
     places: [Index; 2],
     /// The number of something that is added.
     id: u64,
-    node: (usize, Chosen, f64),
+    node: (&'static str, Chosen, f64),
     gain: f64,
 }
 
@@ -208,7 +213,7 @@ fn recipe() -> impl Strategy<Value = Recipe> {
         Layout::surround_7_1(),
     ];
     // More of what makes sound and passes it on.
-    let kind = 0..KINDS.len();
+    let kind = (0..KINDS.len()).prop_map(|kind| KINDS[kind]);
     let node = (id(), kind, chosen(), -1.0..1.0);
     let gain = prop_oneof![4 => Just(1.0), 1 => Just(0.0), 4 => -2.0..2.0];
     let output = proptest::option::weighted(0.9, any::<Index>());
@@ -235,8 +240,36 @@ fn recipe() -> impl Strategy<Value = Recipe> {
                 edges,
                 events,
                 withdrawal,
+                is_quiet: false,
             },
         )
+}
+
+/// One in which most nodes rest for most of the time.
+fn quiet_recipe() -> impl Strategy<Value = Recipe> {
+    (recipe(), 0..30usize).prop_map(|(mut recipe, most)| {
+        recipe.is_quiet = true;
+        recipe.events.truncate(most);
+        for event in &mut recipe.events {
+            event.time *= QUIET as u64;
+            if let Happening::Edit(steps) = &mut event.kind {
+                for step in steps {
+                    step.node.0 = quieter(step.node.0);
+                }
+            }
+        }
+        recipe
+    })
+}
+
+/// A type that connects the same as another one, but gives nothing unless something reaches it.
+fn quieter(kind: &'static str) -> &'static str {
+    match kind {
+        "late" | "level" | "swing" | "follower" | "to audio" => "strip",
+        "wave" => "knob",
+        "beats" => "tone",
+        kind => kind,
+    }
 }
 
 fn chosen() -> impl Strategy<Value = Chosen> {
@@ -302,7 +335,8 @@ fn step() -> impl Strategy<Value = Step> {
         swap => Just(StepKind::Swap),
         around => Just(StepKind::AddLoop),
     ];
-    let node = (0..EDITED.len(), chosen(), -1.0..1.0);
+    let kind = (0..EDITED.len()).prop_map(|kind| EDITED[kind]);
+    let node = (kind, chosen(), -1.0..1.0);
     let gain = prop_oneof![2 => Just(1.0), 1 => -2.0..2.0];
     (kinds, any::<[Index; 2]>(), id(), node, gain).prop_map(|(kind, places, id, node, gain)| Step {
         kind,
@@ -505,6 +539,7 @@ struct Case {
     /// In the order of time.
     planned: Vec<Planned>,
     withdrawal: Option<Withdrawal>,
+    is_quiet: bool,
 }
 
 /// Something that is to be sent.
@@ -538,8 +573,7 @@ impl Case {
         // another order.
         let mut nodes: Vec<(NodeId, NodeDescription)> = Vec::new();
         let wanted = recipe.nodes.iter();
-        let wanted =
-            wanted.map(|(id, kind, chosen, value)| (*id, KINDS[*kind], chosen.clone(), *value));
+        let wanted = wanted.map(|(id, kind, chosen, value)| (*id, *kind, chosen.clone(), *value));
         // Something that sounds comes first, and two ways out at the end.
         let usual = |layout| Chosen {
             layout,
@@ -554,6 +588,7 @@ impl Case {
         let sinks = sinks.map(|(id, layout)| (id, sink::NAME, usual(layout), 0.0));
         for (id, kind, chosen, value) in givers.into_iter().chain(wanted).chain(sinks) {
             let id = NodeId::new(id);
+            let kind = if recipe.is_quiet { quieter(kind) } else { kind };
             let (spec, description) = node_spec(kind, &chosen, value, &session);
             graph.nodes.insert(id, spec);
             nodes.push((id, description));
@@ -610,6 +645,16 @@ impl Case {
             graph,
             planned,
             withdrawal: recipe.withdrawal.clone(),
+            is_quiet: recipe.is_quiet,
+        }
+    }
+
+    /// How many samples of it are played.
+    const fn samples(&self) -> usize {
+        if self.is_quiet {
+            SAMPLES * QUIET
+        } else {
+            SAMPLES
         }
     }
 
@@ -622,7 +667,17 @@ impl Case {
         calls: &[usize],
         ahead: u64,
     ) -> (Option<(Sounds<S>, u64)>, Vec<Sent>) {
-        let core = Core::new(self.session.clone(), registry::<S>());
+        self.play_with(registry(), calls, ahead).finish()
+    }
+
+    /// The same with nodes of these types.
+    fn play_with<S: Sample>(
+        &self,
+        types: Registry<S>,
+        calls: &[usize],
+        ahead: u64,
+    ) -> Player<'_, S> {
+        let core = Core::new(self.session.clone(), types);
         let (control, audio) = core.start(&self.graph).expect("a graph that makes sense");
         // The sinks fade in with the first sound.
         let rate = self.session.rate();
@@ -631,7 +686,7 @@ impl Case {
             case: self,
             control,
             audio,
-            device: Device::new(),
+            device: Device::new(self.samples(), self.is_quiet),
             graphs: vec![Known {
                 first: 0,
                 asked: 0,
@@ -648,7 +703,7 @@ impl Case {
         let step = self.session.step().samples();
         for frames in calls.iter().cycle() {
             let first = player.device.first;
-            let frames = (*frames).min(SAMPLES - first);
+            let frames = (*frames).min(self.samples() - first);
             if frames == 0 {
                 break;
             }
@@ -673,15 +728,17 @@ impl Case {
                 false
             });
             let is_now = |withdrawal: &&Withdrawal| {
-                withdrawal.time * SAMPLES as u64 / 1000 < (first + frames) as u64
+                withdrawal.time * self.samples() as u64 / 1000 < (first + frames) as u64
             };
             if let Some(now) = withdrawal.filter(is_now) {
                 withdrawal = None;
                 player.withdraw(now);
             }
             player.compute(frames);
+            let conditions = player.control.take_conditions();
+            player.device.conditions.extend(conditions);
         }
-        player.finish()
+        player
     }
 
     /// Plays the graph in a core to which edits are sent in the middle of its calls, and all else before
@@ -697,7 +754,7 @@ impl Case {
         }
         let latencies = latencies(&control, &self.graph);
         let mut player = Meanwhile {
-            device: Device::new(),
+            device: Device::new(SAMPLES, false),
             control,
             waiting: edits.into(),
             sent: Vec::new(),
@@ -792,7 +849,9 @@ impl Case {
                 sounds.entry((sink, channels)).or_insert_with(silence);
             }
         }
-        let difference = first_difference(&sounds[0], &sounds[1], 0.0);
+        let difference = first_difference(&sounds[0], &sounds[1], |one, other| {
+            (one - other).abs() <= 0.0
+        });
         difference.filter(|(_, _, sample, ..)| (*sample as u64) < until)
     }
 
@@ -1245,14 +1304,20 @@ struct Device<S> {
     first: usize,
     sinks: Sounds<S>,
     conditions: Vec<Condition>,
+    /// How many there are.
+    samples: usize,
+    /// Whether its sources have only short sounds, and nothing in between.
+    is_quiet: bool,
 }
 
 impl<S: Sample> Device<S> {
-    fn new() -> Self {
+    fn new(samples: usize, is_quiet: bool) -> Self {
         Self {
             first: 0,
             sinks: BTreeMap::new(),
             conditions: Vec::new(),
+            samples,
+            is_quiet,
         }
     }
 }
@@ -1260,6 +1325,18 @@ impl<S: Sample> Device<S> {
 impl<S: Sample> AudioIo<S> for Device<S> {
     fn read(&mut self, source: NodeId, first: usize, sound: &mut AudioMut<'_, S>) -> usize {
         let first = (self.first + first) as u64;
+        if self.is_quiet {
+            // One of 11 parts of the time.
+            if (first / 700 + source.get()) % 11 > 0 {
+                return 0;
+            }
+            for (channel, samples) in sound.channels_mut().enumerate() {
+                for (sample, at) in samples.iter_mut().zip(first..) {
+                    *sample = S::from_f64(sound_of_source(source, channel, at % SOURCE));
+                }
+            }
+            return sound.frames();
+        }
         let is_silent = first >= SOURCE + MISSED;
         for (channel, samples) in sound.channels_mut().enumerate() {
             for (sample, at) in samples.iter_mut().zip(first..) {
@@ -1285,7 +1362,7 @@ impl<S: Sample> AudioIo<S> for Device<S> {
         // The counter of allocations is not to see what only the test needs.
         allocation_counter::opt_out(|| {
             let channels = self.sinks.entry((sink, count)).or_default();
-            channels.resize(count, vec![S::ZERO; SAMPLES]);
+            channels.resize(count, vec![S::ZERO; self.samples]);
         });
         let channels = self.sinks.get_mut(&(sink, count)).expect("it was added");
         for (all, samples) in channels.iter_mut().zip(sound.channels()) {
@@ -1583,7 +1660,7 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
     let with_gain = |mut edge: Edge, nodes: &Described| {
         let is_new = edge.to.end().of == NodeId::new(step.id).into();
         let is_around = if is_new {
-            is_loop_delay(EDITED[*kind])
+            is_loop_delay(kind)
         } else {
             leads_around(graph, &edge)
         };
@@ -1604,7 +1681,7 @@ fn changes(step: &Step, graph: &Graph, session: &Session) -> Option<Vec<Change>>
     };
     let changes = match step.kind {
         StepKind::AddNode => {
-            let (node, description) = node_spec(EDITED[*kind], chosen, *value, session);
+            let (node, description) = node_spec(kind, chosen, *value, session);
             let own = vec![(id, description)];
             let mut changes = vec![Change::AddNode {
                 id,
@@ -2283,13 +2360,14 @@ fn unit_of_gain(edge: &Edge, nodes: &[(NodeId, NodeDescription)]) -> Unit {
     }
 }
 
-/// The sink, the channel and the sample at which two sounds begin to differ, with both samples.
+/// The sink, the channel and the sample at which two sounds begin to differ, with both samples. `is_same` says
+/// whether two samples are the same.
 type Difference<S> = (NodeId, usize, usize, S, S);
 
 fn first_difference<S: Sample>(
     sounds: &Sounds<S>,
     expected: &Sounds<S>,
-    most: f64,
+    is_same: impl Fn(f64, f64) -> bool,
 ) -> Option<Difference<S>> {
     assert!(sounds.keys().eq(expected.keys()));
     let channels = sounds
@@ -2303,10 +2381,7 @@ fn first_difference<S: Sample>(
         let samples = a.iter().zip(b).enumerate();
         samples.map(move |(at, (a, b))| (sink, channel, at, *a, *b))
     });
-    let differing = samples.filter(|(.., a, b)| {
-        let [heard, expected]: [f64; 2] = [*a, *b].map(Into::into);
-        a != b && (heard - expected).abs() > most
-    });
+    let differing = samples.filter(|(.., a, b)| !is_same((*a).into(), (*b).into()));
     differing.min_by_key(|(_, _, at, ..)| *at)
 }
 
@@ -2332,7 +2407,9 @@ fn same<S: Sample>(
     } else {
         0.0
     };
-    let difference = first_difference(sounds, &expected.sounds, most);
+    let difference = first_difference(sounds, &expected.sounds, |heard, expected| {
+        (heard - expected).abs() <= most
+    });
     prop_assert_eq!(difference, None, "{}", story());
     prop_assert_eq!(*lost, expected.lost, "{}", story());
     Ok(())
@@ -2622,6 +2699,7 @@ fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool)
         graph,
         planned: planned.collect(),
         withdrawal: None,
+        is_quiet: false,
     };
     let (heard, sent) = case.play::<f32>(&[SAMPLES], 0);
     let story = || case.story(&sent);
@@ -2669,6 +2747,24 @@ proptest! {
         let (heard, sent) = case.play::<f64>(&odd, ahead);
         let story = || format!("in f64, in calls of {odd:?}, {}", case.story(&sent));
         same(heard.as_ref(), case.reference::<f64>(&sent).as_ref(), &story)?;
+    }
+
+    /// Whatever wakes a node, and whenever, nobody can tell that it has rested.
+    #[test]
+    fn a_node_that_rests_gives_the_same_as_one_that_never_does(
+        recipe in quiet_recipe(),
+        calls in vec(prop_oneof![1usize..150, 1usize..900], 1..6),
+        ahead in prop_oneof![0u64..100, 100..800u64, 800..6000u64],
+    ) {
+        let case = Case::new(&recipe, &[]);
+        let heard = case.play_with::<f32>(registry(), &calls, ahead);
+        let expected = case.play_with::<f32>(restless(), &calls, ahead);
+        let story = || format!("in calls of {calls:?}, {}", case.story(&expected.sent));
+        // To the last bit, also of zeros.
+        let is_same = |heard: f64, expected: f64| heard.to_bits() == expected.to_bits();
+        let difference = first_difference(&heard.device.sinks, &expected.device.sinks, is_same);
+        prop_assert_eq!(difference, None, "{}", story());
+        prop_assert!(heard.device.conditions == expected.device.conditions, "{}", story());
     }
 
     #[test]

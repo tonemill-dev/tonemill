@@ -1080,3 +1080,46 @@ fn a_new_parameter_does_not_get_the_place_of_one_that_an_edit_on_its_way_can_sti
     let sound = device.heard[5000 + FADE];
     assert!((sound - 0.5).abs() < 1e-3, "{sound}");
 }
+
+#[test]
+fn a_new_parameter_can_have_the_place_of_a_gain_that_goes_before_an_edit_applies() {
+    let (moved, level) = (NodeId::new(10), NodeId::new(11));
+    let height = Target::parameter(moved, HEIGHT, CvAction::Moves);
+    let cv = |gain| Edge::new((NodeId::new(WAVE), CV_OUT), height.clone()).with_gain(Ratio(gain));
+    let mut graph = graph(&Vec::new());
+    graph.edges.clear();
+    let waves = [NodeId::new(WAVE), moved].map(|id| (id, NodeSpec::new("wave")));
+    graph.nodes.extend(waves);
+    graph.edges.insert(EdgeId::new(30), cv(0.1));
+
+    let (mut device, mut audio) = Device::start(&graph);
+    device.waiting = vec![
+        (0, edit(1000, vec![lead(30, cv(0.2))])),
+        // This one would apply while the edge from before fades, but it comes later than that.
+        (1200, edit(1400, Vec::new())),
+        // By now the fade is over, and this brings a parameter in the place of the gain.
+        (
+            2500,
+            edit(
+                2600,
+                vec![
+                    add(11, spec(None)),
+                    connect(31, way(SOURCE, 11)),
+                    connect(32, way(11, SINK)),
+                ],
+            ),
+        ),
+    ];
+    device.send_due();
+    device.play(&mut audio, 1100);
+    device.play(&mut audio, 1900);
+    device.play(&mut audio, 1000);
+    assert_eq!(device.applied(), [1000, 3040, 3040]);
+    let sent = device
+        .control
+        .send_value(level, LEVEL, at(4100), Ratio(0.5));
+    sent.expect("there is room");
+    device.play(&mut audio, 1000);
+    let sound = device.heard[4800];
+    assert!((sound - 0.5).abs() < 1e-3, "{sound}");
+}

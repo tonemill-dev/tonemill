@@ -58,7 +58,7 @@ impl Parts {
 
 impl BySlot<Arc<Part>> {
     /// All edges, from one node to another.
-    fn edges(&self) -> impl Iterator<Item = (Slot, Slot)> {
+    pub(crate) fn edges(&self) -> impl Iterator<Item = (Slot, Slot)> {
         self.iter().flat_map(|(reader, part)| {
             let layers = part.links.iter().flat_map(|link| &link.layers);
             let ways = layers.filter_map(|layer| layer.way.as_ref());
@@ -252,15 +252,22 @@ impl<S: Sample> Memories<S> {
     /// before.
     fn take_places(&mut self, schedule: &mut Schedule<S>, number: u64) -> u64 {
         let mut until = number + self.steps;
-        let Schedule { nodes, memory, .. } = schedule;
+        let Schedule {
+            nodes,
+            plan,
+            memory,
+            ..
+        } = schedule;
         for (slot, past) in &mut self.nodes {
-            let node = &mut nodes[*slot];
-            if let Role::Vacant = node.role {
+            if let Role::Vacant = nodes[*slot].role {
                 continue;
             }
+            // It has to keep something in each step up to then, also silence, for what was there before to be
+            // of no use to anybody.
             let there = &mut memory.pasts[*slot];
             until = past.take_place(there, number).max(until);
-            node.keeps_past = !there.is_empty();
+            nodes.reach(plan, *slot).keeps_past = !there.is_empty();
+            plan.hold(*slot, until - 1);
         }
         for (slot, past) in &mut self.values {
             let playing = &mut memory.values.all[*slot];
@@ -268,7 +275,7 @@ impl<S: Sample> Memories<S> {
                 continue;
             }
             past.take_place(&mut playing.past);
-            memory.values.wake(*slot);
+            memory.values.begin_moving(*slot);
         }
         until
     }
@@ -371,7 +378,7 @@ impl<S: Sample> NodePast<S> {
     }
 
     /// The most control steps for which it keeps anything.
-    fn steps(&self) -> u64 {
+    pub(crate) fn steps(&self) -> u64 {
         let audio = self.audio.iter().map(Past::steps);
         let steps = audio.chain(self.cv.iter().map(Past::steps));
         steps.max().unwrap_or(0)
@@ -660,13 +667,21 @@ impl<S: Sample> Transition<S> {
             wiring.settle_entrances(applies_with);
         }
         self.first.exchange(schedule);
+        for turn in &self.turns {
+            schedule.rewire(turn.node, |_| {});
+            // It has run in the control step before this one already, outside the plan. If it is to rest, it
+            // first has to keep silence over what it gave there.
+            let Schedule { plan, memory, .. } = schedule;
+            let steps = memory.pasts[turn.node].steps();
+            plan.hold(turn.node, (plan.awake.now() + steps).saturating_sub(1));
+        }
         std::mem::swap(&mut schedule.book, &mut self.book);
         let memory = &mut schedule.memory;
         std::mem::swap(&mut memory.buffers, &mut self.buffers);
         for &(from, to) in &self.kept {
             let take_base = |value: &mut LiveValue, old: &mut LiveValue| value.take_base(old, end);
             memory.values.with(to, from, take_base);
-            memory.values.wake(to);
+            memory.values.begin_moving(to);
         }
     }
 
@@ -737,20 +752,22 @@ fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Run
 impl<S: Sample> Exchange<S> {
     fn exchange(&mut self, schedule: &mut Schedule<S>) {
         std::mem::swap(&mut schedule.plan, &mut self.plan);
-        let memory = &mut schedule.memory;
+        schedule.plan.go_on_from(&self.plan);
         for (slot, wiring) in &mut self.wiring {
             // If the one for whom this is has faded out, it goes into an empty place.
-            let node = &mut schedule.nodes[*slot];
-            std::mem::swap(&mut node.wiring, wiring);
+            schedule.rewire(*slot, |node| {
+                std::mem::swap(&mut node.wiring, wiring);
+                node.wiring.go_on_from(wiring);
+            });
+            let (node, memory) = (&schedule.nodes[*slot], &mut schedule.memory);
             // First those that CV has left, as some of them can be among the others.
             for slot in wiring.steers(node.parameters) {
                 memory.values.all[slot].is_steered = false;
-                memory.values.wake(slot);
+                memory.values.begin_moving(slot);
             }
             for slot in node.wiring.steers(node.parameters) {
                 memory.values.all[slot].is_steered = true;
             }
-            node.wiring.go_on_from(wiring);
         }
     }
 }
