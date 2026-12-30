@@ -24,6 +24,7 @@ use tonemill_nodes::delay::Delay;
 use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
+use tonemill_nodes::noise::Noise;
 use tonemill_nodes::piano::Piano;
 use tonemill_nodes::resonators::Resonators;
 use tonemill_nodes::reverb::Reverb;
@@ -209,6 +210,7 @@ fn every_type() -> Vec<Shown> {
         show::<Delay>(&first),
         show::<Resonators>(&first),
         show::<Drums>(&first),
+        show::<Noise>(&first),
         show::<Piano>(&first),
         show::<Struck>(&first),
         show::<Synthesizer>(&first),

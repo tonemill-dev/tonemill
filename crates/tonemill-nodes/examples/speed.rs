@@ -1,5 +1,6 @@
-//! How long each effect computes for a second of sound at 48 kHz, in a graph. The sound is stereo
-//! and the profile is *render* where a name says nothing else.
+//! How long each effect, and each node that makes sound without notes, computes for a second of sound at
+//! 48 kHz, in a graph. The sound is stereo and the profile is *render* where a name says nothing
+//! else.
 //!
 //! ```sh
 //! cargo run --release -p tonemill-nodes --example speed
@@ -35,7 +36,7 @@ use tonemill_core::parameter::Key;
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Quantity, Ratio, Seconds};
 use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate};
-use tonemill_nodes::{compressor, delay, equalizer, limiter, registry, reverb, saturation};
+use tonemill_nodes::{compressor, delay, equalizer, limiter, noise, registry, reverb, saturation};
 
 const RATE: u32 = 48_000;
 const SOURCE: NodeId = NodeId::new(1);
@@ -91,6 +92,8 @@ struct Case {
     /// Without it, the sound goes straight through the graph.
     effect: Option<NodeSpec>,
     curves: Vec<(&'static str, u32, Curve)>,
+    /// Whether it makes sound and hears none.
+    has_no_input: bool,
     layout: Layout,
     profile: Profile,
 }
@@ -101,6 +104,7 @@ impl Case {
             name,
             effect: effect.into(),
             curves: Vec::new(),
+            has_no_input: false,
             layout: Layout::stereo(),
             profile: Profile::render(),
         }
@@ -123,6 +127,13 @@ impl Case {
         Ok(self)
     }
 
+    fn without_input(self) -> Self {
+        Self {
+            has_no_input: true,
+            ..self
+        }
+    }
+
     fn in_layout(self, layout: Layout) -> Self {
         Self { layout, ..self }
     }
@@ -135,13 +146,12 @@ impl Case {
     }
 
     fn start(&self) -> Result<AudioSide<f32>, Box<dyn Error>> {
-        let edges = if self.effect.is_some() {
-            vec![
-                Edge::new((SOURCE, source::OUT), (NODE, reverb::IN)),
-                Edge::new((NODE, reverb::OUT), (SINK, sink::IN)),
-            ]
-        } else {
-            vec![Edge::new((SOURCE, source::OUT), (SINK, sink::IN))]
+        let into = Edge::new((SOURCE, source::OUT), (NODE, reverb::IN));
+        let out = Edge::new((NODE, reverb::OUT), (SINK, sink::IN));
+        let edges = match self.effect {
+            Some(_) if self.has_no_input => vec![out],
+            Some(_) => vec![into, out],
+            None => vec![Edge::new((SOURCE, source::OUT), (SINK, sink::IN))],
         };
         let mut graph = Graph::default();
         let source = NodeSpec::new(source::NAME).with_setting(source::LAYOUT, self.layout.clone());
@@ -227,6 +237,7 @@ fn cases() -> Result<Vec<Case>, CurveError> {
         Case::new("compressor", NodeSpec::new(compressor::NAME)),
         Case::new("limiter", limiter),
         Case::new("delay", NodeSpec::new(delay::NAME)),
+        Case::new("noise", NodeSpec::new(noise::NAME)).without_input(),
     ]);
     Ok(cases)
 }

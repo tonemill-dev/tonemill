@@ -15,6 +15,7 @@ use tonemill_nodes::compressor::{self, Compressor};
 use tonemill_nodes::delay::{self, Delay};
 use tonemill_nodes::equalizer::{self, Equalizer};
 use tonemill_nodes::limiter::{self, Limiter};
+use tonemill_nodes::noise::Noise;
 use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::{self, Saturation};
@@ -144,6 +145,13 @@ fn nodes<S: Sample>() -> Vec<Case<S>> {
     ]
 }
 
+/// Every node that makes sound and hears none.
+fn without_input<S: Sample>() -> Vec<Case<S>> {
+    vec![("noise", |session, _| {
+        Rig::in_session::<Noise>(session, Layout::stereo())
+    })]
+}
+
 /// The layout for a node that takes nothing larger than stereo.
 fn small(layout: Layout) -> Layout {
     if layout == Layout::mono() {
@@ -226,20 +234,21 @@ pub(crate) fn bits<S: Sample>(heard: &Heard<S>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>
 /// Parts that are cut, and steps that are left out while a node rests, change no bit, while all
 /// parameters move and jump.
 fn check_ways<S: Sample>(sessions: &[(Session, Layout)]) {
-    for (name, make) in nodes::<S>() {
+    for (name, make) in nodes::<S>().into_iter().chain(without_input()) {
         for (session, layout) in sessions {
             let what = format!("{name} at {} Hz", session.rate().hz());
             let steps = enough(name, 192);
-            let rig = |way| make(session.clone(), layout.clone()).moved().way(way);
+            let rig = |way| {
+                let rig = make(session.clone(), layout.clone()).moved();
+                rig.steps(steps).way(way)
+            };
             let sounds = sounds(&rig(Way::Whole), steps);
             let inputs = slices(&sounds);
             let whole = rig(Way::Whole).run(&inputs);
             let is_heard = whole.sound.iter().all(|channel| {
                 let loudest = channel.iter().any(|one| one.abs() > S::from_f64(0.01));
-                loudest
-                    && channel[..rig(Way::Whole).step()]
-                        .iter()
-                        .all(|one| *one == S::ZERO)
+                let first = &channel[..rig(Way::Whole).step()];
+                loudest && (sounds.is_empty() || first.iter().all(|one| *one == S::ZERO))
             });
             assert!(is_heard, "{what}");
             let whole = bits(&whole);
@@ -464,7 +473,7 @@ fn jumps_of_parameters_leave_no_step() {
 /// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
 /// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 26] = [
+const DIGESTS: [&str; 27] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: E251508D6DE726D4",
@@ -491,6 +500,7 @@ const DIGESTS: [&str; 26] = [
     "convert: 600074D4739EF0C0",
     "split: 90D29610D6373C2E",
     "combine: 425301F193BF9371",
+    "noise: E3AA01CEEF42C3B5",
 ];
 
 /// FNV-1a of all bits.
@@ -507,9 +517,11 @@ pub(crate) fn digest<S: Sample>(heard: &Heard<S>) -> u64 {
 #[test]
 fn every_platform_gives_the_same_bits() {
     let [(session, layout), ..] = sessions();
-    let digests = nodes::<f32>().into_iter().map(|(name, make)| {
-        let rig = make(session.clone(), layout.clone()).moved();
-        let sounds = sounds(&rig, enough(name, 96));
+    let nodes = nodes::<f32>().into_iter().chain(without_input());
+    let digests = nodes.map(|(name, make)| {
+        let steps = enough(name, 96);
+        let rig = make(session.clone(), layout.clone()).moved().steps(steps);
+        let sounds = sounds(&rig, steps);
         let digest = digest(&rig.run(&slices(&sounds)));
         format!("{name}: {digest:016X}")
     });
@@ -519,10 +531,11 @@ fn every_platform_gives_the_same_bits() {
 
 #[test]
 fn nothing_takes_memory() {
-    for (name, make) in nodes::<f32>() {
+    for (name, make) in nodes::<f32>().into_iter().chain(without_input()) {
         let [(session, layout), ..] = sessions();
-        let rig = make(session, layout).moved();
-        let sounds = sounds(&rig, enough(name, 64));
+        let steps = enough(name, 64);
+        let rig = make(session, layout).moved().steps(steps);
+        let sounds = sounds(&rig, steps);
         let mut taken = (0, 0);
         let measure = |compute: &mut dyn FnMut()| {
             let info = allocation_counter::measure(compute);

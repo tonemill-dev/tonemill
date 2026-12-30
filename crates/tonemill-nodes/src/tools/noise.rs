@@ -88,9 +88,8 @@ impl Noise {
     /// Writes the next samples.
     pub fn process<S: Sample>(&mut self, sound: &mut [S]) {
         for sample in sound {
-            let [a, b, c, d, ..] = self.chance.of(self.next).bits().to_be_bytes();
+            let [white, _] = white(self.chance.of(self.next));
             self.next = self.next.wrapping_add(1);
-            let white = f64::from(i32::from_be_bytes([a, b, c, d])) / 2_147_483_648.0;
             let noise = match &mut self.bends {
                 Some(bends) => bends.next(white),
                 None => white,
@@ -98,6 +97,13 @@ impl Noise {
             *sample = S::from_f64(noise * self.gain);
         }
     }
+}
+
+/// The even noise from -1 to 1 that belongs to a chance: two that have nothing in common.
+#[inline]
+pub(super) fn white(chance: Chance) -> [f64; 2] {
+    let [a, b, c, d, rest @ ..] = chance.bits().to_be_bytes();
+    [[a, b, c, d], rest].map(|half| f64::from(i32::from_be_bytes(half)) / 2_147_483_648.0)
 }
 
 /// Pairs of a bend down and a bend up again, at most.

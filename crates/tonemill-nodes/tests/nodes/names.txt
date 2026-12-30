@@ -208,6 +208,15 @@ drums, late by 0
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 1
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
   parameter "kit level": -inf to 12 decibels, by 0.1 decibels; 0
+noise, late by 0
+  output "out": audio in stereo
+  parameter "colour": -6 to 0 decibels, by 0.1 decibels; -4.5
+  parameter "low cut": 20 to 2000 hertz, logarithmic, by 1 hertz; 40
+  parameter "high cut": 100 to 40000 hertz, logarithmic, by 1 hertz; 1500
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 1
+  parameter "movement": 0 to 1 ratio, by 0.01 ratio; 0.3
+  parameter "movement time": 1 to 300 seconds, logarithmic, by 0.1 seconds; 20
+  parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
 piano, late by 0
   input "notes": notes
   output "out": audio in stereo
