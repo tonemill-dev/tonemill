@@ -55,6 +55,11 @@ const pictures = (page, count) => page.evaluate(async (count) => {
   return all;
 }, count);
 
+/// Where everything is that stays the same for all instruments.
+const desk = (page) => page.evaluate(() => [...document.querySelectorAll(".desk *")]
+  .filter((part) => !part.closest("svg, select, .track, [popover], [hidden]") && part.tagName !== "SPAN")
+  .map((part) => ["x", "y", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
+
 /// By how many of its points a picture has moved sideways since the one before.
 function moved(one, other) {
   const REACH = 60;
@@ -156,11 +161,12 @@ async function test(browser, name) {
     }
   }
   assertQuiet(told);
+  // Without notes, there is no place that runs on.
+  await page.locator('#instruments label:has(input[value="synthesizer"])').click();
   await assertRuns(page);
   console.log(`${name}: ${count} sounds, none missing`);
 
   // A steady note stands still.
-  await page.locator('#instruments label:has(input[value="synthesizer"])').click();
   // The defaults have two oscillators that beat, so their waveform changes all the time, and seems to
   // move a little.
   for (const [preset, limit] of [["sub-bass", 1], ["round-bass", 1], ["", 9]]) {
@@ -303,6 +309,8 @@ async function test(browser, name) {
   await page.locator("#settings > summary").click();
   await page.locator('#instruments label:has(input[value="synthesizer"])').click();
 
+  await testNoise(page, { choose, message, name });
+
   // A value goes into the text and comes back, and a stranger's text stays a text.
   await choose("round-bass");
   await page.locator("#settings > summary").click();
@@ -404,6 +412,70 @@ async function test(browser, name) {
   console.log(`${name}: passed`);
 }
 
+/// What takes no notes sounds from Play to Stop, and what means nothing for it sleeps in its place.
+async function testNoise(page, { choose, message, name }) {
+  const instrument = (name) => page.locator(`#instruments label:has(input[value="${name}"])`).click();
+  const says = (text) => message.filter({ hasText: text }).waitFor();
+  const asleep = () => page.locator(".chosen .control.idle").evaluateAll((all) => all.filter((one) => !one.hidden)
+    .flatMap((one) => [...one.querySelectorAll("input, select")]).map((input) => input.disabled));
+  const melody = page.locator("#melody");
+  await melody.selectOption("Low line");
+  await page.locator("#midi").setInputFiles({ name: "Song.mid", mimeType: "audio/midi", buffer: Buffer.from(song()) });
+  await says("2 of 3 parts");
+  const before = await desk(page);
+  await instrument("noise");
+  await says("from Play to Stop. Your MIDI file waits");
+  assert.equal(await melody.evaluate((list) => list.selectedOptions[0].textContent), "Without notes");
+  // The melody, the place, the tempo with its slider, and the same for transposing.
+  assert.deepEqual(await asleep(), [true, true, true, true, true, true]);
+  for (const id of ["#remove", "#choose-parts"]) assert(await page.locator(id).isDisabled(), `${id} is awake`);
+  assert.equal(await page.locator("#passed").textContent(), "");
+  assert.equal(await page.locator("#span").textContent(), "50 ms at a time");
+  assert.deepEqual(await desk(page), before, "something moved for a sound without notes");
+  assert(await page.locator("#moves li:not(.idle)").count() === 0);
+  if (process.env.PICTURES) await page.screenshot({ path: `${process.env.PICTURES}/${name}-noise.png` });
+
+  // The picture shows what is heard, and does not run through.
+  await choose("storm");
+  await page.waitForTimeout(1500);
+  assert(await peak(page) > 0.001, "silence instead of noise");
+  const since = Date.now();
+  const seen = (await pictures(page, 90)).map(String);
+  const changes = seen.filter((one, index) => index > 0 && one !== seen[index - 1]).length;
+  // There are 20 stretches of 50 ms in a second. A slow machine may miss some, but never sees more.
+  const most = 20 * (Date.now() - since) / 1000 + 3;
+  assert(changes > 5 && changes <= most, `the picture changed ${changes} times, not ${most}`);
+
+  // After Stop, nothing that somebody chooses is heard, until Play. The output runs for a second longer.
+  for (const preset of ["far-wind", "dry-leaves"]) {
+    await page.getByRole("button", { name: "Stop" }).click();
+    await page.waitForTimeout(300);
+    await choose(preset);
+    await page.waitForTimeout(2000);
+    assert(await peak(page) < 1e-5, `${preset} is heard without Play`);
+    await page.getByRole("button", { name: "Play" }).click();
+    await page.waitForTimeout(1500);
+    assert(await peak(page) > 0.001, "silence after Play");
+  }
+
+  // All that is said fits on a small phone.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
+  const [needs, has] = await message.evaluate((text) => [text.scrollHeight, text.clientHeight]);
+  assert(needs <= has + 1, `the message needs ${needs} pixels of ${has}`);
+  await page.setViewportSize(size);
+
+  // The others have their file and their melody again.
+  await instrument("synthesizer");
+  await says("2 of 3 parts");
+  assert.deepEqual(await asleep(), []);
+  assert.equal(await page.locator("#passed").filter({ hasText: "of 0:18" }).count(), 1);
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector("#melody").value === "Low line");
+  assert.deepEqual(await desk(page), before, "something moved on the way back");
+  console.log(`${name}: noise passed`);
+}
+
 /// Files that somebody opens, in a browser that keeps them and in one that does not.
 async function testFiles(browser, name) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1400 } });
@@ -436,9 +508,7 @@ async function testFiles(browser, name) {
     instrument: (name) => page.locator(`#instruments label:has(input[value="${name}"])`).click(),
   });
   const { open, said, message, listed, chosen, instrument } = on(page);
-  const places = () => page.evaluate(() => [...document.querySelectorAll(".desk *")]
-    .filter((part) => !part.closest("svg, select, .track, [popover], [hidden]") && part.tagName !== "SPAN")
-    .map((part) => ["x", "y", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
+  const places = () => desk(page);
   /// Waits until the browser keeps so many files.
   const holds = async (count) => {
     let held;

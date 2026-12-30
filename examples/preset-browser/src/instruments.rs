@@ -3,17 +3,18 @@
 
 use tonemill::nodes::additive::Additive;
 use tonemill::nodes::drums::Drums;
+use tonemill::nodes::noise::Noise;
 use tonemill::nodes::piano::Piano;
 use tonemill::nodes::struck::Struck;
 use tonemill::nodes::synthesizer::Synthesizer;
 use tonemill::nodes::tuned_noise::TunedNoise;
-use tonemill::nodes::{additive, drums, piano, struck, synthesizer, tuned_noise};
+use tonemill::nodes::{additive, drums, noise, piano, struck, synthesizer, tuned_noise};
 use tonemill::parameter::Key;
 use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
-use tonemill::unit::Ratio;
+use tonemill::unit::{Decibels, Ratio};
 
-use crate::melodies::{BEATS, Melody, TUNES};
+use crate::melodies::{BEATS, Melody, NO_NOTES, TUNES};
 
 /// An instrument, and what the page needs to know beside what the engine says.
 #[derive(Debug)]
@@ -29,6 +30,9 @@ pub(crate) struct Instrument {
     /// Its own sustain pedal. For any other instrument, the page holds the notes until the pedal of the
     /// melody goes up.
     pub(crate) pedal: Option<Key<Ratio>>,
+    /// The level of one that takes no notes and sounds by itself. The page fades it in and out when
+    /// somebody presses Play and Stop.
+    pub(crate) level: Option<Key<Decibels>>,
     /// The melody that suits a preset best, by its id or its category. The first that fits counts,
     /// and a preset does without if there is none. The defaults are a preset without an id.
     pub(crate) suggestions: &'static [(&'static str, &'static str)],
@@ -49,6 +53,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_kit: false,
         pedal: None,
+        level: None,
         suggestions: &[
             ("", "Slow line"),
             ("blown-bottle", "Low line"),
@@ -97,6 +102,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_kit: false,
         pedal: Some(piano::SUSTAIN_PEDAL),
+        level: None,
         suggestions: &[
             ("", "Broken chords"),
             ("under-the-lid", "Broken chords"),
@@ -130,6 +136,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_kit: false,
         pedal: None,
+        level: None,
         suggestions: &[
             ("", "Call and answer"),
             ("soft-mallets", "Slow chords"),
@@ -170,6 +177,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_kit: false,
         pedal: None,
+        level: None,
         suggestions: &[
             ("", "Chords"),
             ("blown-pipes", "Slow line"),
@@ -198,6 +206,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: TUNES,
         is_kit: false,
         pedal: None,
+        level: None,
         suggestions: &[
             ("", "Chords"),
             ("drawbars", "Chords"),
@@ -233,6 +242,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         melodies: BEATS,
         is_kit: true,
         pedal: None,
+        level: None,
         suggestions: &[
             ("", "Plain beat"),
             ("high-and-tight", "Busy beat"),
@@ -253,6 +263,22 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("kit level", "The whole kit"),
         ],
     },
+    Instrument {
+        name: noise::NAME,
+        add: |types| types.insert(Noise),
+        melodies: NO_NOTES,
+        is_kit: false,
+        pedal: None,
+        level: Some(noise::LEVEL),
+        suggestions: &[],
+        headings: &[
+            ("colour", "Colour"),
+            ("width", "Width and level"),
+            ("movement", "Movement"),
+            ("gust depth", "Gusts and waves"),
+            ("level", "Width and level"),
+        ],
+    },
 ];
 
 /// The one with this name.
@@ -263,6 +289,11 @@ pub(crate) fn find(name: &str) -> Option<&'static Instrument> {
 }
 
 impl Instrument {
+    /// Whether notes start and end its sound.
+    pub(crate) const fn takes_notes(&self) -> bool {
+        self.level.is_none()
+    }
+
     /// The name of the melody that suits a preset best.
     pub(crate) fn suggestion(&self, preset: &Preset) -> Option<&'static str> {
         let mut suggestions = self.suggestions.iter();
@@ -287,6 +318,9 @@ mod tests {
     /// Presets and parameters appear on the page by themselves, but an instrument has to be named here.
     #[test]
     fn no_instrument_is_forgotten() {
+        // It brings in what an application has, and makes no sound of its own.
+        const SOURCE: &str = tonemill::nodes::source::NAME;
+
         let types = tonemill::nodes::registry::<f32>();
         let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
         for name in types.names() {
@@ -294,8 +328,14 @@ mod tests {
             let node = node.unwrap_or_else(|error| panic!("{name}: {error}"));
             let takes = |signal| node.inputs().any(|input| input.signal == signal);
             let sounds = node.outputs().any(|output| output.signal == Signal::Audio);
-            if takes(Signal::Notes) && !takes(Signal::Audio) && sounds {
-                assert!(find(name).is_some(), "{name}");
+            let has_input = node.inputs().next().is_some();
+            if (takes(Signal::Notes) || !has_input)
+                && !takes(Signal::Audio)
+                && sounds
+                && name != SOURCE
+            {
+                let instrument = find(name).unwrap_or_else(|| panic!("{name} is missing"));
+                assert_eq!(instrument.takes_notes(), has_input, "{name}");
             }
         }
     }

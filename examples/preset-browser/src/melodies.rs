@@ -81,6 +81,17 @@ const BASS: &str = "Bass";
 const COMPARING: &str = "To compare sounds";
 const RHYTHM: &str = "Beats";
 
+/// For what takes no notes and sounds by itself.
+pub(crate) const NO_NOTES: &[Melody] = &[Melody {
+    name: "Without notes",
+    group: "By itself",
+    text: "It takes no notes: it sounds from Play to Stop.",
+    length: BAR,
+    notes: Vec::new,
+    moves: &[],
+    pedal: Vec::new,
+}];
+
 /// For everything with a pitch.
 pub(crate) const TUNES: &[Melody] = &[
     Melody {

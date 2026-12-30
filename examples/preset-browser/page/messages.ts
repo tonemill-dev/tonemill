@@ -58,10 +58,11 @@ export interface OpenedFile {
 export interface State {
   instrument: string;
   preset: string;
-  /// The name of the melody, unless a file is chosen.
+  /// The name of the melody, unless a file is chosen and the instrument takes notes.
   melody: string | null;
+  /// It stays chosen for other instruments while one takes no notes.
   file: OpenedFile | null;
-  /// How long the melody is, and where it is or will begin, in seconds.
+  /// How long the melody is, and where it is or will begin, in seconds. Without notes, it has no length.
   length: number;
   place: number;
   /// Where the notes of the melody lie after transposing.
@@ -88,6 +89,8 @@ export interface Instrument {
   text: string;
   /// Whether each strike has a sound of its own, without a pitch to follow.
   isKit: boolean;
+  /// If not, it sounds by itself, and its only melody has no notes.
+  takesNotes: boolean;
   /// The melody that suits it without a preset.
   melody: string | null;
   presets: Preset[];

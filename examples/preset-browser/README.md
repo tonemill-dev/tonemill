@@ -1,6 +1,6 @@
 # The preset browser
 
-A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. The engine runs in the page as WebAssembly.
+A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. A node that makes noise without notes sounds from Play to Stop. The engine runs in the page as WebAssembly.
 
 ## Build and open
 
@@ -28,7 +28,8 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 | `src/main.rs` | The commands with which the page asks for all this |
 | `src/state.rs`, `src/json.rs` | What the page is told |
 | `page/worker.ts`, `page/speaker.ts`, `page/player.ts` | The way of the sound: computed ahead in a worker, taken on the thread of the device, controlled by the page |
-| `page/scope.ts` | Which part of the sound the picture shows, so that a steady note stands still |
+| `page/loud.ts` | When the page says that a sound is held down |
+| `page/scope.ts` | Which part of the sound the picture shows, so that a steady note stands still. A sound without notes is shown 50 ms at a time |
 | `page/moves.ts` | The indicators below the picture: bend, pressure, timbre and pedal, as the melody moves them |
 | `page/place.ts` | The slider for the place in the melody |
 | `page/midi.ts` | MIDI files: opening, choosing parts, removing |
@@ -40,7 +41,7 @@ Fonts, colors, sliders and the few system calls for the program are those of the
 
 ## MIDI files
 
-A file comes from the button “Open MIDI files”, or is dropped anywhere on the page. It then stands in the list of melodies until somebody removes it, also after a reload, and every sound plays it. It stays in the browser: nothing is sent anywhere, and “Share or keep this sound” gives the sound without the file.
+A file comes from the button “Open MIDI files”, or is dropped anywhere on the page. It then stands in the list of melodies until somebody removes it, also after a reload, and every sound that takes notes plays it. While one without notes is chosen, the file waits at its place. It stays in the browser: nothing is sent anywhere, and “Share or keep this sound” gives the sound without the file.
 
 - **Parts** are the notes of one channel in one track. A kit plays those on channel 10, and every other instrument the rest. The button “Parts” chooses others, for kits and for instruments with pitches separately.
 - **What counts** are notes with their velocity, tempos, the sustain pedal (one for all parts, as far down as the lowest of them), pitch bend with its range, pressure of a channel or of a key, and timbre (controller 74). Files with one channel for each note (MPE) work as well: bends and timbres of the channel that speaks for all add to those of each note, and of two pressures the harder one counts. Everything else has no effect: volume, expression, modulation, pan, programs, and the velocity with which a key goes up.
@@ -56,6 +57,7 @@ The engine reads the files, in `src/midi.rs`, and the page keeps them as they ar
 
 - **A preset** or **a parameter** of an instrument needs nothing here. Both appear by themselves.
 - **An instrument** needs an entry in the list in `src/instruments.rs`: its type, what it plays, and headings for its parameters.
+- **A node that takes no notes** and sounds by itself, as noise does, is an instrument as well. Its entry names the parameter for its level, which the page fades in and out with Play and Stop, and `NO_NOTES` as its melodies. Melody, place, tempo and transposition sleep while it is chosen.
 - **A melody that suits** a category, a preset, by its id, or the defaults can be named in the same entry. Without one, the page suggests nothing.
 - **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre, and it can press the sustain pedal. An instrument that has such a pedal needs to name it in its entry. For all others, `src/engine.rs` holds the notes.
 

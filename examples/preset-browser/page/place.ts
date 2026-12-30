@@ -46,7 +46,7 @@ export class Place {
     slider.addEventListener("focus", () => this.#say(true));
   }
 
-  /// What the engine says, after everything that it was asked for.
+  /// What the engine says, after everything that it was asked for. What has no length has no place either.
   show(length: number, place: number, since: number) {
     this.#isAsked = false;
     this.#since = since;
@@ -70,7 +70,7 @@ export class Place {
   }
 
   #say(isRead: boolean) {
-    const text = `${clock(this.#slider.valueAsNumber)} of ${clock(this.#length)}`;
+    const text = this.#length === 0 ? "" : `${clock(this.#slider.valueAsNumber)} of ${clock(this.#length)}`;
     if (this.#text.textContent !== text) this.#text.textContent = text;
     if (isRead && this.#slider.ariaValueText !== text) this.#slider.ariaValueText = text;
   }

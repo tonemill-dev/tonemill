@@ -3,14 +3,17 @@
 /// The page knows which note is played, so it knows how long a cycle lasts, and moves from picture to
 /// picture by whole cycles. What is left are the movements of the sound itself: vibrato, glides and
 /// oscillators that are a little out of tune. For these, the picture follows the phase of the
-/// fundamental. A sound without one, such as noise, stays with the cycles of the note.
+/// fundamental. Tones without one, such as breath, stay with the cycles of the note.
 
 import type { Moves, NoteEvent, Piece } from "./messages.ts";
 
 /// How many cycles of the note the picture shows.
 export const CYCLES = 3;
-/// How much a picture shows of a drum, which has no cycle, in seconds.
-export const STRIKE = 0.05;
+/// How much a picture shows of what has no cycle, in seconds.
+export const SPAN = 0.05;
+/// What it shows: cycles of the lowest note, the beginning of each strike of a kit, or for a sound without
+/// notes one stretch of time after the other.
+export type Shown = "cycles" | "strikes" | "time";
 
 /// How long a note takes until its cycles can be told from those of the note before, in seconds.
 const SETTLING = 0.15;
@@ -41,7 +44,7 @@ export class Memory {
 export interface View {
   start: number;
   length: number;
-  /// How many cycles there are, or 0 for a strike.
+  /// How many cycles there are, or 0 for what has none.
   cycles: number;
 }
 
@@ -122,13 +125,17 @@ export class Scope {
     for (const event of this.#events.splice(0, next < 0 ? this.#events.length : next)) this.#take(event);
   }
 
-  /// The view when everything before a frame has been heard. `undefined` before the first note.
-  view(heard: number, isKit: boolean): View | undefined {
+  /// The view when everything before a frame has been heard. `undefined` before the first note, unless
+  /// time is shown.
+  view(heard: number, shown: Shown): View | undefined {
     this.pass(heard);
-    if (isKit) {
+    const length = SPAN * this.#rate;
+    if (shown === "strikes") {
       const start = this.#strike;
-      return Number.isFinite(start) ? { start, length: STRIKE * this.#rate, cycles: 0 } : undefined;
+      return Number.isFinite(start) ? { start, length, cycles: 0 } : undefined;
     }
+    // Each stretch stays until the next one is whole. Noise that runs through the picture would only flicker.
+    if (shown === "time") return { start: (Math.floor(heard / length) - 1) * length, length, cycles: 0 };
     return this.#period > 0 ? this.#follow(heard) : undefined;
   }
 

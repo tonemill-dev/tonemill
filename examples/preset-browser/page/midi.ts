@@ -192,6 +192,8 @@ export class MidiFiles {
     this.#remove.disabled = !present;
     const parts = opened?.parts ?? [];
     this.#choice.disabled = parts.length < 2;
+    // It can be open while somebody chooses an instrument with the keyboard.
+    if (this.#choice.disabled && this.#parts.matches(":popover-open")) this.#parts.hidePopover();
     const count = parts.filter(({ isChosen }) => isChosen).length;
     this.#choice.textContent = parts.length < 2 ? "Parts" : `Parts: ${count} of ${parts.length}`;
     const names = parts.map((one) => partName(one, parts));
