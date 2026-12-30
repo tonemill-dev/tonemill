@@ -1,16 +1,10 @@
 //! Latency: what the core lines up, what it says about it, and how messages and edits move with it.
 
-mod simple;
-
 use std::ops::Range;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
-use simple::{
-    BY, By, CV_OUT, Carried, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV,
-    PLAIN_CV_OUT, QUIET, SECONDS, SIDECHAIN, registry,
-};
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core, EditErrorReason, PrepareError, SendError, When};
@@ -28,6 +22,12 @@ use tonemill_core::unit::{Hertz, Ratio};
 use tonemill_core::{
     Amount, Audio, AudioMut, Chord, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, PitchClass,
     Position, Sample, SampleRate, Tempo, TempoLine, Transport,
+};
+
+use crate::simple;
+use crate::simple::{
+    BY, By, CV_OUT, Carried, IN, INS, LAYOUT, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV,
+    PLAIN_CV_OUT, QUIET, SECONDS, SIDECHAIN, registry,
 };
 
 /// Of a control step, which is the latency of a source, and of a fade.

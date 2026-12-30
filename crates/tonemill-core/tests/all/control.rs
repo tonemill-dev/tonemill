@@ -1,18 +1,10 @@
 //! The two sides of a running core: what is sent, what is refused, and what is reported.
 
-mod errors;
-mod simple;
-
 #[cfg(panic = "unwind")]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use errors::chain;
-use simple::{
-    CV_OUT, DEPTH, HEIGHT, IN, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV, PLAIN_CV_OUT,
-    registry,
-};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Phase, Recipient};
 use tonemill_core::control::{ControlSide, Core, SendError, When};
@@ -30,6 +22,12 @@ use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio};
 use tonemill_core::{
     Amount, Audio, AudioMut, Flicks, Layout, Meter, NoteAction, NoteId, Pitch, Sample, SampleRate,
     Tempo, Transport, math,
+};
+
+use crate::errors::chain;
+use crate::simple::{
+    CV_OUT, DEPTH, HEIGHT, IN, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, PLAIN_CV, PLAIN_CV_OUT,
+    registry,
 };
 
 const SOURCE: NodeId = NodeId::new(1);

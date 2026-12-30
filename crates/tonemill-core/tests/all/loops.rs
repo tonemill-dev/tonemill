@@ -1,15 +1,11 @@
 //! Loops: how long they last, whatever is in them, what an edit makes of what goes around, and what
 //! the core says about it.
 
-mod errors;
-mod simple;
-
 use std::collections::BTreeMap;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::Index;
-use simple::{BY, By, CV, CV_OUT, CVS, IN, INS, LAYOUT, NOTES_OUT, OUT, registry};
 use tonemill_core::audio::AudioIo;
 use tonemill_core::condition::{Condition, Lengthening, Phase};
 use tonemill_core::control::{Core, EditErrorReason};
@@ -27,6 +23,9 @@ use tonemill_core::{
     Amount, Audio, AudioMut, ControlStep, Flicks, Layout, NoteAction, NoteEvent, NoteId, Pitch,
     Sample, SampleRate,
 };
+
+use crate::errors;
+use crate::simple::{BY, By, CV, CV_OUT, CVS, IN, INS, LAYOUT, NOTES_OUT, OUT, registry};
 
 const SOURCE: u64 = 1;
 const SINK: u64 = 2;

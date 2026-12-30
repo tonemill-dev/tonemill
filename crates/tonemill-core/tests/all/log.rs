@@ -1,7 +1,5 @@
 //! What the control side writes into the log of an application.
 
-mod simple;
-
 use std::fmt::{Debug, Write};
 use std::sync::mpsc::{Sender, channel};
 
@@ -16,6 +14,8 @@ use tonemill_core::{Audio, SampleRate};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
+
+use crate::simple;
 
 /// Sends each line of the log on: its level and all that it says.
 struct Lines(Sender<String>);

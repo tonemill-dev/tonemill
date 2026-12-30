@@ -1,8 +1,8 @@
 # Tests
 
-Each file tests what its name says, from outside. Two kinds of nodes are for tests only: those in `simple/`, which several files share, and those that a file declares for itself.
+All tests are one program, `all/main.rs`, as each program has to be linked with the whole core. Each file tests what its name says, from outside. Two kinds of nodes are for tests only: those in `simple/`, which several files share, and those that a file declares for itself.
 
-`random.rs` plays random graphs in which much happens, and compares each sample with `reference/`, which computes the same in the most obvious way and shares nothing with the schedule, the fades or the queue. It also sends edits in the middle of calls, and compares the sound with that of the same edits sent long before the times at which those have applied. The usual run has 80 cases. Two variables of the environment change it:
+`random.rs` plays random graphs in which much happens, and compares each sample with `reference/`, which computes the same in the most obvious way and shares nothing with the schedule, the fades or the queue. It also sends edits in the middle of calls, and compares the sound with that of the same edits sent long before the times at which those have applied. The usual run has 80 cases, after those in `proptest-regressions/random.txt`, which a change has once broken. Two variables of the environment change it:
 
 - `PROPTEST_CASES` says how many cases there are.
 - `TONEMILL_RANDOM=edits` lets little else happen than edits, most of which lead edges elsewhere or let nodes change places. This finds faults of overlapping fades and of loops that the usual weights rarely reach.
@@ -10,6 +10,6 @@ Each file tests what its name says, from outside. Two kinds of nodes are for tes
 After a change to edits, fades, loops or the queue, run both kinds of weights for some minutes:
 
 ```sh
-PROPTEST_CASES=40000 cargo test --release -p tonemill-core --test random
-PROPTEST_CASES=40000 TONEMILL_RANDOM=edits cargo test --release -p tonemill-core --test random
+PROPTEST_CASES=40000 cargo test --release -p tonemill-core --test all random::
+PROPTEST_CASES=40000 TONEMILL_RANDOM=edits cargo test --release -p tonemill-core --test all random::
 ```

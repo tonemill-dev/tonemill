@@ -2,9 +2,6 @@
 //! the device asks for them: those of a [reference](reference) that computes the same in the most
 //! obvious way.
 
-mod reference;
-mod simple;
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::iter::repeat;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -12,8 +9,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
-use reference::{Computed, Reference, Sent, Sounds, Stopped, What, layouts_of};
-use simple::{By, Carried, Supported, registry};
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::{Condition, Recipient};
 use tonemill_core::control::{ControlSide, Core, Selection, SendError};
@@ -30,6 +25,10 @@ use tonemill_core::{
     Amount, Audio, AudioMut, Bars, ControlStep, Flicks, Layout, Meter, NoteAction, NoteChange,
     NoteId, Pitch, Position, Sample, SampleRate, Tempo, TempoLine, Transport,
 };
+
+use crate::reference::{Computed, Reference, Sent, Sounds, Stopped, What, layouts_of};
+use crate::simple;
+use crate::simple::{By, Carried, Supported, registry};
 
 /// The length of one test in samples.
 const SAMPLES: usize = 3072;

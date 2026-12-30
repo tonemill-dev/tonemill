@@ -1,14 +1,6 @@
 //! A graph as data: ids, groups, edits, and everything for which the core refuses it.
 
-mod errors;
-mod simple;
-
-use errors::chain;
 use proptest::prelude::*;
-use simple::{
-    CARRIES, CV, CV_OUT, Carried, IN, INS, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, SIDECHAIN,
-    Supported, WIDE,
-};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{
     CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, IdError, NodeId, NodeSpec,
@@ -25,6 +17,13 @@ use tonemill_core::parameter::{
 use tonemill_core::registry::{Registry, RegistryError, TypeError};
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Semitones, Unit};
 use tonemill_core::{Layout, Layouts, Sample, SampleRate};
+
+use crate::errors::chain;
+use crate::simple;
+use crate::simple::{
+    CARRIES, CV, CV_OUT, Carried, IN, INS, LEVEL, NOTES, NOTES_OUT, OUT, PITCH, SIDECHAIN,
+    Supported, WIDE,
+};
 
 const fn node(id: u64) -> NodeId {
     NodeId::new(id)

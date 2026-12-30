@@ -1,7 +1,5 @@
 //! What a node hears of whether anything moves it, and gains that stop moving.
 
-mod simple;
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -22,6 +20,8 @@ use tonemill_core::{
     Audio, AudioMut, Flicks, Layout, Meter, Position, Sample, SampleRate, Tempo, TempoLine,
     Transport,
 };
+
+use crate::simple;
 
 const IN: Key<AudioInput> = Key::new("in");
 const OUT: Key<AudioOutput> = Key::new("out");
