@@ -22,6 +22,11 @@ pub(super) struct Mode {
     pub(super) seconds: f64,
     /// The time in seconds in which 63% of it have built up, or 0 if it is there at once.
     pub(super) rise: f64,
+    /// The same for a second tone that comes later than its partial.
+    pub(super) comes: f64,
+    /// The share of its level that the other half of the note has against it, so that it is heard less in the
+    /// middle and more as a difference between the sides.
+    pub(super) leans: f64,
     /// Which partial it belongs to, as the parts of one begin together.
     pub(super) partial: usize,
 }
@@ -35,8 +40,15 @@ impl Mode {
             level,
             seconds,
             rise: 0.0,
+            comes: 0.0,
+            leans: 0.0,
             partial,
         }
+    }
+
+    /// What is heard of its level in the middle.
+    pub(super) fn middle(&self) -> f64 {
+        self.level * (1.0 - self.leans)
     }
 
     fn move_to(&mut self, ratio: f64) {
@@ -78,6 +90,17 @@ pub(super) struct Own<'a> {
 pub(super) struct Harmony<'a> {
     pub(super) present: &'a Chord,
     pub(super) next: Option<(&'a Chord, f64)>,
+}
+
+/// The second tones that sway a note.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Second {
+    /// About how far they lie above their partials, as a multiple of the pitch of the note.
+    pub(super) apart: f64,
+    /// The time in seconds in which 63% of them have come.
+    pub(super) comes: f64,
+    /// How much they sway the note between left and right and not in its level, from 0 to 1.
+    pub(super) leans: f64,
 }
 
 /// The modes of one note.
@@ -152,14 +175,24 @@ impl Modes {
         }
     }
 
-    /// Gives each of the first modes a weaker one to beat with, about so many times the pitch of the note
-    /// above it. Bells have such pairs already.
-    pub(super) fn pair(&mut self, apart: f64) {
+    /// Gives each of the first modes a weaker one to beat with. Bells have such pairs already.
+    pub(super) fn pair(&mut self, second: Second) {
         /// How far from its partial each of them lies, as a multiple of the usual distance. All are different,
         /// so that they do not sway together.
         const SPREAD: [f64; DETUNED] = [0.7, 0.95, 1.25, 1.5];
-        /// Its level against the partial. More makes notes sway further.
-        const WEAKER: f64 = 0.15;
+        /// Its level against the partial, as far as it sways the note in its level, and as far as it sways it
+        /// from side to side, where it cannot leave a hole. More makes notes sway further.
+        const MIDDLE: f64 = 0.15;
+        const SIDES: f64 = 0.8;
+
+        let Second {
+            apart,
+            comes,
+            leans,
+        } = second;
+        let sides = SIDES * leans;
+        // One goes as the other comes, so nothing in between sways the level more than either end does.
+        let weaker = MIDDLE * (1.0 - leans) + sides;
 
         for (number, spread) in SPREAD.into_iter().enumerate() {
             let place = 2 * number;
@@ -175,7 +208,9 @@ impl Modes {
             self.count += 1;
             let mut other = mode;
             other.move_to(mode.ratio + apart * spread);
-            other.level *= WEAKER;
+            other.level *= weaker;
+            other.comes = comes;
+            other.leans = sides / weaker;
             self.all[place + 1] = other;
             // Every other partial goes to the other side.
             if number % 2 == 1 {
@@ -422,6 +457,13 @@ mod tests {
         Chord::new(class(&0.0), tones.iter().map(class)).expect("a chord")
     }
 
+    /// Second tones that are there from the start.
+    const SECOND: Second = Second {
+        apart: 0.01,
+        comes: 0.0,
+        leans: 0.0,
+    };
+
     /// Partials that move end on a note of the harmony, and no two of a note rub, but for those that were
     /// close to each other and stay.
     #[test]
@@ -580,7 +622,7 @@ mod tests {
                 next: None,
             };
             modes.agree(&harmony, 69.0, 1.0);
-            modes.pair(0.01);
+            modes.pair(SECOND);
             assert_eq!(modes.get().len(), 6, "{step}");
         }
     }
@@ -590,7 +632,7 @@ mod tests {
         let mut modes = Modes::new();
         modes.set(Material::PluckedString.recipe(), &NONE, 220.0, 0.3);
         let before = modes.get().len();
-        modes.pair(0.01);
+        modes.pair(SECOND);
         assert_eq!(modes.get().len(), before + 4);
         let partials: Vec<_> = modes.get()[..9].iter().map(|mode| mode.partial).collect();
         assert_eq!(partials, [0, 0, 1, 1, 2, 2, 3, 3, 4]);
@@ -617,12 +659,12 @@ mod tests {
             moving: &one_by_one([20.0; MOVING]),
         };
         modes.set(Material::Own.recipe(), &own, 110.0, 0.5);
-        modes.pair(0.01);
+        modes.pair(SECOND);
         assert_eq!(modes.get().len(), ROOM);
 
         modes.set(Material::SmallBell.recipe(), &NONE, 880.0, 0.3);
         let before = modes.get().to_vec();
-        modes.pair(0.01);
+        modes.pair(SECOND);
         assert_eq!(modes.get(), before);
     }
 }

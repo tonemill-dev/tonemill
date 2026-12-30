@@ -4,7 +4,9 @@ use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
+use tonemill_core::node::Session;
 use tonemill_core::parameter::Choice;
+use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{ControlStep, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, math};
 use tonemill_nodes::struck::{self, Material, OwnPartial, PartialTuning, Struck};
@@ -438,6 +440,40 @@ fn a_note_is_damped_when_it_ends() {
     // A finger ends a string soon, and a bell only slowly.
     assert!(after(Material::PluckedString, 0.5) < -80.0);
     assert!(after(Material::ChurchBell, 0.5) > -40.0);
+}
+
+/// The time for what nobody hears any more goes to others in *draft*.
+#[test]
+fn a_note_ends_at_the_rest_level_of_the_profile() {
+    let heard = |profile| {
+        let session = Session::new(rate(HZ)).with_profile(profile);
+        let rig = Rig::<f64>::in_session::<Struck>(session, Layout::stereo())
+            .with(struck::MATERIAL, Material::Glockenspiel);
+        let steps = 24 * HZ as usize / rig.step();
+        let rig = rig.steps(steps);
+        rig.run_with(&[], |step, time, control| {
+            if step == 0 {
+                control
+                    .send_note(NODE, time, start(1, 84.0, 0.7))
+                    .expect("room");
+            }
+        })
+    };
+    let [render, draft] = [Profile::render(), Profile::draft()].map(heard);
+    assert!(
+        2 * draft.awake < render.awake,
+        "{} and {}",
+        draft.awake,
+        render.awake
+    );
+    for (draft, render) in draft.sound.iter().zip(&render.sound) {
+        let differences = draft
+            .iter()
+            .zip(render)
+            .map(|(one, other)| (one - other).abs());
+        let most = differences.fold(0.0, math::max);
+        assert!(most < 1e-4, "{} dB", db(most));
+    }
 }
 
 #[test]
@@ -1374,9 +1410,17 @@ fn partials_can_be_given_one_by_one() {
     let more: Vec<_> = (0..16)
         .map(|place| tone(9.0 + 0.1 * f64::from(place), 1.0, 4.0))
         .collect();
-    let rig = given(building_up(&list, &[0.1; 80]), &more).with(struck::DETUNE, Hertz(0.5));
-    let sound = ring(rig, 0.6, 57.0);
-    assert!(level_at(part(&sound, 0.2, 0.4), HZ, 220.0) > -60.0);
+    let at_once = rig(Material::Own)
+        .data(DataId::new(1), OwnPartial::data(&list))
+        .set(struck::PARTIALS, DataId::new(1));
+    for rig in [building_up(&list, &[0.1; 80]), at_once] {
+        let rig = given(rig, &more)
+            .with(struck::DETUNE, Hertz(0.5))
+            .with(struck::DETUNE_TIME, Seconds(1.0))
+            .with(struck::DETUNE_WIDTH, Ratio(0.5));
+        let sound = ring(rig, 0.6, 57.0);
+        assert!(level_at(part(&sound, 0.2, 0.4), HZ, 220.0) > -60.0);
+    }
 }
 
 /// They would be anywhere between twice as loud and silent, as chance has it.
@@ -1688,6 +1732,69 @@ fn a_detuned_note_sways() {
     let plain = play(0.0, 60.0);
     let sways = mean(part(&plain, 0.0, 0.5)) - mean(part(&plain, 1.0, 0.5));
     assert!(sways.abs() < 0.1, "{sways}");
+}
+
+/// The first swing is no more than a hint, and later ones are as wide as those that begin at once.
+#[test]
+fn the_detune_can_come_later() {
+    let swings = |seconds: f64| {
+        let rig = building_up(&[tone(1.0, 1.0, 1_000.0)], &[])
+            .with(struck::DETUNE, Hertz(0.5 / 0.7))
+            .with(struck::DETUNE_TIME, Seconds(seconds))
+            .with(struck::WIDTH, Ratio(0.0));
+        let sound = ring(rig, 22.0, 60.0);
+        [0.0, 2.0, 20.0].map(|from| {
+            let levels =
+                (0..10).map(|place| mean(part(&sound, from + 0.2 * f64::from(place), 0.2)));
+            let (least, most) = levels.fold((300.0, -300.0), |(least, most), level| {
+                (math::min(least, level), math::max(most, level))
+            });
+            most - least
+        })
+    };
+    let (at_once, later) = (swings(0.0), swings(4.0));
+    assert!(later[0] < 0.4 * at_once[0], "{later:?}, {at_once:?}");
+    assert!(later[0] < later[1] && later[1] < later[2], "{later:?}");
+    assert!(
+        (later[2] - at_once[2]).abs() < 0.1,
+        "{later:?}, {at_once:?}"
+    );
+}
+
+/// The more it sways from side to side, the less it does in its level.
+#[test]
+fn the_detune_can_sway_from_side_to_side() {
+    let swings = |width: f64| {
+        let rig = building_up(&[tone(1.0, 1.0, 1_000.0)], &[])
+            .with(struck::DETUNE, Hertz(0.5 / 0.7))
+            .with(struck::DETUNE_WIDTH, Ratio(width));
+        let [left, right] = sides(rig, 4.0, &[(0, start(1, 60.0, 0.7))]);
+        let pairs = left.iter().zip(&right);
+        let middle: Vec<_> = pairs.map(|(one, other)| 0.5 * (one + other)).collect();
+        let [left, right, middle] = [left, right, middle].map(|sound| -> Vec<f64> {
+            let parts = (0..20).map(|place| mean(part(&sound, 0.2 * f64::from(place), 0.2)));
+            parts.collect()
+        });
+        let leans = left.iter().zip(&right).map(|(left, right)| left - right);
+        [middle, leans.collect()]
+    };
+    let swing = |levels: &[f64]| {
+        let most = levels.iter().copied().fold(f64::NEG_INFINITY, math::max);
+        most - levels.iter().copied().fold(f64::INFINITY, math::min)
+    };
+    let all = [0.0, 0.25, 0.4, 0.75, 1.0].map(swings);
+    for two in all.windows(2) {
+        let [middle, leans] = [0, 1].map(|which| [&two[0], &two[1]].map(|all| swing(&all[which])));
+        assert!(middle[1] < middle[0] - 0.1, "{middle:?}");
+        assert!(leans[1] > leans[0] + 0.1, "{leans:?}");
+    }
+    let [middle, leans] = &all[4];
+    assert!(swing(middle) < 0.3, "{middle:?}");
+    // In a second it goes over to the other side.
+    for place in 0..15 {
+        assert!((leans[place] + leans[place + 5]).abs() < 0.5, "{leans:?}");
+    }
+    assert!(leans.iter().any(|lean| *lean > 2.0), "{leans:?}");
 }
 
 #[test]

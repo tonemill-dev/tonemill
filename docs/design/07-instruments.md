@@ -164,7 +164,7 @@ The partials of an application can also be given one by one, 16 of them, each wi
 
 **The high cut** is a gain for each partial, as a filter with 12 dB per octave would have it, and it also moves what rings. It counts from the pitch of the note up, so that high notes stay as loud as low ones. A low cut makes most notes darker and only a little softer. What it takes away is not made up for, so when it opens again, a note is as loud as if there had been no cut.
 
-**Sway, attack and decay.** Beside each of the first four partials there can be a weak second tone, some tenths of a hertz away, so that a note sways like a real bell, as fast in low notes as in high ones. The bells among the materials have such pairs already. The attack lets the tone come slowly, as from a glass that is rubbed. High notes can fade sooner than what the material or the application says.
+**Sway, attack and decay.** Beside each of the first four partials there can be a weak second tone, some tenths of a hertz away, so that a note sways like a real bell, as fast in low notes as in high ones. The bells among the materials have such pairs already. The second tones can also come in over some seconds, and lean to the two sides, so that a note opens and sways from left to right while it stays as loud in the middle, as a singing bowl does. The attack lets the tone come slowly, as from a glass that is rubbed. High notes can fade sooner than what the material or the application says.
 
 At their defaults, none of these changes anything.
 
