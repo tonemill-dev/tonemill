@@ -14,7 +14,7 @@ use tonemill_core::{
     SampleRate, math,
 };
 use tonemill_nodes::drums::{self, Drums};
-use tonemill_nodes::piano::{self, Piano};
+use tonemill_nodes::piano::{self, ComputingRate, Piano};
 use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::struck::{self, Material, Struck};
 use tonemill_nodes::synthesizer::{self, Synthesizer};
@@ -46,6 +46,9 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         ("piano", piano),
         ("piano with two voices", |session| {
             piano(session).set(piano::VOICES, 2)
+        }),
+        ("piano at half the rate", |session| {
+            piano(session).set(piano::COMPUTING_RATE, ComputingRate::Half)
         }),
         ("struck", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
@@ -244,9 +247,10 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 13] = [
+const DIGESTS: [&str; 14] = [
     "piano: 3F98739B4B4E08BE",
     "piano with two voices: A42314D622806939",
+    "piano at half the rate: F56EB62C7FDCEAB3",
     "struck: 72BE39459A0606E1",
     "struck with two voices: ACA6FD66ABAB103B",
     "struck with partials that build up: 382B40F8608A3B18",
@@ -346,7 +350,8 @@ fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
                 let what = format!("{name} at {} Hz, {sample}", rate.hz());
                 for channel in &heard.sound {
                     let sounds = channel.iter().position(|one| *one != 0.0);
-                    // A sine begins at 0, and its second sample is the first that is heard.
+                    // A sine begins at 0, and its second sample is the first that is heard. At half the
+                    // rate, a note begins at the next sample that is computed.
                     assert!(
                         sounds.is_some_and(|sounds| (first..=first + 1).contains(&sounds)),
                         "{what}: {sounds:?} instead of {first}"

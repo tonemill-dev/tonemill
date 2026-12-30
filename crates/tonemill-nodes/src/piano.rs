@@ -5,6 +5,7 @@ use tonemill_core::node::{
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
+use tonemill_core::profile::Fidelity;
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
 
@@ -17,19 +18,28 @@ mod sound;
 mod strings;
 mod uneven;
 
-use self::board::{Bank, Crossing};
+use self::board::{Bank, Crossing, highest};
 use self::sound::Sound;
 use self::strings::{Along, Grand, Tuned};
 use crate::choices::names;
 use crate::common::{Library, activity, level, ratio, semitones};
 pub use crate::common::{NOTES, OUT};
 use crate::strike::{Strike, Strikes, spread};
-use crate::tools::{Memory, Playing, Point, VoiceAction, Voices};
+use crate::tools::{
+    Factor, Memory, PhaseResponse, Playing, Point, Raiser, VoiceAction, Voices, whole,
+};
 
 /// The name of the type.
 pub const NAME: &str = "piano";
 /// The setting for how many notes ring at once, from 1 to 64. It begins at 32.
 pub const VOICES: Key<u32> = Key::new("voices");
+/// The setting for the rate at which the piano is computed. It begins as the quality says.
+///
+/// At half the rate, notes begin at every other sample. At the usual rates the piano is heard about a tenth of
+/// a millisecond later, and its highest partials two to four times as late. That is no single number of samples, and too
+/// little for a graph to delay all that plays beside it, so the latency is 0 as with a synthesizer. The highs
+/// are a trace louder.
+pub const COMPUTING_RATE: Key<ComputingRate> = Key::new("computing rate");
 /// The parameter for the pedal that lifts all dampers, from 0 to 1. It begins at 0. In between, the
 /// dampers only touch the strings.
 pub const SUSTAIN_PEDAL: Key<Ratio> = Key::new("sustain pedal");
@@ -75,6 +85,23 @@ pub const WIDTH: Key<Ratio> = Key::new("width");
 /// The parameter for the level, from silence to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
 
+/// The rate at which a [`Piano`] is computed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ComputingRate {
+    /// The whole one with full [fidelity](Fidelity), as in a render, and half of it with reduced
+    /// fidelity, as in a draft.
+    #[default]
+    ByQuality,
+    /// Half the rate of the session, which takes much less time to compute.
+    ///
+    /// It is the whole rate where the highest partials of the piano would not fit into half of it, which is
+    /// at rates a little below 44.1 kHz and lower, and where a rate or a control step cannot be halved.
+    Half,
+    /// The rate of the session, whatever the quality of the rest is.
+    Whole,
+}
+
 /// From where one hears a [`Piano`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -87,9 +114,32 @@ pub enum Seat {
 }
 
 names! {
+    ComputingRate {
+        ByQuality: "by quality",
+        Half: "half",
+        Whole: "whole",
+    }
     Seat {
         Player: "player",
         Front: "front",
+    }
+}
+
+impl ComputingRate {
+    /// Half the rate of a session and its control step, if the piano is to be computed at that.
+    fn half(self, session: &Session) -> Option<(SampleRate, ControlStep)> {
+        let is_half = match self {
+            Self::ByQuality => session.profile().fidelity() == Fidelity::Reduced,
+            Self::Half => true,
+            Self::Whole => false,
+        };
+        let (hz, samples) = (session.rate().hz(), session.step().samples());
+        if !is_half || hz % 2 != 0 {
+            return None;
+        }
+        let rate = SampleRate::new(hz / 2)?;
+        let has_all = highest(rate) >= highest(session.rate());
+        has_all.then_some((rate, ControlStep::new(samples / 2)?))
     }
 }
 
@@ -135,6 +185,7 @@ pub struct Piano {
 #[derive(Debug, Clone)]
 pub struct Settings {
     voices: u32,
+    computing_rate: ComputingRate,
 }
 
 impl NodeType for Piano {
@@ -155,12 +206,19 @@ impl NodeType for Piano {
             1..=64,
             32,
         )?;
-        Ok(Descriptions::settings([voices])?)
+        let computing_rate = Description::choice(
+            COMPUTING_RATE,
+            "At which rate the piano is computed, against that of the session, where half takes less time and \
+             changes the sound a trace, and by quality a draft takes half and a render the whole.",
+            ComputingRate::default(),
+        )?;
+        Ok(Descriptions::settings([voices, computing_rate])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
             voices: settings.get(VOICES)?,
+            computing_rate: settings.get(COMPUTING_RATE)?,
         })
     }
 
@@ -275,9 +333,13 @@ impl<S: Sample> MakeNode<S> for Piano {
         let session = start.session();
         let (rate, step) = (session.rate(), session.step());
         let voices = Voices::new(settings.voices as usize, rate, step);
+        let half = settings.computing_rate.half(session);
+        let raised = half.map(|_| Raised::new(session));
+        let touch = whole(grand::TOUCH * f64::from(rate.hz())) as u64;
+        // From here on, all of the piano has the rate at which it is computed.
+        let (rate, step) = half.unwrap_or((rate, step));
         let grand = self.grands.get(rate, || Grand::<S>::new(rate));
         let along = Along::new();
-        let memory = |()| vec![S::ZERO; step.samples()].into_boxed_slice();
         Ok(Running {
             output: start.place(OUT)?,
             places: Places {
@@ -306,11 +368,13 @@ impl<S: Sample> MakeNode<S> for Piano {
             along,
             tuned: Tuned::USUAL,
             air: Air::new(rate),
-            heard: [(); 2].map(memory),
-            input: memory(()),
+            heard: [(); 2].map(|()| memory(step)),
+            input: memory(step),
             rate,
             step,
-            left: 0,
+            raised,
+            touch,
+            offset: 0,
             now: Now::default(),
             voices,
         })
@@ -468,16 +532,66 @@ impl<S: Sample> Air<S> {
     }
 }
 
+/// The way from half the rate to that of the session, for both sides.
+#[derive(Debug)]
+struct Raised<S> {
+    raisers: [Raiser<S>; 2],
+    /// A control step at the rate of the session.
+    sound: [Box<[S]>; 2],
+}
+
+impl<S: Sample> Raised<S> {
+    fn new(session: &Session) -> Self {
+        // Nobody has to wait for it. All that plays beside a node with latency would have to be delayed.
+        let phase = PhaseResponse::Minimum;
+        let raiser = || Raiser::new(Factor::X2, session.profile().fidelity(), phase);
+        Self {
+            raisers: [(); 2].map(|()| raiser()),
+            sound: [(); 2].map(|()| memory(session.step())),
+        }
+    }
+
+    /// Raises the samples from a place in the control step on.
+    fn raise(&mut self, from: usize, sound: [&[S]; 2]) {
+        let ways = self.raisers.iter_mut().zip(&mut self.sound);
+        for ((raiser, raised), sound) in ways.zip(sound) {
+            raiser.process(sound, &mut raised[2 * from..2 * (from + sound.len())]);
+        }
+    }
+
+    /// Ends a control step, and tells whether nothing is left.
+    fn end_step(&mut self) -> bool {
+        let is_silent = self.raisers.end_step();
+        if is_silent {
+            // The next sound can begin at the second sample of a pair, of which nobody computes the first.
+            for sound in &mut self.sound {
+                sound.fill(S::ZERO);
+            }
+        }
+        is_silent
+    }
+}
+
+/// Memory for a control step.
+fn memory<S: Sample>(step: ControlStep) -> Box<[S]> {
+    vec![S::ZERO; step.samples()].into()
+}
+
 /// A [`Piano`] in a graph.
 #[derive(Debug)]
 struct Running<S> {
     output: Place<AudioOutput>,
     places: Places,
     now: Now,
+    /// The rate at which it is computed, and a control step at that.
     rate: SampleRate,
     step: ControlStep,
-    /// How many samples are left of this one.
-    left: usize,
+    /// What there is only at half the rate.
+    raised: Option<Raised<S>>,
+    /// The sample of the session's control step at which the next stretch begins.
+    offset: usize,
+    /// How many samples of the session a hammer touches strings that ring.
+    touch: u64,
     voices: Voices,
     /// The forces of all notes on the soundboard, and what of them belongs to the sides.
     sounds: Strikes<Sound<S>, S>,
@@ -495,9 +609,19 @@ struct Running<S> {
 }
 
 impl<S: Sample> Running<S> {
+    /// How many samples of the session there are for one that is computed.
+    const fn ratio(&self) -> usize {
+        if self.raised.is_some() { 2 } else { 1 }
+    }
+
+    /// The first sample to compute that is not before a sample of the session, both in the control step.
+    const fn place(&self, sample: usize) -> usize {
+        sample.div_ceil(self.ratio())
+    }
+
     /// Does what the events of a sample lead to.
     fn hear(&mut self, sample: u64, events: &[NoteEvent]) {
-        let now = &self.now;
+        let (now, until) = (&self.now, sample + self.touch);
         self.voices.hear(
             sample,
             events,
@@ -510,7 +634,7 @@ impl<S: Sample> Running<S> {
                     let pitch = note.pitch(sample).semitones();
                     for sound in sounds.iter_mut() {
                         if (sound.pitch - pitch).abs() < 0.5 {
-                            sound.strike_again(sample);
+                            sound.strike_again(until);
                         }
                     }
                     sounds.begin(place).strike(note, now, sample);
@@ -527,11 +651,13 @@ impl<S: Sample> Running<S> {
 
     /// Lets the notes go from a sample to where they are at the end of the control step.
     fn follow(&mut self, sample: u64, is_all: bool) {
-        let end = sample + self.left as u64;
+        let samples = self.step.samples();
+        let end = sample + (samples * self.ratio() - self.offset) as u64;
+        let ahead = samples - self.place(self.offset);
         for (place, voice) in self.voices.sounding() {
             let sound = self.sounds.get(place);
             if is_all || sound.is_behind(voice.note()) {
-                sound.follow(voice.note(), &self.now, end, self.left);
+                sound.follow(voice.note(), &self.now, end, ahead);
             }
         }
     }
@@ -540,7 +666,7 @@ impl<S: Sample> Running<S> {
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls);
-        self.left = self.step.samples();
+        self.offset = 0;
         let tuned = self.now.tuned();
         if tuned != self.tuned {
             self.tuned = tuned;
@@ -555,25 +681,29 @@ impl<S: Sample> Node<S> for Running<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let mut pieces = stretch.pieces();
         while let Some(mut piece) = pieces.next_piece() {
+            self.offset = piece.offset();
             if !piece.notes().is_empty() {
                 self.hear(piece.sample(), piece.notes());
             }
-            let frames = piece.frames();
-            self.left -= frames;
+            let here = self.offset..self.offset + piece.frames();
+            let [from, to] = [here.start, here.end].map(|sample| self.place(sample));
+            let (frames, step) = (to - from, self.step);
             let ([force, aside], [first, second, _]) =
                 self.sounds
                     .compute(&self.voices, frames, |sound, _, sum, memory| {
                         sound.add_rest(sum, memory);
                     });
             let input = &mut self.input[..frames];
-            piece.write_line(piece.parameter(self.places.pedal), first);
+            let pedal = piece.parameter(self.places.pedal).line(step);
+            pedal.write(from, first);
             for ((input, force), pedal) in input.iter_mut().zip(&*force).zip(&*first) {
                 *input = *force * *pedal;
             }
             let [damped, open] = &mut self.along_banks;
             first.copy_from_slice(force);
             // Behind the strings, so that those that ring already get quieter as well.
-            piece.write_line(piece.parameter(self.places.ringing_along), second);
+            let ringing_along = piece.parameter(self.places.ringing_along).line(step);
+            ringing_along.write(from, second);
             damped.add([&*input], |at| second[at], [&mut *force, &mut *aside]);
             open.add([&*first], |at| second[at], [&mut *force, &mut *aside]);
             // What is heard of the strings themselves does not cross the soundboard.
@@ -585,14 +715,27 @@ impl<S: Sample> Node<S> for Running<S> {
             side.fill(S::ZERO);
             self.board
                 .add([&*force, &*aside], |_| S::ONE, [&mut *middle, &mut *side]);
-            piece.write_line(piece.parameter(self.places.distance), first);
+            let distance = piece.parameter(self.places.distance).line(step);
+            distance.write(from, first);
             self.air
                 .process(self.now.seat, input, first, [&mut *middle, &mut *side]);
-            piece.write_line(piece.parameter(self.places.width), first);
-            piece.write_line(piece.parameter(self.places.level), second);
+            // In front of the filter as well, so that they cost half as much.
+            let width = piece.parameter(self.places.width).line(step);
+            width.write(from, first);
+            let level = piece.parameter(self.places.level).line(step);
+            level.write(from, second);
+            let (sound, lines) = ([&*middle, &*side], [&*first, &*second]);
             let mut output = piece.output(self.output);
             let sides = output.channel_array_mut().expect("it is stereo");
-            spread(sides, [&*middle, &*side], [&*first, &*second]);
+            if let Some(raised) = &mut self.raised {
+                spread([&mut *force, &mut *aside], sound, lines);
+                raised.raise(from, [&*force, &*aside]);
+                for (side, raised) in sides.into_iter().zip(&raised.sound) {
+                    side.copy_from_slice(&raised[here.clone()]);
+                }
+            } else {
+                spread(sides, sound, lines);
+            }
         }
     }
 
@@ -605,7 +748,8 @@ impl<S: Sample> Node<S> for Running<S> {
             self.crossing.rest();
         }
         self.air.end_step(self.now.seat, is_silent);
-        activity(is_silent)
+        let is_raised = self.raised.as_mut().is_none_or(Raised::end_step);
+        activity(is_silent && is_raised)
     }
 }
 
@@ -613,6 +757,7 @@ impl<S: Sample> Node<S> for Running<S> {
 mod tests {
     use tonemill_core::control::Core;
     use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+    use tonemill_core::profile::Profile;
     use tonemill_core::registry::Registry;
 
     use super::*;
@@ -629,5 +774,39 @@ mod tests {
         let _sides = Core::new(Session::new(rate), types).start(&graph);
         let is_there = || -> Grand<f32> { unreachable!("the piano in the graph has made it") };
         let _grand = piano.grands.get(rate, is_there);
+    }
+
+    /// The quality chooses the rate, unless the setting does. Where half the rate would not hold all
+    /// partials, or where there is none, it stays whole.
+    #[test]
+    fn the_quality_chooses_the_rate_unless_somebody_does() {
+        use ComputingRate::{ByQuality, Half, Whole};
+
+        let session = |hz| Session::new(SampleRate::new(hz).expect("a valid rate"));
+        let half = |rate: ComputingRate, session: &Session| {
+            let half = rate.half(session);
+            half.map(|(rate, step)| (rate.hz(), step.samples()))
+        };
+        for (profile, by_quality) in [
+            (Profile::render(), None),
+            (Profile::draft(), Some((24_000, 16))),
+        ] {
+            let session = session(48_000).with_profile(profile);
+            assert_eq!(half(ByQuality, &session), by_quality);
+            assert_eq!(half(Half, &session), Some((24_000, 16)));
+            assert_eq!(half(Whole, &session), None);
+        }
+
+        for (hz, expected) in [
+            (32_000, None),
+            (42_222, None),
+            (42_224, Some((21_112, 16))),
+            (48_001, None),
+            (96_000, Some((48_000, 32))),
+        ] {
+            assert_eq!(half(Half, &session(hz)), expected, "{hz} Hz");
+        }
+        let step = ControlStep::new(1).expect("a power of two");
+        assert_eq!(half(Half, &session(48_000).with_step(step)), None);
     }
 }
