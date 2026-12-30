@@ -18,7 +18,10 @@ pub(super) const BLOCK: usize = 32;
 ///
 /// Loops over tones are written with these, as a compiler finds its way from loops over single numbers
 /// to the instructions of a processor in some places and not in others, least of all in a browser.
+///
+/// They are aligned, as memory that lies across two lines of the cache takes longer.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(align(16))]
 pub(super) struct Four<S>(pub(super) [S; 4]);
 
 impl<S: Sample> Four<S> {
