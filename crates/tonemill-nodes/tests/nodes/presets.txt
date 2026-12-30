@@ -79,6 +79,31 @@ limiter
     Leaves more room below full scale, as files with lossy compression add peaks.
   Single track (repair)
     Holds a drum or a voice that jumps out well below full scale, and delays it very little.
+piano
+  Under the lid (solo)
+    Wide and full, with near hammers, and with the pedal many strings that ring along, for playing alone.
+  From the hall (solo)
+    Round and further away, where notes melt together, for slow pieces with much pedal.
+  Soft and close (solo)
+    Dark and near, so that one hears each hammer knock, for calm pieces.
+  Bright edge (mix)
+    Hard and clear at each stroke, to be heard through drums and guitars.
+  Dry and short (mix)
+    Firm strokes that soon make room again, for quick chords and rhythms.
+  Narrow and even (mix)
+    In the middle, with soft and hard notes close to each other, to stay behind a voice.
+  Out of tune (character)
+    Octaves that rub against each other, knocking and short like an old piano in a corner, for rags and sad waltzes.
+  Muted strings (character)
+    Dull and stopped at once, as with a hand on the strings, for patterns that tick along.
+  Deep and huge (character)
+    An octave below the key with long, growling strings, for bass lines and single dark notes.
+  Small and thin (character)
+    An octave above the key, short and glassy, for playful melodies.
+  Endless (atmosphere)
+    Soft strokes that go on long after their end and pile up, for few and slow notes.
+  Shimmer (atmosphere)
+    High strings that hardly stop, with octaves a little too wide, for sparse chords above everything else.
 reverb
   Drum room (drums)
     Short, bright and without boom, to give drums a place without blurring them.

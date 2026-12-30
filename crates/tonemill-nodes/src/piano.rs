@@ -11,6 +11,8 @@ use tonemill_core::{ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
 mod board;
 mod four;
 mod grand;
+#[cfg(feature = "presets")]
+mod presets;
 mod sound;
 mod strings;
 mod uneven;
@@ -171,6 +173,11 @@ impl NodeType for Piano {
                 Channels::Fixed(Layout::stereo()),
             )
             .with_parameters(Descriptions::parameters(parameters()?)?))
+    }
+
+    #[cfg(feature = "presets")]
+    fn presets(&self) -> Vec<tonemill_core::preset::Preset> {
+        presets::presets()
     }
 }
 
