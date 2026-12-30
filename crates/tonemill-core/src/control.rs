@@ -836,6 +836,10 @@ impl<S: Sample> ControlSide<S> {
     /// or gets other settings goes on with its values, and the old one and the new one follow what is
     /// sent for them together. CV reaches what it leads to at the end of the control step.
     ///
+    /// A node that has gone and comes back is a new one, which knows nothing of the sound before. That is
+    /// so even if both edits are for the same time. If the one that takes it away still waits, it can be
+    /// [withdrawn](Self::withdraw_edits) instead.
+    ///
     /// The new nodes run for a whole control step before anybody hears them. So an edit that arrives
     /// later than that is late, and applies at the end of the control step that is computed next. A value or
     /// a gain that it moves stays as it is by then if something was sent for that after the edit, for the

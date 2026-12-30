@@ -84,7 +84,7 @@ impl fmt::Display for EditNumber {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Change {
-    /// Adds a node.
+    /// Adds a node. It begins as after silence, also if one with this id was there before.
     AddNode {
         /// Its id.
         id: NodeId,

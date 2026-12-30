@@ -94,7 +94,7 @@ A node type declares each parameter once, as a typed key: a unit, a whole number
 
 ### Where values come from
 
-A node in the graph can carry first values by name. They hold from its first sample, and what is missing takes its default. What is sent later moves the base and leaves the graph as it is, so an application that saves a graph writes the present values into it.
+A node in the graph can carry first values by name. They hold from its first sample, and what is missing takes its default. What is sent later moves the base and leaves the graph as it is, so an application that saves a graph writes the present values into it. An edit can move a base as well, and then the graph holds the new value.
 
 When a changed setting replaces a node, the parameters of the same name keep their base, their curve in progress and what waits for them. A base outside the new range goes to its end. A parameter that is gone or has another unit counts as a different one: it starts anew, and what waits for the old one is dropped and reported.
 

@@ -45,6 +45,7 @@ In `crates/tonemill-core/src`:
 |---|---|
 | `graph.rs` | Nodes, edges, groups and ids as data |
 | `edit.rs` | Edits of a graph, the check, reasons for refusal |
+| `difference.rs` | The edit that leads from one graph to another |
 | `node.rs` | What a node type declares and what a node does |
 | `registry.rs` | The node types that a graph may name |
 | `preset.rs` | Presets of node types: ready values for a node |
@@ -71,12 +72,15 @@ In `crates/tonemill-core/src`:
 
 **A group** holds nodes, edges and other groups, and gives names to some of their inputs, outputs and parameters. For the audio side it does not exist: the control side works with the nodes in it. All ids are unique in the whole graph, so a node in a group can be addressed directly. An application that uses a saved group twice gives the second copy other ids. An id can follow from a name. The kind goes into it, so a node, an edge and a group may share a name. One knob for several parameters is a constant node in the group, with an edge to each.
 
-**An edit** is a list of changes: add, remove or replace a node, an edge or a group, change the settings of a node, or clear nodes. Adding something under an id that is in use is refused, and so is replacing something that is not there.
+**An edit** is a list of changes: add, remove or replace a node, an edge or a group, bring one into another group, change the settings, the layouts or a value of a node, the gain of an edge, the names of a group or a text, or clear nodes. Adding something under an id that is in use is refused, and so is replacing something that is not there.
 
 - A replacement begins with the first values that it brings, and defaults for the rest. A node whose settings change keeps its base values and curves, as [Parameters and CV](04-parameters-and-cv.md) says.
+- A value or a gain that an edit changes moves at the time of the edit, as if it was sent for it, and the node stays. What is sent for the same later counts more, also if the edit comes too late. A knob still sends, as each edit prepares a schedule.
 - Clearing exchanges a node for a fresh one with the same settings, and keeps values as well. So it needs nothing from the author of a node.
+- A node that comes back under its id begins anew, also if it goes and comes back at the same time. An edit that still waits can be withdrawn instead, and then nothing has happened to the node.
 - Removing a node or a group removes the edges that lead to it or from it. Any other edge without an end is a reason for refusal.
 - An application can apply an edit to its own copy of the graph with the same function that the core uses. It checks the graph and finds the layouts, so it needs the node types and the session as well.
+- The core finds the edit that leads from one graph to another. It leaves alone what is the same in both. What was sent is in no graph, so an application writes the present values into its own first.
 
 ### Which layout a node gets
 
@@ -102,7 +106,7 @@ An edit has one moment, to the sample.
 - Behind latency an edit moves with the sound, as messages do. Each fade begins when the sound of that moment has come through the new parts at its place. By then new delays, and nodes that look ahead, have filled, and until then the old parts play on.
 - No edit waits for another. Fades in progress go on from where they stand, and the next edit takes them along. The control side keeps the graph as each edit leaves it until the audio side reports the end of its fade, and a snapshot uses the same data. Many edits at one moment cost the audio side time for each, so what belongs together goes into one edit.
 - When effects change places, old and new edges together form a loop that neither graph has. The nodes on it that the edit would leave alone are then exchanged as well, as if a setting had changed: they keep their values and the levels that they follow, and what still rings in them fades out. The same is so for nodes that give notes or CV. A node there can stay if it can hear notes and no sound leads to it, neither before the edit nor after it. It does if no loop is left with it, so that an instrument keeps its notes. An effect that takes the place of one with another id is not recognised as the same: if it changes places with others at once, sound can go through both for the length of the fade. A prepared edit says which nodes it exchanges without naming them. If something still fades by the time of the edit that was not in the graph for which it was prepared, these can become more. The answer to sending says which they are.
-- For preparing, the control side gives out a value of its own, which can go to another thread and holds up nothing. It can also prepare an edit that builds on one that is prepared and not yet sent. Sending answers with the number of the edit, the graph as it will be, and the nodes that are exchanged. If it is refused, the prepared edit comes back with the reason. A core refuses edits that were prepared for another one.
+- For preparing, the control side gives out a value of its own, which can go to another thread and holds up nothing. It says which graph the edit will change, and can also prepare an edit that builds on one that is prepared and not yet sent. Sending answers with the number of the edit, the graph as it will be, and the nodes that are exchanged. If it is refused, the prepared edit comes back with the reason. A core refuses edits that were prepared for another one.
 - For 3,000 nodes, preparing takes about 3 ms, and so does sending. If another edit was sent since, sending checks again. Nodes are not created a second time, unless an edit in between has changed their layout. Those that nobody could know of before are made then.
 - When an edge for notes goes, or the node that sends through it is replaced or cleared, its reader ends the notes of that input at that moment. In the step of the edit both edges for notes are there: the old one gives notes until the moment, and the new one from then on. So no note is lost that begins right before an edit or right after it, also where nodes for notes change places. What a new node sends before the moment is dropped. Notes that sound in a replaced node end with its fade.
 - Sending an edit answers when it applies and when its fades begin and end. When it did apply and when its fades were over comes as a condition.
@@ -291,6 +295,7 @@ Smaller choices: [decisions file](03-graph.decisions.md).
 | File | Behaviours | Coverage |
 |---|---|---|
 | `graph.rs`, `edit.rs` | Each reason for refusal; all reasons at once; groups in groups; an id that returns | 95% |
+| `difference.rs` | Between any two graphs, there and back, with no change too many | 95% |
 | `node.rs`, `registry.rs` | None of their own: the conformance tests use them | |
 | `profile.rs` | Draft, render, own ones; refusals | 95% |
 | `schedule.rs` | Order; nested and overlapping loops; latencies on random graphs | 95% |
