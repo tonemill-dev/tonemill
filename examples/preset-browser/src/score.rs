@@ -197,8 +197,9 @@ struct Pace {
     tempo: Tempo,
 }
 
-/// Of tempos that follow each other faster than this, in seconds, only the last one counts.
-const SHORTEST: f64 = 0.005;
+/// Of tempos and other values that follow each other faster than this, in seconds, only the last one
+/// counts.
+pub(crate) const SHORTEST: f64 = 0.005;
 
 #[expect(
     clippy::cast_precision_loss,

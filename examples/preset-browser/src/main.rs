@@ -42,7 +42,6 @@ use tonemill::SampleRate;
 
 use engine::{Computed, Engine};
 use json::Json;
-use midi::File;
 
 thread_local! {
     /// There is one thread, and one engine for as long as the page is open.
@@ -115,7 +114,7 @@ fn answer(engine: &mut Engine, command: &[u8]) -> Result<Vec<u8>, String> {
         }
         "load" => problems = engine.load(as_text(file)?)?,
         "look" => {
-            File::read(file)?;
+            engine.look(file)?;
             return Ok(Json::Object(Vec::new()).to_string().into_bytes());
         }
         "file" => engine.open(file)?,

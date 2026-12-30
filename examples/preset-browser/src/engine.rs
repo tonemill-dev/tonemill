@@ -54,10 +54,10 @@ pub(crate) const CATCHES: f64 = 0.5;
 /// How many notes are held at most. No instrument has so many voices, but a file can pile up notes under
 /// a pedal that never goes up. The oldest ones end first.
 const MOST_HELD: usize = 128;
-/// How many steps of the music are played within one piece of sound. What is more than that, as only a
-/// damaged file has it, is left out.
-const MOST_AT_ONCE: usize = 512;
-/// Room for all that these can send, with a change for each note that is held.
+/// How many messages the music sends within one piece of sound, or a few more. Then no more notes begin
+/// and nothing moves, and the pedal goes only to where it is at the end. Only a damaged file has so many.
+const MOST_AT_ONCE: usize = 1024;
+/// Room for these, for the end of each note that is held, and for all else that is sent.
 const QUEUE: usize = 4096;
 /// How long a value of a file takes to the next one, so that its steps are not heard.
 const SMOOTH: Flicks = Flicks::new(Flicks::PER_SECOND / 100);
@@ -88,6 +88,8 @@ pub(crate) struct Engine {
     melody: &'static Melody,
     /// If there is one, it plays instead of the melody.
     file: Option<Opened>,
+    /// The file that the page asked about last, and what is in it. It is often the next one to play.
+    looked: Option<(Vec<u8>, File)>,
     /// What is played.
     score: Rc<Score>,
     /// How far notes with a pitch are moved, in semitones.
@@ -226,6 +228,7 @@ impl Engine {
             speed: 100,
             melody,
             file: None,
+            looked: None,
             score,
             transposition: 0,
             playing: None,
@@ -674,9 +677,16 @@ impl Engine {
         self.begin_other()
     }
 
+    /// Says why a MIDI file cannot be played, if that is so.
+    pub(crate) fn look(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.looked = Some((bytes.to_vec(), File::read(bytes)?));
+        Ok(())
+    }
+
     /// Chooses a MIDI file. If a melody plays, this begins at once.
     pub(crate) fn open(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let file = File::read(bytes)?;
+        let looked = self.looked.take().filter(|(known, _)| known == bytes);
+        let file = looked.map_or_else(|| File::read(bytes), |(_, file)| Ok(file))?;
         let chosen = [false, true].map(|is_kit| file.usual(is_kit));
         self.file = Some(Opened { file, chosen });
         self.begin_other()
@@ -779,6 +789,7 @@ impl Engine {
             self.tell(now, false);
         }
         let mut left = MOST_AT_ONCE;
+        let mut pedal_waits = None;
         while let Some(playing) = &mut self.playing {
             let Some((step, position)) = playing.next() else {
                 break;
@@ -794,11 +805,8 @@ impl Engine {
             };
             // The last step of a round is the end of it.
             playing.pass();
-            if matches!(step.what, What::Start(..) | What::Move { .. }) {
-                if left == 0 {
-                    continue;
-                }
-                left -= 1;
+            if left == 0 && matches!(step.what, What::Start(..) | What::Move { .. }) {
+                continue;
             }
             // It may lie within the reach of an edit that was sent before it.
             let time = time.max(now);
@@ -818,17 +826,22 @@ impl Engine {
             let until = if is_smooth { time + SMOOTH } else { until };
             let actions = playing.take(step, transposition, has_pedal, time..until);
             let is_strike = !actions.is_empty() && matches!(step.what, What::Start(..));
+            left = left.saturating_sub(actions.len().max(1));
             for action in actions {
                 self.control
                     .send_note(INSTRUMENT, time, action)
                     .map_err(told)?;
             }
             if matches!(step.what, What::Pedal { .. }) {
-                self.send_pedal(time)?;
+                if left == 0 {
+                    pedal_waits = Some(time);
+                } else {
+                    self.send_pedal(time)?;
+                }
             }
             self.tell(time, is_strike);
         }
-        Ok(())
+        pedal_waits.map_or(Ok(()), |time| self.send_pedal(time))
     }
 
     /// Notes for the page which notes are held from a time on, and where the melody has them.
@@ -1743,6 +1756,7 @@ mod tests {
         falls_silent(&mut engine);
         engine.choose("Slow line").expect("it is there");
         engine.choose_parts(&[0]).expect_err("there is no file");
+        engine.look(b"MThd").expect_err("a damaged file");
         engine.open(b"MThd").expect_err("a damaged file");
         assert!(engine.melody().is_some(), "the melody stays");
     }
@@ -1768,7 +1782,22 @@ mod tests {
             swarm.push((40, bend(channel, i16::from(value) * 64)));
             swarm.push((0, vec![0x9f + channel, 100 + value % 20, 1 + value]));
         }
-        for track in [heap, swarm] {
+        // Few bytes that ask for much: each bend moves all keys that are held.
+        let mut turns: Vec<_> = (0..120).map(|voice| (0, key(1, voice, 100))).collect();
+        for count in 0..200 {
+            turns.extend([
+                (0, key(1, 120 + count % 8, 100)),
+                (0, bend(1, count.into())),
+            ]);
+        }
+        turns.push((480, control(1, 123, 0)));
+        // A pedal that trembles, at one time and before the first note.
+        let foot = |after| (0..5000).map(move |count| (after, control(1, 64, [127, 0][count % 2])));
+        let mut strokes = vec![(0, key(1, 60, 100))];
+        strokes.extend(foot(0));
+        let mut before: Vec<_> = foot(480).collect();
+        before.push((0, key(1, 60, 100)));
+        for track in [heap, swarm, turns, strokes, before] {
             for name in ["synthesizer", "piano", "drums"] {
                 let mut engine = opened(std::slice::from_ref(&track));
                 engine
