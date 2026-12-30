@@ -311,7 +311,7 @@ async function begin() {
   }
   requestAnimationFrame(frame);
 
-  // This takes a moment, so the page is there before it. Some browsers need seconds, and until then the
+  // This takes a moment, so the page is there before it. A slow device needs seconds, and until then the
   // engine hears nothing else.
   const waiting = setTimeout(() => say("slow", "The engine is still getting ready. What you choose comes in a moment."), SOON);
   try {
