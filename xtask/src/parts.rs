@@ -26,7 +26,7 @@ pub(crate) struct Command {
     /// The program and its arguments. None of them has a space in it.
     pub(crate) line: &'static str,
     pub(crate) variable: Option<(&'static str, &'static str)>,
-    /// Whether it builds in a folder of its own that is empty at the start.
+    /// Whether it builds in a folder of its own, which nothing was built in before.
     pub(crate) is_apart: bool,
 }
 
