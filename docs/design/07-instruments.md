@@ -92,7 +92,7 @@ In `crates/tonemill-nodes/src`:
 | Drum kit | Chokes the sound | Moves its tone |
 | Tuned noise | Raises the level | Moves the high cut |
 
-**Chords** in the note signal are ignored by these instruments. They are there for nodes that follow the harmony.
+**Chords** in the note signal are there for nodes that follow the harmony. Of these instruments only the struck one hears them, if its partials are tuned to the chord.
 
 **Restarting.** The phase of a tone at the start of a note is either fixed, so that each attack is the same, or by chance, so that chords spread. Chance follows from the seed, the node, the id of the note, where it came from and the time at which it starts, so a key can be the id of its notes.
 
@@ -153,6 +153,16 @@ Unison spreads voices between left and right so that the sum in mono keeps its l
 A set of partials with their ratio, level and decay, from a choice of materials or given by the application. Hardness of the strike, place of the strike, damping when released, stretch of the tuning, and noise of the strike. Velocity changes brightness as well as level.
 
 Each partial that an application gives has a ratio to the pitch, a level, and the seconds in which it falls by 60 dB. A second list can say how slowly each of them builds up, as the energy of a gong goes from its lows to its highs after the stroke. The swell goes from none of that to all of it. All partials get louder by what a note loses to the build-up, so it stays about as loud over its whole length, and its first moment is softer. The stretch makes octaves wider or narrower than pure.
+
+The partials of an application can also be given one by one, 16 of them, each with a pitch, a level and a decay as parameters. They all begin at silence, and sound with the material *own*, together with those of the list if there is one. A note reads them at its strike and keeps them. So while they move, one instrument turns slowly into another from note to note, and nothing that rings glides. The list is the way for a bell with many partials, and the parameters are the way for one that changes.
+
+**Tuned to the chord.** The overtones of a bell are no harmonics, so its minor third rubs in a major chord. If the tuning of the partials is set to the chord, those between the note and five times its pitch that are no whole multiples move to the nearest note of the chord in the note signal. They keep a minor third away from each other, or fall on one pitch. For a partial that will still ring when the next chord begins, only notes that both chords have count. Where none fits, it goes to an octave of the note itself. The strike settles this as well. It works for every material.
+
+**The high cut** is a gain for each partial, as a filter with 12 dB per octave would have it, and it also moves what rings. It counts from the pitch of the note up, so that high notes stay as loud as low ones. A low cut makes most notes darker and only a little softer. What it takes away is not made up for, so when it opens again, a note is as loud as if there had been no cut.
+
+**Sway, attack and decay.** Beside each of the first four partials there can be a weak second tone, some tenths of a hertz away, so that a note sways like a real bell, as fast in low notes as in high ones. The bells among the materials have such pairs already. The attack lets the tone come slowly, as from a glass that is rubbed. High notes can fade sooner than what the material or the application says.
+
+At their defaults, none of these changes anything.
 
 The partials of a note lie by turns to the left and to the right, and the half that sounds more lies closer to the middle. The keys spread only a little, around the middle of those that are usual for the material, and further where nearly all of a note is one partial, as in a marimba. So a part leans to neither side, and where it lies is up to the mixer.
 
@@ -246,6 +256,7 @@ The [resonators](06-effects.md) make something close to it from the sound that t
 | A piano of its own | A material of the struck instrument; recordings | What makes a piano is what its parts do to each other: hammer and string, strings and bridge, all notes and one soundboard. A list of partials for each note has none of this. Recordings need files and memory |
 | A node for noise without notes | Noise as an instrument with voices; the noise of the synthesizer | Wind has no beginning that a note could give. Held notes would each add a noise of their own, and a player would have to hold one all the time. The synthesizer has three colours and no movement in them, and computes much that such a noise does not need |
 | Tuned noise as an instrument | More noise in the synthesizer; only a recipe of `noise` and resonators | Four bands with swells of their own are more than one filter can give. The recipe rings, but gives no breath, its loudness follows the chord, and a scene of several costs too much |
+| Own partials as parameters too | Only the list of the setting; a parameter that fades between two lists; a type of its own | Another list makes another node, and its notes have to fade out while the next ones ring in. Two lists fix where the way leads. A type of its own would repeat all that strikes, damps and spreads a note |
 | Partials for struck sounds | Physical models with loops | Every partial can be placed and never folds back. Models with loops can be built as graphs |
 
 Smaller choices: [decisions file](07-instruments.decisions.md).

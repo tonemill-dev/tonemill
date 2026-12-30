@@ -142,6 +142,8 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("wine-glasses", "Call and answer"),
             ("steel-string", "Fast notes"),
             ("long-wire", "Long note"),
+            ("rubbed-rims", "Slow line"),
+            ("evening-lute", "Call and answer"),
             ("glass-dust", "Long wash"),
             ("bars", "Two hands"),
             ("bells", "Call and answer"),
@@ -152,6 +154,8 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
         headings: &[
             ("voices", "Notes and level"),
             ("partials", "What is struck, and how"),
+            ("partial pitch", "Partials one by one"),
+            ("partial tuning", "What is struck, and how"),
             ("decay", "Ringing"),
             ("tuning", "Tuning"),
             ("velocity", "Notes and level"),

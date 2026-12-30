@@ -1,4 +1,20 @@
 //! An instrument that is struck or plucked: bells, mallets, strings.
+//!
+//! It has materials to choose from. Partials can also be given one by one, and then move from note to note
+//! as other parameters do. [`Key::at`] says which one is meant, counted from 0:
+//!
+//! ```
+//! # use tonemill_core::graph::NodeSpec;
+//! # use tonemill_core::unit::{Decibels, Plain, Seconds};
+//! # use tonemill_nodes::struck::{self, Material};
+//! // A tone, and a softer one above it that fades sooner.
+//! let bell = NodeSpec::new(struck::NAME)
+//!     .with_value(struck::MATERIAL, Material::Own)
+//!     .with_value(struck::PARTIAL_LEVEL.at(0), Decibels(0.0))
+//!     .with_value(struck::PARTIAL_PITCH.at(1), Plain(2.76))
+//!     .with_value(struck::PARTIAL_LEVEL.at(1), Decibels(-9.0))
+//!     .with_value(struck::PARTIAL_DECAY.at(1), Seconds(0.7));
+//! ```
 
 use tonemill_core::chance::Chance;
 use tonemill_core::data::{Content, Data, DataId};
@@ -6,16 +22,18 @@ use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Description, Descriptions, Key, Values};
-use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
-use tonemill_core::{ControlStep, Layout, Note, NoteEvent, Sample, SampleRate, math};
+use tonemill_core::parameter::{Description, Descriptions, Key, ParameterType, Values};
+use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds, Semitones};
+use tonemill_core::{
+    Chord, ControlStep, Flicks, Layout, Note, NoteAction, NoteEvent, Sample, SampleRate, math,
+};
 
 mod materials;
 mod modes;
 #[cfg(feature = "presets")]
 mod presets;
 
-use self::modes::{Mode, Modes};
+use self::modes::{Harmony, Mode, Modes, OneByOne, Own};
 use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
@@ -32,7 +50,8 @@ pub const NAME: &str = "struck";
 /// The setting for how many notes ring at once, from 1 to 64. It begins at 24.
 pub const VOICES: Key<u32> = Key::new("voices");
 /// The setting for up to 80 partials of the application, made with [`OwnPartial::data`]. With them,
-/// [`MATERIAL`] begins at [`Material::Own`].
+/// [`MATERIAL`] begins at [`Material::Own`]. For partials that can move while the instrument plays, there is
+/// [`PARTIAL_LEVEL`].
 pub const PARTIALS: Key<DataId> = Key::new("partials");
 /// The setting for how slowly the partials of [`PARTIALS`] build up after the strike, as the highs of a
 /// gong do: for each of them in their order the seconds in which 63% of it have come, as
@@ -42,15 +61,44 @@ pub const PARTIALS: Key<DataId> = Key::new("partials");
 pub const RISES: Key<DataId> = Key::new("rises");
 /// The parameter for what is struck, for the notes that start from then on.
 pub const MATERIAL: Key<Material> = Key::new("material");
+/// The parameters for the pitch of each of 16 partials of [`Material::Own`], as a multiple of that of the
+/// note, from 0.25 to 64, for the notes that start from then on. They begin at 1 to 16, which are the
+/// harmonics. The partial is heard once its [`PARTIAL_LEVEL`] is above silence.
+pub const PARTIAL_PITCH: Key<Plain> = Key::new("partial pitch");
+/// The parameters for the level of each of these partials, from silence, where all begin, to 0 dB, for the
+/// notes that start from then on.
+///
+/// They sound only with [`MATERIAL`] at [`Material::Own`], together with those of [`PARTIALS`] if there are
+/// any, where 0 dB is as loud as a level of 1. Only the differences count, as a note is always about equally
+/// loud. A note keeps the partials of its strike, so while the parameters move, one instrument turns into
+/// another from note to note.
+pub const PARTIAL_LEVEL: Key<Decibels> = Key::new("partial level");
+/// The parameters for the time in which each of these partials falls by 60 dB, from 0.01 to 100 seconds, for
+/// the notes that start from then on. They begin at 2.
+pub const PARTIAL_DECAY: Key<Seconds> = Key::new("partial decay");
+/// The parameter for whether partials move to the notes of the chord, for the notes that start from then on.
+/// It begins as [`PartialTuning::Natural`].
+pub const PARTIAL_TUNING: Key<PartialTuning> = Key::new("partial tuning");
+/// The parameter for how far a weak second tone lies above each of the first four partials, from 0, where it
+/// begins and there is none, to 5 Hz, for the notes that start from then on. Of [`Material::Own`], those of
+/// [`PARTIALS`] come first, and silent ones count as well.
+///
+/// This is about how often the note sways in a second, in every register alike, and each partial has a pace
+/// of its own. From 1 Hz on it trembles. The partials of bells are such pairs already, and stay as they are.
+pub const DETUNE: Key<Hertz> = Key::new("detune");
 /// The parameter for how hard the mallet is, from something like felt at 0 to metal at 1, for the notes
 /// that start from then on. It begins at 0.5, as is usual for the material.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
 /// The parameter for the place that is struck, from 0 at the edge to 1 in the middle, for the notes that
-/// start from then on. It begins at 0.5, as is usual for the material.
+/// start from then on. It begins at 0.5, as is usual for the material. [`Material::Own`] has no places.
 pub const PLACE: Key<Ratio> = Key::new("place");
 /// The parameter for the noise of the strike, from silence to 12 dB, for the notes that start from then
 /// on. It begins at 0, as is usual for the material.
 pub const NOISE: Key<Decibels> = Key::new("noise");
+/// The parameter for the time in which the tone of a note comes, from 0, where it begins, to 5 seconds, for
+/// the notes that start from then on. The knock is there at once, and partials fall from the strike on, so
+/// those that are short are hardly heard after a long attack.
+pub const ATTACK: Key<Seconds> = Key::new("attack");
 /// The parameter for how slowly the partials with [`RISES`] build up, from all at once at 0 to as slowly as
 /// these say at 1, for the notes that start from then on. The times go with its square, so 0.5 makes a
 /// quarter of them. All partials get louder by what a note loses to the build-up, so that it is about as
@@ -59,6 +107,15 @@ pub const NOISE: Key<Decibels> = Key::new("noise");
 pub const SWELL: Key<Ratio> = Key::new("swell");
 /// The parameter for how long notes ring, from 0.1 to 4 times as long as is natural. It begins at 1.
 pub const DECAY: Key<Plain> = Key::new("decay");
+/// The parameter for how much sooner high notes fade than low ones, around the A at 440 Hz and on top of what
+/// is natural for the material, for the notes that start from then on. At 0, where it begins, nothing is
+/// added, and at 1 a note rings half as long as the one an octave below.
+pub const KEY_TO_DECAY: Key<Ratio> = Key::new("key to decay");
+/// The parameter for the frequency above which partials get weaker, by 12 dB with each octave, from 20 to
+/// 40,000 Hz, where it begins and nothing is cut. It moves what rings as well.
+///
+/// Partials up to the pitch of the note stay, so a low cut makes most notes darker and only a little softer.
+pub const HIGH_CUT: Key<Hertz> = Key::new("high cut");
 /// The parameter for how firmly a note is damped when it ends, from 0 to 1. It begins at 0.5, as is
 /// usual for the material.
 pub const DAMPING: Key<Ratio> = Key::new("damping");
@@ -103,8 +160,16 @@ impl OwnPartial {
     }
 }
 
-/// The most partials of a note.
+/// The most partials of the setting.
 const MOST: usize = 80;
+/// The partials of the parameters.
+const MOVING: usize = 16;
+/// How many partials [`DETUNE`] gives a second tone.
+const DETUNED: usize = 4;
+/// The most sines of a note, but for the opposites of those that build up.
+const ROOM: usize = MOST + MOVING + DETUNED;
+/// The highest [`HIGH_CUT`], at which nothing is cut.
+const OPEN: f64 = 40_000.0;
 /// The mean level of a note at full velocity. It moves the whole instrument, so that chords have room
 /// below full scale.
 const LOUD: f64 = 0.08;
@@ -131,8 +196,31 @@ pub enum Material {
     SmallBell,
     /// A steel string, plucked and damped with a finger.
     PluckedString,
-    /// The partials of the setting. Without them it is silent.
+    /// The partials of the setting [`PARTIALS`] and those of the parameters [`PARTIAL_PITCH`],
+    /// [`PARTIAL_LEVEL`] and [`PARTIAL_DECAY`], all together. Without any of them only the knock is heard.
+    ///
+    /// They are as loud as given if the [`HARDNESS`] is usual and the velocity 0.7. Harder and faster strikes
+    /// raise the highs. [`DECAY`] and [`KEY_TO_DECAY`] change how long they ring. [`RISES`] are for those of
+    /// the setting only, and the others are there at once.
     Own,
+}
+
+/// Where the partials of a note lie.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PartialTuning {
+    /// Where the material or the application has them.
+    #[default]
+    Natural,
+    /// On the notes of the chord in the note signal, so that a bell suits the harmony. On the root of a major
+    /// chord its third is a major one, and on that of a minor chord a minor one.
+    ///
+    /// This moves the partials between the note and five times its pitch that are no whole multiple of it.
+    /// Each goes to the nearest note of the chord that is not too close to another partial, or to an octave
+    /// of the note itself. For one that still rings when the next chord begins, only notes that both have
+    /// count. The strike settles this, so nothing that rings ever glides. Before the first chord nothing
+    /// moves.
+    Chord,
 }
 
 names! {
@@ -145,6 +233,10 @@ names! {
         SmallBell: "small bell",
         PluckedString: "plucked string",
         Own: "own",
+    }
+    PartialTuning {
+        Natural: "natural",
+        Chord: "chord",
     }
 }
 
@@ -216,14 +308,18 @@ impl NodeType for Struck {
     }
 
     fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+        let all = [body(settings)?, stroke()?, ring()?];
         Ok(NodeDescription::new()
-            .with_note_input(NOTES, "The notes to play.")
+            .with_note_input(
+                NOTES,
+                "The notes to play, and the chord that partials can be tuned to.",
+            )
             .with_audio_output(
                 OUT,
                 "The sound of all notes, always in stereo.",
                 Channels::Fixed(Layout::stereo()),
             )
-            .with_parameters(Descriptions::parameters(parameters(settings)?)?))
+            .with_parameters(Descriptions::parameters(all.into_iter().flatten())?))
     }
 
     #[cfg(feature = "presets")]
@@ -232,20 +328,72 @@ impl NodeType for Struck {
     }
 }
 
-/// The descriptions of all parameters.
-fn parameters(settings: &Settings) -> Result<[Description; 14], NodeError> {
+type Described = Result<Vec<Description>, NodeError>;
+
+fn share(key: Key<Ratio>, text: &'static str, default: f64) -> Result<Description, NodeError> {
+    ratio(key, text, [0.0, 1.0], default)
+}
+
+/// The parameters for what is struck.
+fn body(settings: &Settings) -> Described {
     let material = if settings.partials.is_some() {
         Material::Own
     } else {
         Material::default()
     };
-    let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
-    Ok([
+    Ok(vec![
         Description::choice(
             MATERIAL,
             "What is struck, for the notes that start from now on.",
             material,
         )?,
+        Description::number(
+            PARTIAL_PITCH,
+            "The pitch of this tone of your own as a multiple of that of the note, for the material \"own\" \
+             and notes that start from then on.",
+            Plain(0.25)..=Plain(64.0),
+            Plain(1.0),
+        )?
+        .logarithmic()?
+        .in_steps_of(Plain(0.01))?
+        .repeated_with((1..=MOVING).map(|place| Plain(number(place))))?,
+        level(
+            PARTIAL_LEVEL,
+            "How loud this tone of your own is against the others, for the material \"own\" and notes that \
+             start from then on.",
+            0.0,
+            f64::NEG_INFINITY,
+        )?
+        .repeated_with([Decibels(f64::NEG_INFINITY); MOVING])?,
+        Description::number(
+            PARTIAL_DECAY,
+            "How long this tone of your own rings, for the material \"own\" and notes that start from then on.",
+            Seconds(0.01)..=Seconds(100.0),
+            Seconds(2.0),
+        )?
+        .logarithmic()?
+        .in_steps_of(Seconds(0.01))?
+        .repeated_with([Seconds(2.0); MOVING])?,
+        Description::choice(
+            PARTIAL_TUNING,
+            "Whether the overtones that are no harmonics stay as they are or move to notes of the chord, \
+             for notes that start from then on.",
+            PartialTuning::default(),
+        )?,
+        Description::number(
+            DETUNE,
+            "How fast each note sways, by a weak second tone beside its first ones, for notes that start \
+             from then on.",
+            Hertz(0.0)..=Hertz(5.0),
+            Hertz(0.0),
+        )?
+        .in_steps_of(Hertz(0.01))?,
+    ])
+}
+
+/// The parameters for how it is struck.
+fn stroke() -> Described {
+    Ok(vec![
         share(
             HARDNESS,
             "How hard the strike is, from dull felt to metal that clicks, where half is usual for the \
@@ -265,6 +413,13 @@ fn parameters(settings: &Settings) -> Result<[Description; 14], NodeError> {
             12.0,
             0.0,
         )?,
+        Description::number(
+            ATTACK,
+            "How long the tone of a note takes to come after the knock, for notes that start from then on.",
+            Seconds(0.0)..=Seconds(5.0),
+            Seconds(0.0),
+        )?
+        .in_steps_of(Seconds(0.001))?,
         share(
             SWELL,
             "How slowly your own tones build up after the strike, from all at once to as slowly as their \
@@ -272,6 +427,12 @@ fn parameters(settings: &Settings) -> Result<[Description; 14], NodeError> {
              what comes later, for notes that start from then on.",
             1.0,
         )?,
+    ])
+}
+
+/// The parameters for how it rings.
+fn ring() -> Described {
+    Ok(vec![
         Description::number(
             DECAY,
             "How long notes ring, as a multiple of what is natural for the material.",
@@ -280,6 +441,21 @@ fn parameters(settings: &Settings) -> Result<[Description; 14], NodeError> {
         )?
         .logarithmic()?
         .in_steps_of(Plain(0.01))?,
+        share(
+            KEY_TO_DECAY,
+            "How much sooner high notes fade than low ones, beyond what is natural for the material, for \
+             notes that start from then on.",
+            0.0,
+        )?,
+        Description::number(
+            HIGH_CUT,
+            "Above this frequency partials get weaker, which makes notes darker, and at the top nothing is \
+             cut.",
+            Hertz(20.0)..=Hertz(OPEN),
+            Hertz(OPEN),
+        )?
+        .logarithmic()?
+        .in_steps_of(Hertz(1.0))?,
         share(
             DAMPING,
             "More stops a note sooner after its end, none lets it ring on, and half is usual for \
@@ -338,20 +514,28 @@ impl<S: Sample> MakeNode<S> for Struck {
         }
         // One that builds up is two sines.
         let most = if settings.rises.is_some() {
-            2 * MOST
+            2 * ROOM
         } else {
-            MOST
+            ROOM
         };
         let voices = Voices::new(settings.voices as usize, rate, step);
         Ok(Running {
             output: start.place(OUT)?,
             places: Places {
                 material: start.place(MATERIAL)?,
+                pitches: places(start, PARTIAL_PITCH)?,
+                levels: places(start, PARTIAL_LEVEL)?,
+                decays: places(start, PARTIAL_DECAY)?,
+                partial_tuning: start.place(PARTIAL_TUNING)?,
+                detune: start.place(DETUNE)?,
                 hardness: start.place(HARDNESS)?,
                 place: start.place(PLACE)?,
                 noise: start.place(NOISE)?,
+                attack: start.place(ATTACK)?,
                 swell: start.place(SWELL)?,
                 decay: start.place(DECAY)?,
+                key_to_decay: start.place(KEY_TO_DECAY)?,
+                high_cut: start.place(HIGH_CUT)?,
                 damping: start.place(DAMPING)?,
                 tuning: start.place(TUNING)?,
                 stretch: start.place(STRETCH)?,
@@ -363,11 +547,26 @@ impl<S: Sample> MakeNode<S> for Struck {
             },
             sounds: Strikes::new(&voices, rate, step, || Sound::new(most, rate, step)),
             own,
+            moving: [SILENT; MOVING],
+            chords: None,
             step,
             now: Now::default(),
             voices,
         })
     }
+}
+
+/// The places of a parameter that is there for each of the partials that can move.
+fn places<T: ParameterType>(
+    start: &Start<'_>,
+    key: Key<T>,
+) -> Result<[Place<T>; MOVING], NodeError> {
+    let first = start.place(key.at(0))?;
+    let mut places = [first; MOVING];
+    for (place, number) in places.iter_mut().zip(0..) {
+        *place = start.place(key.at(number))?;
+    }
+    Ok(places)
 }
 
 /// The partials of an application.
@@ -398,14 +597,7 @@ fn own(data: &Data) -> Result<Box<[Mode]>, NodeError> {
                  0, a level from 0 to 1,000,000 and a time above 0"
             )));
         }
-        Ok(Mode {
-            ratio,
-            octaves: math::log2(ratio),
-            level,
-            seconds: math::min(seconds, ENDLESS),
-            rise: 0.0,
-            partial: index,
-        })
+        Ok(Mode::new(ratio, level, math::min(seconds, ENDLESS), index))
     });
     modes.collect()
 }
@@ -437,11 +629,19 @@ fn let_rise(own: &mut [Mode], data: &Data) -> Result<(), NodeError> {
 #[derive(Debug)]
 struct Places {
     material: Place<Material>,
+    pitches: [Place<Plain>; MOVING],
+    levels: [Place<Decibels>; MOVING],
+    decays: [Place<Seconds>; MOVING],
+    partial_tuning: Place<PartialTuning>,
+    detune: Place<Hertz>,
     hardness: Place<Ratio>,
     place: Place<Ratio>,
     noise: Place<Decibels>,
+    attack: Place<Seconds>,
     swell: Place<Ratio>,
     decay: Place<Plain>,
+    key_to_decay: Place<Ratio>,
+    high_cut: Place<Hertz>,
     damping: Place<Ratio>,
     tuning: Place<Semitones>,
     stretch: Place<Semitones>,
@@ -456,11 +656,17 @@ struct Places {
 #[derive(Debug, Default, Clone, Copy)]
 struct Now {
     material: Material,
+    partial_tuning: PartialTuning,
+    detune: f64,
     hardness: f64,
     place: f64,
     noise: f64,
+    attack: f64,
     swell: f64,
     decay: f64,
+    key_to_decay: f64,
+    /// Without end if nothing is cut.
+    high_cut: f64,
     damping: f64,
     tuning: f64,
     stretch: f64,
@@ -472,13 +678,23 @@ struct Now {
 impl Places {
     fn read<S: Sample>(&self, controls: &Controls<'_, S>) -> Now {
         let share = |place| controls.parameter::<Ratio>(place).now.0;
+        let high_cut = controls.parameter(self.high_cut).now.0;
         Now {
             material: controls.parameter(self.material).now,
+            partial_tuning: controls.parameter(self.partial_tuning).now,
+            detune: controls.parameter(self.detune).now.0,
             hardness: share(self.hardness),
             place: share(self.place),
             noise: math::db_to_gain(controls.parameter(self.noise).now.0),
+            attack: controls.parameter(self.attack).now.0,
             swell: share(self.swell),
             decay: controls.parameter(self.decay).now.0,
+            key_to_decay: share(self.key_to_decay),
+            high_cut: if high_cut < OPEN {
+                high_cut
+            } else {
+                f64::INFINITY
+            },
             damping: share(self.damping),
             tuning: controls.parameter(self.tuning).now.0,
             stretch: controls.parameter(self.stretch).now.0,
@@ -486,6 +702,15 @@ impl Places {
             pressure: share(self.pressure),
             timbre: share(self.timbre),
         }
+    }
+
+    /// The partials of the parameters.
+    fn moving<S: Sample>(&self, controls: &Controls<'_, S>) -> [OneByOne; MOVING] {
+        std::array::from_fn(|place| OneByOne {
+            ratio: controls.parameter(self.pitches[place]).now.0,
+            level: controls.parameter(self.levels[place]).now,
+            seconds: controls.parameter(self.decays[place]).now.0,
+        })
     }
 }
 
@@ -515,6 +740,8 @@ struct Motion {
     /// The part of 60 dB that a hand or a damper takes away in a second.
     damped: f64,
     loudness: Loudness,
+    /// The frequency above which partials get weaker.
+    high_cut: f64,
 }
 
 impl Motion {
@@ -530,7 +757,17 @@ impl Motion {
             damped += 1.0 / (TIMES * mode.rise);
         }
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
-            .with_gain(self.loudness.of(mode.octaves) * audible(hertz))
+            .with_gain(self.loudness.of(mode.octaves) * audible(hertz) * self.uncut(hertz))
+    }
+
+    /// What the high cut leaves of a frequency, against the pitch of the note. So a high note stays as
+    /// loud as a low one, and only its highs go.
+    fn uncut(&self, hertz: f64) -> f64 {
+        let lost = |hertz: f64| {
+            let times = hertz / self.high_cut;
+            1.0 + times * times
+        };
+        math::min(lost(self.hertz) / lost(hertz), 1.0)
     }
 }
 
@@ -563,8 +800,8 @@ impl Swell {
     }
 }
 
-/// The start of a strike whose partials begin in step. Whatever strikes pushes for a moment, and the sound
-/// is there in full when it has let go.
+/// The start of a strike that takes time. Whatever strikes a bell pushes for a moment, and the sound is there
+/// in full when it has let go. An attack makes this longer.
 #[derive(Debug, Default, Clone, Copy)]
 struct Push {
     samples: usize,
@@ -634,11 +871,12 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Starts a note at a sample.
-    fn strike(&mut self, note: &Note, own: &[Mode], now: &Now, chance: Chance, sample: u64) {
+    fn strike(&mut self, note: &Note, given: &Given<'_>, chance: Chance, sample: u64) {
         /// How many octaves of highs lie between the softest strike and the hardest one, which leaves
         /// sooner. More makes soft strikes darker and hard ones brighter.
         const HARDER: f64 = 3.0;
 
+        let now = given.now;
         let recipe = now.material.recipe();
         let key = note.pitch(sample).semitones();
         self.stretched = now.stretch * (key - 69.0) / 12.0;
@@ -650,17 +888,7 @@ impl<S: Sample> Sound<S> {
         let hertz = self.struck;
         self.release = recipe.release.at(hertz);
 
-        let materials::Places {
-            edge,
-            usual,
-            middle,
-        } = recipe.places;
-        let place = if now.place < 0.5 {
-            edge + (usual - edge) * 2.0 * now.place
-        } else {
-            usual + (middle - usual) * (2.0 * now.place - 1.0)
-        };
-        self.modes.set(recipe, own, hertz, place);
+        self.set_modes(given, hertz, sample);
 
         let velocity = note.velocity().get();
         let [felt, metal] = recipe.mallet.reach;
@@ -673,12 +901,13 @@ impl<S: Sample> Sound<S> {
             1.0 / (1.0 + math::powf(hertz / contact, recipe.mallet.falls))
         };
         // The parts of a partial add up at the strike.
-        let (mut power, mut latest) = (0.0, (0, 0.0));
+        let mut partials = [0.0; ROOM];
         let mut swell = Swell::default();
         for mode in self.modes.get_mut() {
             // A step is heard the more the nearer it is to 0, so the square makes those smaller.
             mode.rise *= now.swell * now.swell;
-            let audible = audible(mode.ratio * motion.hertz);
+            let place = mode.ratio * motion.hertz;
+            let audible = audible(place);
             let hertz = mode.ratio * hertz;
             if audible == 0.0 {
                 // It does not come back, and costs nothing.
@@ -695,14 +924,11 @@ impl<S: Sample> Sound<S> {
             // With what this mallet excites. A soft one leaves out the highs, so what builds up slowly is
             // little of the note, and there is little to make up for.
             swell.add(loud, mode, now.decay);
-            if mode.partial != latest.0 {
-                power += latest.1 * latest.1;
-                latest = (mode.partial, 0.0);
-            }
-            latest.1 += loud;
+            partials[mode.partial] += loud;
         }
-        power += latest.1 * latest.1;
-        // Whatever is struck, and wherever, a note is about as loud.
+        let power: f64 = partials.iter().map(|loud| loud * loud).sum();
+        // Whatever is struck, and wherever, a note is about as loud. What the high cut takes away is not made
+        // up for, or the note would leap up when that opens.
         let level = LOUD * math::db_to_gain(recipe.level) * strength(velocity, now.velocity);
         let gain = if power > 0.0 {
             level * swell.gain() * (2.0 / power).sqrt()
@@ -710,11 +936,12 @@ impl<S: Sample> Sound<S> {
             0.0
         };
         self.motion = motion;
-        self.push = if recipe.knock.clicks {
-            Push::new(0.5 / contact, self.rate)
+        let touches = if recipe.knock.clicks {
+            0.5 / contact
         } else {
-            Push::default()
+            0.0
         };
+        self.push = Push::new(touches + now.attack, self.rate);
         for (half, partials) in self.halves.iter_mut().enumerate() {
             partials.strike(parts(&self.modes, half).map(|part| Partial {
                 tone: motion.tone(part),
@@ -729,9 +956,9 @@ impl<S: Sample> Sound<S> {
         let [low, high] = recipe.knock.band;
         let brighter = math::clamp(math::exp2(0.5 * harder), 0.5, 2.0);
         let band = [low, high * brighter];
-        let mut knock = level * now.noise * recipe.knock.level.at(hertz);
+        let middle = (low * high).sqrt();
+        let mut knock = level * now.noise * recipe.knock.level.at(hertz) * motion.uncut(middle);
         if recipe.knock.clicks {
-            let middle = (low * high).sqrt();
             knock *= excited(middle, contact) / excited(middle, usual);
         }
         self.burst.strike(
@@ -749,6 +976,34 @@ impl<S: Sample> Sound<S> {
         self.is_stale = true;
     }
 
+    /// Finds the modes of a note at a pitch in hertz that is struck at a sample.
+    fn set_modes(&mut self, given: &Given<'_>, hertz: f64, sample: u64) {
+        let now = given.now;
+        let recipe = now.material.recipe();
+        let materials::Places {
+            edge,
+            usual,
+            middle,
+        } = recipe.places;
+        let place = if now.place < 0.5 {
+            edge + (usual - edge) * 2.0 * now.place
+        } else {
+            usual + (middle - usual) * (2.0 * now.place - 1.0)
+        };
+        self.modes.set(recipe, &given.own, hertz, place);
+        let octaves = math::log2(hertz / 440.0);
+        let longer = math::exp2(-now.key_to_decay * octaves);
+        for mode in self.modes.get_mut() {
+            mode.seconds *= longer;
+        }
+        if let Some(harmony) = given.harmony(sample, self.rate) {
+            self.modes.agree(&harmony, 69.0 + 12.0 * octaves, now.decay);
+        }
+        if now.detune > 0.0 {
+            self.modes.pair(now.detune / hertz);
+        }
+    }
+
     /// Where the two halves of a note lie that is so many semitones above the middle of the keys, which are
     /// so `wide`. The note rings `longer` than it does by itself.
     ///
@@ -762,7 +1017,8 @@ impl<S: Sample> Sound<S> {
         let place = wide * math::clamp(semitones / 36.0, -1.0, 1.0);
         let mut energies = [0.0; 2];
         for (mode, half) in self.modes.get().iter().zip([0, 1].into_iter().cycle()) {
-            let energy = mode.level * mode.level * math::min(mode.seconds, LONG);
+            let level = mode.level * self.motion.uncut(mode.ratio * self.motion.hertz);
+            let energy = level * level * math::min(mode.seconds, LONG);
             energies[half] += energy * mode.built_up(longer);
         }
         let most = math::max(energies[0], energies[1]);
@@ -787,6 +1043,7 @@ impl<S: Sample> Sound<S> {
                 [self.struck, hertz],
                 now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
             ),
+            high_cut: now.high_cut,
         }
     }
 
@@ -871,13 +1128,52 @@ fn damped(damping: f64, usual: f64) -> f64 {
     }
 }
 
+/// A partial of the parameters that is not there.
+const SILENT: OneByOne = OneByOne {
+    ratio: 1.0,
+    level: Decibels(f64::NEG_INFINITY),
+    seconds: 1.0,
+};
+
+/// What a strike meets.
+#[derive(Debug)]
+struct Given<'a> {
+    now: &'a Now,
+    own: Own<'a>,
+    chords: Option<&'a Chords>,
+}
+
+/// The chords that a note signal has told of.
+#[derive(Debug)]
+struct Chords {
+    present: Chord,
+    /// The one after it, with the time at which it begins.
+    next: Option<(Chord, Flicks)>,
+}
+
+impl Given<'_> {
+    /// What partials are tuned to at a sample, if they are.
+    fn harmony(&self, sample: u64, rate: SampleRate) -> Option<Harmony<'_>> {
+        let Chords { present, next } = self.chords?;
+        let next = next.as_ref().map(|(chord, begins)| {
+            let samples = begins.sample(rate).saturating_sub(sample);
+            let samples = u32::try_from(samples).unwrap_or(u32::MAX);
+            (chord, f64::from(samples) / f64::from(rate.hz()))
+        });
+        (self.now.partial_tuning == PartialTuning::Chord).then_some(Harmony { present, next })
+    }
+}
+
 /// A [`Struck`] in a graph.
 #[derive(Debug)]
 struct Running<S> {
     output: Place<AudioOutput>,
     places: Places,
     now: Now,
+    /// The partials of the setting, and those of the parameters at the end of the control step.
     own: Box<[Mode]>,
+    moving: [OneByOne; MOVING],
+    chords: Option<Chords>,
     step: ControlStep,
     voices: Voices,
     /// The sounds of all notes, with the middle and the side as channels.
@@ -887,7 +1183,20 @@ struct Running<S> {
 impl<S: Sample> Running<S> {
     /// Does what the events of a sample lead to.
     fn hear(&mut self, chance: Chance, sample: u64, events: &[NoteEvent]) {
-        let (now, own) = (&self.now, &self.own);
+        for event in events {
+            if let NoteAction::Chord { present, next } = event.action {
+                self.chords = Some(Chords { present, next });
+            }
+        }
+        let now = &self.now;
+        let given = Given {
+            now,
+            own: Own {
+                fixed: &self.own,
+                moving: &self.moving,
+            },
+            chords: self.chords.as_ref(),
+        };
         self.voices.hear(
             sample,
             events,
@@ -897,9 +1206,8 @@ impl<S: Sample> Running<S> {
             |sounds, action| match action {
                 VoiceAction::Start { place, voice } => {
                     let note = voice.note();
-                    sounds
-                        .begin(place)
-                        .strike(note, own, now, chance.of_note(note), sample);
+                    let sound = sounds.begin(place);
+                    sound.strike(note, &given, chance.of_note(note), sample);
                 }
                 VoiceAction::Release { place, .. } => {
                     let sound = sounds.get(place);
@@ -925,6 +1233,9 @@ impl<S: Sample> Running<S> {
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls);
+        if self.now.material == Material::Own {
+            self.moving = self.places.moving(controls);
+        }
         let end = controls.sample() + self.step.samples() as u64;
         for (place, voice) in self.voices.sounding() {
             self.sounds.get(place).follow(voice.note(), &self.now, end);

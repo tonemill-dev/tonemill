@@ -243,11 +243,19 @@ struck, late by 0
   setting "partials": numbers, for each partial its pitch as a multiple of the note, its level as a gain, and the seconds in which it falls by 60 dB; none
   setting "rises": numbers, for each partial the seconds in which 63% of it have come, or 0 for at once; none
   parameter "material": vibraphone | marimba | glockenspiel | tubular bell | church bell | small bell | plucked string | own; vibraphone
+  parameter "partial pitch", 16 times: 0.25 to 64 plain number, logarithmic, by 0.01 plain number; 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+  parameter "partial level", 16 times: -inf to 0 decibels, by 0.1 decibels; -inf
+  parameter "partial decay", 16 times: 0.01 to 100 seconds, logarithmic, by 0.01 seconds; 2
+  parameter "partial tuning": natural | chord; natural
+  parameter "detune": 0 to 5 hertz, by 0.01 hertz; 0
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "place": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "noise": -inf to 12 decibels, by 0.1 decibels; 0
+  parameter "attack": 0 to 5 seconds, by 0.001 seconds; 0
   parameter "swell": 0 to 1 ratio, by 0.01 ratio; 1
   parameter "decay": 0.1 to 4 plain number, logarithmic, by 0.01 plain number; 1
+  parameter "key to decay": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "high cut": 20 to 40000 hertz, logarithmic, by 1 hertz; 40000
   parameter "damping": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "tuning": -24 to 24 semitones, by 0.01 semitones; 0
   parameter "stretch": -0.5 to 0.5 semitones, by 0.01 semitones; 0

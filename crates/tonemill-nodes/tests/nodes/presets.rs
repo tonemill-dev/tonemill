@@ -17,7 +17,7 @@ use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::piano::{Piano, SUSTAIN_PEDAL};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
-use tonemill_nodes::struck::{MATERIAL, Material, PARTIALS, Struck};
+use tonemill_nodes::struck::{MATERIAL, Material, PARTIAL_LEVEL, PARTIALS, Struck};
 use tonemill_nodes::synthesizer::{OWN_WAVE, START_PHASE, StartPhase, Synthesizer, WAVE, Waveform};
 use tonemill_nodes::tuned_noise::TunedNoise;
 
@@ -348,16 +348,17 @@ fn an_own_wave_comes_with_its_numbers() {
     }
 }
 
-/// Without its numbers an own material would be silent. With them it is the default, and another one
-/// would leave them unused.
+/// Without partials an own material would be silent. With those of the setting it is the default, and another
+/// one would leave any of them unused.
 #[test]
 fn own_partials_come_with_their_numbers() {
     for preset in Struck.presets() {
         let material = preset.values.get(MATERIAL).ok();
+        let has_moving = preset.values.get(PARTIAL_LEVEL).is_ok();
         let is_right = if preset.settings.get(PARTIALS).is_ok() {
             material.is_none()
         } else {
-            material != Some(Material::Own)
+            has_moving == (material == Some(Material::Own))
         };
         assert!(is_right, "{}: {material:?}", preset.name);
     }

@@ -8,8 +8,10 @@ use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
+use tonemill_core::unit::Decibels;
 use tonemill_core::{
-    Amount, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, Sample, SampleRate, math,
+    Amount, Chord, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, PitchClass, Sample,
+    SampleRate, math,
 };
 use tonemill_nodes::drums::{self, Drums};
 use tonemill_nodes::piano::{self, Piano};
@@ -64,6 +66,15 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
                 .data(rises, Data::Numbers(times.collect()))
                 .set(struck::PARTIALS, partials)
                 .set(struck::RISES, rises)
+                .still(struck::MATERIAL)
+        }),
+        ("struck with partials of the parameters", |session| {
+            (0..16)
+                .fold(
+                    Rig::in_session::<Struck>(session, Layout::stereo()),
+                    |rig, place| rig.with(struck::PARTIAL_LEVEL.at(place), Decibels(-6.0)),
+                )
+                .with(struck::MATERIAL, Material::Own)
                 .still(struck::MATERIAL)
         }),
         ("drums", |session| {
@@ -140,8 +151,18 @@ pub(crate) fn change(id: u64, to: NoteChange) -> NoteAction {
     }
 }
 
+/// A chord of pitches above C, and the next one with the seconds until it begins.
+pub(crate) fn chords(now: [f64; 3], next: Option<([f64; 3], u64)>) -> NoteAction {
+    let class = |pitch| PitchClass::from(Pitch::new(pitch).expect("in range"));
+    let chord = |tones: [f64; 3]| Chord::new(class(0.0), tones.map(class)).expect("a chord");
+    NoteAction::Chord {
+        present: chord(now),
+        next: next.map(|(tones, seconds)| (chord(tones), Flicks::from_seconds(seconds))),
+    }
+}
+
 /// Notes by chance: chords, ends and changes, all at any sample. From step 150 on all notes have
-/// ended.
+/// ended. The harmony changes now and then.
 fn play<S: Sample>(session: &Session) -> impl FnMut(usize, Flicks, &mut ControlSide<S>) + use<S> {
     let (rate, samples) = (session.rate(), session.step().samples());
     move |step, time, control| {
@@ -161,6 +182,11 @@ fn play<S: Sample>(session: &Session) -> impl FnMut(usize, Flicks, &mut ControlS
             2..150 => {}
             150 => return send(sample, NoteAction::AllEnd),
             _ => return,
+        }
+        match step % 40 {
+            10 => send(sample, chords([0.0, 3.0, 7.0], Some(([0.0, 4.0, 7.0], 1)))),
+            30 => send(sample, chords([2.0, 6.0, 9.0], None)),
+            _ => {}
         }
         // At first single notes, so that something is heard of each.
         let is_early = step < 40;
@@ -218,12 +244,13 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 12] = [
+const DIGESTS: [&str; 13] = [
     "piano: 3F98739B4B4E08BE",
     "piano with two voices: A42314D622806939",
-    "struck: 5E6D3A38CD7480EB",
-    "struck with two voices: E77E369381A6F16D",
-    "struck with partials that build up: A8934C8D8005D473",
+    "struck: 72BE39459A0606E1",
+    "struck with two voices: ACA6FD66ABAB103B",
+    "struck with partials that build up: 382B40F8608A3B18",
+    "struck with partials of the parameters: 76447AF00C97D8E6",
     "drums: E7F74F0395E4FBD6",
     "drums with two voices: 55C14423D7829B42",
     "synthesizer with two voices: C865E523A99A90A4",
