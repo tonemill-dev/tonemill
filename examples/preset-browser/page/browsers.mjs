@@ -35,6 +35,15 @@ const peak = (page) => page.evaluate(() => {
   return samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
 });
 
+/// Fails unless the place runs on. It stops when the thread of the sound hangs: what was computed ahead
+/// lasts for a moment, and `peak` finds the last sound for ever. Firefox says nothing about such a thread
+/// until the page is left.
+async function assertRuns(page) {
+  const place = await page.locator("#place").evaluate((slider) => slider.valueAsNumber);
+  await page.waitForFunction((place) => Math.abs(document.querySelector("#place").valueAsNumber - place) > 1, place, { timeout: 10_000 })
+    .catch(() => assert.fail(`the sound hangs at ${place} seconds`));
+}
+
 /// So many pictures of the waveform in a row, as heights.
 const pictures = (page, count) => page.evaluate(async (count) => {
   const line = document.querySelector(".trace");
@@ -147,6 +156,7 @@ async function test(browser, name) {
     }
   }
   assertQuiet(told);
+  await assertRuns(page);
   console.log(`${name}: ${count} sounds, none missing`);
 
   // A steady note stands still.
@@ -400,7 +410,7 @@ async function testFiles(browser, name) {
   const page = await context.newPage();
   const told = [];
   // When a page is left while it plays, Firefox stops the thread of the sound, and sometimes remarks on it.
-  // At any other time, that thread hangs.
+  // It says the same of one that hangs, so whoever leaves a page looks before whether it runs.
   let isLeaving = false;
   const isUsual = (text) => text.includes("AudioContext") || (isLeaving && text.includes("Script terminated"));
   page.on("console", (message) => isUsual(message.text()) || told.push(message.text()));
@@ -514,6 +524,7 @@ async function testFiles(browser, name) {
   assert.equal(await tempo.inputValue(), "96");
 
   // A hand that brings the slider back to where it was lets go of it as well.
+  await assertRuns(page);
   await page.getByRole("button", { name: "Stop" }).click();
   const track = await page.locator("#place").boundingBox();
   const across = await page.locator("#place").evaluate((slider) => slider.valueAsNumber / slider.max);
@@ -539,6 +550,8 @@ async function testFiles(browser, name) {
   assert.deepEqual(asked, [], "something was sent");
 
   // They are there after a reload, until they are removed.
+  await page.getByRole("button", { name: "Play" }).click();
+  await assertRuns(page);
   await reload();
   await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
   assert.deepEqual(await listed(), ["Song", evil]);
@@ -643,6 +656,18 @@ async function testFiles(browser, name) {
   await holds(2);
   await page.waitForTimeout(500);
   await holds(2);
+
+  // One that is removed is gone also when the page finds no time to look for other copies.
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.getAll = () => {
+      throw new DOMException("The page is closed", "AbortError");
+    };
+  });
+  await remove.click();
+  await holds(1);
+  // The other window still has it in its list, and keeps it again when somebody opens it there.
+  await on(other).open(["Dropped.mid", song()]);
+  await holds(2);
   await context.close();
 
   // Where the browser forbids to keep something, or has no room, files play all the same.
@@ -663,9 +688,12 @@ async function testFiles(browser, name) {
     await other.getByRole("button", { name: "Play" }).click();
     await other.waitForTimeout(1500);
     assert(await peak(other) > 0.001, "a file that is not kept is silent");
+    await assertRuns(other);
     await other.getByRole("button", { name: "Remove", exact: true }).click();
     await said("is removed");
     assert.deepEqual(await listed(), []);
+    await open(["Song.mid", song()], ["Song.mid", song("Another")]);
+    await said("did not let the page keep “Song”, “Song (2)”");
     await open(...Array.from({ length: 101 }, (_, index) => [`${index}.mid`, song()]));
     await said("“100”: There are 100 files already.");
     assert.equal((await listed()).length, 100);
@@ -721,6 +749,7 @@ async function testFiles(browser, name) {
   assert.equal(await waits.chosen(), "Song");
   await slow.waitForTimeout(1500);
   assert(await peak(slow) > 0.001, "a file waits for the disk");
+  await assertRuns(slow);
   // It is gone again before the disk has answered.
   await slow.getByRole("button", { name: "Remove", exact: true }).click();
   await waits.said("is removed");

@@ -51,6 +51,15 @@ export async function allKept(): Promise<[key: IDBValidKey, file: Kept][]> {
   }
 }
 
+export async function isKept(key: IDBValidKey): Promise<boolean> {
+  const database = await open();
+  try {
+    return await answer(database.transaction(FILES).objectStore(FILES).count(key)) > 0;
+  } finally {
+    database.close();
+  }
+}
+
 /// Gives the key with which the file is forgotten.
 export async function keep({ name, bytes }: Kept): Promise<IDBValidKey> {
   const key = await change((files) => files.add({ name, bytes }));
