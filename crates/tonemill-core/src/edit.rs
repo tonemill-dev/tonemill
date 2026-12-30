@@ -201,9 +201,17 @@ impl Edit {
     /// The graph that comes of another one. Nobody knows yet whether it makes sense.
     pub(crate) fn applied(&self, graph: &Graph) -> Result<Graph, Refusals> {
         let mut edited = graph.clone();
-        let refusals = self.changes.iter().flat_map(|change| {
-            let refused = change.apply(&mut edited).err();
-            refused.into_iter().flatten()
+        // To remove something, the whole graph is looked through. So what goes in a row goes together.
+        let is_removal = |change: &Change| change.removed().is_some();
+        let runs = self.changes.chunk_by(|a, b| is_removal(a) && is_removal(b));
+        let refusals = runs.flat_map(|run| {
+            let done = if let [change] = run {
+                change.apply(&mut edited)
+            } else {
+                let ids: Vec<_> = run.iter().filter_map(Change::removed).collect();
+                remove(&mut edited, &ids)
+            };
+            done.err().into_iter().flatten()
         });
         Refusals::unless_empty(refusals.collect())?;
         Ok(edited)
@@ -211,6 +219,16 @@ impl Edit {
 }
 
 impl Change {
+    /// What it removes, if that is all that it does.
+    fn removed(&self) -> Option<Id> {
+        match self {
+            Self::RemoveNode { id } => Some(Id::Node(*id)),
+            Self::RemoveEdge { id } => Some(Id::Edge(*id)),
+            Self::RemoveGroup { id } => Some(Id::Group(*id)),
+            _ => None,
+        }
+    }
+
     fn apply(&self, graph: &mut Graph) -> Result<(), Vec<Refusal>> {
         match self {
             Self::AddNode { id, node, group } => {
@@ -225,10 +243,8 @@ impl Change {
             Self::ClearNode { id } => {
                 node_mut(graph, *id)?;
             }
-            Self::RemoveNode { id } => {
-                let edges = edges_at(graph, &BTreeSet::from([*id]));
-                holder(graph, Id::Node(*id))?.nodes.remove(id);
-                forget(graph, &edges);
+            Self::RemoveNode { .. } | Self::RemoveEdge { .. } | Self::RemoveGroup { .. } => {
+                remove(graph, self.removed().as_slice())?;
             }
             Self::AddEdge { id, edge, group } => {
                 check_unused(graph, [Id::Edge(*id)])?;
@@ -239,9 +255,6 @@ impl Change {
                     .edges
                     .insert(*id, edge.clone());
             }
-            Self::RemoveEdge { id } => {
-                holder(graph, Id::Edge(*id))?.edges.remove(id);
-            }
             Self::AddGroup { id, group, parent } => {
                 check_unused(graph, group.graph.ids().chain([Id::Group(*id)]))?;
                 inside(graph, *parent)?.groups.insert(*id, group.clone());
@@ -251,13 +264,6 @@ impl Change {
                 *group_mut(graph, *id)? = Group::default();
                 check_unused(graph, group.graph.ids())?;
                 *group_mut(graph, *id)? = group.clone();
-            }
-            Self::RemoveGroup { id } => {
-                let inside = group_mut(graph, *id)?.graph.all_nodes();
-                let nodes = inside.into_keys().collect();
-                let edges = edges_at(graph, &nodes);
-                holder(graph, Id::Group(*id))?.groups.remove(id);
-                forget(graph, &edges);
             }
         }
         Ok(())
@@ -298,27 +304,69 @@ fn inside(graph: &mut Graph, group: Option<GroupId>) -> Result<&mut Graph, Vec<R
     }
 }
 
-/// The edges that lead to these nodes or from them, also through the names of groups.
-fn edges_at(graph: &Graph, nodes: &BTreeSet<NodeId>) -> BTreeSet<EdgeId> {
-    let index = Index::new(graph);
-    let is_at = |end, kind| {
-        let node = index.resolve(end, kind);
-        node.is_some_and(|(id, _)| nodes.contains(&id))
+/// Removes these, one after the other, with the edges that lead to them and the names that lead nowhere
+/// then. What has gone with another one before it is refused.
+fn remove(graph: &mut Graph, ids: &[Id]) -> Result<(), Vec<Refusal>> {
+    let nodes_of_edges = if ids.iter().all(|id| matches!(id, Id::Edge(_))) {
+        // Nothing goes with an edge.
+        BTreeMap::new()
+    } else {
+        nodes_of_edges(graph)
     };
-    let edges = index.edges.iter().filter(|(_, edge)| {
-        is_at(&edge.from, EndKind::Output) || is_at(edge.to.end(), edge.to.kind())
-    });
-    edges.map(|(&id, _)| id).collect()
+    let mut gone = BTreeSet::new();
+    let is_gone = |id: &EdgeId, gone: &BTreeSet<NodeId>| {
+        let nodes = nodes_of_edges.get(id).into_iter().flatten();
+        nodes.flatten().any(|node| gone.contains(node))
+    };
+    let mut refusals = Vec::new();
+    for &id in ids {
+        let holder = match id {
+            Id::Edge(id) if is_gone(&id, &gone) => None,
+            _ => graph.holder_mut(id),
+        };
+        let Some(holder) = holder else {
+            refusals.push(Refusal::NotThere(id));
+            continue;
+        };
+        match id {
+            Id::Node(id) => {
+                holder.nodes.remove(&id);
+                gone.insert(id);
+            }
+            Id::Edge(id) => {
+                holder.edges.remove(&id);
+            }
+            Id::Group(id) => {
+                let group = holder.groups.remove(&id);
+                let group = group.expect("this is the graph that holds it");
+                gone.extend(group.graph.all_nodes().into_keys());
+            }
+        }
+    }
+    if !gone.is_empty() {
+        graph.visit_mut(&mut |graph| {
+            graph.edges.retain(|id, _| !is_gone(id, &gone));
+            for group in graph.groups.values_mut() {
+                group.forget_lost_names();
+            }
+        });
+    }
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(refusals)
+    }
 }
 
-/// Removes these edges, and the names of groups that lead nowhere.
-fn forget(graph: &mut Graph, edges: &BTreeSet<EdgeId>) {
-    graph.visit_mut(&mut |graph| {
-        graph.edges.retain(|id, _| !edges.contains(id));
-        for group in graph.groups.values_mut() {
-            group.forget_lost_names();
-        }
+/// The nodes from which each edge leads and to which, also through the names of groups.
+fn nodes_of_edges(graph: &Graph) -> BTreeMap<EdgeId, [Option<NodeId>; 2]> {
+    let index = Index::new(graph);
+    let node = |end, kind| index.resolve(end, kind).map(|(id, _)| id);
+    let edges = index.edges.iter().map(|(&id, edge)| {
+        let from = node(&edge.from, EndKind::Output);
+        (id, [from, node(edge.to.end(), edge.to.kind())])
     });
+    edges.collect()
 }
 
 /// Every reason why the core refuses a graph or an edit, of which there is at least one.
