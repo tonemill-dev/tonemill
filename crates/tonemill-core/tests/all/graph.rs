@@ -1173,6 +1173,47 @@ fn what_is_removed_takes_its_edges_and_names_along() {
 }
 
 #[test]
+fn what_is_removed_together_goes_as_one_after_the_other() {
+    let graph = nested();
+    let is_there = |graph: &Graph, change: &Change| match change {
+        Change::RemoveNode { id } => graph.all_nodes().contains_key(id),
+        Change::RemoveEdge { id } => graph.all_edges().contains_key(id),
+        Change::RemoveGroup { id } => graph.all_groups().contains_key(id),
+        _ => panic!("nothing else is removed"),
+    };
+    let nodes = graph.all_nodes().into_keys();
+    let nodes = nodes.map(|id| Change::RemoveNode { id });
+    let edges = graph.all_edges().into_keys();
+    let edges = edges.map(|id| Change::RemoveEdge { id });
+    let groups = graph.all_groups().into_keys();
+    let groups = groups.map(|id| Change::RemoveGroup { id });
+    let all: Vec<_> = nodes.chain(edges).chain(groups).collect();
+    let mut refused_edits = 0;
+    let (count, choices) = (all.len().pow(3), all.len());
+    for number in 0..count {
+        // Any three of them in any order, also one of them twice.
+        let places = [number, number / choices, number / choices.pow(2)];
+        let changes = places.map(|place| all[place % choices].clone());
+        let mut one_by_one = graph.clone();
+        let mut lost = 0;
+        for change in changes.clone() {
+            if is_there(&one_by_one, &change) {
+                one_by_one = edited(&one_by_one, [change]);
+            } else {
+                lost += 1;
+            }
+        }
+        if lost == 0 {
+            assert_eq!(edited(&graph, changes), one_by_one);
+        } else {
+            refused_edits += 1;
+            assert_eq!(refused(&graph, changes.clone()).len(), lost, "{changes:?}");
+        }
+    }
+    assert!((1..count).contains(&refused_edits));
+}
+
+#[test]
 fn a_node_that_is_replaced_keeps_its_edges() {
     let graph = nested();
     let mix = Change::ReplaceNode {
