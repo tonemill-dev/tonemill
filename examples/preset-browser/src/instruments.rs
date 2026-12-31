@@ -5,11 +5,14 @@ use tonemill::nodes::additive::Additive;
 use tonemill::nodes::drums::Drums;
 use tonemill::nodes::noise::Noise;
 use tonemill::nodes::piano::Piano;
+use tonemill::nodes::stream::Stream;
 use tonemill::nodes::struck::Struck;
 use tonemill::nodes::surf::Surf;
 use tonemill::nodes::synthesizer::Synthesizer;
 use tonemill::nodes::tuned_noise::TunedNoise;
-use tonemill::nodes::{additive, drums, noise, piano, struck, surf, synthesizer, tuned_noise};
+use tonemill::nodes::{
+    additive, drums, noise, piano, stream, struck, surf, synthesizer, tuned_noise,
+};
 use tonemill::parameter::Key;
 use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
@@ -292,6 +295,20 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("wave time", "Waves"),
             ("distance", "Distance and movement"),
             ("wash", "Wash and far surf"),
+            ("width", "Width and level"),
+        ],
+    },
+    Instrument {
+        name: stream::NAME,
+        add: |types| types.insert(Stream),
+        melodies: NO_NOTES,
+        is_kit: false,
+        pedal: None,
+        level: Some(stream::LEVEL),
+        suggestions: &[],
+        headings: &[
+            ("flow", "Water"),
+            ("sparkle", "Sparkle and trickle"),
             ("width", "Width and level"),
         ],
     },

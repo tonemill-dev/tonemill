@@ -22,6 +22,7 @@ mod resonators;
 mod reverb;
 mod rig;
 mod saturation;
+mod stream;
 mod struck;
 #[path = "../tools/support.rs"]
 mod support;

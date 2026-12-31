@@ -42,7 +42,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
-**Noise without notes.** Wind, surf and the air of a room have no notes. The nodes `noise` and `surf` sound as long as they are in a graph, and their level is a parameter that a curve, a hand or an envelope moves.
+**Sound without notes.** Wind, surf, running water and the air of a room have no notes. The nodes `noise`, `surf` and `stream` sound as long as they are in a graph, and their level is a parameter that a curve, a hand or an envelope moves.
 
 **Presets.** Each instrument lists such sounds as places to start from, each with an id, a name, a category and one sentence on how it sounds and when to use it. For the drum kit, each is a kit on the keys of General MIDI, and one that leaves some of them silent says so. An application copies the values into a node, so a saved graph does not depend on them. Ids are as permanent as the names of parameters, and all the rest may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in.
 
@@ -245,6 +245,28 @@ A beach on which waves break one after the other. Like `noise` it has no input a
 
 **Even noise.** Within a piece, the noise is as even as it is by itself. Unrest between 10 and 40 Hz and short clicks were tried, as they are in recorded surf. They sounded like an overdriven microphone.
 
+### Stream
+
+Running water, from a brook over stones to calm water. Like `surf` it has no input and no settings, never rests, and computes no sound while its level is silence. It is for water in which single bubbles are heard. A waterfall is noise, and `noise` makes it.
+
+**Bubbles.** Water sounds by the air that it takes in. Each bubble rings for a moment, the lower the larger it is. There are three kinds. Gulps of air come at up to 15 places, each with a size and a loudness of its own. Tiny bubbles come everywhere, all the time. A few small and bright ones can stand out now and then, which is the sparkle.
+
+**Gulps.** What is heard of a gulp is one large bubble, whose pitch may bend upwards as it comes to the surface. Much softer ones break off it, tiny ones come just before it, and a few more around it are its splash. Now and then another large one follows, softer and after a pause, and then perhaps one or two more after longer pauses. A quick run of equally loud bubbles was tried, and sounds artificial.
+
+**Trickle.** Tiny bubbles come by themselves all the time and fill the pauses between the gulps. The parameter *trickle* is their level, and without them these pauses are silent. When places get busy, they swell far less than the gulps do, as that would sound like gusts.
+
+There is no noise in the water. A real stream has some between its bubbles, but here even noise sounds like wind, and a crowd of short bursts of it as if something rubbed against a microphone.
+
+**Chance and time.** What comes, and when, follows only from the seed, the node, the time on the clock and the parameters. With more flow the same gulps still come, and others between them. A jump to a moment sounds like playing up to it, as long as the parameters have not moved in the seconds before. What already rang there is missing, and would mostly have faded within a tenth of a second. For what follows a gulp, the node looks back over the last five seconds, with the parameters as they are at that moment. In very slow water, a few bubbles that would come later than that are left out, with a jump and without one.
+
+**What the parameters say.** Flow is how much water there is. It adds gulps, and some places. Calm takes most of the tiny bubbles away. It also leaves fewer places, and these get busy and calm by more, so there are pauses. Speed is how fast it all goes. In slow water, gulps are rarer and softer, what follows them takes longer, and the places take longer to get busy and calm again, while the tiny bubbles of the trickle only get a little softer. Below a speed of 0.2 a gulp stays as it is there, as it would fall apart if it took still longer. Only the pauses grow, as uneven as before, and the trickle gets softer. With the usual flow there are about 130 gulps in a minute at a speed of 0.2, and 7 at the slowest, 0.01. With little flow, the slowest water is nearly empty, with pauses that can last for minutes. The control is logarithmic, so that the slow end has room.
+
+A bubble keeps what the parameters say when its gulp is taken, so none is torn when a value leaps. One of the trickle keeps what they say when it comes. Only the level follows at once. A sparkle is no gulp. The node finds its few bubbles again in every control step, by the speed of that moment. So if the speed moves while they come, one of them can come twice or not at all.
+
+**Loudness.** Only the level is a volume. With any flow, size and calm, and any speed from 0.2 on, the mean loudness is at most about 1.5 dB above the usual one and 4 dB below it. It is lowest in calm water with little flow, where a few bubbles cannot make up for the rest. Without the trickle, such water is softer still. In slower water nothing makes up for the gulps that are missing, or else what lies between them would come up instead. So the slowest water is about 7 to 13 dB softer than the usual one, by what flows, with the trickle as it begins. The node works out how loud each kind of sound will be and sets one gain for all. The more a sound consists of a few single bubbles, the further these stand out of the mean. So no bubble can get louder than a fixed level, which leaves room for the others that ring beside it. There is no limiter.
+
+**Voices.** At most 32 bubbles ring at once, and that number is fixed. Each is one tone that begins on both sides at once. On its own side it is louder, and its wave is a little ahead. Where room gets scarce, the softest ones fade within a few control steps, so nothing clicks. That keeps places free for those to come. Only if more begin at once than there are free places is one left out. A bubble that would ring above 16 kHz at any time is left out at every rate, and at low rates also one above half the sample rate, as it would fold back.
+
 ### Tuned noise
 
 Each note has four bands of noise. Each lies so many semitones above or below the note, by default at the note and its octaves. A band is air, from 50 to 500 Hz wide, or rings, which makes it a tone that swells and fades by chance. One parameter fades between both, at the same power. No band has a width in between, because noise in a band of some hertz trembles.
@@ -302,6 +324,7 @@ The struck instrument has partials as well. It is the one to take for what is hi
 | A piano of its own | A material of the struck instrument; recordings | What makes a piano is what its parts do to each other: hammer and string, strings and bridge, all notes and one soundboard. A list of partials for each note has none of this. Recordings need files and memory |
 | A node for noise without notes | Noise as an instrument with voices; the noise of the synthesizer | Wind has no beginning that a note could give. Held notes would each add a noise of their own, and a player would have to hold one all the time. The synthesizer has three colours and no movement in them, and computes much that such a noise does not need |
 | A node of its own for the surf | More parameters for `noise`; a group of several `noise` nodes | One noise has one colour at a time, and no boom, roar and spray side by side. In a group, each part would need the same waves at the same time, and each piece a node of its own |
+| A node of its own for running water | More parameters for `noise`; the struck instrument, played by chance | Noise has no single bubbles. An instrument needs notes, and an application would have to send hundreds in a second, which would then depend on what came before |
 | Tuned noise as an instrument | More noise in the synthesizer; only a recipe of `noise` and resonators | Four bands with swells of their own are more than one filter can give. The recipe rings, but gives no breath, its loudness follows the chord, and a scene of several costs too much |
 | Own partials as parameters too | Only the list of the setting; a parameter that fades between two lists; a type of its own | Another list makes another node, and its notes have to fade out while the next ones ring in. Two lists fix where the way leads. A type of its own would repeat all that strikes, damps and spreads a note |
 | Additive as an instrument of its own | The synthesizer with own waves; struck sounds that are held | A wave is one tone, so none of its harmonics can give way or sway alone. The struck instrument computes its tones once, at the strike, which is why it can have hundreds. Holding and moving them costs more for each, and all of that would be for nothing in a bell |
@@ -322,6 +345,7 @@ Smaller choices: [decisions file](07-instruments.decisions.md).
 | `tools/partials.rs` | Pitch and decay over a minute, in both sample types | 95% |
 | `noise.rs` | The slope and the cuts at every rate, the same loudness whatever moves, no tick and no burst when a parameter leaps | 90% |
 | `surf.rs` | When waves come, how long each breaks, that it comes closer or goes away, the same at every rate, no crackle, no tick when a parameter leaps | 90% |
+| `stream.rs` | The same loudness whatever flows, what each parameter does, a trickle that fills the pauses, long and uneven pauses in the slowest water, more flow keeps the same gulps, a jump and the end of a silence sound like playing up to them, peaks below full scale, too many bubbles do not click and loud ones find a place, the same at every rate | 90% |
 | `tuned_noise.rs` | Where the bands lie and how wide they are at every rate, the same loudness whatever moves, which bands give way, no tick when a parameter leaps | 90% |
 | `additive.rs` | Where the partials lie and how strong they are at every rate, the same loudness whatever moves, which partials give way and when they come back, no tick when a parameter leaps | 90% |
 | Each instrument | Its parameters at their ends, its modes, notes with changes | 90% |

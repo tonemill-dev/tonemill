@@ -1,7 +1,7 @@
 //! Noise that lasts: how it is spread over the pitches and the sides, that it stays as loud, and that
 //! nothing ticks.
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 use tonemill_core::control::{ControlSide, SendError};
 use tonemill_core::parameter::Key;
@@ -12,7 +12,7 @@ use tonemill_nodes::noise::{
     MOVEMENT, MOVEMENT_TIME, Noise, SUDDEN_GUSTS, WAVES, WIDTH,
 };
 
-use crate::measure::{Powers, likeness, tick};
+use crate::measure::{Powers, likeness, loudness, tick};
 use crate::rig::{NODE, Rig};
 use crate::support::{db, number};
 
@@ -88,50 +88,6 @@ fn cuts_fall_by_six_decibels_with_each_octave() {
             assert!(wrong.abs() < 1.0, "{hz}, {part:?}: {wrong} dB");
         }
     }
-}
-
-/// The loudness of a channel by ITU-R BS.1770, but without its gate, against a sine of 1 kHz at full scale.
-fn loudness(sound: &[f64], hz: u32) -> f64 {
-    // It gives its two filters as numbers for 48 kHz. These are the analog ones behind them.
-    let filter = |hertz: f64, q: f64, zeros: fn(f64, f64) -> [f64; 3]| {
-        let tangent = math::tan(PI * hertz / f64::from(hz));
-        let square = tangent * tangent;
-        let whole = 1.0 + tangent / q + square;
-        let poles = [2.0 * (square - 1.0), 1.0 - tangent / q + square];
-        let zeros = zeros(tangent / q, square).map(|zero| zero / whole);
-        (zeros, poles.map(|pole| pole / whole))
-    };
-    let shelf = filter(1_681.974, 0.707_175, |tangent, square| {
-        // It lifts the highs by 4 dB, and in its middle by nearly half of that.
-        let (high, middle) = (1.584_865, 1.258_721);
-        let around = middle * tangent;
-        [
-            high + around + square,
-            2.0 * (square - high),
-            high - around + square,
-        ]
-    });
-    let cut = filter(38.135, 0.500_327, |tangent, square| {
-        // At the 48 kHz of the recommendation it is not brought down to 1.
-        let whole = 1.0 + tangent + square;
-        [whole, -2.0 * whole, whole]
-    });
-    let filters = [shelf, cut];
-    let mut sound = sound.to_vec();
-    for (zeros, poles) in filters {
-        let (mut came, mut went) = ([0.0; 2], [0.0; 2]);
-        for sample in &mut sound {
-            let passed = zeros[0] * *sample + zeros[1] * came[0] + zeros[2] * came[1]
-                - poles[0] * went[0]
-                - poles[1] * went[1];
-            came = [*sample, came[0]];
-            went = [passed, went[0]];
-            *sample = passed;
-        }
-    }
-    let power = sound.iter().map(|one| one * one).sum::<f64>() / number(sound.len());
-    // At 1 kHz these filters give 0.691 dB, and a sine has half the power of its peak.
-    0.5 * db(2.0 * power) - 0.691
 }
 
 #[test]

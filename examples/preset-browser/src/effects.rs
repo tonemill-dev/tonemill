@@ -161,7 +161,7 @@ pub(crate) const EFFECTS: &[Effect] = &[
         sidechain: None,
         takes_notes: true,
         pause: None,
-        note: "It rings at the notes of the melody. Noise and surf have none, so nothing rings there.",
+        note: "It rings at the notes of the melody. Noise, surf and running water have none, so nothing rings there.",
         headings: &[("way", USE), ("voices", "Ringing"), ("mix", USE)],
     },
 ];

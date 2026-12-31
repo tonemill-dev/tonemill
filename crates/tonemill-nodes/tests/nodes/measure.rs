@@ -79,10 +79,21 @@ pub(crate) struct Powers {
 }
 
 impl Powers {
-    pub(crate) fn new(sound: &[f64], hz: u32) -> Self {
-        const LENGTH: usize = 1 << 14;
+    const LENGTH: usize = 1 << 14;
 
-        let parts = sound.chunks_exact(LENGTH);
+    pub(crate) fn new(sound: &[f64], hz: u32) -> Self {
+        Self::of(sound.chunks_exact(Self::LENGTH), hz)
+    }
+
+    /// For sound with rare loud moments: the stretches overlap, so that each moment counts as much, wherever it falls.
+    pub(crate) fn overlapping(sound: &[f64], hz: u32) -> Self {
+        let parts = sound.windows(Self::LENGTH);
+        Self::of(parts.step_by(Self::LENGTH / 4), hz)
+    }
+
+    fn of<'a>(parts: impl ExactSizeIterator<Item = &'a [f64]>, hz: u32) -> Self {
+        const LENGTH: usize = Powers::LENGTH;
+
         // The window leaves 3/8 of the power, and a line stands for that of a sine.
         let share = 1.0 / (0.75 * number(parts.len()));
         let mut powers = vec![0.0; LENGTH / 2 + 1];
@@ -110,6 +121,50 @@ impl Powers {
         let power: f64 = lines.map(|(_, power)| power).sum();
         0.5 * db(power / (high - low))
     }
+}
+
+/// The loudness of a channel by ITU-R BS.1770, but without its gate, against a sine of 1 kHz at full scale.
+pub(crate) fn loudness(sound: &[f64], hz: u32) -> f64 {
+    // It gives its two filters as numbers for 48 kHz. These are the analog ones behind them.
+    let filter = |hertz: f64, q: f64, zeros: fn(f64, f64) -> [f64; 3]| {
+        let tangent = math::tan(PI * hertz / f64::from(hz));
+        let square = tangent * tangent;
+        let whole = 1.0 + tangent / q + square;
+        let poles = [2.0 * (square - 1.0), 1.0 - tangent / q + square];
+        let zeros = zeros(tangent / q, square).map(|zero| zero / whole);
+        (zeros, poles.map(|pole| pole / whole))
+    };
+    let shelf = filter(1_681.974, 0.707_175, |tangent, square| {
+        // It lifts the highs by 4 dB, and in its middle by nearly half of that.
+        let (high, middle) = (1.584_865, 1.258_721);
+        let around = middle * tangent;
+        [
+            high + around + square,
+            2.0 * (square - high),
+            high - around + square,
+        ]
+    });
+    let cut = filter(38.135, 0.500_327, |tangent, square| {
+        // At the 48 kHz of the recommendation it is not brought down to 1.
+        let whole = 1.0 + tangent + square;
+        [whole, -2.0 * whole, whole]
+    });
+    let filters = [shelf, cut];
+    let mut sound = sound.to_vec();
+    for (zeros, poles) in filters {
+        let (mut came, mut went) = ([0.0; 2], [0.0; 2]);
+        for sample in &mut sound {
+            let passed = zeros[0] * *sample + zeros[1] * came[0] + zeros[2] * came[1]
+                - poles[0] * went[0]
+                - poles[1] * went[1];
+            came = [*sample, came[0]];
+            went = [passed, went[0]];
+            *sample = passed;
+        }
+    }
+    let power = sound.iter().map(|one| one * one).sum::<f64>() / number(sound.len());
+    // At 1 kHz these filters give 0.691 dB, and a sine has half the power of its peak.
+    0.5 * db(2.0 * power) - 0.691
 }
 
 /// How much of one sound is in another, from -1 to 1.

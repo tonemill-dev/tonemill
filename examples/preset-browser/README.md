@@ -1,6 +1,6 @@
 # The preset browser
 
-A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. A node that makes noise without notes sounds from Play to Stop. One effect at a time can follow the instrument, and be compared with the sound without it. The engine runs in the page as WebAssembly.
+A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. A node that makes sound without notes sounds from Play to Stop. One effect at a time can follow the instrument, and be compared with the sound without it. The engine runs in the page as WebAssembly.
 
 ## Build and open
 
