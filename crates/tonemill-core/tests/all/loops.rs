@@ -2066,44 +2066,47 @@ fn many_edits_change_nothing_of_cv_before_their_moments() {
 }
 
 /// Each edit lets another half of the loop delay store. The later ones store for longer, so for one moment they
-/// store before the earlier ones, and all of them still fade.
+/// store before the earlier ones, and all of them still fade. With room for fewer, the reference knows what comes of it.
 #[test]
 fn eight_lengths_of_a_loop_delay_for_cv_can_follow_each_other_within_one_fade() {
     const END: usize = 4000;
     const COUNT: u32 = 8;
-    let session = session(32);
     let edits = (0..COUNT).map(|place| {
         let change = lasts_for_cv(1290 + 30 * place);
         (1000 + 32 * place as usize, vec![change])
     });
     let edits: Vec<_> = edits.collect();
-    let (heard, _) = play(&session, cv_loop(1280), &noise, edits.clone(), (147, END));
-
-    let sent = edits.into_iter().map(|(time, changes)| Sent {
+    let sent = edits.iter().cloned().map(|(time, changes)| Sent {
         time: Flicks::from_sample(time as u64, rate()),
         // All are sent before the first sample.
         arrives: 0,
         what: What::Edit(Edit::new(changes)),
         renewed: Vec::new(),
     });
+    let sent: Vec<_> = sent.collect();
     let types = registry::<f64>();
-    let reference = Reference {
-        types: &types,
-        session: &session,
-        transport: at_the_start(rate()),
-        source: |_, _, sample| noise(usize::try_from(sample).expect("a short time")),
-        steps: END / 32,
-    };
-    let expected = reference.compute(&graph(&session, cv_loop(1280)), &sent.collect::<Vec<_>>());
-    let expected = expected.expect("it is a number");
-    // The core has room for all of them, so nothing depends on which of them come together first.
-    assert!(!expected.is_rounded);
-    let expected = &expected.sounds[&(NodeId::new(SINK), 1)][0];
-    let differs = heard
-        .iter()
-        .zip(expected)
-        .position(|(a, b)| (a - b).abs() > 0.0);
-    assert_eq!(differs, None, "to the last bit");
+    for room in [16, 7, 3, 1] {
+        let session = session(32).with_cv_loop_edits(room);
+        let (heard, _) = play(&session, cv_loop(1280), &noise, edits.clone(), (147, END));
+        let reference = Reference {
+            types: &types,
+            session: &session,
+            transport: at_the_start(rate()),
+            source: |_, _, sample| noise(usize::try_from(sample).expect("a short time")),
+            steps: END / 32,
+        };
+        let expected = reference.compute(&graph(&session, cv_loop(1280)), &sent);
+        let expected = expected.expect("it is a number");
+        // Where the core has room for all of them, nothing depends on which of them come together first.
+        assert_eq!(expected.is_rounded, room < COUNT as usize);
+        let most = if expected.is_rounded { 1e-12 } else { 0.0 };
+        let expected = &expected.sounds[&(NodeId::new(SINK), 1)][0];
+        let differs = heard
+            .iter()
+            .zip(expected)
+            .position(|(a, b)| (a - b).abs() > most);
+        assert_eq!(differs, None, "room for {room}");
+    }
 }
 
 /// The number of edits that can overlap belongs to the session. With as many as there are, the CV is right but for
