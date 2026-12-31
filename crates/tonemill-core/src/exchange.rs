@@ -16,7 +16,7 @@ use crate::live::{LiveValue, Stand};
 use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::{CheckedValue, Kind};
 use crate::parts::{Emptied, Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms, Storing};
-use crate::past::held::{Held, StoredValues, steps_to_hold};
+use crate::past::held::{Held, steps_to_hold};
 use crate::past::{NotePast, Past, Taken, events_for, steps_for};
 use crate::queue::Rank;
 use crate::schedule::loops::{Arranged, ShortDelay, arrange};
@@ -339,8 +339,8 @@ impl<S: Sample> NodePast<S> {
         if part.kind == PartKind::Giver {
             let steps = steps_to_hold(reach.at(Kept::Held(slot)), step);
             match part.audio_outputs().next() {
-                Some(layout) => own.held_sound = Held::new(steps, || taken(layout)),
-                None => own.held_cv = Held::new(steps, StoredValues::default),
+                Some(layout) => own.held_sound = Held::new(steps, 1, || taken(layout)),
+                None => own.held_cv = Held::for_values(steps, session.cv_loop_edits()),
             }
         }
         for (layout, place) in part.audio_outputs().zip(0..) {

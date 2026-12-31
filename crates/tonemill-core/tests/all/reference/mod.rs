@@ -2287,9 +2287,7 @@ impl<S: Sample> Reference<'_, S> {
     /// The same for CV at the end of a control step. What is stored later takes the place of what was
     /// stored before, and where there is nothing, it stays as it was.
     fn held_cv(&self, world: &World<S>, player: usize, step: usize, before: S) -> S {
-        // The core keeps no more for one control step. It makes one of the two oldest, and rounds.
-        const KEPT: usize = 16;
-        let (mut value, mut count) = (before, 0);
+        let (mut value, mut all) = (before, Vec::new());
         for (storer, samples) in stored_for(world, player) {
             let own = &world.players[storer];
             let Some(sample) = ((step + 1) * self.step() - 1).checked_sub(samples) else {
@@ -2306,20 +2304,41 @@ impl<S: Sample> Reference<'_, S> {
             if share == S::ZERO || is_gone {
                 continue;
             }
-            count += 1;
             let [from, to] = given.cv["cv"];
             let next = self.way(from, to, sample % self.step());
             let (from, to): (f64, f64) = (value.into(), next.into());
+            let [kept, added] = [1.0 - share.into(), to * share.into()];
+            all.push((sample / self.step(), storer, kept, added));
             value = if share == S::ONE {
                 next
             } else {
                 S::from_f64(from + (to - from) * share.into())
             };
         }
-        if count > KEPT {
-            world.is_rounded.set(true);
+        if all.len() <= self.session.cv_loop_edits() {
+            return value;
         }
-        value
+        world.is_rounded.set(true);
+        S::from_f64(self.crowded(all, before.into()))
+    }
+
+    /// What comes of more values than the core has room for, each with the control step in which it was stored, who
+    /// stored it, what it keeps of a value before it, and what it adds. The two oldest that are there become one, so a
+    /// value from between them that is stored later comes before both.
+    fn crowded(&self, mut all: Vec<(usize, usize, f64, f64)>, before: f64) -> f64 {
+        all.sort_by_key(|(step, storer, ..)| (*step, *storer));
+        let mut there = BTreeMap::new();
+        for (_, storer, kept, added) in all {
+            there.insert(storer, (kept, added));
+            if there.len() > self.session.cv_loop_edits() {
+                let (_, (first_kept, first_added)) = there.pop_first().expect("there are two");
+                let mut second = there.first_entry().expect("there is another one");
+                let (kept, added) = *second.get();
+                second.insert((first_kept * kept, first_added * kept + added));
+            }
+        }
+        let all = there.values();
+        all.fold(before, |value, (kept, added)| value * kept + added)
     }
 
     fn tone(&self, world: &World<S>, player: usize, step: usize, voices: &mut Voices) -> Sound<S> {

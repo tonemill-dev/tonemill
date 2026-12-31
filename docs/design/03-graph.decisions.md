@@ -44,3 +44,4 @@
 | 40 | If several loop delays could hold a control step for a node that needs whole ones, the longest do | loops | They have the most time to spare, and no other loop gets longer |
 | 41 | A loop delay takes everything below the smallest normal number of 32 bits for silence | loops | So a loop comes to an end and rests, and no processor slows down over such numbers |
 | 42 | Edits that are on their way bring up to four times the memory that the session allows for delays, and the next one is refused when it is sent | loops | Quick changes of a long loop delay could take any amount otherwise. One edit alone always fits |
+| 43 | The number of overlapping edits of a loop delay for CV belongs to the session | loops | Each takes memory for every control step that is held, so an application that seldom changes such lengths can have longer loops instead |

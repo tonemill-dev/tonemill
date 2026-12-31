@@ -66,6 +66,8 @@ struct Recipe {
     withdrawal: Option<Withdrawal>,
     /// Whether little happens in a long time, so that most nodes rest for most of it.
     is_quiet: bool,
+    /// How many edits of a loop delay for CV can overlap.
+    cv_loop_edits: usize,
 }
 
 /// The settings of a node, of which each type has one at most.
@@ -233,18 +235,22 @@ fn recipe() -> impl Strategy<Value = Recipe> {
         vec(edge, 80),
         vec(event(), if mostly_edits() { 5..30 } else { 0..40 }),
         proptest::option::weighted(0.8, withdrawal()),
+        prop_oneof![1 => Just(16), 1 => 1..4usize],
     )
         .prop_map(
-            |((rate, step, is_exact), layout, nodes, edges, events, withdrawal)| Recipe {
-                rate,
-                step,
-                is_exact,
-                layout,
-                nodes,
-                edges,
-                events,
-                withdrawal,
-                is_quiet: false,
+            |((rate, step, is_exact), layout, nodes, edges, events, withdrawal, cv_loop_edits)| {
+                Recipe {
+                    rate,
+                    step,
+                    is_exact,
+                    layout,
+                    nodes,
+                    edges,
+                    events,
+                    withdrawal,
+                    is_quiet: false,
+                    cv_loop_edits,
+                }
             },
         )
 }
@@ -588,7 +594,8 @@ impl Case {
         let session = Session::new(rate)
             .with_step(step)
             .with_note_events(2048)
-            .with_delay_memory(1 << 30);
+            .with_delay_memory(1 << 30)
+            .with_cv_loop_edits(recipe.cv_loop_edits);
         let profile = session.profile().clone().with_shortest_loop_delay(shortest);
         let session = session.with_profile(profile);
         let mut graph = Graph::default();
