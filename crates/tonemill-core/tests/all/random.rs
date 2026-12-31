@@ -2017,10 +2017,12 @@ fn open(place: Index, which: Index, graph: &Graph) -> Option<Vec<Change>> {
     Some(vec![Change::RemoveEdge { id }])
 }
 
-/// Puts a node of another type where all the edges of one can stay.
+/// Puts a node of another type where all the edges of one can stay. If they close a loop then, some of its edges go,
+/// which the third argument picks.
 fn retype(
     place: Index,
-    (kind, chosen, value, opened): (Index, &Chosen, f64, Index),
+    (kind, chosen, value): (Index, &Chosen, f64),
+    opened: Index,
     graph: &Graph,
     session: &Session,
 ) -> Option<Vec<Change>> {
@@ -2244,11 +2246,11 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
             Happening::Rename(which) => renamed(*which, &graph),
             _ => None,
         };
-        let changes_of_groups = match &event.kind {
+        let changes_of_event = match &event.kind {
             Happening::Open(which) => open(event.place, *which, &without_groups(&graph)),
             Happening::Retype(kind, chosen, value, opened) => {
-                let to = (*kind, chosen, *value, *opened);
-                retype(event.place, to, &without_groups(&graph), session)
+                let to = (*kind, chosen, *value);
+                retype(event.place, to, *opened, &without_groups(&graph), session)
             }
             _ => changes_of_groups,
         };
@@ -2266,7 +2268,7 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
                 continue;
             }
             _ => {
-                let Some(changes) = changes_of_groups else {
+                let Some(changes) = changes_of_event else {
                     continue;
                 };
                 // It can be refused, as when a group comes into itself, and is sent all the same.
