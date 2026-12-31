@@ -1868,9 +1868,10 @@ fn an_edit_counts_on_an_earlier_one_whose_fade_is_over_when_it_applies() {
 }
 
 #[test]
-fn a_node_can_take_the_place_of_one_of_which_an_edit_on_its_way_still_knows() {
-    // An effect begins again, goes and fades out. An edit that was sent before that still counts
-    // on it, while the next one brings two nodes that can have the places of the others.
+fn an_edit_on_its_way_that_still_knows_of_old_nodes_leaves_the_next_ones_alone() {
+    // An effect begins again, goes and fades out. If an edit was sent before that, it still counts on the old
+    // nodes when the next one brings two others, and nobody gets the empty places. If it is sent afterwards,
+    // the others come into them. Both have to sound the same.
     let play = |is_early: bool, time: usize| {
         let (mut control, mut audio) = core().start(&studio()).expect("a right graph");
         let mut device = Device::new(1000.0);

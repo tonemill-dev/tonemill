@@ -15,14 +15,15 @@ use crate::graph::NodeId;
 use crate::live::{LiveValue, Stand};
 use crate::node::{AnyNode, Session, Signal};
 use crate::parameter::{CheckedValue, Kind};
-use crate::parts::{Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms, Storing};
+use crate::parts::{Emptied, Kept, LinkPlace, Part, PartKind, Parts, Reach, Rooms, Storing};
 use crate::past::held::{Held, StoredValues, steps_to_hold};
 use crate::past::{NotePast, Past, Taken, events_for, steps_for};
 use crate::queue::Rank;
 use crate::schedule::loops::{Arranged, ShortDelay, arrange};
 use crate::schedule::{
     Book, BySlot, Fault, GAIN, Gathered, HandSize, Hands, LiveValues, NodePast, Output, Outputs,
-    Plan, Playing, Pool, Role, Running, Schedule, Slot, Storer, Timed, Turn, Wiring, describe_gain,
+    Plan, Playing, Pool, Role, Running, Schedule, Segment, Slot, Storer, Timed, Turn, Wiring,
+    describe_gain,
 };
 use crate::{AudioBuffer, Flicks, Layout, Sample, Transport};
 
@@ -276,11 +277,14 @@ impl<S: Sample> Memories<S> {
     /// number on.
     fn release(&mut self, schedule: &mut Schedule<S>, number: u64) {
         let memory = &mut schedule.memory;
+        // Whoever has a place by now only gives away what nobody needs of its own memory.
         for (slot, past) in &mut self.nodes {
-            memory.pasts[*slot].release(past, number);
+            let slot = memory.pasts.present(*slot);
+            memory.pasts[slot].release(past, number);
         }
         for (slot, past) in &mut self.values {
-            memory.values.all[*slot].past.release(past);
+            let slot = memory.values.all.present(*slot);
+            memory.values.all[slot].past.release(past);
         }
     }
 
@@ -421,10 +425,10 @@ impl<S: Sample> Pasts<S> {
 
 /// Places that the audio side takes in as soon as an edit arrives, long before it needs them.
 pub(crate) struct Growth<S> {
-    pub(crate) nodes: Vec<Vec<Running<S>>>,
-    pub(crate) outputs: Vec<Vec<Outputs<S>>>,
-    pub(crate) pasts: Vec<Vec<NodePast<S>>>,
-    pub(crate) values: Vec<Vec<Playing>>,
+    pub(crate) nodes: Vec<Segment<Running<S>>>,
+    pub(crate) outputs: Vec<Segment<Outputs<S>>>,
+    pub(crate) pasts: Vec<Segment<NodePast<S>>>,
+    pub(crate) values: Vec<Segment<Playing>>,
     /// Longer lists for the values that move, for those that wait for another tempo and for those that
     /// are kept.
     pub(crate) waiting: Option<[Vec<Slot>; 3]>,
@@ -656,9 +660,6 @@ impl<S: Sample> Transition<S> {
             wiring.settle_entrances(applies_with);
         }
         self.first.exchange(schedule);
-        for turn in &self.turns {
-            schedule.nodes[turn.node].waits = false;
-        }
         std::mem::swap(&mut schedule.book, &mut self.book);
         let memory = &mut schedule.memory;
         std::mem::swap(&mut memory.buffers, &mut self.buffers);
@@ -703,9 +704,8 @@ impl<S: Sample> Growth<S> {
 }
 
 /// Segments of these sizes, with nothing in their places.
-fn segments<T: Default>(sizes: &[u32]) -> Vec<Vec<T>> {
-    let segment = |&size| (0..size).map(|_| T::default()).collect();
-    sizes.iter().map(segment).collect()
+fn segments<T: Default>(sizes: &[u32]) -> Vec<Segment<T>> {
+    sizes.iter().map(|size| Segment::new(*size)).collect()
 }
 
 fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Running<S> {
@@ -728,7 +728,6 @@ fn running<S: Sample>(part: &Part, role: Role<S>, pool: &mut Pool<'_, S>) -> Run
         latency: part.description.latency() as u64,
         names: Arc::clone(&part.names),
         is_new: true,
-        waits: true,
         heard_until: 0,
         timed: timed.collect(),
         ..Running::default()
@@ -740,12 +739,8 @@ impl<S: Sample> Exchange<S> {
         std::mem::swap(&mut schedule.plan, &mut self.plan);
         let memory = &mut schedule.memory;
         for (slot, wiring) in &mut self.wiring {
+            // If the one for whom this is has faded out, it goes into an empty place.
             let node = &mut schedule.nodes[*slot];
-            // The one for whom this is can have faded out. Then nobody has its place, or a node that comes
-            // with a later edit. Its parameters can have made room for others as well.
-            if node.waits || matches!(node.role, Role::Vacant) {
-                continue;
-            }
             std::mem::swap(&mut node.wiring, wiring);
             // First those that CV has left, as some of them can be among the others.
             for slot in wiring.steers(node.parameters) {
@@ -764,6 +759,10 @@ impl<S: Sample> Filling<S> {
     fn exchange(&mut self, schedule: &mut Schedule<S>) {
         let memory = &mut schedule.memory;
         schedule.nodes.exchange(&mut self.nodes);
+        for (slot, _) in &self.nodes {
+            // What it keeps comes with the memory of the edit.
+            memory.pasts.hand_to(*slot);
+        }
         memory.values.exchange(&mut self.values);
         memory.values.exchange(&mut self.gains);
         memory.outputs.exchange(&mut self.outputs);
@@ -821,21 +820,19 @@ impl<S: Sample> Filling<S> {
         self.nodes.push((slot, running(part, role, pool)));
     }
 
-    /// Makes the places free of all that has come back, and says what that was.
-    fn returned(self, rooms: &mut Rooms, returned: &mut Returned) {
+    /// Says what has come back.
+    fn returned(self, returned: &mut Returned) {
         for (slot, node) in self.nodes {
             if let Role::Vacant = node.role {
                 continue;
             }
-            rooms.give(slot, &node);
-            returned.nodes.push(slot);
-            returned.parameters.extend(node.parameters.iter());
+            returned.emptied.nodes.push(slot);
+            returned.emptied.values.push(node.parameters);
             returned.add_untold(node);
         }
         for (slot, gain) in &self.gains {
             if gain.is_there {
-                rooms.values.give_one(*slot);
-                returned.gains.push(*slot);
+                returned.emptied.values.push((*slot).into());
             }
         }
         let values = self.gains.iter().chain(&self.values);
@@ -846,11 +843,8 @@ impl<S: Sample> Filling<S> {
 /// What the control side learns from a transition that has come back.
 #[derive(Debug, Default)]
 pub(crate) struct Returned {
-    /// The places of nodes that are no longer on the audio side.
-    pub(crate) nodes: Vec<Slot>,
-    pub(crate) gains: Vec<Slot>,
-    /// The places of the parameters of these nodes.
-    pub(crate) parameters: Vec<Slot>,
+    /// The places of nodes and gains that are no longer on the audio side.
+    pub(crate) emptied: Emptied,
     /// Curves that were still in progress.
     pub(crate) curves: usize,
     /// What nodes had no room to tell.
@@ -859,10 +853,10 @@ pub(crate) struct Returned {
 
 impl Returned {
     /// Frees all that a transition has brought back.
-    pub(crate) fn from<S: Sample>(transition: Transition<S>, rooms: &mut Rooms) -> Self {
+    pub(crate) fn from<S: Sample>(transition: Transition<S>) -> Self {
         let mut returned = Self::default();
-        transition.first.places.returned(rooms, &mut returned);
-        transition.after.places.returned(rooms, &mut returned);
+        transition.first.places.returned(&mut returned);
+        transition.after.places.returned(&mut returned);
         returned
     }
 

@@ -1,6 +1,9 @@
 //! What the audio side has after an edit, as the control side keeps account of it.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::iter::repeat_n;
 use std::sync::Arc;
 
@@ -13,7 +16,7 @@ use crate::graph::{CvAction, EdgeId, NodeId};
 use crate::node::{NodeDescription, NodeLayouts, Session};
 use crate::parameter::Kind;
 use crate::past::events_for;
-use crate::schedule::{BySlot, Output, Room, Running, Slot, Slots};
+use crate::schedule::{BySlot, Output, Room, Slot, Slots};
 use crate::unit::Unit;
 
 /// The fades of an edit.
@@ -107,6 +110,17 @@ impl Names {
 pub(crate) struct Rooms {
     pub(crate) nodes: Room,
     pub(crate) values: Room,
+    /// Places with nothing in them that edits can still name which are not over, but none after the one with
+    /// this number.
+    named: VecDeque<(EditNumber, Emptied)>,
+}
+
+/// Places in which nothing is any more.
+#[derive(Debug, Default)]
+pub(crate) struct Emptied {
+    pub(crate) nodes: Vec<Slot>,
+    /// Those of the parameters of each node, and of each gain.
+    pub(crate) values: Vec<Slots>,
 }
 
 impl Rooms {
@@ -125,10 +139,30 @@ impl Rooms {
         self.values.make(values);
     }
 
-    /// The places of what has come back are free again.
-    pub(crate) fn give<S>(&mut self, slot: Slot, node: &Running<S>) {
-        self.nodes.give_one(slot);
-        self.values.give(node.parameters);
+    /// Places have become empty while this edit is the last one that was sent and not withdrawn. It and those
+    /// before it were made when something was there, so they can still lead to it.
+    pub(crate) fn hold(&mut self, emptied: Emptied, last: EditNumber) {
+        self.named.push_back((last, emptied));
+    }
+
+    /// All edits before this one are over or were withdrawn, so nobody names what waits for them.
+    pub(crate) fn free_before(&mut self, first: EditNumber) {
+        while self.named.front().is_some_and(|(last, _)| *last < first) {
+            let Some((_, emptied)) = self.named.pop_front() else {
+                return;
+            };
+            self.free(emptied);
+        }
+    }
+
+    /// Something else can come into these places, as nobody names them any more.
+    pub(crate) fn free(&mut self, emptied: Emptied) {
+        for slot in emptied.nodes {
+            self.nodes.give(slot.into());
+        }
+        for slots in emptied.values {
+            self.values.give(slots);
+        }
     }
 }
 
@@ -251,8 +285,9 @@ impl Reach {
 
     /// Forgets what others can come into the places of.
     fn forget(&mut self, gone: &Returned) {
-        let values: BTreeSet<_> = gone.gains.iter().chain(&gone.parameters).collect();
-        let nodes: BTreeSet<_> = gone.nodes.iter().collect();
+        let values = gone.emptied.values.iter().flat_map(|slots| slots.iter());
+        let values: BTreeSet<_> = values.collect();
+        let nodes: BTreeSet<_> = gone.emptied.nodes.iter().collect();
         if !(values.is_empty() && nodes.is_empty()) {
             self.0.retain(|(place, _)| match place {
                 Kept::Sound(output) | Kept::Cv(output) | Kept::Notes(output) => {
@@ -679,11 +714,11 @@ impl Parts {
 
     /// Forgets what has come back from the audio side.
     pub(crate) fn forget(&mut self, gone: &Returned) {
-        for slot in &gone.nodes {
+        for slot in &gone.emptied.nodes {
             self.all.remove(*slot);
         }
-        for slot in &gone.gains {
-            self.old_gains.remove(slot);
+        for slot in gone.emptied.values.iter().flat_map(|slots| slots.iter()) {
+            self.old_gains.remove(&slot);
         }
         self.reach.forget(gone);
     }

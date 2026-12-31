@@ -294,6 +294,7 @@ fn run_all<S: Sample, const WHOLE: bool>(
         rest = after;
         match *next {
             Planned::Turn(turn) => {
+                // A plan can name the place of a node that has gone. Then nobody is there.
                 let node = &mut nodes[turn.node];
                 if node.plays(&memory.fades) {
                     let buffers = &buffers[turn.buffers..];
@@ -748,9 +749,7 @@ impl<S: Sample> Running<S> {
     /// faded out, until the next one takes its place.
     fn plays(&self, fades: &Fades<S>) -> bool {
         let has_left = |(edit, _)| fades.is_over(edit);
-        !matches!(self.role, Role::Vacant)
-            && !self.waits
-            && !self.wiring.leaves.is_some_and(has_left)
+        !matches!(self.role, Role::Vacant) && !self.wiring.leaves.is_some_and(has_left)
     }
 
     /// The place of the parameter with such a name.

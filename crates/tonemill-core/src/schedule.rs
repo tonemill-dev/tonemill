@@ -2,7 +2,10 @@
 //! that they share.
 
 pub(crate) mod loops;
+#[cfg(test)]
+mod tests;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
@@ -189,6 +192,81 @@ pub(crate) fn clusters(count: usize, edges: &[(usize, usize)]) -> Vec<Option<usi
 pub(crate) struct Slot {
     segment: u32,
     index: u32,
+    given: Given,
+}
+
+/// Which time it is that a place was given away. Without debug assertions, nobody counts.
+///
+/// Whoever still names a place after somebody else has got it has made a mistake that is hard to hear: the
+/// sound changes, but only in a graph in which somebody else came there at that moment. So with debug
+/// assertions, each place knows for whom it is, and whoever else looks into it panics.
+#[derive(Debug, Default, Clone, Copy)]
+struct Given {
+    #[cfg(debug_assertions)]
+    count: u32,
+}
+
+impl Given {
+    /// Counts one more.
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "it counts with debug assertions"
+        )
+    )]
+    fn next(&mut self) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            self.count += 1;
+        }
+        *self
+    }
+
+    /// Panics if it is not the same time as the one that somebody names.
+    #[inline]
+    #[track_caller]
+    fn check_same(self, named: Self) {
+        #[cfg(debug_assertions)]
+        assert!(
+            self.count == named.count,
+            "somebody else has this place: {self:?} and not {named:?}"
+        );
+        let _ = (self, named);
+    }
+
+    /// Panics if it is a later time than the one that somebody names.
+    #[inline]
+    #[track_caller]
+    fn check_not_after(self, named: Self) {
+        #[cfg(debug_assertions)]
+        assert!(
+            self.count <= named.count,
+            "somebody else has this place: {self:?} and not {named:?}"
+        );
+        let _ = (self, named);
+    }
+}
+
+/// It makes no difference to which place it is, so that nothing depends on it.
+impl PartialEq for Given {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Given {}
+
+impl PartialOrd for Given {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Given {
+    fn cmp(&self, _: &Self) -> Ordering {
+        Ordering::Equal
+    }
 }
 
 /// Places next to each other.
@@ -198,10 +276,16 @@ pub(crate) struct Slots {
     count: u32,
 }
 
+impl From<Slot> for Slots {
+    fn from(first: Slot) -> Self {
+        Self { first, count: 1 }
+    }
+}
+
 impl Slots {
     pub(crate) fn iter(self) -> impl Iterator<Item = Slot> {
-        let Slot { segment, index } = self.first;
-        (index..index + self.count).map(move |index| Slot { segment, index })
+        let first = self.first;
+        (first.index..first.index + self.count).map(move |index| Slot { index, ..first })
     }
 
     /// One of them, counted from 0.
@@ -210,15 +294,15 @@ impl Slots {
             .ok()
             .filter(|&place| place < self.count);
         Slot {
-            segment: self.first.segment,
             index: self.first.index + place.expect("within what was taken"),
+            ..self.first
         }
     }
 }
 
 /// Something for each of some places, for the control side.
 #[derive(Debug, Clone)]
-pub(crate) struct BySlot<T>(Vec<Vec<Option<T>>>);
+pub(crate) struct BySlot<T>(Vec<Vec<Option<(Given, T)>>>);
 
 impl<T> Default for BySlot<T> {
     fn default() -> Self {
@@ -227,16 +311,23 @@ impl<T> Default for BySlot<T> {
 }
 
 impl<T> BySlot<T> {
+    #[track_caller]
     pub(crate) fn get(&self, slot: Slot) -> Option<&T> {
         let segment = self.0.get(slot.segment as usize)?;
-        segment.get(slot.index as usize)?.as_ref()
+        let (given, value) = segment.get(slot.index as usize)?.as_ref()?;
+        given.check_same(slot.given);
+        Some(value)
     }
 
+    #[track_caller]
     pub(crate) fn get_mut(&mut self, slot: Slot) -> Option<&mut T> {
         let segment = self.0.get_mut(slot.segment as usize)?;
-        segment.get_mut(slot.index as usize)?.as_mut()
+        let (given, value) = segment.get_mut(slot.index as usize)?.as_mut()?;
+        given.check_same(slot.given);
+        Some(value)
     }
 
+    #[track_caller]
     pub(crate) fn insert(&mut self, slot: Slot, value: T) {
         let (segment, index) = (slot.segment as usize, slot.index as usize);
         if self.0.len() <= segment {
@@ -245,12 +336,20 @@ impl<T> BySlot<T> {
         if self.0[segment].len() <= index {
             self.0[segment].resize_with(index + 1, || None);
         }
-        self.0[segment][index] = Some(value);
+        let place = &mut self.0[segment][index];
+        if let Some((given, _)) = place {
+            given.check_not_after(slot.given);
+        }
+        *place = Some((slot.given, value));
     }
 
+    #[track_caller]
     pub(crate) fn remove(&mut self, slot: Slot) {
         let segment = self.0.get_mut(slot.segment as usize);
         if let Some(place) = segment.and_then(|segment| segment.get_mut(slot.index as usize)) {
+            if let Some((given, _)) = place {
+                given.check_same(slot.given);
+            }
             *place = None;
         }
     }
@@ -258,8 +357,15 @@ impl<T> BySlot<T> {
     /// In the order of the places.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Slot, &T)> {
         self.0.iter().zip(0..).flat_map(|(all, segment)| {
-            let all = all.iter().zip(0..);
-            all.filter_map(move |(value, index)| Some((Slot { segment, index }, value.as_ref()?)))
+            all.iter().zip(0..).filter_map(move |(value, index)| {
+                let (given, value) = value.as_ref()?;
+                let slot = Slot {
+                    segment,
+                    index,
+                    given: *given,
+                };
+                Some((slot, value))
+            })
         })
     }
 }
@@ -267,6 +373,7 @@ impl<T> BySlot<T> {
 impl<T> Index<Slot> for BySlot<T> {
     type Output = T;
 
+    #[track_caller]
     fn index(&self, slot: Slot) -> &T {
         self.get(slot).expect("something is there")
     }
@@ -286,7 +393,64 @@ impl<T> FromIterator<(Slot, T)> for BySlot<T> {
 /// take the audio side long in a large graph.
 #[derive(Debug)]
 pub(crate) struct Places<T> {
-    segments: Vec<Vec<T>>,
+    segments: Vec<Segment<T>>,
+}
+
+/// Places next to each other, and for whom each of them is.
+#[derive(Debug)]
+pub(crate) struct Segment<T> {
+    values: Vec<T>,
+    owners: Owners,
+}
+
+/// For each of some places, which time it was that it was given to whoever has it.
+///
+/// Not a list of its own in each segment: that would make each larger also without debug assertions, and every
+/// look into a place slower.
+#[derive(Debug, Default)]
+struct Owners {
+    #[cfg(debug_assertions)]
+    given: Vec<Given>,
+}
+
+impl Owners {
+    fn new(size: u32) -> Self {
+        let _ = size;
+        Self {
+            #[cfg(debug_assertions)]
+            given: (0..size).map(|_| Given::default()).collect(),
+        }
+    }
+
+    #[inline]
+    fn of(&self, slot: Slot) -> Given {
+        let _ = self;
+        #[cfg(debug_assertions)]
+        let slot = Slot {
+            given: self.given[slot.index as usize],
+            ..slot
+        };
+        slot.given
+    }
+
+    #[inline]
+    fn hand_to(&mut self, slot: Slot) {
+        #[cfg(debug_assertions)]
+        {
+            self.given[slot.index as usize] = slot.given;
+        }
+        let _ = (self, slot);
+    }
+}
+
+impl<T: Default> Segment<T> {
+    /// So many places with nothing in them.
+    pub(crate) fn new(size: u32) -> Self {
+        Self {
+            values: (0..size).map(|_| T::default()).collect(),
+            owners: Owners::new(size),
+        }
+    }
 }
 
 /// Each segment is at least as large as all before it, so there are never more.
@@ -296,26 +460,59 @@ impl<T> Places<T> {
     pub(crate) fn new() -> Self {
         let mut segments = Vec::with_capacity(SEGMENTS);
         // For what has no places.
-        segments.push(Vec::new());
+        segments.push(Segment {
+            values: Vec::new(),
+            owners: Owners::default(),
+        });
         Self { segments }
     }
 
     /// Takes in more places. Allocates nothing.
-    pub(crate) fn grow(&mut self, segments: &mut Vec<Vec<T>>) {
+    pub(crate) fn grow(&mut self, segments: &mut Vec<Segment<T>>) {
         debug_assert!(self.segments.len() + segments.len() <= SEGMENTS);
         self.segments.append(segments);
     }
 
+    #[track_caller]
     pub(crate) fn all(&self, slots: Slots) -> &[T] {
+        if slots.count > 0 {
+            self.check(slots.first);
+        }
         let first = slots.first.index as usize;
-        &self.segments[slots.first.segment as usize][first..first + slots.count as usize]
+        let segment = &self.segments[slots.first.segment as usize];
+        &segment.values[first..first + slots.count as usize]
+    }
+
+    /// Gives this place to those who name it as this one does, and to nobody else.
+    #[track_caller]
+    pub(crate) fn hand_to(&mut self, slot: Slot) -> &mut T {
+        let segment = &mut self.segments[slot.segment as usize];
+        // Nobody clears it for those who have it now but they themselves.
+        segment.owners.of(slot).check_not_after(slot.given);
+        segment.owners.hand_to(slot);
+        &mut segment.values[slot.index as usize]
+    }
+
+    /// The name of a place for whoever has it at present, whoever had it when it got this name.
+    #[inline]
+    pub(crate) fn present(&self, slot: Slot) -> Slot {
+        let given = self.segments[slot.segment as usize].owners.of(slot);
+        Slot { given, ..slot }
     }
 
     /// Puts something in each of these places, and keeps what was there instead.
+    #[track_caller]
     pub(crate) fn exchange(&mut self, others: &mut [(Slot, T)]) {
         for (slot, other) in others {
-            std::mem::swap(&mut self[*slot], other);
+            std::mem::swap(self.hand_to(*slot), other);
         }
+    }
+
+    #[inline]
+    #[track_caller]
+    fn check(&self, slot: Slot) {
+        let owners = &self.segments[slot.segment as usize].owners;
+        owners.of(slot).check_same(slot.given);
     }
 }
 
@@ -323,20 +520,24 @@ impl<T> Index<Slot> for Places<T> {
     type Output = T;
 
     #[inline]
+    #[track_caller]
     fn index(&self, slot: Slot) -> &T {
-        &self.segments[slot.segment as usize][slot.index as usize]
+        self.check(slot);
+        &self.segments[slot.segment as usize].values[slot.index as usize]
     }
 }
 
 impl<T> IndexMut<Slot> for Places<T> {
     #[inline]
+    #[track_caller]
     fn index_mut(&mut self, slot: Slot) -> &mut T {
-        &mut self.segments[slot.segment as usize][slot.index as usize]
+        self.check(slot);
+        &mut self.segments[slot.segment as usize].values[slot.index as usize]
     }
 }
 
-/// Which places are free, as the control side keeps account of them. A place is free again when what
-/// was in it has come back.
+/// Which places are free, as the control side keeps account of them. A place is free again once nobody names
+/// it any more: see [`Rooms`](crate::parts::Rooms).
 #[derive(Debug, Default)]
 pub(crate) struct Room {
     /// Places of all segments together.
@@ -347,6 +548,8 @@ pub(crate) struct Room {
     free: BTreeMap<u32, Vec<Slot>>,
     /// The sizes of the segments that the audio side does not have yet.
     grown: Vec<u32>,
+    /// How often places were given away.
+    given: Given,
 }
 
 impl Room {
@@ -365,7 +568,7 @@ impl Room {
         self.unused = Slots {
             first: Slot {
                 segment: rest.first.segment + 1,
-                index: 0,
+                ..Slot::default()
             },
             count: size,
         };
@@ -378,18 +581,19 @@ impl Room {
             return Slots::default();
         }
         let wanted = u32::try_from(count).expect("fewer than 2^32 of a kind");
-        if let Some(first) = self.free.get_mut(&wanted).and_then(Vec::pop) {
-            return Slots {
-                first,
-                count: wanted,
-            };
-        }
-        self.make(count);
-        let first = self.unused.first;
-        self.unused.first.index += wanted;
-        self.unused.count -= wanted;
+        let free = self.free.get_mut(&wanted).and_then(Vec::pop);
+        let first = free.unwrap_or_else(|| {
+            self.make(count);
+            let first = self.unused.first;
+            self.unused.first.index += wanted;
+            self.unused.count -= wanted;
+            first
+        });
         Slots {
-            first,
+            first: Slot {
+                given: self.given.next(),
+                ..first
+            },
             count: wanted,
         }
     }
@@ -403,10 +607,6 @@ impl Room {
             let free = self.free.entry(slots.count).or_default();
             free.push(slots.first);
         }
-    }
-
-    pub(crate) fn give_one(&mut self, slot: Slot) {
-        self.free.entry(1).or_default().push(slot);
     }
 
     pub(crate) const fn total(&self) -> usize {
@@ -571,9 +771,6 @@ pub(crate) struct Running<S> {
     pub(crate) ran: u64,
     /// Whether it has not run yet.
     pub(crate) is_new: bool,
-    /// Whether the edit that brings it has not applied yet. Until then only that edit runs it, and
-    /// a plan that names its place means a node that was there before.
-    pub(crate) waits: bool,
     /// Whether it does nothing until something reaches it.
     pub(crate) rests: bool,
     /// Whether somebody hears later what it gives.
@@ -619,7 +816,6 @@ impl<S> Default for Running<S> {
             stirred: 0,
             ran: 0,
             is_new: false,
-            waits: false,
             stood: None,
             rests: false,
             keeps_past: false,
@@ -1026,6 +1222,8 @@ impl LiveValues {
     /// Lets all values that follow the tempo be computed again, as it may be another one.
     pub(crate) fn wake_in_music(&mut self) {
         while let Some(place) = self.in_music.pop() {
+            // It is in the list until the tempo changes, whatever is in its place by now.
+            let place = self.all.present(place);
             self.all[place].is_in_music = false;
             self.wake(place);
         }
@@ -1034,7 +1232,7 @@ impl LiveValues {
     /// Puts other values in some places, and keeps those that were there instead.
     pub(crate) fn exchange(&mut self, others: &mut [(Slot, Playing)]) {
         for (slot, other) in others {
-            let place = &mut self.all[*slot];
+            let place = self.all.hand_to(*slot);
             // These belong to the place, whatever is in it.
             std::mem::swap(&mut place.is_moving, &mut other.is_moving);
             std::mem::swap(&mut place.is_in_music, &mut other.is_in_music);

@@ -1031,7 +1031,7 @@ fn a_new_sound_that_stops_meanwhile_lets_the_next_one_rise_on() {
 }
 
 #[test]
-fn a_new_parameter_can_have_the_place_of_one_that_goes_before_an_edit_applies() {
+fn a_new_parameter_does_not_get_the_place_of_one_that_an_edit_on_its_way_can_still_name() {
     let id = NodeId::new(10);
     let height = Target::parameter(id, HEIGHT, CvAction::Moves);
     let cv = |gain| Edge::new((NodeId::new(WAVE), CV_OUT), height.clone()).with_gain(Ratio(gain));
@@ -1062,9 +1062,11 @@ fn a_new_parameter_can_have_the_place_of_one_that_goes_before_an_edit_applies() 
         (0, edit(1000, vec![lead(30, cv(0.2))])),
         (0, edit(1100, vec![Change::ClearNode { id }])),
         (0, edit(1200, vec![remove(40)])),
-        // By now the first fade is over, and the old node still fades. It has gone when this applies.
+        // By now the first fade is over, and the old node still fades. It has gone when this applies, which
+        // was made with it.
         (1520, edit(5000, vec![remove(WAVE)])),
-        // The new node comes in the place of the sink, and its parameters in that of the old ones.
+        // The places of the old node and of the sink are empty now, but the edit before this one can still
+        // name them. If the new parameters had one of them, that edit would take them for the old ones.
         (3000, edit(5000, vec![Change::ClearNode { id }])),
     ];
     while device.heard.len() < 4500 {

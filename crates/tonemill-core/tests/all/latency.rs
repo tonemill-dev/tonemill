@@ -513,6 +513,98 @@ fn a_long_session_of_edits_takes_no_more_and_more_memory() {
     }
 }
 
+/// After an edit that takes latency away, somebody still looks back to the memory from before it, on one way
+/// for longer than on others. Meanwhile a node goes that had such memory, and the next one comes in its place.
+/// When the memory goes back, the new one keeps its own.
+#[test]
+fn the_memory_of_a_node_goes_back_when_another_one_is_in_its_place() {
+    let [goes, short, both, comes] = [30, 31, 32, 33];
+    let to = |from, number| {
+        let input = (NodeId::new(both), INS.at(number));
+        Edge::new((NodeId::new(from), OUT), input)
+    };
+    // Each takes longer than a fade.
+    let long = 50..54;
+    let mut changes: Vec<_> = long
+        .clone()
+        .flat_map(|id| {
+            let before = if id == long.start { SOURCE } else { id - 1 };
+            [
+                node(id, late(By::MoreThanAFade)),
+                edge(id + 10, way(before, id)),
+            ]
+        })
+        .collect();
+    changes.extend([
+        mono(SOURCE, source::NAME),
+        plain(MIX, "mix"),
+        mono(SINK, sink::NAME),
+        edge(10, into_mix(SOURCE, 0)),
+        edge(11, into_mix(long.end - 1, 1)),
+        edge(12, way(MIX, SINK)),
+        // This does not lead to the sink, so it does not wait for what does.
+        plain(goes, "level"),
+        node(short, late(By::Hundred)),
+        plain(both, "mix"),
+        edge(40, way(SOURCE, goes)),
+        edge(41, way(goes, short)),
+        edge(42, to(goes, 0)),
+        edge(43, to(short, 1)),
+    ]);
+    let remove = |id| Change::RemoveNode {
+        id: NodeId::new(id),
+    };
+    let edits = [
+        vec![
+            remove(long.end - 1),
+            edge(13, into_mix(long.end - 2, 1)),
+            Change::ChangeSettings {
+                id: NodeId::new(short),
+                settings: late(By::One).settings,
+            },
+        ],
+        vec![remove(goes)],
+        vec![
+            plain(comes, "level"),
+            edge(44, way(SOURCE, comes)),
+            edge(45, way(comes, short)),
+            edge(46, to(comes, 0)),
+        ],
+    ];
+    let (mut control, mut audio) = core().start(&graph(changes)).expect("a right graph");
+    let mut device = Device {
+        sound: noise,
+        first: 0,
+        heard: vec![0.0; 10_000],
+    };
+    let mut play = |device: &mut Device| {
+        audio.compute(STEP, device);
+        device.first += STEP;
+    };
+    while device.first < 4000 {
+        play(&mut device);
+    }
+    drop(control.take_conditions());
+    for changes in edits {
+        send(&mut control, device.first, changes);
+        let is_over = |told: &Condition| matches!(told, Condition::EditOver { .. });
+        while !control.take_conditions().iter().any(is_over) {
+            play(&mut device);
+        }
+    }
+    while device.first + STEP <= device.heard.len() {
+        play(&mut device);
+    }
+    // Both ways into the mix are as late as the three that are left.
+    let late = STEP + 3 * By::MoreThanAFade.samples();
+    let [one, other] = [0, 1].map(simple::weight::<f32>);
+    let heard = device.heard.iter().enumerate();
+    for (sample, heard) in heard.take(device.first).skip(8000) {
+        let expected = (one + other) * noise(sample - late);
+        assert!((heard - expected).abs() < 1e-6, "{heard} at {sample}");
+    }
+}
+
 /// Gives the place of its choice in the list of all as sound.
 struct Chooser;
 
