@@ -2377,21 +2377,29 @@ impl<S: Sample> Reference<'_, S> {
     /// The music as a node hears it at a sample. If the node has gone, the music has stood still for it
     /// since then.
     fn music(&self, world: &World<S>, own: &Player<S>, at: usize) -> Music {
+        // What counts in its first step alone says nothing about where the music has come to after that.
+        let first = own.first_clock.as_ref();
+        let first = first.filter(|_| at / self.step() == own.born);
         match own.leaves {
             Some([gone, _]) if at >= gone => {
-                let mut music = self.music_before(world, own, gone - 1);
+                let mut music = self.music_before(world, own, first, gone - 1);
                 music.sample += usize::from(!music.stands);
                 music
             }
-            _ => self.music_before(world, own, at),
+            _ => self.music_before(world, own, first, at),
         }
     }
 
-    /// The same as long as the node is there: the music as it was so many samples before.
-    fn music_before(&self, world: &World<S>, own: &Player<S>, at: usize) -> Music {
+    /// The same as long as the node is there: the music as it was so many samples before, in its first
+    /// step by the clock that counts there.
+    fn music_before(
+        &self,
+        world: &World<S>,
+        own: &Player<S>,
+        first: Option<&Clock>,
+        at: usize,
+    ) -> Music {
         let begun = own.clocks.iter().rev().find(|clock| clock.begin <= at);
-        let first = own.first_clock.as_ref();
-        let first = first.filter(|_| at / self.step() == own.born);
         let clock = first.or(begun).or(own.clocks.first());
         let clock = clock.expect("there is always one");
         let stands_from = clock.stands_from.filter(|_| at < clock.begin);
