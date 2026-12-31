@@ -5,10 +5,11 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use tonemill_core::control::{ControlSide, SendError};
 use tonemill_core::parameter::Key;
-use tonemill_core::unit::{Decibels, Hertz, Ratio, Seconds};
+use tonemill_core::unit::{Decibels, Hertz, Octaves, Ratio, Seconds};
 use tonemill_core::{Flicks, Layout, math};
 use tonemill_nodes::noise::{
-    COLOUR, HIGH_CUT, LEVEL, LOW_CUT, MOVEMENT, MOVEMENT_TIME, Noise, WIDTH,
+    COLOUR, GUST_DEPTH, GUST_TIME, GUST_WIDTH, GUSTS_TO_HIGH_CUT, HIGH_CUT, LEVEL, LOW_CUT,
+    MOVEMENT, MOVEMENT_TIME, Noise, SUDDEN_GUSTS, WAVES, WIDTH,
 };
 
 use crate::measure::{Powers, likeness, tick};
@@ -244,10 +245,18 @@ fn the_seed_chooses_the_noise() {
 /// It ends with exact zeros, and what was heard before them has no part in what follows.
 #[test]
 fn at_a_level_of_silence_there_is_nothing() {
+    for depth in [0.0, 30.0] {
+        silence_of_noise(depth);
+    }
+}
+
+/// Nothing is heard in it, and nothing after it tells what was before.
+fn silence_of_noise(depth: f64) {
     let step = plain(48_000).step();
     let play = |before: Decibels| {
         let rig = plain(48_000)
             .with(COLOUR, Decibels(-6.0))
+            .with(GUST_DEPTH, Decibels(depth))
             .with(LEVEL, before);
         let heard = rig.steps(300).run_with(&[], |step, time, control| {
             let level = match step {
@@ -261,12 +270,12 @@ fn at_a_level_of_silence_there_is_nothing() {
     };
     let sounds = [play(Decibels(0.0)), play(SILENCE)];
     for [loud, silent] in [0, 1].map(|side| sounds.each_ref().map(|sound| &sound[side])) {
-        assert!(loud[..100 * step].iter().any(|one| one.abs() > 0.01));
+        assert!(loud[..100 * step].iter().any(|one| one.abs() > 0.001));
         // The sends arrive one step later, and the way there takes one more.
         let quiet = 102 * step..200 * step;
         assert!(loud[quiet].iter().all(|one| *one == 0.0));
         assert!(silent[..200 * step].iter().all(|one| *one == 0.0));
-        assert!(silent[203 * step..].iter().any(|one| one.abs() > 0.01));
+        assert!(silent[203 * step..].iter().any(|one| one.abs() > 0.001));
         assert_eq!(loud[200 * step..], silent[200 * step..]);
     }
 }
@@ -357,4 +366,231 @@ fn a_cut_that_opens_lets_out_no_burst() {
     let usual = highs(white, HIGH_CUT, [40_000.0; 2]);
     let leaps = highs(white, HIGH_CUT, [40_000.0, 100.0]);
     assert!(leaps < usual + 3.0, "{leaps} dB after {usual} dB");
+}
+
+/// The mean levels of parts of a sound that are half a second long, in decibels.
+fn course(sound: &[f64]) -> Vec<f64> {
+    let level = |part: &[f64]| part.iter().map(|one| one * one).sum::<f64>() / number(part.len());
+    let parts = sound.chunks_exact(24_000);
+    parts.map(|part| 0.5 * db(level(part))).collect()
+}
+
+/// Noise with gusts of ten seconds for ten minutes: how loud it is, and its courses on both sides.
+fn blown(depth: f64, waves: f64, apart: f64) -> (f64, [Vec<f64>; 2]) {
+    let rig = plain(48_000)
+        .with(GUST_DEPTH, Decibels(depth))
+        .with(GUST_TIME, Seconds(10.0))
+        .with(GUST_WIDTH, Ratio(apart))
+        .with(GUSTS_TO_HIGH_CUT, Octaves(0.0))
+        .with(WAVES, Ratio(waves));
+    let sides = heard(rig, 600 * 48_000);
+    let power = sides.iter().flatten().map(|one| one * one).sum::<f64>();
+    let loud = 0.5 * db(power / number(2 * sides[0].len()));
+    (loud, sides.map(|side| course(&side)))
+}
+
+/// From the tenth part that is softest to the tenth that is loudest.
+fn tenths(course: &[f64]) -> f64 {
+    let mut sorted = course.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() * 9 / 10] - sorted[sorted.len() / 10]
+}
+
+#[test]
+fn gusts_make_it_louder_and_softer_and_in_the_mean_as_loud() {
+    let (still, _) = blown(0.0, 0.0, 0.0);
+    for waves in [0.0, 0.5, 1.0] {
+        for depth in [8.0, 20.0, 40.0] {
+            let (loud, [left, _]) = blown(depth, waves, 1.0);
+            assert!(
+                (loud - still).abs() < 2.0,
+                "{depth}, {waves}: {loud}, {still}"
+            );
+            let range = tenths(&left);
+            assert!(
+                (0.4..0.85).contains(&(range / depth)),
+                "{depth}, {waves}: {range}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gusts_come_everywhere_at_once_unless_they_are_wide() {
+    for waves in [0.0, 1.0] {
+        // How far the sides differ in half a second at most, and the steady noise by itself.
+        let apart = |depth: f64, width: f64| {
+            let (_, [left, right]) = blown(depth, waves, width);
+            let apart = left.iter().zip(&right);
+            let apart = apart.map(|(left, right)| (left - right).abs());
+            apart.fold(0.0, math::max)
+        };
+        let still = apart(0.0, 1.0);
+        let [narrow, half, wide] = [0.0, 0.5, 1.0].map(|width| apart(20.0, width));
+        assert!(narrow < still + 0.5, "{waves}: {narrow}, {still}");
+        assert!(half > still + 1.0, "{waves}: {half}, {still}");
+        assert!(wide > half, "{waves}: {wide}, {half}");
+    }
+}
+
+#[test]
+fn waves_come_fast_and_go_slowly_and_gusts_do_neither() {
+    let rising = |waves| {
+        let (_, [left, _]) = blown(20.0, waves, 0.0);
+        let ways = left.windows(2).filter(|two| two[1] > two[0]).count();
+        number(ways) / number(left.len())
+    };
+    let [gusts, waves] = [0.0, 1.0].map(rising);
+    assert!((gusts - 0.5).abs() < 0.08, "{gusts}");
+    assert!(waves < 0.35, "{waves}");
+}
+
+#[test]
+fn some_gusts_come_at_once_and_none_goes_so_fast() {
+    // The most that it gets louder and softer by within a second.
+    let ways = |sudden: f64| {
+        let rig = plain(48_000)
+            .with(GUST_DEPTH, Decibels(20.0))
+            .with(GUSTS_TO_HIGH_CUT, Octaves(0.0))
+            .with(SUDDEN_GUSTS, Ratio(sudden));
+        let [left, _] = heard(rig, 600 * 48_000);
+        let course = course(&left);
+        let ways = course.windows(3).map(|three| three[2] - three[0]);
+        ways.fold([0.0; 2], |[up, down], way| {
+            [math::max(up, way), math::max(down, -way)]
+        })
+    };
+    let [[usual, _], [up, down]] = [0.0, 0.5].map(ways);
+    assert!(up > usual + 4.0, "{up} dB, {usual}");
+    assert!(up > down + 4.0, "{up} dB, {down}");
+}
+
+/// Wind that comes up out of still air does not change its colour all at once.
+#[test]
+fn hardly_any_gusts_are_as_good_as_none() {
+    let sound = |depth: f64| {
+        let rig = plain(48_000)
+            .with(HIGH_CUT, Hertz(1_000.0))
+            .with(GUST_DEPTH, Decibels(depth))
+            .with(GUSTS_TO_HIGH_CUT, Octaves(6.0));
+        let [left, _] = heard(rig, 60 * 48_000);
+        left
+    };
+    let still = sound(0.0);
+    let power = |sound: &[f64]| sound.iter().map(|one| one * one).sum::<f64>();
+    // The noise is the same one, so what is left of the difference is what the gusts did.
+    let left = |depth: f64| {
+        let differs: Vec<_> = sound(depth)
+            .iter()
+            .zip(&still)
+            .map(|(one, other)| one - other)
+            .collect();
+        db(power(&differs) / power(&still)) * 0.5
+    };
+    let [hardly, little] = [0.02, 2.0].map(left);
+    assert!(hardly < -30.0, "{hardly} dB");
+    assert!(little > -15.0, "{little} dB");
+}
+
+/// The highs may rise with the level, but not by a step of it.
+#[test]
+fn gusts_do_not_tick_when_their_parameters_leap() {
+    let dark = || {
+        plain(48_000)
+            .with(COLOUR, Decibels(-6.0))
+            .with(HIGH_CUT, Hertz(100.0))
+            .with(GUST_DEPTH, Decibels(20.0))
+            .with(GUSTS_TO_HIGH_CUT, Octaves(0.0))
+            .with(GUST_TIME, Seconds(30.0))
+    };
+    let highs = |leap: fn(&mut ControlSide<f64>, Flicks, bool) -> Result<(), SendError>| {
+        let sound = leaping(dark, |control, time, step| {
+            if step < 300 || step % 50 != 0 {
+                return Ok(());
+            }
+            leap(control, time, step % 100 == 0)
+        });
+        tick(&sound, 48_000, 12_000)
+    };
+    let usual = highs(|_, _, _| Ok(()));
+    let time = highs(|control, time, is_first| {
+        control.send_value(
+            NODE,
+            GUST_TIME,
+            time,
+            Seconds(if is_first { 2.0 } else { 30.0 }),
+        )
+    });
+    let waves = highs(|control, time, is_first| {
+        control.send_value(NODE, WAVES, time, Ratio(if is_first { 1.0 } else { 0.0 }))
+    });
+    for leaps in [time, waves] {
+        assert!(leaps < usual + 15.0, "{leaps} dB after {usual} dB");
+    }
+}
+
+#[test]
+fn a_strong_gust_opens_the_high_cut() {
+    // The levels of a low and of a high part of the noise, second by second. The gusts are the same ones.
+    let parts = |opens: f64| -> Vec<[f64; 2]> {
+        let rig = plain(48_000)
+            .with(HIGH_CUT, Hertz(1_000.0))
+            .with(GUST_DEPTH, Decibels(20.0))
+            .with(GUSTS_TO_HIGH_CUT, Octaves(opens));
+        let [left, _] = heard(rig, 300 * 48_000);
+        let powers = left
+            .chunks_exact(48_000)
+            .map(|part| Powers::new(part, 48_000));
+        let bands = [[200.0, 400.0], [8_000.0, 12_000.0]];
+        powers
+            .map(|powers| bands.map(|band| powers.density(band)))
+            .collect()
+    };
+    let still = parts(0.0);
+    let mut order: Vec<usize> = (0..still.len()).collect();
+    order.sort_by(|one, other| still[*one][0].total_cmp(&still[*other][0]));
+    let brighter = |parts: &[[f64; 2]]| {
+        let mean = |chosen: &[usize]| {
+            let highs = chosen.iter().map(|part| parts[*part][1] - parts[*part][0]);
+            highs.sum::<f64>() / number(chosen.len())
+        };
+        mean(&order[270..]) - mean(&order[..30])
+    };
+    assert!(brighter(&still).abs() < 1.5);
+    let opened = brighter(&parts(4.0));
+    assert!((10.0..25.0).contains(&opened), "{opened}");
+}
+
+/// What two waves that are as loud as each other differ by in their highs.
+#[test]
+fn some_waves_break_brighter_than_others_that_are_as_loud() {
+    let rig = plain(48_000)
+        .with(HIGH_CUT, Hertz(1_000.0))
+        .with(GUST_DEPTH, Decibels(20.0))
+        .with(GUST_TIME, Seconds(10.0))
+        .with(GUSTS_TO_HIGH_CUT, Octaves(3.0))
+        .with(WAVES, Ratio(1.0));
+    let [left, _] = heard(rig, 900 * 48_000);
+    let parts = left.chunks_exact(24_000).map(|part| {
+        let powers = Powers::new(part, 48_000);
+        [[200.0, 400.0], [4_000.0, 8_000.0]].map(|band| powers.density(band))
+    });
+    let parts: Vec<_> = parts.collect();
+    let most = |parts: &[[f64; 2]], which: usize| {
+        let levels = parts.iter().map(|part| part[which]);
+        levels.fold(f64::NEG_INFINITY, math::max)
+    };
+    // A crest is the loudest moment within 4.5 s before and after, and the highs follow it.
+    let crests = (9..parts.len() - 9).filter_map(|place| {
+        let around = &parts[place - 9..place + 10];
+        let is_crest = parts[place][0] >= most(around, 0);
+        is_crest.then(|| [parts[place][0], most(&parts[place..place + 5], 1)])
+    });
+    let mut crests: Vec<_> = crests.collect();
+    // One in ten seconds.
+    assert!((80..=100).contains(&crests.len()), "{}", crests.len());
+    crests.sort_by(|one, other| one[0].total_cmp(&other[0]));
+    let differ = crests.windows(2).map(|two| (two[1][1] - two[0][1]).abs());
+    let mean = differ.sum::<f64>() / number(crests.len() - 1);
+    assert!(mean > 1.8, "{mean} dB");
 }

@@ -433,6 +433,40 @@ fn nothing_of_a_chord_is_left_after_a_silence() {
 }
 
 #[test]
+fn a_hiss_begins_after_a_silence_with_the_values_of_that_moment() {
+    let last = 9_600;
+    let hissing = |hiss, cut, width| {
+        plain(HZ)
+            .with(RELEASE, Seconds(0.05))
+            .with(HISS, Decibels(hiss))
+            .with(HIGH_CUT, Hertz(cut))
+            .with(WIDTH, Ratio(width))
+            .steps(600)
+    };
+    let note = start(9, 64.0, 1.0);
+    let moved =
+        hissing(0.0, 300.0, 0.0).play([(0, start(1, 45.0, 1.0)), (2_400, end(1)), (last, note)]);
+    let step = last / moved.step() - 50;
+    let moved = moved.run_with(&[], |at, time, control| {
+        if at == step {
+            control
+                .send_value(NODE, HISS, time, Decibels(-12.0))
+                .expect("room");
+            control
+                .send_value(NODE, HIGH_CUT, time, Hertz(8_000.0))
+                .expect("room");
+            control
+                .send_value(NODE, WIDTH, time, Ratio(1.0))
+                .expect("room");
+        }
+    });
+    let usual = hissing(-12.0, 8_000.0, 1.0).play([(last, note)]).run(&[]);
+    for (moved, usual) in moved.sound.iter().zip(&usual.sound) {
+        assert_eq!(moved[last..], usual[last..]);
+    }
+}
+
+#[test]
 fn the_hiss_is_the_same_for_all_notes_and_falls_above_the_high_cut() {
     for hz in [44_100, 192_000] {
         for (pitch, cut) in [(45.0, 1_000.0), (69.0, 1_000.0), (45.0, 4_000.0)] {

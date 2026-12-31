@@ -1761,6 +1761,39 @@ fn the_detune_can_come_later() {
     );
 }
 
+/// What each side gets comes as slowly as what it takes from the other, so the middle stays as loud.
+#[test]
+fn the_sway_from_side_to_side_can_come_later_too() {
+    // How far the sides differ at most, and how far the middle goes up and down, from a moment on.
+    let sways = |seconds: f64| {
+        let rig = building_up(&[tone(1.0, 1.0, 1_000.0)], &[])
+            .with(struck::DETUNE, Hertz(0.5 / 0.7))
+            .with(struck::DETUNE_TIME, Seconds(seconds))
+            .with(struck::DETUNE_WIDTH, Ratio(1.0));
+        let [left, right] = sides(rig, 22.0, &[(0, start(1, 60.0, 0.7))]);
+        let pairs = left.iter().zip(&right);
+        let middle: Vec<_> = pairs.map(|(one, other)| 0.5 * (one + other)).collect();
+        [0.0, 2.0, 20.0].map(|from| {
+            let levels = |sound: &[f64]| -> Vec<f64> {
+                let parts = (0..10).map(|place| from + 0.2 * f64::from(place));
+                parts.map(|from| mean(part(sound, from, 0.2))).collect()
+            };
+            let [left, right, middle] = [&left, &right, &middle].map(|sound| levels(sound));
+            let leans = left.iter().zip(&right);
+            let leans = leans.map(|(left, right)| (left - right).abs());
+            let ends = middle.iter().fold([300.0, -300.0], |[least, most], level| {
+                [math::min(least, *level), math::max(most, *level)]
+            });
+            [leans.fold(0.0, math::max), ends[1] - ends[0]]
+        })
+    };
+    let (at_once, later) = (sways(0.0), sways(8.0));
+    assert!(later[0][0] < 0.4 * at_once[0][0], "{later:?}, {at_once:?}");
+    let differs = (later[2][0] - at_once[2][0]).abs();
+    assert!(differs < 0.4, "{later:?}, {at_once:?}");
+    assert!(later.iter().all(|[_, middle]| *middle < 0.3), "{later:?}");
+}
+
 /// The more it sways from side to side, the less it does in its level.
 #[test]
 fn the_detune_can_sway_from_side_to_side() {

@@ -863,7 +863,7 @@ impl<S: Sample> Node<S> for Running<S> {
             go(self.hissing, wanted),
         ];
         self.hissing = hiss[1];
-        // The last note has faded by itself.
+        // The last note has ended. If it did so within some milliseconds, the hiss stops here too.
         let is_over = self.voices.sounding().next().is_none();
         self.loudest = if is_over {
             loudest

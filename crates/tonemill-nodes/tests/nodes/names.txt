@@ -216,6 +216,12 @@ noise, late by 0
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 1
   parameter "movement": 0 to 1 ratio, by 0.01 ratio; 0.3
   parameter "movement time": 1 to 300 seconds, logarithmic, by 0.1 seconds; 20
+  parameter "gust depth": 0 to 40 decibels, by 0.1 decibels; 0
+  parameter "gust time": 2 to 120 seconds, logarithmic, by 0.1 seconds; 15
+  parameter "sudden gusts": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "gusts to high cut": 0 to 6 octaves, by 0.01 octaves; 2
+  parameter "waves": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "gust width": 0 to 1 ratio, by 0.01 ratio; 0
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
 piano, late by 0
   input "notes": notes

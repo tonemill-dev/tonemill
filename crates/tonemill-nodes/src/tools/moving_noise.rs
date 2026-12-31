@@ -51,8 +51,8 @@ pub(crate) struct MovingNoise<S> {
     cuts: Cuts<S>,
     /// What is heard at both ends of the control step.
     ends: [Shares<S>; 2],
-    /// The gains there, behind the cuts.
-    gains: [S; 2],
+    /// The gains of both sides there, behind the cuts.
+    gains: [[S; 2]; 2],
     falls: [S; PARTS],
     /// How far what both sides have in common follows with a sample.
     follows: S,
@@ -118,7 +118,7 @@ impl<S: Sample> MovingNoise<S> {
             tint: None,
             cuts: Cuts::default(),
             ends: [Shares::NONE; 2],
-            gains: [S::ZERO; 2],
+            gains: [[S::ZERO; 2]; 2],
             states: [[S::ZERO; PARTS]; 2],
             lows: [S::ZERO; 2],
             held: [[S::ZERO; 2]; 2],
@@ -126,11 +126,11 @@ impl<S: Sample> MovingNoise<S> {
         }
     }
 
-    /// Begins a control step that leads to this tint and from one gain to another. At a gain of 1 the
-    /// noise is as loud as a sine of 1 kHz at full scale.
-    pub(crate) fn begin(&mut self, tint: &Tint, [before, now]: [f64; 2]) {
+    /// Begins a control step that leads to this tint and from one gain of each side to another. At a gain
+    /// of 1 the noise is as loud as a sine of 1 kHz at full scale.
+    pub(crate) fn begin(&mut self, tint: &Tint, gains: [[f64; 2]; 2]) {
         let was_silent = self.is_silent();
-        self.gains = [before, now].map(S::from_f64);
+        self.gains = gains.map(|sides| sides.map(S::from_f64));
         let known = self.tint.replace(*tint);
         let [_, last] = self.ends;
         if known.map(|known| known.cuts) != Some(tint.cuts) {
@@ -145,7 +145,7 @@ impl<S: Sample> MovingNoise<S> {
 
     /// Is silent for a control step, and forgets what was heard.
     pub(crate) fn rest(&mut self) {
-        self.gains = [S::ZERO; 2];
+        self.gains = [[S::ZERO; 2]; 2];
         self.tint = None;
         self.states = [[S::ZERO; PARTS]; 2];
         self.lows = [S::ZERO; 2];
@@ -154,7 +154,7 @@ impl<S: Sample> MovingNoise<S> {
 
     /// Whether nothing is heard in this control step.
     pub(crate) fn is_silent(&self) -> bool {
-        self.gains == [S::ZERO; 2]
+        self.gains == [[S::ZERO; 2]; 2]
     }
 
     /// Writes a stretch that begins at sample `first` of the control step. The noise follows from the
@@ -168,10 +168,10 @@ impl<S: Sample> MovingNoise<S> {
     ) {
         let [from, to] = &self.ends;
         let way = from.way_to(to);
-        let [gain, loud] = self.gains;
+        let [before, now] = self.gains;
         let places = &mut self.places[..left.len()];
         Line::new(S::ZERO, S::ONE, self.step).write(first, places);
-        let sounds = left.iter_mut().zip(right).zip(&*places).zip(sample..);
+        let sounds = left.iter_mut().zip(&mut *right).zip(&*places).zip(sample..);
         for (((left, right), place), sample) in sounds {
             let place = *place;
             let whites = white(chance.of(sample)).map(S::from_f64);
@@ -196,9 +196,15 @@ impl<S: Sample> MovingNoise<S> {
                 highs[part] = (noises[part] - *low) * (from.highs[part] + way.highs[part] * place);
             }
             let common = self.lows[0] + highs[0];
-            let gain = gain + (loud - gain) * place;
-            *left = gain * self.cuts.next(&mut self.held[0], common + highs[1]);
-            *right = gain * self.cuts.next(&mut self.held[1], common - highs[1]);
+            *left = self.cuts.next(&mut self.held[0], common + highs[1]);
+            *right = self.cuts.next(&mut self.held[1], common - highs[1]);
+        }
+        // Apart from the filters, so that several samples are computed at once.
+        for (side, sound) in [left, right].into_iter().enumerate() {
+            let (before, rise) = (before[side], now[side] - before[side]);
+            for (sample, place) in sound.iter_mut().zip(&*places) {
+                *sample *= before + rise * *place;
+            }
         }
     }
 }

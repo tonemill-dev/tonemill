@@ -213,7 +213,7 @@ The kick, the snare and the toms follow recordings of one jazz kit in the public
 
 ### Noise
 
-Noise in stereo with a slope from white, at 0 dB for each octave, over pink to brown, at -6 dB. A low and a high cut by 6 dB with each octave, a width, a movement, and a level. It has no input and no settings, and each value is a parameter that can move at any time.
+Noise in stereo with a slope from white, at 0 dB for each octave, over pink to brown, at -6 dB. A low and a high cut by 6 dB with each octave, a width, a movement, gusts, and a level. It has no input and no settings, and each value is a parameter that can move at any time.
 
 **Loudness.** Only the level is a volume. Whatever the slope, the cuts, the width and the movement are, the noise is as loud as at the start by the weighting of ITU-R BS.1770, within 1 dB. What lies above 20 kHz does not count. So a cut can open during a piece and nobody has to correct the level.
 
@@ -222,6 +222,12 @@ Noise in stereo with a slope from white, at 0 dB for each octave, over pink to b
 **Movement.** Each of the eight parts gets darker and brighter on its own, along a sine with a pace of its own that begins somewhere by chance. At the full depth, the slope of a part goes 3 dB up and down, as far as white and brown allow.
 
 **Width.** Above 200 Hz, left and right have as much in common as the width says. Below, they have the more, the lower the noise is, so its lows keep their strength in mono.
+
+**Gusts.** One strength, which chance moves, stands for the speed of the wind. It makes the noise louder and opens the high cut, so level and colour go together. It is the sum of four swells, each 2.6 times as fast as the one before and weaker, as real wind has no pace of its own. The highs follow half a second later. The mean loudness stays within 2 dB at any depth. So the strongest gusts are far above it, and deep ones need a lower level. Some gusts can come within about a second, by a parameter of their own that says how many: a swell of its own for each, which counts where it is stronger than the wind at that moment, and fades slowly.
+
+Wind is all around, so by default a gust comes everywhere at once, while the noise itself is as wide as its width says. A parameter lets the gusts differ between left and right: the two fast swells blow on each side for themselves, and a gust reaches one side a little before the other.
+
+**Waves.** The same strength can come as waves instead: one after the other, a fifth of the time rising and then falling, in sets of about seven, with heights and distances that differ. Some break much brighter than others that are as loud. In between, gusts and waves mix. A surf close by, with its boom, roar and wash at places of their own, is a node of its own and not part of this one.
 
 It has no input that could wake it, so it never rests. While its level is silence it computes no sound, and what was heard before has no part in what follows.
 

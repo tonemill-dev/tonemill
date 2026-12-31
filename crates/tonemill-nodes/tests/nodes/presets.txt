@@ -58,6 +58,15 @@ limiter
   loud-master
   single-track
   smooth-master
+noise
+  dry-leaves
+  far-wind
+  gusty-trees
+  open-ridge
+  slow-swell
+  storm
+  waves-on-a-shore
+  wind-in-trees
 piano
   bright-edge
   deep-and-huge
