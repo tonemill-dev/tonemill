@@ -386,9 +386,10 @@ impl Session {
         }
     }
 
-    /// The same with another number of edits that can overlap while each changes how long a
-    /// [loop delay for CV](crate::nodes::loop_delay::CV_NAME) holds everything. They overlap as long as
-    /// their fades do.
+    /// The same with room for another number of overlapping edits of a
+    /// [loop delay for CV](crate::nodes::loop_delay::CV_NAME). An edit that changes how long it holds
+    /// everything takes a while to fade in, and this is how many of them can do so at the same time. The
+    /// usual 16 is enough for nearly every application.
     ///
     /// With more of them than this, what the loop delay stores while they overlap can have wrong values. That is heard
     /// when it comes out, and again if the loop brings it back. Everything stored after the fades is right. So a small

@@ -200,6 +200,7 @@ The core wakes it for the step in which an input begins to sound, or a note or a
 
 - An output gives up to 64 note events in one control step, unless the application chooses another number at the start. More are dropped and reported. If the end of a note does not fit, it becomes the end of all notes, so that none hangs.
 - Behind latency, 16 times as many events as in one control step can be on their way from an output. More are dropped and reported. Notes that the application sent keep their place in the queue until their node hears them or goes.
+- Up to 16 edits that change how long a loop delay holds CV can overlap within their fades, unless the application chooses another number at the start. With more, what it stores while they overlap can have wrong values. The check of a graph counts the memory for them.
 - Up to 256 changes of the transport can be on their way behind latency. With more, nodes miss the oldest ones and hear too early what holds after them, which is reported.
 - The queue has a size chosen at the start. If it is full, sending is refused, and the application sends again later. Edits take three quarters of it at most, so they never keep out notes and values. Nothing is lost silently.
 
