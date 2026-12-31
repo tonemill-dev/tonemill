@@ -142,10 +142,20 @@ h1 {
 
 .transport {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto auto 1fr;
   align-items: center;
-  gap: 0.9rem;
+  gap: 0.6rem;
   margin-top: 0.8rem;
+}
+
+.transport .play {
+  width: 4.2rem;
+}
+
+.play:disabled {
+  background: none;
+  border-color: var(--strong-ruling);
+  color: var(--quiet-ink);
 }
 
 /* Room for the longest message, so that none moves what is below. */
@@ -308,6 +318,142 @@ h1 {
 /* Room for the longest of these texts, so that none moves what is below. */
 #reach {
   height: 3em;
+}
+
+/* The two parts of the sound, each with what is chosen there */
+
+.panels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.panels label {
+  position: relative;
+  min-width: 0;
+}
+
+.panels input {
+  position: absolute;
+  opacity: 0;
+}
+
+.panels label > span {
+  display: block;
+  padding: 0.3rem 0.1rem 0.45rem;
+  border-bottom: 3px solid var(--strong-ruling);
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.panels span span {
+  display: block;
+  overflow: hidden;
+  color: var(--quiet-ink);
+  font: 0.75rem/1.5 var(--label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panels label:hover > span {
+  border-color: var(--zero);
+}
+
+.panels :checked + span {
+  border-color: var(--ink);
+}
+
+.panels :focus-visible + span {
+  outline: 2px solid var(--kind-0);
+  outline-offset: 2px;
+}
+
+/* With and without the effect */
+
+#effect {
+  height: 3.2em;
+  margin: 0.5rem 0 1rem;
+  overflow: auto;
+}
+
+/* Everything has its place here, whatever is chosen. */
+.compare {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.5rem 1.2rem;
+  margin-bottom: 1rem;
+  padding: 0.7rem 0.9rem;
+  background: var(--paper);
+  border: 1px solid var(--strong-ruling);
+  font: 0.8rem var(--label);
+}
+
+.compare .sides {
+  flex-wrap: nowrap;
+}
+
+/* Room for the longest of these texts. */
+.compare p {
+  grid-column: 1 / -1;
+  height: 1.4em;
+  max-width: none;
+  margin: 0;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+.compare.idle {
+  color: var(--quiet-ink);
+}
+
+#effects {
+  grid-template-columns: repeat(4, 1fr);
+  margin: 0;
+}
+
+.compare.idle .sides span {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* All in one place, of which one is seen. */
+#effect-presets {
+  display: grid;
+  padding: 0;
+}
+
+#effect-presets > * {
+  grid-area: 1 / 1;
+  align-content: start;
+  margin: 0;
+}
+
+.away {
+  visibility: hidden;
+}
+
+#about-effect {
+  height: 3.2em;
+  margin: 0.7rem 0 0.6rem;
+  overflow: auto;
+}
+
+#effect-settings {
+  padding: 0 0 1rem;
+}
+
+/* Room for the most headings that an effect has, so that none moves what is below. */
+#effect-groups {
+  min-height: calc(4 * (1px + 2.6rem));
+}
+
+#effect-back {
+  margin-bottom: 0.6rem;
 }
 
 /* Keys: radio buttons that look like what they do */
@@ -649,6 +795,30 @@ footer {
   }
 }
 
+/* Beside two buttons, the longest message would not fit. */
+@media (width < 30rem) {
+  .transport {
+    grid-template-columns: 1fr 1fr;
+    row-gap: 0.35rem;
+  }
+
+  .transport .play {
+    width: auto;
+  }
+
+  #message {
+    grid-column: 1 / -1;
+    align-content: start;
+  }
+
+}
+
+@media (width < 30rem) and (height >= 34rem) {
+  html {
+    scroll-padding-top: 19.5rem;
+  }
+}
+
 @media (width < 48rem) {
   .keys-of {
     grid-template-columns: repeat(auto-fill, minmax(8.6rem, 1fr));
@@ -661,6 +831,26 @@ footer {
 
   .chosen .wide {
     column-gap: 0.4rem;
+  }
+
+  #effects {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  #effects span {
+    padding-inline: 0.4rem;
+  }
+
+  .compare p {
+    height: 2.8em;
+  }
+
+  #effect-presets span {
+    padding-inline: 0.5rem;
+  }
+
+  #effect {
+    height: 4.7em;
   }
 
   /* All instruments in one row on the smallest phone too. */

@@ -55,9 +55,24 @@ export interface OpenedFile {
   parts: MidiPart[];
 }
 
-export interface State {
-  instrument: string;
+/// An instrument or an effect with the values that it has.
+export interface Sounding {
+  name: string;
+  /// Empty for the defaults.
   preset: string;
+  controls: Control[];
+  /// For each control and each of its places the value that it has, and the one of the preset.
+  values: [present: Value, preset: Value][][];
+}
+
+export interface State {
+  instrument: Sounding;
+  effect: Sounding | null;
+  /// Whether the effect is heard, and whether the louder one of the two is turned down to the other.
+  isWith: boolean;
+  isEqual: boolean;
+  /// As in a piece of sound. While nothing is computed, only this one says that another effect is there.
+  louder: number | null;
   /// The name of the melody, unless a file is chosen and the instrument takes notes.
   melody: string | null;
   /// It stays chosen for other instruments while one takes no notes.
@@ -67,9 +82,6 @@ export interface State {
   place: number;
   /// Where the notes of the melody lie after transposing.
   reach: Reach;
-  controls: Control[];
-  /// For each control and each of its places the value that it has, and the one of the preset.
-  values: [present: Value, preset: Value][][];
   /// What the command could not do.
   problems: string[];
 }
@@ -80,8 +92,14 @@ export interface Preset {
   name: string;
   category: string;
   text: string;
-  /// The melody that suits it.
-  melody: string | null;
+}
+
+export interface Effect {
+  name: string;
+  text: string;
+  /// What somebody should know who tries it here.
+  note: string;
+  presets: Preset[];
 }
 
 export interface Instrument {
@@ -93,13 +111,15 @@ export interface Instrument {
   takesNotes: boolean;
   /// The melody that suits it without a preset.
   melody: string | null;
-  presets: Preset[];
+  /// Each with the melody that suits it.
+  presets: (Preset & { melody: string | null })[];
   /// `uses` says whether bend, pressure, timbre and the pedal move in it.
   melodies: { name: string; group: string; text: string; uses: boolean[] }[];
 }
 
 export interface Catalog {
   instruments: Instrument[];
+  effects: Effect[];
   /// The lengths of notes that have a name, in quarter notes.
   notes: [name: string, quarterNotes: number][];
   tempos: [slowest: number, fastest: number];
@@ -117,6 +137,8 @@ export interface Heading {
   /// Where the melody is at the first sample, in seconds, if it plays.
   place: number | null;
   isHeldDown: boolean;
+  /// By how many decibels the music is louder with its effect, once that is known.
+  louder: number | null;
   isSilent: boolean;
   reports: string[];
 }
@@ -143,6 +165,7 @@ export interface Piece {
   events: NoteEvent[];
   place: number | null;
   isHeldDown: boolean;
+  louder: number | null;
   isSilent: boolean;
 }
 

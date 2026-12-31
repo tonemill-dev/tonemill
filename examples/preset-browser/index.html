@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Tonemill preset browser</title>
-    <meta name="description" content="Play the instruments of Tonemill, browse their presets while a melody runs, and change their settings." />
+    <meta name="description" content="Play the instruments of Tonemill, put an effect behind them, browse their presets while a melody runs, and change their settings." />
     <link rel="icon" href="../../docs/reports/page/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./page/style.css" />
     <script type="module" src="./page/main.ts"></script>
@@ -30,9 +30,10 @@
           <li class="idle">Timbre <span class="unseen"></span><span class="track" aria-hidden="true"></span></li>
           <li class="idle">Pedal <span class="unseen"></span><span class="track filled" aria-hidden="true"></span></li>
         </ul>
-        <div class="transport">
+        <div class="transport" id="transport">
           <!-- Without the last attribute, Firefox lets it be ready after a reload before the page is. -->
           <button type="button" class="play" id="play" disabled autocomplete="off">Play</button>
+          <button type="button" class="play" id="stop" disabled autocomplete="off">Stop</button>
           <p id="message" role="status">The engine is loading.</p>
         </div>
       </section>
@@ -68,8 +69,15 @@
     </div>
 
     <main>
+      <fieldset class="panels" id="panels">
+        <legend class="unseen">What to choose</legend>
+        <label><input type="radio" name="panel" value="instrument" checked autocomplete="off" /><span>Instrument <span id="now-instrument">&nbsp;</span></span></label>
+        <label><input type="radio" name="panel" value="effect" autocomplete="off" /><span>Effect <span id="now-effect">None</span></span></label>
+      </fieldset>
+
+      <div id="panel-instrument">
       <fieldset class="sides" id="instruments">
-        <legend>Instrument</legend>
+        <legend class="unseen">Instrument</legend>
       </fieldset>
       <p class="note" id="instrument"></p>
 
@@ -85,11 +93,36 @@
         <div id="groups"></div>
         <p class="note" id="none">Nothing here fits.</p>
       </details>
+      </div>
+
+      <div id="panel-effect" hidden>
+        <fieldset class="keys-of" id="effects">
+          <legend class="unseen">Effect</legend>
+        </fieldset>
+        <p class="note" id="effect"></p>
+
+        <div class="compare idle" id="compare">
+          <fieldset class="sides">
+            <legend class="unseen">Listen without the effect or with it</legend>
+            <label><input type="radio" name="with" value="off" disabled autocomplete="off" /><span>Without</span></label>
+            <label><input type="radio" name="with" value="on" disabled autocomplete="off" /><span>With</span></label>
+          </fieldset>
+          <label><input type="checkbox" id="equal" disabled autocomplete="off" /> At equal loudness</label>
+          <p id="louder"></p>
+        </div>
+
+        <section id="effect-presets" aria-label="Presets of the effect"></section>
+        <p class="note" id="about-effect"></p>
+        <section id="effect-settings" aria-label="Settings of the effect">
+          <button type="button" id="effect-back">All back to the preset</button>
+          <div id="effect-groups"></div>
+        </section>
+      </div>
 
       <details id="share">
         <summary><span>Share or keep this sound</span></summary>
         <p>
-          This text holds every value that differs from the defaults of the instrument. Send it to somebody, keep it as a
+          This text holds every value of the instrument and of its effect that differs from their defaults. Send it to somebody, keep it as a
           file, or paste one here and use it.
         </p>
         <label class="unseen" for="text">Settings as text</label>
@@ -109,8 +142,8 @@
 
     <footer>
       <p>
-        The <a href="../">reports</a> show what the other nodes of
-        <a href="https://github.com/tonemill-dev/tonemill">Tonemill</a> do to a sound.
+        The <a href="../">reports</a> show what the nodes of
+        <a href="https://github.com/tonemill-dev/tonemill">Tonemill</a> do to a sound, and measure them.
       </p>
       <p>
         Licenses: <a href="./licenses/rust.txt">engine</a>, <a href="./licenses/stix-two-text.txt">STIX Two Text</a>,

@@ -1,9 +1,10 @@
-/// The page: chooses instruments, presets and melodies, and keeps what is seen in step with the engine.
+/// The page: chooses instruments, effects, presets and melodies, and keeps what is seen in step with the engine.
 
 import { button, element, slider } from "../../../docs/reports/page/controls.ts";
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
 import { Changes } from "./changes.ts";
-import type { Catalog, Instrument, Reach, State } from "./messages.ts";
+import { Compare } from "./compare.ts";
+import type { Catalog, Effect, Instrument, Reach, Sounding, State } from "./messages.ts";
 import { MidiFiles, type MidiFile, about } from "./midi.ts";
 import { Indicators } from "./moves.ts";
 import { capital, part } from "./parts.ts";
@@ -18,12 +19,15 @@ import { Share, textOf } from "./share.ts";
 const VOLUME: NumberControl = {
   name: "volume", label: "Volume", unit: "dB", low: -48, high: 0, default: -12, isLogarithmic: false,
 };
-/// The name of an instrument at its defaults, for the list of presets.
+/// The names of an instrument and of an effect at their defaults, for the lists of presets.
 const BASIC = "Basic sound";
+const DEFAULTS = "Defaults";
 /// How long a message about the sound stays, in milliseconds.
 const SHORTLY = 4000;
 /// How long the engine gets ready before the page says so, in milliseconds.
 const SOON = 500;
+/// How long something rings after Stop before the page says how to silence it, in milliseconds.
+const RINGING = 700;
 
 /// The name of a key, where C4 is in the middle of a piano.
 function named(key: number): string {
@@ -50,8 +54,8 @@ function sleep(control: HTMLElement, isIdle: boolean) {
   control.classList.toggle("idle", isIdle);
 }
 
-/// The line beside the Play button has one message at a time: the first of these that there is.
-const messages = { failure: "", error: "", link: "", slow: "", missing: "", loud: "", usual: "The engine is loading." };
+/// The line beside the buttons for playing has one message at a time: the first of these that there is.
+const messages = { failure: "", error: "", link: "", slow: "", missing: "", loud: "", ringing: "", usual: "The engine is loading." };
 function say(kind: keyof typeof messages, text: string) {
   messages[kind] = text;
   const first = Object.values(messages).find((message) => message !== "") ?? "";
@@ -61,6 +65,7 @@ function say(kind: keyof typeof messages, text: string) {
 }
 
 let isPlaying = false;
+let stoppedAt = Number.POSITIVE_INFINITY;
 let missingAt = Number.NEGATIVE_INFINITY;
 
 const player = new Player({
@@ -73,8 +78,8 @@ const player = new Player({
     say("missing", "Sound was missing: this device was too busy to compute it in time.");
   },
   failure: (text) => {
-    part<HTMLButtonElement>("play").disabled = true;
     say("failure", `The engine has stopped. Load the page again. (${text})`);
+    showButtons();
   },
 });
 
@@ -89,6 +94,7 @@ async function run(command: string | MidiFile) {
   try {
     const isFile = typeof command !== "string";
     state = await player.ask<State>(isFile ? { line: "file", file: command.bytes } : command);
+    player.louder = state.louder;
     if (isFile) opened = command;
     if (!state.file) opened = undefined;
     say("error", state.problems.length > 0 ? `Not there any more: ${state.problems.join(", ")}.` : "");
@@ -101,17 +107,36 @@ async function run(command: string | MidiFile) {
 const changes = new Changes(run);
 const change = (about: string, command: string | MidiFile) => void changes.add(about, command);
 
+const [playButton, stopButton] = [part<HTMLButtonElement>("play"), part<HTMLButtonElement>("stop")];
+let isReady = false;
+
+/// Play sleeps while the music runs, and Stop while there is nothing to end. The keyboard goes on with the
+/// other one, or it would start again at the top of the page.
+function showButtons() {
+  const works = isReady && messages.failure === "";
+  const buttons: [HTMLButtonElement, boolean][] = [[playButton, works && !isPlaying], [stopButton, works && (isPlaying || player.isOn)]];
+  const hadFocus = buttons.some(([button, isAwake]) => button === document.activeElement && !isAwake);
+  for (const [button, isAwake] of buttons) {
+    if (isAwake) button.disabled = false;
+    if (isAwake && hadFocus) button.focus({ preventScroll: true });
+  }
+  for (const [button, isAwake] of buttons) button.disabled = !isAwake;
+}
+
 async function play() {
   isPlaying = true;
+  stoppedAt = Number.POSITIVE_INFINITY;
   say("error", "");
-  part("play").textContent = "Stop";
+  showButtons();
   state = await player.play();
   if (changes.isLast) show(state);
 }
 
+/// Ends the music, and what sounds rings out. The next time, it ends that as well.
 async function stop() {
+  stoppedAt = isPlaying ? performance.now() : Number.POSITIVE_INFINITY;
   isPlaying = false;
-  part("play").textContent = "Play";
+  showButtons();
   state = await player.stop();
   if (changes.isLast) show(state);
 }
@@ -135,15 +160,15 @@ function check(group: string, value: string) {
 }
 
 async function begin() {
-  const { instruments, notes, tempos, speeds, mostBytes, transpositions } = await player.ask<Catalog>("catalog");
-  const now = () => instruments.find(({ name }) => name === state.instrument) ?? instruments[0];
+  const { instruments, effects, notes, tempos, speeds, mostBytes, transpositions } = await player.ask<Catalog>("catalog");
+  const now = () => instruments.find(({ name }) => name === state.instrument.name) ?? instruments[0];
   /// What was last chosen for each instrument.
   const melodies = new Map<string, string>();
 
   const melody = part<HTMLSelectElement>("melody");
   const choose = (value: string) => {
     const file = files.find(value);
-    if (!file) melodies.set(state.instrument, value);
+    if (!file) melodies.set(state.instrument.name, value);
     change("melody", file ?? `melody ${value}`);
   };
   melody.addEventListener("change", () => choose(melody.value));
@@ -151,7 +176,7 @@ async function begin() {
     mostBytes,
     check: async (file) => void await player.ask({ line: "look", file }),
     choose: (file) => change("melody", file),
-    leave: () => choose(melodies.get(state.instrument) ?? now()?.melodies[0]?.name ?? ""),
+    leave: () => choose(melodies.get(state.instrument.name) ?? now()?.melodies[0]?.name ?? ""),
     play: (parts) => change("parts", `parts ${parts.join(" ")}`),
     // Before the engine has said what it plays, there is no list yet. It comes with the files.
     listed: () => void (listed && fillMelodies()),
@@ -168,8 +193,11 @@ async function begin() {
   const drawing = new Drawing(part("picture"), part("full"), part("span"));
   const place = new Place(part("place"), part("passed"), (seconds) => change("place", `seek ${seconds}`));
   const indicators = new Indicators(part("moves"));
-  const settings = new Settings(part("groups"), part("none"), notes, (key, value) =>
-    change(`value ${key}`, value === undefined ? `reset ${key}` : `set ${key} = ${value}`));
+  const setting = (of: string) => (key: string, value?: string) =>
+    change(`${of} ${key}`, value === undefined ? `reset ${of} ${key}` : `set ${of} ${key} = ${value}`);
+  const settings = new Settings("instrument", part("groups"), part("none"), notes, setting("instrument"));
+  const ofEffect = new Settings("effect", part("effect-groups"), undefined, notes, setting("effect"));
+  const compare = new Compare((command) => change(command.split(" ")[0] ?? "", command));
   const share = new Share({
     text: async () => (await player.ask<{ text: string }>("text")).text,
     use: async (text) => {
@@ -178,11 +206,30 @@ async function begin() {
       show(state);
       return state.problems;
     },
-    name: () => state.preset || state.instrument,
+    name: () => [state.instrument, state.effect].map((one) => one && (one.preset || one.name)).filter(Boolean).join("-"),
   });
 
   part("instruments").append(...instruments.map(({ name }) => choice("instrument", name, capital(name), () =>
     change("sound", `select ${name}\n`))));
+
+  // The first preset, as the defaults of many effects change nothing.
+  const apply = (effect?: Effect) => () => change("effect", effect ? `effect ${effect.name}\n${effect.presets[0]?.id ?? ""}` : "effect");
+  part("effects").append(choice("effect", "", "None", apply()),
+    ...effects.map((effect) => choice("effect", effect.name, capital(effect.name), apply(effect))));
+  // All of them lie in one place, so that it is always as high as the highest.
+  const byEffect = new Map(effects.map(({ name, presets }) => {
+    const select = (id: string) => () => change("effect", `effect ${name}\n${id}`);
+    const group = `preset of ${name}`;
+    return [name, element("fieldset", { class: "keys-of" }, element("legend", { class: "unseen" }, `Presets of ${name}`),
+      ...presets.map(({ id, name }) => choice(group, id, name, select(id))), choice(group, "", DEFAULTS, select("")))];
+  }));
+  part("effect-presets").append(...byEffect.values());
+
+  for (const input of document.querySelectorAll<HTMLInputElement>("input[name=panel]")) {
+    input.addEventListener("change", () => {
+      for (const which of ["instrument", "effect"]) part(`panel-${which}`).hidden = which !== input.value;
+    });
+  }
 
   let listed = "";
   function list() {
@@ -206,21 +253,45 @@ async function begin() {
     if (chosen && !state.file && chosen !== state.melody) change("melody", `melody ${chosen}`);
   }
 
+  const called = ({ preset }: Sounding, presets: { id: string; name: string }[], changes: number, usual: string) =>
+    (presets.find(({ id }) => id === preset)?.name ?? usual) + (changes > 0 ? ", changed" : "");
+
+  function showEffect() {
+    const { effect } = state;
+    const one = effects.find(({ name }) => name === effect?.name);
+    check("effect", effect?.name ?? "");
+    part("effect").textContent = one ? `${one.text} ${one.note}` : "The instrument is heard as it is.";
+    for (const [name, presets] of byEffect) presets.classList.toggle("away", name !== effect?.name);
+    if (effect) check(`preset of ${effect.name}`, effect.preset);
+    compare.show(state);
+    part("effect-settings").classList.toggle("away", !effect);
+    const changes = effect ? ofEffect.show(effect) : 0;
+    part<HTMLButtonElement>("effect-back").disabled = changes === 0;
+    const preset = one?.presets.find(({ id }) => id === effect?.preset);
+    part("about-effect").textContent = !one ? "" : preset?.text ?? "The effect as it is without a preset.";
+    const name = effect && one ? `${capital(one.name)}: ${called(effect, one.presets, changes, DEFAULTS)}` : "None";
+    // On a phone, the end of it may not fit.
+    part("now-effect").textContent = effect && !state.isWith ? `Left out (${name})` : name;
+  }
+
   show = () => {
     list();
     const instrument = now();
     const [isKit, takesNotes] = [instrument?.isKit ?? false, instrument?.takesNotes ?? true];
     // What takes no notes leaves the file to the other instruments.
     const file = takesNotes ? state.file : null;
-    const preset = instrument?.presets.find(({ id }) => id === state.preset);
-    check("instrument", state.instrument);
-    check("preset", state.preset);
+    const preset = instrument?.presets.find(({ id }) => id === state.instrument.preset);
+    check("instrument", state.instrument.name);
+    check("preset", state.instrument.preset);
     melody.value = state.melody ?? opened?.value ?? "";
     files.show(file ? opened : undefined, file);
-    const changes = settings.show(state);
+    const changes = settings.show(state.instrument);
     part("changes").textContent = changes > 0 ? `${changes} changed` : "";
     part<HTMLButtonElement>("back").disabled = changes === 0;
-    part("chosen").textContent = (preset?.name ?? BASIC) + (changes > 0 ? ", changed" : "");
+    const name = called(state.instrument, instrument?.presets ?? [], changes, BASIC);
+    part("chosen").textContent = name;
+    part("now-instrument").textContent = `${capital(state.instrument.name)}: ${name}`;
+    showEffect();
     part("about").textContent = preset?.text ?? "The instrument as it is without a preset.";
     const suiting = (preset ?? instrument)?.melody;
     part("suits").textContent = suiting ? `Suits this sound: ${suiting}` : "";
@@ -245,7 +316,14 @@ async function begin() {
   for (const input of [find, only]) {
     input.addEventListener("input", () => settings.filter(find.value, only.checked));
   }
-  part("back").addEventListener("click", () => change("sound", `select ${state.instrument}\n${state.preset}`));
+  part("back").addEventListener("click", () => {
+    settings.focus();
+    change("sound", `select ${state.instrument.name}\n${state.instrument.preset}`);
+  });
+  part("effect-back").addEventListener("click", () => {
+    ofEffect.focus();
+    change("effect", `effect ${state.effect?.name}\n${state.effect?.preset}`);
+  });
 
   const [slowest, fastest] = tempos;
   const TEMPO: NumberControl = {
@@ -310,9 +388,14 @@ async function begin() {
   for (const action of ["input", "click"]) document.addEventListener(action, () => say("link", ""));
   window.addEventListener("hashchange", () => void useAddress());
 
-  const playing = part<HTMLButtonElement>("play");
-  playing.addEventListener("click", () => void (isPlaying ? stop() : play()));
-  playing.disabled = messages.failure !== "";
+  playButton.addEventListener("click", () => void play());
+  stopButton.addEventListener("click", () => void stop());
+  // The keyboard goes from one to the other, so a key that is held would press both in turn.
+  part("transport").addEventListener("keydown", (event) => {
+    if (event.repeat && event.target instanceof HTMLButtonElement) event.preventDefault();
+  });
+  isReady = true;
+  showButtons();
 
   function frame(time: number) {
     drawing.draw(time, (count) => {
@@ -321,6 +404,11 @@ async function begin() {
       return picture;
     });
     place.follow(player.place());
+    compare.tell(player.louder, isPlaying, time);
+    showButtons();
+    // Between two echoes there is silence, so it is said until the end.
+    const isRinging = messages.ringing !== "" ? player.isOn : player.isRinging();
+    say("ringing", isRinging && time - stoppedAt > RINGING ? "It rings out. Press Stop again to silence it." : "");
     say("loud", player.isHeldDown() ? "This is very loud, so it is held down." : "");
     if (messages.missing !== "" && time - missingAt > SHORTLY) say("missing", "");
     requestAnimationFrame(frame);

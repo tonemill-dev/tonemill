@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { start } from "../../../docs/reports/page/wasi.ts";
 import { Changes } from "./changes.ts";
+import { told } from "./compare.ts";
 import { about, apart, partName, shownName } from "./midi.ts";
 import { midiFile, named, song } from "./midi-files.mjs";
 import { Queue, bounded } from "./queue.ts";
@@ -31,8 +32,8 @@ test("the program answers commands, and goes on after a wrong one", async () => 
   const { instruments } = json(ask("catalog"));
   assert(instruments.length >= 3 && instruments[0].presets.length >= 39);
   const [preset] = instruments[0].presets;
-  assert.equal(json(ask(`select ${instruments[0].name}\n${preset.id}`)).preset, preset.id);
-  for (const wrong of ["", "dance", "select theremin", "set cutoff", "set cutoff = high", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "seek", "seek -1", "seek NaN", "seek 1e9", "compute x", "load\n{}"]) {
+  assert.equal(json(ask(`select ${instruments[0].name}\n${preset.id}`)).instrument.preset, preset.id);
+  for (const wrong of ["", "dance", "select theremin", "set cutoff = 300", "set instrument cutoff", "set instrument cutoff = high", "reset cutoff", "effect theremin", "effect reverb\ngone", "set effect mix = 1", "reset effect mix", "with", "equal 1", "melody Ode", "tempo 9", "transpose 37", "transpose 1.5", "seek", "seek -1", "seek NaN", "seek 1e9", "compute x", "load\n{}"]) {
     assert(json(ask(wrong)).error, wrong);
   }
   ask("play");
@@ -98,6 +99,45 @@ test("the program plays what takes no notes, and keeps the file for the others",
   assert.equal(back.melody, null);
   assert.deepEqual(back.file.parts, file.parts);
   assert(back.length > 0);
+});
+
+test("the program puts an effect behind the instrument, and compares both", async () => {
+  const ask = await begin();
+  const { effects } = json(ask("catalog"));
+  assert(effects.length >= 7 && effects.every(({ text }) => text !== ""));
+  const reverb = effects.find(({ name }) => name === "reverb");
+  const { effect, isWith } = json(ask(`effect reverb\n${reverb.presets[2].id}`));
+  assert.deepEqual([effect.name, effect.preset, isWith], ["reverb", reverb.presets[2].id, true]);
+  assert.equal(effect.controls.length, effect.values.length);
+  assert(effect.controls.every(({ heading }) => heading !== ""));
+  const { effect: changed, instrument } = json(ask("set effect decay = 7"));
+  const at = effect.controls.findIndex(({ name }) => name === "decay");
+  assert.deepEqual(changed.values[at], [[[7, "seconds"], effect.values[at][0][1]]]);
+  assert(instrument.values.flat().every(([present, preset]) => String(present) === String(preset)));
+  ask("play");
+  const louder = () => {
+    const printed = ask("compute 9600");
+    return json(printed.subarray(0, printed.indexOf(0x0a))).louder;
+  };
+  assert.equal(louder(), null);
+  for (let piece = 0; piece < 20; piece += 1) louder();
+  assert(louder() > 0);
+  const { isWith: isHeard, louder: last } = json(ask("with off"));
+  assert(!isHeard && last > 0);
+  assert.equal(json(ask("effect limiter\n")).louder, null);
+  assert.equal(json(ask("equal on")).isEqual, true);
+  assert.equal(json(ask("effect")).effect, null);
+  assert.equal(louder(), null);
+});
+
+test("the page says what an effect does to the loudness", () => {
+  assert.equal(told(null, false, false), "Play it to see how loud it is.");
+  assert.equal(told(null, false, true), "Listening to how loud it is.");
+  assert.equal(told(3.21, false, true), "With the effect: 3.2 dB louder.");
+  assert.equal(told(-0.04, true, true), "As loud with the effect as without it.");
+  assert.equal(told(-2, true, true), "With the effect: 2.0 dB quieter. This is evened out.");
+  assert.equal(told(40, true, true), "With the effect: 40.0 dB louder.");
+  assert.equal(told(-40, true, true), "With the effect, almost nothing is left.");
 });
 
 test("the page says what a file has, and what is played of it", () => {

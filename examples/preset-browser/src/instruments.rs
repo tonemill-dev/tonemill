@@ -324,12 +324,14 @@ impl Instrument {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use tonemill::SampleRate;
     use tonemill::node::{Session, Signal};
     use tonemill::parameter::Values;
 
     use super::*;
+    use crate::engine::types;
+    use crate::text::{Described, Sound};
 
     /// Presets and parameters appear on the page by themselves, but an instrument has to be named here.
     #[test]
@@ -358,33 +360,32 @@ mod tests {
 
     /// A heading that names nothing would leave its controls under another one, and nobody would see
     /// why.
+    pub(crate) fn check_headings(node: &'static str, headings: &[(&str, &str)]) {
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        let described = Described::new(&Sound::new(node), &types(), &session);
+        let described = described.expect("defaults that fit");
+        let lists = described.lists().into_iter();
+        let all: Vec<_> = lists.flat_map(|(_, list)| list.iter()).collect();
+        let place = |name: &str| all.iter().position(|one| one.name() == name);
+        let places: Vec<_> = headings.iter().map(|(name, _)| place(name)).collect();
+        assert_eq!(places[0], Some(0), "{node}");
+        assert!(
+            places.is_sorted() && places.iter().all(Option::is_some),
+            "{node}: {places:?}"
+        );
+    }
+
     #[test]
     fn headings_and_suggestions_name_what_is_there() {
-        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
         for instrument in INSTRUMENTS {
-            let mut types = Registry::<f32>::new();
-            (instrument.add)(&mut types).expect("a type of its own");
-            let settings = types.settings(instrument.name).expect("the type itself");
-            let node = types.describe(instrument.name, &Values::new(), &session);
-            let node = node.expect("defaults that fit");
-            let all: Vec<_> = settings.iter().chain(node.parameters().iter()).collect();
-            let places: Vec<_> = instrument
-                .headings
-                .iter()
-                .map(|(name, _)| all.iter().position(|one| one.name() == *name))
-                .collect();
-            assert_eq!(places[0], Some(0), "{}", instrument.name);
-            assert!(
-                places.is_sorted() && places.iter().all(Option::is_some),
-                "{places:?}"
-            );
+            check_headings(instrument.name, instrument.headings);
 
             for (_, heading) in instrument.headings {
                 let melody = heading.split(['“', '”']).nth(1);
                 assert!(melody.is_none_or(|name| instrument.melody(name).is_some()));
             }
 
-            let mut presets = types.presets(instrument.name).expect("the type itself");
+            let mut presets = types().presets(instrument.name).expect("the type itself");
             presets.push(Preset::new("", ""));
             for (about, melody) in instrument.suggestions {
                 // An id that is also a category would bring the melody to all of that category.
