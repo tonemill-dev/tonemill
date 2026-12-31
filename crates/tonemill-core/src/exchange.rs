@@ -665,6 +665,10 @@ impl<S: Sample> Transition<S> {
         };
         for (_, wiring) in &mut self.first.wiring {
             wiring.settle_entrances(applies_with);
+            wiring.settle_ends(|coming| match coming {
+                Some(coming) if coming.fade.edit == self.number => self.moment + coming.delay,
+                coming => fades.first(coming),
+            });
         }
         self.first.exchange(schedule);
         for turn in &self.turns {

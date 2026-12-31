@@ -1811,6 +1811,25 @@ impl Plan {
     }
 }
 
+/// Lets each end that an edit [brings forward](Coming::brings_forward) stay where the one before it is, if that
+/// comes first. That one is the entry before it, as edges to one place are next to each other, the oldest first.
+///
+/// If that one is over, it is not there any more, and the entry before this one belongs to another place. Copying its
+/// [`Coming`] does no harm: the end is the oldest entry of its own place then, with silence under it, so it makes no
+/// difference when it begins.
+fn settle_ends<'a>(
+    entries: impl Iterator<Item = &'a mut Option<Coming>>,
+    first: impl Fn(Option<Coming>) -> u64,
+) {
+    let mut before = None;
+    for own in entries {
+        if own.is_some_and(|own| own.brings_forward) && first(before) <= first(*own) {
+            *own = before;
+        }
+        before = *own;
+    }
+}
+
 impl<S: Sample> Wiring<S> {
     /// The first sample at which something reaches the inputs for sound of a new node. `None` if nothing
     /// leads there.
@@ -1911,6 +1930,22 @@ impl<S: Sample> Wiring<S> {
             if self.lags[0].samples == 0 {
                 self.lags[0].arrival.coming = None;
             }
+        }
+    }
+
+    /// Lets what an edit has taken away end at the earlier one of two samples, if another one has lowered the lag
+    /// of the node since then. `first` says when something begins. Notes have no shares, so there the first end
+    /// counts in any case.
+    pub(crate) fn settle_ends(&mut self, first: impl Fn(Option<Coming>) -> u64) {
+        let steered = self.steered.iter_mut();
+        settle_ends(steered.map(|edge| &mut edge.arrival.coming), &first);
+        for edges in &mut self.inputs.cv {
+            let edges = edges.iter_mut();
+            settle_ends(edges.map(|edge| &mut edge.arrival.coming), &first);
+        }
+        for input in &mut self.inputs.audio {
+            let edges = input.edges.iter_mut();
+            settle_ends(edges.map(|edge| &mut edge.arrival.coming), &first);
         }
     }
 

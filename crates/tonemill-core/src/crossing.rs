@@ -708,6 +708,7 @@ impl Edited {
                 } else {
                     Entrance::Fades.after(came)
                 },
+                brings_forward: false,
             });
             lags.push(Lag {
                 samples: lag,
@@ -745,18 +746,20 @@ impl Edited {
                     Some((way, entrance)) => (Some(way), entrance),
                     None => (None, Entrance::Fades),
                 };
-                // If the lag falls, what was taken away before that ends earlier as well.
+                // If the lag falls, what was taken away before that can end earlier as well. That depends on
+                // when both edits apply, so the audio side finds it out.
                 let last = part.link(place).and_then(|link| link.layers.last());
-                let ends_earlier = way.is_none()
+                let brings_forward = way.is_none()
                     && part.lag < before.lag(reader)
-                    && last.is_some_and(|last| last.begin() > self.fade.sample + part.lag);
-                if part.present(place) != way.as_ref() || ends_earlier {
+                    && last.is_some_and(|last| last.way.is_none() && last.coming.is_some());
+                if part.present(place) != way.as_ref() || brings_forward {
                     changes.push(Rewired {
                         reader,
                         place,
                         way,
                         entrance,
                         delay: part.lag,
+                        brings_forward,
                     });
                 }
             }
@@ -792,6 +795,7 @@ impl Edited {
                     way: None,
                     entrance: Entrance::Fades,
                     delay: part.lag,
+                    brings_forward: false,
                 }));
             }
         }
@@ -811,6 +815,7 @@ impl Edited {
             fade,
             delay,
             entrance,
+            brings_forward: new.brings_forward,
         };
         link.push(new.way, coming);
     }
@@ -826,6 +831,9 @@ struct Rewired {
     entrance: Entrance,
     /// How many samples after the edit the sound of its moment reaches the place.
     delay: u64,
+    /// Nothing led there before this edit either; it only lets the end of what was there [come
+    /// sooner](Coming::brings_forward).
+    brings_forward: bool,
 }
 
 /// Which of the new nodes hear sound that was there before them, also through others. What an input
