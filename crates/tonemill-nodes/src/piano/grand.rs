@@ -101,6 +101,12 @@ pub(super) const DULL: f64 = 3.4;
 /// A partial that moves the soundboard by less than this is weaker by what is missing, where 1 is usual.
 /// More lets the board swallow more of them, so the keys are less alike. At 0 it gives all of them back.
 pub(super) const LEFT: f64 = 0.93;
+/// By which part of a circle the partials of a key are ahead of those an octave below. Near a whole number,
+/// such as 0, a lower note takes the first partial away from the one an octave above it, and a pattern of
+/// octaves sounds as if through a flanger. Towards the middle between two whole numbers octaves keep the
+/// most of it. Other intervals follow as well: what helps octaves and low fifths takes some from twelfths,
+/// and single fifths around the middle of the keyboard lose most of one partial that they share.
+pub(super) const TURNED: f64 = 0.4;
 
 // How a note rings. The strings of a key pull at the bridge together, and lose their sound fast. As they
 // are not tuned quite alike, some of it is left that hardly moves the bridge, and lasts.
@@ -234,7 +240,7 @@ pub(super) const FAR_WIDTH: f64 = 0.35;
 // How loud it is.
 
 /// The level of a note at full velocity. More leaves less room for chords.
-pub(super) const LOUD: f64 = 0.0715;
+pub(super) const LOUD: f64 = 0.060;
 /// How many times 6 dB a note is quieter at half the velocity. More makes the piano livelier, and harder
 /// to play evenly.
 pub(super) const DYNAMICS: f64 = 1.1;

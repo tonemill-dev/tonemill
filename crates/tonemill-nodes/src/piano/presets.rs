@@ -96,7 +96,7 @@ fn mix() -> Vec<Preset> {
         .with_value(DECAY, Plain(0.35))
         .with_value(DAMPING, Ratio(0.85))
         .with_value(RINGING_ALONG, Decibels(-24.0))
-        .with_value(LEVEL, Decibels(2.0)),
+        .with_value(LEVEL, Decibels(1.0)),
         piano(
             "narrow-and-even",
             "Narrow and even",
@@ -175,7 +175,7 @@ fn character() -> Vec<Preset> {
         .with_value(DECAY, Plain(0.4))
         .with_value(DAMPING, Ratio(0.6))
         .with_value(TUNING, Semitones(12.0))
-        .with_value(LEVEL, Decibels(3.5)),
+        .with_value(LEVEL, Decibels(3.3)),
     ]
 }
 

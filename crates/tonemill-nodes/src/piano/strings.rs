@@ -269,8 +269,8 @@ struct Strings<'a> {
 
 /// A partial of a key.
 struct Partial {
-    /// How strong the force is with which it pulls at the bridge, against the string.
-    force: f64,
+    /// The force with which it pulls at the bridge, and by what angle that is ahead of the string.
+    force: Point,
     /// Its level in the middle against that force, at first and when the attack is over, and for an ear
     /// while it judges how loud a note is.
     levels: [f64; 2],
@@ -490,7 +490,7 @@ impl Strings<'_> {
         // The wave comes from the other end of the string, where each second partial is upside down.
         let way = if partial % 2 == 0 { -1.0 } else { 1.0 };
         Partial {
-            force: way * force,
+            force: Point::at(way * force, TAU * grand::TURNED * self.octaves),
             levels: [force * middle.level(); 2],
             // The strings themselves are heard as well, and swing with the soundboard or against it.
             heard: force * (crossed + close).level() * crate::strike::heard(hertz),
@@ -761,11 +761,11 @@ struct Ways(Box<[[FourWays; 2]]>);
 struct FourWays {
     places: Points<f64>,
     turns: Points<f64>,
-    /// How much the hammer moves each one, how much each one moves the string under it, and how strongly
-    /// each one pulls at the bridge.
+    /// How much the hammer moves each one, how much each one moves the string under it, and how each
+    /// one pulls at the bridge.
     struck: Four<f64>,
     gives: Four<f64>,
-    force: Four<f64>,
+    force: Points<f64>,
 }
 
 impl Ways {
@@ -781,7 +781,7 @@ impl Ways {
             turns: Points::ZERO,
             struck: Four::ZERO,
             gives: Four::ZERO,
-            force: Four::ZERO,
+            force: Points::ZERO,
         };
         let mut ways = Self(vec![[still; 2]; count.clone().count().div_ceil(8)].into());
         for way in count {
@@ -790,7 +790,10 @@ impl Ways {
             four.turns.set(lane, Point::at(1.0, TAU * hertz / steps));
             four.struck.0[lane] = struck;
             four.gives.0[lane] = 2.0 * struck / (mass * TAU * hertz * steps);
-            four.force.0[lane] = partials.get(way).map_or(0.0, |partial| partial.force);
+            let force = partials
+                .get(way)
+                .map_or(Point::ZERO, |partial| partial.force);
+            four.force.set(lane, force);
         }
         ways
     }
@@ -799,7 +802,7 @@ impl Ways {
         let mut sums = [Four::ZERO; 2];
         for ways in &self.0 {
             for (ways, sum) in ways.iter().zip(&mut sums) {
-                *sum += ways.places.up * ways.force;
+                *sum += ways.places.by(ways.force).up;
             }
         }
         let [one, other] = sums;
@@ -837,9 +840,10 @@ impl Ways {
 
     /// The force of each partial at the bridge, across and up.
     fn ends(&self) -> impl Iterator<Item = [f64; 2]> {
-        let forces = self.fours().flat_map(|ways| ways.force.0);
-        let ends = self.places().zip(forces);
-        ends.map(|(place, force)| [place.across * force, place.up * force])
+        let ends = self
+            .fours()
+            .flat_map(|ways| ways.places.by(ways.force).each());
+        ends.map(|end| [end.across, end.up])
     }
 
     fn fours(&self) -> impl Iterator<Item = &FourWays> {
