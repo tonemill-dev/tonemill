@@ -2288,7 +2288,7 @@ impl<S: Sample> Reference<'_, S> {
     /// stored before, and where there is nothing, it stays as it was.
     fn held_cv(&self, world: &World<S>, player: usize, step: usize, before: S) -> S {
         // The core keeps no more for one control step. It makes one of the two oldest, and rounds.
-        const KEPT: usize = 4;
+        const KEPT: usize = 16;
         let (mut value, mut count) = (before, 0);
         for (storer, samples) in stored_for(world, player) {
             let own = &world.players[storer];
