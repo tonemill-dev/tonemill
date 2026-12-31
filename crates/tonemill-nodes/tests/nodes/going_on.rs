@@ -11,7 +11,7 @@ use tonemill_core::{Audio, AudioMut, Flicks, Layout, math};
 use tonemill_nodes::basic::{gain, meter};
 use tonemill_nodes::compressor::{self, Detector};
 use tonemill_nodes::control::follower;
-use tonemill_nodes::{equalizer, limiter, registry, synthesizer};
+use tonemill_nodes::{equalizer, limiter, piano, registry, synthesizer};
 
 use crate::every_instrument::start;
 use crate::support::{db, noise, number, rate, sine};
@@ -445,5 +445,36 @@ fn an_instrument_keeps_its_notes_where_it_changes_places_with_another() {
     let (heard, _) = play_edits(&silence, &graph, edits, Some(first));
     let (left, _) = play_edits(&silence, &graph, vec![], Some(first));
     assert!(levels(&left)[MOMENT..].iter().all(|level| *level > -40.0));
+    assert!(heard == left, "its sound changes");
+}
+
+/// Something else begins to listen to a piano while its hammer still waits.
+#[test]
+fn a_hammer_that_waits_still_arrives_after_an_edit() {
+    let late = NodeSpec::new(piano::NAME).with_value(piano::LOOSE_TIMING, Seconds(0.02));
+    let mut graph = Graph::default();
+    graph
+        .nodes
+        .extend([(EFFECT, late), (SINK, NodeSpec::new(sink::NAME))]);
+    let edge = Edge::new((EFFECT, piano::OUT), (SINK, sink::IN));
+    graph.edges.insert(EdgeId::new(6), edge);
+    let silence = vec![0.0; 9_600];
+    let (left, _) = play_edits(&silence, &graph, vec![], Some(EFFECT));
+    let arrives = left.iter().position(|one| *one != 0.0).expect("a sound");
+    assert!(arrives > 96, "{arrives}");
+    let node = NodeSpec::new(meter::NAME);
+    let add = Change::AddNode {
+        id: SOURCE,
+        node,
+        group: None,
+    };
+    let edge = Edge::new((EFFECT, piano::OUT), (SOURCE, meter::IN));
+    let listen = Change::AddEdge {
+        id: EdgeId::new(7),
+        edge,
+        group: None,
+    };
+    let edits = vec![(arrives / 2, vec![add, listen])];
+    let (heard, _) = play_edits(&silence, &graph, edits, Some(EFFECT));
     assert!(heard == left, "its sound changes");
 }

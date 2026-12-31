@@ -188,6 +188,10 @@ Switches and notation programs change the pedal in a few hundredths of a second,
 
 Many uprights can let a strip of felt down between hammers and strings. Here a parameter does it for every kind, from none to twice as thick as usual. It makes the hammers softer and the notes quieter, and the knock goes along. Hard strikes are brighter than soft ones, and a second parameter says how much, from none to about twice what recorded grands have. Half of its way is usual. It leaves the level alone, and a strike of middle strength keeps its color.
 
+Nobody strikes the notes of a chord at quite the same time. So each hammer arrives a little late, by chance and by no more than a parameter says, from nothing to 20 ms. The usual value is half a millisecond, which nobody hears as time: it lets the partials that notes share meet in another way at each strike. Only the hammer waits. The key, its dampers and the pedal follow the notes at once, so nothing is held or lost because of it, and there is no latency. Each render of a piece has the same chance.
+
+A second parameter lets the strength of each note be off by chance, by up to 30 percent of what was played. Usually it is nothing. A soft note is off by as small a part as a loud one, so none gets lost, and none gets stronger than the strongest strike.
+
 The hardness of the felt, the noise of the hammer, the strip of felt and what velocity does act at the strike. Timbre begins when the hammer has left the strings, and gets to where it is to be within some milliseconds.
 
 The C in the middle is in the middle, in the attack and after it. Seat, distance and width say from where one hears the piano, and in mono nothing is lost.

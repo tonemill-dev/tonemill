@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use tonemill_core::graph::NodeSpec;
 use tonemill_core::node::Session;
 use tonemill_core::profile::{Fidelity, Profile};
-use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
+use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, SampleRate, math};
 use tonemill_nodes::control::slow_oscillator;
 use tonemill_nodes::piano::{self, ComputingRate, Kind, Piano, Seat};
@@ -22,6 +22,7 @@ const HZ: u32 = 48_000;
 /// Control steps in a second.
 const SECOND: usize = 1_500;
 
+/// A piano whose hammers arrive at the samples of their notes.
 fn with_knock() -> Rig<f64> {
     at_rate(HZ)
 }
@@ -37,7 +38,8 @@ fn session(hz: u32) -> Session {
 fn in_session<S: Sample>(session: Session) -> Rig<S> {
     /// All tests play one piano, as it takes a while to make one.
     static PIANO: LazyLock<Piano> = LazyLock::new(Piano::default);
-    Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO)
+    let rig = Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO);
+    rig.with(piano::LOOSE_TIMING, Seconds(0.0))
 }
 
 /// Without the knock of the hammer, so that only strings are heard.
@@ -765,6 +767,198 @@ fn a_soft_strike_does_not_silence_a_loud_note() {
     assert!((many - one).abs() < 4.0, "{many}, {one}");
 }
 
+/// Hammers of a chord arrive one by one, none too early or too late, and in the same way each time, also at half the
+/// rate. At 0 they
+/// arrive with their notes.
+#[test]
+fn hammers_can_be_late_by_chance() {
+    const LATE: f64 = 0.02;
+    let arrives = |late: f64, rate: ComputingRate| {
+        (0..10_u8)
+            .map(|note| {
+                let rig = with_knock().with(piano::LOOSE_TIMING, Seconds(late));
+                let rig = rig.set(piano::COMPUTING_RATE, rate);
+                let start = start(note.into(), 40.0 + 5.0 * f64::from(note), 0.8);
+                let sound = play(rig, 0.1, &[(SECOND / 50, start)]);
+                let first = sound.iter().position(|one| *one != 0.0);
+                number(first.expect("a sound")) / f64::from(HZ)
+            })
+            .collect::<Vec<_>>()
+    };
+    let [exact, once, again] =
+        [0.0, LATE, LATE].map(|late| arrives(late, ComputingRate::ByQuality));
+    assert_eq!(once, again);
+    let half = arrives(LATE, ComputingRate::Half);
+    let differs = |(full, half): (&f64, &f64)| (full - half).abs();
+    assert!(
+        once.iter().zip(&half).map(differs).all(|by| by < 0.0002),
+        "{half:?}"
+    );
+    let late: Vec<_> = once
+        .iter()
+        .zip(exact)
+        .map(|(late, exact)| late - exact)
+        .collect();
+    assert!(
+        late.iter().all(|late| (0.0..=LATE).contains(late)),
+        "{late:?}"
+    );
+    let first = late.iter().copied().fold(LATE, math::min);
+    let last = late.iter().copied().fold(0.0, math::max);
+    assert!(last - first > 0.5 * LATE, "{late:?}");
+}
+
+/// A key that is struck again while its strings ring is damped by the hammer, and so not before that arrives. Until then
+/// the hammer of a strike shortly before stays there.
+#[test]
+fn a_late_hammer_leaves_the_strings_alone_until_it_arrives() {
+    const LAST: usize = SECOND / 2;
+    let rig = |rate| {
+        let rig = with_knock().with(piano::LOOSE_TIMING, Seconds(0.02));
+        rig.set(piano::COMPUTING_RATE, rate)
+    };
+    let strike = |step, id| (step, start(id, 60.0, 0.8));
+    let first = strike(0, 1);
+    for rate in [ComputingRate::Whole, ComputingRate::Half] {
+        for id in 2..8 {
+            let last = strike(LAST, id);
+            let sound = |events: &[_]| play(rig(rate), 0.6, events);
+            let alone = sound(&[last]);
+            let arrives = alone.iter().position(|sample| *sample != 0.0);
+            let arrives = arrives.expect("a sound");
+            for before in [&[first][..], &[first, strike(LAST - SECOND / 60, id + 10)]] {
+                let without = sound(before);
+                let with = sound(&[before, &[last]].concat());
+                let mut pairs = without.iter().zip(&with);
+                let differs = pairs.position(|(one, other)| (one - other).abs() > 0.0);
+                let differs = differs.expect("a strike");
+                // The strings follow in control steps.
+                let step = 32;
+                assert!(
+                    differs + step > arrives,
+                    "{rate:?}, {} before: {differs}, {arrives}",
+                    before.len()
+                );
+            }
+        }
+    }
+}
+
+/// Notes that are played alike differ in strength, by no more than is asked, soft ones too. The strongest get no
+/// stronger.
+#[test]
+fn notes_can_be_uneven_by_chance() {
+    let levels = |off: f64, velocity: f64| {
+        (0..12)
+            .map(|id| {
+                let rig = with_knock().with(piano::LOOSE_STRENGTH, Ratio(off));
+                mean(&play(rig, 0.3, &[(0, start(id, 60.0, velocity))]))
+            })
+            .collect::<Vec<_>>()
+    };
+    for velocity in [0.05, 0.5, 1.0] {
+        let exact = levels(0.0, velocity)[0];
+        let [weakest, strongest] =
+            [0.8, 1.2].map(|by| levels(0.0, math::min(by * velocity, 1.0))[0]);
+        let uneven = levels(0.2, velocity);
+        let is_within = |level: &f64| (weakest - 0.01..=strongest + 0.01).contains(level);
+        assert!(uneven.iter().all(is_within), "{velocity}: {uneven:?}");
+        let lowest = uneven.iter().copied().fold(exact, math::min);
+        assert!(
+            exact - lowest > 0.5 * (exact - weakest),
+            "{velocity}: {uneven:?}"
+        );
+    }
+    // Also where velocity counts for nothing.
+    let even = |id| {
+        let rig = with_knock().with(piano::VELOCITY, Ratio(0.0));
+        let rig = rig.with(piano::LOOSE_STRENGTH, Ratio(0.3));
+        mean(&play(rig, 0.3, &[(0, start(id, 60.0, 0.5))]))
+    };
+    assert!((even(1) - even(2)).abs() > 0.1);
+}
+
+/// A key that is up again before its hammer has arrived gives a short note, as with any quick touch, and
+/// nothing of it stays.
+#[test]
+fn a_key_can_be_up_before_its_hammer_arrives() {
+    let sound = |late: f64| {
+        let rig = with_knock().with(piano::LOOSE_TIMING, Seconds(late));
+        let events = (0..10_u8).flat_map(|note| {
+            let (id, pitch) = (note.into(), 40.0 + 4.0 * f64::from(note));
+            [(0, start(id, pitch, 0.8)), (1, end(id))]
+        });
+        play(rig, 4.0, &events.collect::<Vec<_>>())
+    };
+    let [exact, late] = [0.0, 0.02].map(sound);
+    let level = |sound: &[f64], from| mean(part(sound, from, 0.1));
+    assert!((level(&late, 0.03) - level(&exact, 0.03)).abs() < 3.0);
+    assert!(level(&late, 1.0) < level(&late, 0.03) - 30.0);
+    assert!(level(&late, 3.8) < -100.0);
+}
+
+/// The first partials of the upper note of some octaves, as powers, when the lower note of them is struck, the upper one or
+/// both. Each octave is held for some control steps, and the numbers of the notes begin at one of these.
+struct Octaves {
+    kind: Kind,
+    lows: Vec<u8>,
+    held: usize,
+    pause: usize,
+    count: usize,
+}
+
+impl Octaves {
+    fn powers(&self, has: [bool; 2], late: f64, first: usize) -> Vec<Vec<f64>> {
+        let every = self.held + self.pause;
+        let seconds = |steps: usize| number(steps) / number(SECOND);
+        let mut notes = Vec::new();
+        for (place, low) in (0..).zip(self.lows.iter().copied()) {
+            let from = place * every;
+            for (which, note) in [low, low + 12].into_iter().enumerate() {
+                if has[which] {
+                    let id = (first + 2 * place + which) as u64;
+                    notes.push((from, start(id, note.into(), 0.6)));
+                    notes.push((from + self.held, end(id)));
+                }
+            }
+        }
+        let rig = of(self.kind)
+            .with(piano::DAMPING, Ratio(1.0))
+            .with(piano::LOOSE_TIMING, Seconds(late));
+        let sound = sides(rig, seconds(every * self.lows.len()), &notes);
+        let power = |(place, low): (usize, &u8)| {
+            let levels = sound.each_ref().map(|side| {
+                let long = seconds(self.held) - 0.03;
+                let heard = part(side, seconds(place * every) + 0.03, math::min(long, 0.25));
+                partials(heard, f64::from(*low) + 12.0, self.count)
+            });
+            let sum = |partial: usize| -> f64 {
+                let gains = levels.iter().map(|side| math::db_to_gain(side[partial]));
+                gains.map(|gain| gain * gain).sum()
+            };
+            (0..self.count).map(sum).collect()
+        };
+        self.lows.iter().enumerate().map(power).collect()
+    }
+
+    /// How loud each partial is against what both notes give by themselves, for some times that both are struck.
+    fn colors(&self, late: f64, strikes: usize) -> Vec<Vec<f64>> {
+        let [lower, upper] = [[true, false], [false, true]].map(|has| self.powers(has, 0.0, 0));
+        let strike = |strike: usize| {
+            let both = self.powers([true, true], late, 1_000 * strike);
+            let alone = lower.iter().zip(&upper);
+            let colors = both.iter().zip(alone).map(|(both, (lower, upper))| {
+                let partials = both.iter().zip(lower.iter().zip(upper));
+                partials
+                    .map(|(both, (lower, upper))| 10.0 * math::log10(both / (lower + upper)))
+                    .collect()
+            });
+            colors.collect::<Vec<_>>()
+        };
+        (0..strikes).flat_map(strike).collect()
+    }
+}
+
 /// Notes that are struck together share partials, and the lower one must not take them from the upper one.
 /// One hears that most where octaves come back at an even pace with the pedal down: as a flanger.
 #[test]
@@ -799,6 +993,28 @@ fn a_lower_note_leaves_the_upper_one_its_partials() {
             let what = format!("strike {strike}, {interval} semitones above {low}");
             within(least..10.0, more, &what);
         }
+    }
+}
+
+/// With hammers as late as they usually can be, each strike has a color of its own, and it is by chance whether the upper
+/// note keeps its first partial. It rarely loses most of it.
+#[test]
+fn late_hammers_rarely_take_the_upper_note_of_an_octave() {
+    const USUAL: f64 = 0.000_5;
+    for kind in KINDS {
+        let octaves = Octaves {
+            kind,
+            lows: (31..80).step_by(2).collect(),
+            held: SECOND / 5,
+            pause: SECOND / 10,
+            count: 1,
+        };
+        let colors = octaves.colors(USUAL, 6);
+        let firsts = || colors.iter().map(|color| color[0]);
+        let gone = firsts().filter(|level| *level < -6.0).count();
+        let gone = number(gone) / number(colors.len());
+        let weakest = firsts().fold(0.0, math::min);
+        assert!(gone < 0.03 && weakest > -9.0, "{kind:?}: {gone}, {weakest}");
     }
 }
 

@@ -11,11 +11,11 @@
 //! `tests/nodes/presets.txt` has to have with the added sound.
 
 use tonemill_core::preset::Preset;
-use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
+use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds, Semitones};
 
 use super::{
-    DAMPING, DECAY, DISTANCE, HARDNESS, LEVEL, NOISE, RINGING_ALONG, SEAT, STRETCH, Seat, TUNING,
-    VELOCITY, WIDTH,
+    DAMPING, DECAY, DISTANCE, HARDNESS, LEVEL, LOOSE_STRENGTH, LOOSE_TIMING, NOISE, RINGING_ALONG,
+    SEAT, STRETCH, Seat, TUNING, VELOCITY, WIDTH,
 };
 
 /// Every sound, sorted by category.
@@ -40,6 +40,8 @@ fn solo() -> Vec<Preset> {
         .with_value(DECAY, Plain(1.4))
         .with_value(DAMPING, Ratio(0.4))
         .with_value(RINGING_ALONG, Decibels(8.0))
+        .with_value(LOOSE_TIMING, Seconds(0.001))
+        .with_value(LOOSE_STRENGTH, Ratio(0.03))
         .with_value(LEVEL, Decibels(-2.0)),
         piano(
             "from-the-hall",
@@ -55,6 +57,7 @@ fn solo() -> Vec<Preset> {
         .with_value(DECAY, Plain(1.6))
         .with_value(DAMPING, Ratio(0.35))
         .with_value(RINGING_ALONG, Decibels(8.0))
+        .with_value(LOOSE_TIMING, Seconds(0.002))
         .with_value(LEVEL, Decibels(-0.5)),
         piano(
             "soft-and-close",
@@ -67,6 +70,8 @@ fn solo() -> Vec<Preset> {
         .with_value(NOISE, Decibels(9.0))
         .with_value(VELOCITY, Ratio(0.5))
         .with_value(RINGING_ALONG, Decibels(3.0))
+        .with_value(LOOSE_TIMING, Seconds(0.002))
+        .with_value(LOOSE_STRENGTH, Ratio(0.05))
         .with_value(LEVEL, Decibels(-2.5)),
     ]
 }
@@ -97,6 +102,7 @@ fn mix() -> Vec<Preset> {
         .with_value(DECAY, Plain(0.35))
         .with_value(DAMPING, Ratio(0.85))
         .with_value(RINGING_ALONG, Decibels(-24.0))
+        .with_value(LOOSE_TIMING, Seconds(0.0))
         .with_value(LEVEL, Decibels(0.1)),
         piano(
             "narrow-and-even",
@@ -112,6 +118,7 @@ fn mix() -> Vec<Preset> {
         .with_value(DECAY, Plain(0.6))
         .with_value(DAMPING, Ratio(0.7))
         .with_value(RINGING_ALONG, Decibels(-9.0))
+        .with_value(LOOSE_TIMING, Seconds(0.0))
         .with_value(LEVEL, Decibels(-1.5)),
     ]
 }
@@ -136,6 +143,8 @@ fn character() -> Vec<Preset> {
         .with_value(DECAY, Plain(0.55))
         .with_value(DAMPING, Ratio(0.25))
         .with_value(STRETCH, Semitones(0.15))
+        .with_value(LOOSE_TIMING, Seconds(0.006))
+        .with_value(LOOSE_STRENGTH, Ratio(0.12))
         .with_value(LEVEL, Decibels(1.5)),
         piano(
             "muted-strings",
@@ -151,6 +160,7 @@ fn character() -> Vec<Preset> {
         .with_value(DECAY, Plain(0.15))
         .with_value(DAMPING, Ratio(0.8))
         .with_value(RINGING_ALONG, Decibels(-24.0))
+        .with_value(LOOSE_TIMING, Seconds(0.0))
         .with_value(LEVEL, Decibels(2.8)),
         piano(
             "deep-and-huge",
@@ -163,6 +173,7 @@ fn character() -> Vec<Preset> {
         .with_value(NOISE, Decibels(-3.0))
         .with_value(DECAY, Plain(2.0))
         .with_value(TUNING, Semitones(-12.0))
+        .with_value(LOOSE_TIMING, Seconds(0.001))
         .with_value(LEVEL, Decibels(-2.5)),
         piano(
             "small-and-thin",
@@ -173,11 +184,13 @@ fn character() -> Vec<Preset> {
         .with_value(WIDTH, Ratio(0.15))
         .with_value(HARDNESS, Ratio(1.0))
         .with_value(NOISE, Decibels(4.0))
-        .with_value(VELOCITY, Ratio(0.5))
+        .with_value(VELOCITY, Ratio(0.3))
         .with_value(DECAY, Plain(0.4))
         .with_value(DAMPING, Ratio(0.6))
         .with_value(TUNING, Semitones(12.0))
-        .with_value(LEVEL, Decibels(2.2)),
+        .with_value(LOOSE_TIMING, Seconds(0.003))
+        .with_value(LOOSE_STRENGTH, Ratio(0.1))
+        .with_value(LEVEL, Decibels(1.4)),
     ]
 }
 
@@ -200,6 +213,7 @@ fn atmosphere() -> Vec<Preset> {
         .with_value(DECAY, Plain(4.0))
         .with_value(DAMPING, Ratio(0.0))
         .with_value(RINGING_ALONG, Decibels(12.0))
+        .with_value(LOOSE_TIMING, Seconds(0.004))
         .with_value(LEVEL, Decibels(-4.0)),
         piano(
             "shimmer",
@@ -216,6 +230,7 @@ fn atmosphere() -> Vec<Preset> {
         .with_value(RINGING_ALONG, Decibels(15.0))
         .with_value(TUNING, Semitones(12.0))
         .with_value(STRETCH, Semitones(0.1))
+        .with_value(LOOSE_TIMING, Seconds(0.003))
         .with_value(LEVEL, Decibels(-1.5)),
     ]
 }

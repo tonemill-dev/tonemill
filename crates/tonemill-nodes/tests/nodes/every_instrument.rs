@@ -7,7 +7,7 @@ use tonemill_core::control::ControlSide;
 use tonemill_core::data::{Data, DataId};
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
-use tonemill_core::unit::{Decibels, Ratio};
+use tonemill_core::unit::{Decibels, Ratio, Seconds};
 use tonemill_core::{
     Amount, Chord, Flicks, Layout, NoteAction, NoteChange, NoteId, Pitch, PitchClass, Sample,
     SampleRate, math,
@@ -26,10 +26,18 @@ use crate::support::noise;
 
 type Case<S> = (&'static str, fn(Session) -> Rig<S>);
 
-/// A piano whose strings all tests share, as it takes a while to make them.
+/// A piano whose strings all tests share, as it takes a while to make them. Its hammers arrive with the notes,
+/// and as strong as they say.
 fn piano<S: Sample>(session: Session) -> Rig<S> {
+    loose_piano(session, 0.0).still(piano::LOOSE_STRENGTH)
+}
+
+/// One whose hammers can be late by so many seconds, and uneven.
+fn loose_piano<S: Sample>(session: Session, late: f64) -> Rig<S> {
     static PIANO: LazyLock<Piano> = LazyLock::new(Piano::default);
-    Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO)
+    let rig = Rig::in_session::<Piano>(session, Layout::stereo()).sharing(&*PIANO);
+    rig.with(piano::LOOSE_TIMING, Seconds(late))
+        .still(piano::LOOSE_TIMING)
 }
 
 /// Every one of them, with settings that take other ways through it.
@@ -45,6 +53,12 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         ("small upright with felt", |session| {
             let upright = piano(session).set(piano::KIND, Kind::SmallUpright);
             upright.with(piano::FELT, Ratio(0.5))
+        }),
+        ("piano with loose timing", |session| {
+            loose_piano(session, 0.02)
+        }),
+        ("piano with loose timing at half the rate", |session| {
+            loose_piano(session, 0.02).set(piano::COMPUTING_RATE, ComputingRate::Half)
         }),
         ("struck", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
@@ -252,11 +266,13 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 17] = [
+const DIGESTS: [&str; 19] = [
     "piano: 1FE9DFA97B13E501",
     "piano with two voices: 4DCFED1A2D037ECE",
     "piano at half the rate: A51C02D276334DDD",
     "small upright with felt: 37ECA905D99143FF",
+    "piano with loose timing: E3D1D61E79FB6900",
+    "piano with loose timing at half the rate: AE7DEB9124E52142",
     "struck: 0234BEEF4F2DE0AD",
     "struck with two voices: 85450C3B0E5B3056",
     "struck with partials that build up: B62531BB695BD821",
@@ -354,13 +370,16 @@ fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
                     }
                 });
                 let first = 3 * step + sample;
+                // By chance its hammers are up to 20 ms late.
+                let is_loose = name.contains("loose");
+                let late = if is_loose { rate.hz() as usize / 50 } else { 0 };
                 let what = format!("{name} at {} Hz, {sample}", rate.hz());
                 for channel in &heard.sound {
                     let sounds = channel.iter().position(|one| *one != 0.0);
                     // A sine begins at 0, and its second sample is the first that is heard. At half the
                     // rate, a note begins at the next sample that is computed.
                     assert!(
-                        sounds.is_some_and(|sounds| (first..=first + 1).contains(&sounds)),
+                        sounds.is_some_and(|sounds| (first..=first + 1 + late).contains(&sounds)),
                         "{what}: {sounds:?} instead of {first}"
                     );
                     if rings_out {
