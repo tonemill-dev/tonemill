@@ -257,7 +257,11 @@ impl Crossing {
     }
 
     fn holds(rate: SampleRate) -> f64 {
-        let slope = math::tan(PI * grand::CROSSES / f64::from(rate.hz()));
+        /// At a sample rate without this pitch, what crosses would grow without end.
+        const HIGHEST: f64 = 0.45;
+
+        let crosses = math::min(grand::CROSSES / f64::from(rate.hz()), HIGHEST);
+        let slope = math::tan(PI * crosses);
         (slope - 1.0) / (slope + 1.0)
     }
 
