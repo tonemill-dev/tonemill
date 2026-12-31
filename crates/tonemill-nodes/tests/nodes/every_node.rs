@@ -19,6 +19,7 @@ use tonemill_nodes::noise::Noise;
 use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::{self, Saturation};
+use tonemill_nodes::stream::Stream;
 use tonemill_nodes::surf::Surf;
 
 use crate::every_instrument::start;
@@ -154,6 +155,9 @@ fn without_input<S: Sample>() -> Vec<Case<S>> {
         }),
         ("surf", |session, _| {
             Rig::in_session::<Surf>(session, Layout::stereo())
+        }),
+        ("stream", |session, _| {
+            Rig::in_session::<Stream>(session, Layout::stereo())
         }),
     ]
 }
@@ -479,7 +483,7 @@ fn jumps_of_parameters_leave_no_step() {
 /// A digest of what each node gives in `f32` and in *render*, in 5.1 or the largest layout that it
 /// supports, while everything moves. CI
 /// computes them on every platform. A change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 28] = [
+const DIGESTS: [&str; 29] = [
     "gain: D2D436493BE0F94C",
     "mix: 69C7211D748D98A9",
     "pan: E251508D6DE726D4",
@@ -508,6 +512,7 @@ const DIGESTS: [&str; 28] = [
     "combine: 425301F193BF9371",
     "noise: D3B0DC4175F07FF9",
     "surf: F59AD39D357C3E8A",
+    "stream: 25097BC90B6F5D18",
 ];
 
 /// FNV-1a of all bits.

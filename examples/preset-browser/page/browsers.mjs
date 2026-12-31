@@ -593,7 +593,7 @@ async function testEffects(browser, name) {
 
   // What takes no notes goes through an effect as well, and that rings out after it.
   await click("effect", "reverb");
-  for (const instrument of ["noise", "surf"]) {
+  for (const instrument of ["noise", "surf", "stream"]) {
     await click("panel", "instrument");
     await click("instrument", instrument);
     await click("panel", "effect");

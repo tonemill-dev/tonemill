@@ -96,6 +96,11 @@ saturation
   fuzz
   tape
   tube
+stream
+  calm-water
+  hardly-moving
+  over-stones
+  small-stream
 struck
   dark-gong
   deep-wood

@@ -20,6 +20,7 @@ use tonemill_nodes::noise::Noise;
 use tonemill_nodes::piano::{Piano, SUSTAIN_PEDAL};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
+use tonemill_nodes::stream::Stream;
 use tonemill_nodes::struck::{MATERIAL, Material, PARTIAL_LEVEL, PARTIALS, Struck};
 use tonemill_nodes::surf::Surf;
 use tonemill_nodes::synthesizer::{OWN_WAVE, START_PHASE, StartPhase, Synthesizer, WAVE, Waveform};
@@ -288,6 +289,11 @@ fn sounds_of_noise_are_about_equally_loud() {
 #[test]
 fn sounds_of_the_surf_are_about_equally_loud() {
     check_lasting::<Surf>(120, -13.0..-6.0);
+}
+
+#[test]
+fn sounds_of_running_water_are_about_equally_loud() {
+    check_lasting::<Stream>(120, -10.0..-3.0);
 }
 
 /// Low, middle and high keys count alike, as how long they ring differs most between them.

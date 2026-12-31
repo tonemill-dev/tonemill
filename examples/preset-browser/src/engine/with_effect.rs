@@ -276,10 +276,10 @@ fn the_measure_follows_what_a_listener_changes() {
     assert!(after.abs() < 0.5 * before, "{before}, {after}");
 }
 
-/// Noise and surf have no notes, so nothing rings. They must not go with it.
+/// Noise, surf and running water have no notes, so nothing rings. They must not go with it.
 #[test]
 fn what_is_as_good_as_silent_turns_nothing_down() {
-    for instrument in ["noise", "surf"] {
+    for instrument in ["noise", "surf", "stream"] {
         let mut engine = engine("sub-bass", "Slow line");
         select(&mut engine, instrument, "");
         put(&mut engine, "resonators", "");
@@ -399,9 +399,9 @@ fn an_effect_that_rings_hears_the_notes() {
     let heard = peak(&run(&mut engine, 500).channels[0]);
     assert!(heard > 0.001, "{heard}");
     engine.choose("Chords").expect("it is there");
-    // Noise and surf have no notes, and end all that were held.
+    // Noise, surf and running water have no notes, and end all that were held.
     engine.play().expect("a valid melody");
-    for instrument in ["noise", "surf"] {
+    for instrument in ["noise", "surf", "stream"] {
         select(&mut engine, "synthesizer", "");
         run(&mut engine, 1_000);
         select(&mut engine, instrument, "");

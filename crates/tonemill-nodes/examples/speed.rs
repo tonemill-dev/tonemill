@@ -37,7 +37,7 @@ use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Quantity, Ratio, Seconds};
 use tonemill_core::{Audio, AudioMut, Flicks, Layout, SampleRate};
 use tonemill_nodes::{
-    compressor, delay, equalizer, limiter, noise, registry, reverb, saturation, surf,
+    compressor, delay, equalizer, limiter, noise, registry, reverb, saturation, stream, surf,
 };
 
 const RATE: u32 = 48_000;
@@ -246,6 +246,7 @@ fn cases() -> Result<Vec<Case>, CurveError> {
         )
         .without_input(),
         Case::new("surf", NodeSpec::new(surf::NAME)).without_input(),
+        Case::new("stream", NodeSpec::new(stream::NAME)).without_input(),
     ]);
     Ok(cases)
 }

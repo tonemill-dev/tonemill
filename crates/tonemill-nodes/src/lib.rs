@@ -16,6 +16,7 @@ pub mod piano;
 pub mod resonators;
 pub mod reverb;
 pub mod saturation;
+pub mod stream;
 mod strike;
 pub mod struck;
 pub mod surf;
@@ -71,6 +72,7 @@ fn fill<S: Sample>() -> Result<Registry<S>, RegistryError> {
     types.insert(resonators::Resonators)?;
     types.insert(reverb::Reverb)?;
     types.insert(saturation::Saturation)?;
+    types.insert(stream::Stream)?;
     types.insert(struck::Struck)?;
     types.insert(surf::Surf)?;
     types.insert(synthesizer::Synthesizer::default())?;
