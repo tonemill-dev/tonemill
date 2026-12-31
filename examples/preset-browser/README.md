@@ -1,6 +1,6 @@
 # The preset browser
 
-A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. A node that makes noise without notes sounds from Play to Stop. The engine runs in the page as WebAssembly.
+A page that plays the instruments of [Tonemill](https://github.com/tonemill-dev/tonemill) one at a time. A melody or a MIDI file of one's own runs, transposed and from any place if one likes, while a listener goes through the presets, changes every value of the sound, and sees its waveform. A node that makes noise without notes sounds from Play to Stop. One effect at a time can follow the instrument, and be compared with the sound without it. The engine runs in the page as WebAssembly.
 
 ## Build and open
 
@@ -20,10 +20,12 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 | File | What it holds |
 |---|---|
 | `src/instruments.rs` | The list of instruments |
+| `src/effects.rs` | The list of effects, and whether the sound goes through one or it is added beside |
+| `src/loudness.rs` | How much louder the sound is with an effect |
 | `src/melodies.rs` | What they play, as data |
 | `src/midi.rs` | What a MIDI file says, checked and within bounds |
 | `src/score.rs` | Melodies and files as one list of steps in time |
-| `src/engine.rs` | A core with one instrument, and what changes while it plays |
+| `src/engine.rs` | A core with one instrument and one effect, and what changes while it plays |
 | `src/text.rs` | The sound as text |
 | `src/main.rs` | The commands with which the page asks for all this |
 | `src/state.rs`, `src/json.rs` | What the page is told |
@@ -35,7 +37,8 @@ On `main`, [a workflow](../../.github/workflows/pages.yml) publishes the page be
 | `page/midi.ts` | MIDI files: opening, choosing parts, removing |
 | `page/store.ts` | Where the browser keeps them |
 | `page/changes.ts` | The order in which changes happen |
-| `page/settings.ts` | The panel, built from what the engine says about its parameters |
+| `page/compare.ts` | With an effect, without it, and at equal loudness |
+| `page/settings.ts` | The panels, built from what the engine says about its parameters |
 
 Fonts, colors, sliders and the few system calls for the program are those of the [reports](../../docs/reports).
 
@@ -53,11 +56,21 @@ A file comes from the button “Open MIDI files”, or is dropped anywhere on th
 
 The engine reads the files, in `src/midi.rs`, and the page keeps them as they are in IndexedDB, behind the music: a file plays as soon as it is read. Only a slow device lets it wait, while the engine gets ready after the page opens, and the page then says so. It holds bytes, and many more of them than the few megabytes of text in the local storage. Where a browser forbids to keep them or has no room, they play until the page is closed, and the page says so. Private windows forget them when they are closed. The page asks the browser to keep them for good. Firefox asks the listener about that, and without a yes they stay as long as there is room. Safari forgets what a page keeps after a week of use without a visit to that page.
 
+## Effects
+
+The instrument goes through one effect, or the effect is added beside it, as behind a send. Which of the two a preset begins with follows from what it is made for: a hall that gives nothing but the room is beside the sound, a compressor has all of it. Both can be changed, and so can the level of the send.
+
+- **With and without** changes over within 10 ms, at the same place in the music. The effect goes on in the meantime, so its tail is there when it comes back.
+- **The difference in loudness** is that of the last seconds, weighted as the ear hears it. At equal loudness, the louder of the two is turned down by it, unless 40 dB or more lie between them.
+- **An effect with a second input**, which a producer would give another track, listens to the sound itself.
+- **Stop** ends the notes, and the effect rings out. A second press silences it.
+
 ## Adding to it
 
-- **A preset** or **a parameter** of an instrument needs nothing here. Both appear by themselves.
+- **A preset** or **a parameter** of an instrument or an effect needs nothing here. Both appear by themselves.
 - **An instrument** needs an entry in the list in `src/instruments.rs`: its type, what it plays, and headings for its parameters.
 - **A node that takes no notes** and sounds by itself, as noise does, is an instrument as well. Its entry names the parameter for its level, which the page fades in and out with Play and Stop, and `NO_NOTES` as its melodies. Melody, place, tempo and transposition sleep while it is chosen.
+- **An effect** needs an entry in the list in `src/effects.rs`: its type and headings for its parameters, the level of its send if its presets give nothing but the effect, its second input if it has one, and the setting for its longest time if silence is not its end, as between two echoes.
 - **A melody that suits** a category, a preset, by its id, or the defaults can be named in the same entry. Without one, the page suggests nothing.
 - **A melody** needs an entry in `src/melodies.rs`, in the group where it is to be found. Its notes can bend, and change their pressure and timbre, and it can press the sustain pedal. An instrument that has such a pedal needs to name it in its entry. For all others, `src/engine.rs` holds the notes.
 
@@ -87,7 +100,8 @@ It holds every value that differs from the defaults of the instrument, whatever 
 - `[settings]` are settings of the node, and `[parameters]` are its parameters.
 - Units are written out. `silence` is a level of minus infinity.
 - `preset` says from which preset the sound came, by its id. It changes nothing. A preset of your own needs another id, which then stays, and a name.
-- What plays the sound is not part of it: melody, tempo, transposition and volume.
+- An effect follows in the same form below the line `[effect]`, and the text then begins with `Tonemill settings 2`. `way` and `send level` belong to the page: with `beside`, the effect goes into a send of that level, and otherwise all of the sound goes through it.
+- What plays the sound is not part of it: melody, tempo, transposition, volume, and whether the effect is left out.
 
 `src/text.rs` says how a text is read that is damaged, or from another version.
 

@@ -55,6 +55,9 @@ export class Player {
   readonly #heldDown: Loud;
   /// Where the melody is at the beginning of each piece that can be heard.
   #places: Passed[] = [];
+  /// By how many decibels it is louder with the effect. This is a mean over seconds, so it need not wait
+  /// until it is heard.
+  louder: number | null = null;
 
   constructor(listener: Listener) {
     this.#listener = listener;
@@ -155,6 +158,16 @@ export class Player {
     return this.#isOn && isSaid;
   }
 
+  /// Whether something can still be heard, or could a moment ago.
+  get isOn(): boolean {
+    return this.#isOn;
+  }
+
+  /// Whether there is still sound to come.
+  isRinging(): boolean {
+    return this.#isOn && this.#heard() < this.#loud;
+  }
+
   /// How many frames are computed. What the engine has answered by now holds from there on.
   get computed(): number {
     return this.#memory.end;
@@ -191,6 +204,7 @@ export class Player {
       this.#scope.add(piece.events);
       this.#places.push({ frame: piece.frame, place: piece.place });
       if (!piece.isSilent) this.#loud = piece.frame + piece.mono.length;
+      this.louder = piece.louder;
       if (piece.isHeldDown) this.#heldDown.add(piece.frame);
     } else if (message.kind === "missing") {
       console.warn(`${message.frames} samples were missing at the output`);

@@ -7,13 +7,15 @@
 //!
 //! | Command | Answer |
 //! |---|---|
-//! | `catalog` | All instruments with their presets and melodies |
-//! | `prepare` | The state, once no instrument takes long to select any more |
+//! | `catalog` | All instruments with their presets and melodies, and all effects |
+//! | `prepare` | The state, once nothing takes long to select any more |
 //! | `select <instrument>`, with a preset on the next line | The state |
+//! | `effect <effect>`, with a preset on the next line, or without an effect | The state |
+//! | `with <on or off>`, `equal <on or off>` | The state, with the effect or without it, and with both equally loud |
 //! | `load`, with a [`text`] from the next line on | The state, and what of the text does not count |
-//! | `set <name> = <value>`, as in a text | The state |
-//! | `reset <name>` | The state |
-//! | `text` | The sound as a text |
+//! | `set <part> <name> = <value>`, as in a text | The state |
+//! | `reset <part> <name>`, where a part is `instrument` or `effect` | The state |
+//! | `text` | The instrument and the effect as a text |
 //! | `look`, with a MIDI file from the next line on | Nothing, if it can be played |
 //! | `file`, with a MIDI file from the next line on | The state, with this file in the place of a melody |
 //! | `parts <numbers>` | The state, with only these parts of the file |
@@ -24,9 +26,11 @@
 //! All answers are JSON. That to a command which fails has a field `error`. A command is a text, but
 //! a file in it can be anything.
 
+mod effects;
 mod engine;
 mod instruments;
 mod json;
+mod loudness;
 mod melodies;
 mod midi;
 mod score;
@@ -40,7 +44,7 @@ use std::process::ExitCode;
 
 use tonemill::SampleRate;
 
-use engine::{Computed, Engine};
+use engine::{Computed, Engine, Part};
 use json::Json;
 
 thread_local! {
@@ -102,8 +106,7 @@ fn answer(engine: &mut Engine, command: &[u8]) -> Result<Vec<u8>, String> {
         "catalog" => return Ok(state::catalog(engine.types()).to_string().into_bytes()),
         "compute" => return Ok(sound(&engine.compute(number()?)?)),
         "text" => {
-            let text = engine.sound().write(&engine.described()?);
-            let text = Json::Object(vec![("text", Json::Text(text))]);
+            let text = Json::Object(vec![("text", Json::Text(engine.text()?))]);
             return Ok(text.to_string().into_bytes());
         }
         "prepare" => engine.prepare()?,
@@ -112,6 +115,14 @@ fn answer(engine: &mut Engine, command: &[u8]) -> Result<Vec<u8>, String> {
             let instrument = instrument.ok_or_else(|| format!("There is no “{argument}”."))?;
             engine.select(instrument, as_text(file)?)?;
         }
+        "effect" if argument.is_empty() => engine.select_effect(None, "")?,
+        "effect" => {
+            let effect = effects::find(argument);
+            let effect = effect.ok_or_else(|| format!("There is no “{argument}”."))?;
+            engine.select_effect(Some(effect), as_text(file)?)?;
+        }
+        "with" => engine.set_with(is_on(argument)?)?,
+        "equal" => engine.set_equal(is_on(argument)?)?,
         "load" => problems = engine.load(as_text(file)?)?,
         "look" => {
             engine.look(file)?;
@@ -125,9 +136,13 @@ fn answer(engine: &mut Engine, command: &[u8]) -> Result<Vec<u8>, String> {
         }
         "set" => {
             let (key, value) = argument.split_once('=').ok_or("A value is missing.")?;
-            problems = engine.set(key.trim(), value)?;
+            let (part, key) = part(key.trim())?;
+            problems = engine.set(part, key, value)?;
         }
-        "reset" => problems = engine.reset(argument)?,
+        "reset" => {
+            let (part, key) = part(argument)?;
+            problems = engine.reset(part, key)?;
+        }
         "play" => engine.play()?,
         "stop" => engine.stop()?,
         "melody" => engine.choose(argument)?,
@@ -138,6 +153,24 @@ fn answer(engine: &mut Engine, command: &[u8]) -> Result<Vec<u8>, String> {
         _ => return Err(format!("There is no command “{word}”.")),
     }
     Ok(state::state(engine, problems)?.to_string().into_bytes())
+}
+
+fn is_on(argument: &str) -> Result<bool, String> {
+    match argument {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("“{argument}” is not on or off.")),
+    }
+}
+
+/// To which part something belongs, and the rest of its name.
+fn part(key: &str) -> Result<(Part, &str), String> {
+    let (part, key) = key.split_once(' ').unwrap_or((key, ""));
+    match part {
+        "instrument" => Ok((Part::Instrument, key)),
+        "effect" => Ok((Part::Effect, key)),
+        _ => Err(format!("“{part}” is no part of the sound.")),
+    }
 }
 
 /// A line that says what belongs to the sound, and the sound itself.

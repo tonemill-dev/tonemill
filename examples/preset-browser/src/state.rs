@@ -1,4 +1,4 @@
-//! What the page is told about the instruments, and about the one that plays.
+//! What the page is told about the instruments and effects, and about those that play.
 
 use tonemill::data::Content;
 use tonemill::parameter::{Description, Kind, Number, Scale, Value};
@@ -6,14 +6,16 @@ use tonemill::preset::Preset;
 use tonemill::registry::Registry;
 use tonemill::unit::NoteValue;
 
+use crate::effects::EFFECTS;
 use crate::engine::{Computed, Engine, Opened, Reach, SPEEDS, TEMPOS, TRANSPOSITIONS};
-use crate::instruments::{INSTRUMENTS, Instrument};
+use crate::instruments::INSTRUMENTS;
 use crate::json::Json;
 use crate::midi::MOST_BYTES;
 use crate::score::Score;
-use crate::text::{At, Sound};
+use crate::text::{At, Described, Sound};
 
-/// All instruments with their presets and melodies, and the lengths of notes that have a name.
+/// All instruments with their presets and melodies, all effects, and the lengths of notes that have a
+/// name.
 pub(crate) fn catalog(types: &Registry<f32>) -> Json {
     let instruments = INSTRUMENTS.iter().map(|instrument| {
         let suggestion = |preset: &Preset| {
@@ -21,14 +23,10 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
             ("melody", melody.map_or(Json::Null, Json::text))
         };
         let presets = types.presets(instrument.name).unwrap_or_default();
-        let presets = presets.iter().map(|preset| {
-            Json::Object(vec![
-                ("id", Json::text(&*preset.id)),
-                ("name", Json::text(&*preset.name)),
-                ("category", Json::text(&*preset.category)),
-                ("text", Json::text(&*preset.text)),
-                suggestion(preset),
-            ])
+        let presets = presets.iter().map(|one| {
+            let mut told = preset(one);
+            told.push(suggestion(one));
+            Json::Object(told)
         });
         let melodies = instrument.melodies.iter().map(|melody| {
             Json::Object(vec![
@@ -51,6 +49,19 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
             ("melodies", Json::list(melodies)),
         ])
     });
+    let effects = EFFECTS.iter().map(|effect| {
+        let presets = types.presets(effect.name).unwrap_or_default();
+        let presets = presets.iter().map(|one| Json::Object(preset(one)));
+        Json::Object(vec![
+            ("name", Json::text(effect.name)),
+            (
+                "text",
+                Json::text(types.text(effect.name).unwrap_or_default()),
+            ),
+            ("note", Json::text(effect.note)),
+            ("presets", Json::list(presets)),
+        ])
+    });
     let notes = NoteValue::ALL.iter().map(|value| {
         Json::list([
             Json::text(value.to_string()),
@@ -59,6 +70,7 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
     });
     Json::Object(vec![
         ("instruments", Json::list(instruments)),
+        ("effects", Json::list(effects)),
         ("notes", Json::list(notes)),
         ("tempos", Json::list(TEMPOS.map(Json::from))),
         ("speeds", Json::list(SPEEDS.map(Json::from))),
@@ -70,40 +82,70 @@ pub(crate) fn catalog(types: &Registry<f32>) -> Json {
     ])
 }
 
-/// The sound with its controls and their values, and what the last command could not do.
-pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, String> {
-    let described = engine.described()?;
-    let (sound, instrument) = (engine.sound(), engine.sound().instrument);
-    let origin = Sound {
-        instrument,
-        values: engine.origin().clone(),
-    };
-    let (length, place) = engine.place();
+/// What people read about a preset.
+fn preset(preset: &Preset) -> Vec<(&'static str, Json)> {
+    vec![
+        ("id", Json::text(&*preset.id)),
+        ("name", Json::text(&*preset.name)),
+        ("category", Json::text(&*preset.category)),
+        ("text", Json::text(&*preset.text)),
+    ]
+}
+
+/// A sound with its controls, and for each of them its value and that of the sound where it began.
+fn node(
+    described: &Described,
+    sound: &Sound,
+    origin: &Sound,
+    headings: &[(&str, &'static str)],
+) -> Vec<(&'static str, Json)> {
     let mut heading = "";
     let (mut controls, mut values) = (Vec::new(), Vec::new());
-    for (descriptions, is_setting) in [(&described.settings, true), (&described.parameters, false)]
-    {
+    for (kin, descriptions) in described.lists() {
         for one in descriptions {
-            heading = heading_at(instrument, one.name()).unwrap_or(heading);
+            heading = heading_at(headings, one.name()).unwrap_or(heading);
             controls.push(control(one, heading));
             let places = (0..one.count().unwrap_or(1)).map(|place| {
                 let at = At {
                     name: one.name().to_owned(),
                     place,
-                    is_setting,
+                    kin,
                 };
                 let of = |sound: &Sound| {
                     let value = sound.value(&at).or_else(|| one.default_value(place));
                     value.map_or(Json::Null, |value| plain(value, sound))
                 };
-                Json::list([of(sound), of(&origin)])
+                Json::list([of(sound), of(origin)])
             });
             values.push(Json::list(places));
         }
     }
+    vec![
+        ("name", Json::text(sound.node)),
+        ("preset", Json::text(&*sound.values.id)),
+        ("controls", Json::List(controls)),
+        ("values", Json::List(values)),
+    ]
+}
+
+/// The instrument and the effect, what is played, and what the last command could not do.
+pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, String> {
+    let instrument = engine.instrument();
+    let (described, of_effect) = engine.described()?;
+    let effect = engine.effect().zip(of_effect.as_ref());
+    let effect = effect
+        .map(|(one, described)| node(described, &one.sound, &one.origin, one.effect.headings));
+    let (length, place) = engine.place();
+    let (sound, origin) = (engine.sound(), engine.origin());
     Ok(Json::Object(vec![
-        ("instrument", Json::text(instrument.name)),
-        ("preset", Json::text(&*engine.sound().values.id)),
+        (
+            "instrument",
+            Json::Object(node(&described, sound, origin, instrument.headings)),
+        ),
+        ("effect", effect.map_or(Json::Null, Json::Object)),
+        ("isWith", Json::Bool(engine.is_with())),
+        ("isEqual", Json::Bool(engine.is_equal())),
+        ("louder", engine.louder().map_or(Json::Null, Json::Number)),
         (
             "melody",
             engine
@@ -119,8 +161,6 @@ pub(crate) fn state(engine: &Engine, problems: Vec<String>) -> Result<Json, Stri
         ("length", Json::Number(length)),
         ("place", Json::Number(place)),
         ("reach", reach(engine.reach())),
-        ("controls", Json::List(controls)),
-        ("values", Json::List(values)),
         ("problems", Json::list(problems.into_iter().map(Json::Text))),
     ]))
 }
@@ -158,8 +198,8 @@ fn reach(reach: Reach) -> Json {
     ])
 }
 
-fn heading_at(instrument: &Instrument, name: &str) -> Option<&'static str> {
-    let mut headings = instrument.headings.iter();
+fn heading_at(headings: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
+    let mut headings = headings.iter();
     Some(headings.find(|(first, _)| *first == name)?.1)
 }
 
@@ -243,6 +283,7 @@ pub(crate) fn computed(computed: &Computed) -> Json {
         ("events", Json::list(events)),
         ("place", computed.place.map_or(Json::Null, Json::Number)),
         ("isHeldDown", Json::Bool(computed.is_held_down)),
+        ("louder", computed.louder.map_or(Json::Null, Json::Number)),
         ("isSilent", Json::Bool(computed.is_silent)),
         (
             "reports",

@@ -1,8 +1,8 @@
-/// The panel with everything that can be changed. It is built from what the engine says about its
+/// A panel with everything that can be changed about an instrument or an effect. It is built from what the engine says about its
 /// settings and parameters, and knows none of them by name.
 
 import { button, element, track } from "../../../docs/reports/page/controls.ts";
-import type { Amount, Control, Numbers, State, Value } from "./messages.ts";
+import type { Amount, Control, Numbers, Sounding, Value } from "./messages.ts";
 import { capital } from "./parts.ts";
 
 /// Short forms of the units of the engine. All others are written as they are.
@@ -53,28 +53,37 @@ function written(value: Value, notes: [string, number][]): string {
 
 export class Settings {
   readonly #place: HTMLElement;
-  readonly #none: HTMLElement;
+  /// Says that nothing fits what somebody looks for.
+  readonly #none: HTMLElement | undefined;
   readonly #change: Change;
   readonly #notes: [string, number][];
+  /// Begins the ids of its parts in the page.
+  readonly #id: string;
   #groups: Group[] = [];
-  #state: State | undefined;
+  #state: Sounding | undefined;
   /// The controls for which the panel was built.
   #built = "";
   #find = "";
   #isOnlyChanged = false;
 
-  constructor(place: HTMLElement, none: HTMLElement, notes: [string, number][], change: Change) {
+  constructor(id: string, place: HTMLElement, none: HTMLElement | undefined, notes: [string, number][], change: Change) {
+    this.#id = id;
     this.#place = place;
     this.#none = none;
     this.#notes = notes;
     this.#change = change;
   }
 
+  /// For a button that goes to sleep when all is back. The keyboard would start again at the top of the page.
+  focus() {
+    this.#place.querySelector<HTMLElement>(".group:not([hidden]) > summary")?.focus();
+  }
+
   /// Shows a state, and says how many values differ from the preset.
-  show(state: State): number {
+  show(state: Sounding): number {
     // How many there are of something may change while its number is dragged. That needs no other rows.
     const kinds = state.controls.map((control) => ({ ...control, count: control.count !== null }));
-    const controls = state.instrument + JSON.stringify(kinds);
+    const controls = state.name + JSON.stringify(kinds);
     const isOther = controls !== this.#built;
     const isOtherPreset = state.preset !== this.#state?.preset;
     this.#state = state;
@@ -93,14 +102,14 @@ export class Settings {
     this.#filter();
   }
 
-  #build(state: State) {
+  #build(state: Sounding) {
     const wasOpen = new Set(this.#groups.filter(({ part }) => part.open).map(({ part }) => part.dataset.heading));
     const places = new Map(this.#groups.map(({ part, place }) => [part.dataset.heading, place?.selectedIndex ?? 0]));
     const headings = [...new Set(state.controls.map(({ heading }) => heading))];
     this.#groups = headings.map((heading) => {
       const rows = [...state.controls.entries()].filter(([, control]) => control.heading === heading)
         .map(([index, control]) => this.#row(index, control));
-      const id = `place-${headings.indexOf(heading)}`;
+      const id = `${this.#id}-place-${headings.indexOf(heading)}`;
       const place = rows.some(({ control }) => control.count !== null) ? element("select", { id }) : undefined;
       const count = element("span", { class: "count" });
       const controls = element("div", { class: "rows" }, ...rows.map(({ part }) => part));
@@ -168,12 +177,12 @@ export class Settings {
       part.hidden = seen === 0;
       if (!isAll && seen > 0) part.open = true;
     }
-    this.#none.hidden = this.#groups.some(({ part }) => !part.hidden);
+    if (this.#none) this.#none.hidden = this.#groups.some(({ part }) => !part.hidden);
   }
 
   #row(index: number, control: Control): Row {
     const notes = this.#notes;
-    const id = `value-${index}`;
+    const id = `${this.#id}-value-${index}`;
     const place = () => {
       const group = this.#groups.find(({ rows }) => rows.some((row) => row.index === index));
       return group?.place?.selectedIndex ?? 0;

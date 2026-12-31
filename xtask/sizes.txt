@@ -6,4 +6,4 @@
 # why in the pull request.
 
 docs/reports/program/bin/tonemill-reports.wasm 2600000
-examples/preset-browser/program/bin/preset-browser.wasm 3000000
+examples/preset-browser/program/bin/preset-browser.wasm 3800000

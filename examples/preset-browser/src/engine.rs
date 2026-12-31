@@ -1,5 +1,5 @@
-//! An instrument that plays a melody in a running core, and everything that a listener can change
-//! meanwhile.
+//! An instrument that plays a melody in a running core, an effect behind it, and everything that a
+//! listener can change meanwhile.
 //!
 //! Both sides of the core run on one thread here. Whoever calls [`Engine::compute`] decides how far
 //! ahead of the loudspeaker that is.
@@ -14,27 +14,46 @@ use tonemill::curve::{Curve, Point, Shape};
 use tonemill::edit::{Change, Edit};
 use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use tonemill::node::Session;
+use tonemill::nodes::basic::{Gain, Mix, gain, mix};
 use tonemill::nodes::{compressor, sink, synthesizer};
 use tonemill::parameter::Value;
 use tonemill::preset::Preset;
 use tonemill::registry::Registry;
-use tonemill::unit::{Decibels, Plain, Seconds, Unit};
+use tonemill::unit::{Decibels, Plain, Ratio, Seconds, Unit};
 use tonemill::{
     Amount, Audio, Flicks, Meter, NoteAction, NoteChange, NoteId, Pitch, Position, SampleRate,
     Tempo, Transport,
 };
 
+use crate::effects::{self, EFFECTS, Effect};
 use crate::instruments::{INSTRUMENTS, Instrument};
+use crate::loudness::{self, Loudness};
 use crate::melodies::{Melody, To};
 use crate::midi::File;
 use crate::score::{Score, Step, Strike, What, Who};
-use crate::text::{self, At, Described, Sound};
+use crate::text::{self, At, Described, Kin, Sound};
 
 const INSTRUMENT: NodeId = NodeId::from_name("instrument");
+/// One effect. Where none is chosen, it is a node that changes nothing, and nobody hears it.
+const EFFECT: NodeId = NodeId::from_name("effect");
+/// The sound as it came and what the effect gives, one beside the other. Both always run, so a listener
+/// can go from one to the other at any moment.
+const BOTH: NodeId = NodeId::from_name("both");
 /// Holds down what is so loud that it could hurt. Presets stay below it, and pass bit for bit, except
 /// for moments of a few bass notes at the fastest tempo, and for single crests of noise.
 const GUARD: NodeId = NodeId::from_name("guard");
 const SPEAKERS: NodeId = NodeId::from_name("speakers");
+/// Lead both to the measure of their loudness. The core lines them up with each other.
+const DRY: NodeId = NodeId::from_name("dry");
+const WET: NodeId = NodeId::from_name("wet");
+/// Their gains say how much is heard of each.
+const TO_BOTH: [EdgeId; 2] = [
+    EdgeId::from_name("dry to both"),
+    EdgeId::from_name("wet to both"),
+];
+const TO_SIDECHAIN: EdgeId = EdgeId::from_name("to sidechain");
+/// Its gain falls when somebody silences what rings out.
+const TO_GUARD: EdgeId = EdgeId::from_name("to guard");
 
 /// From this mean level on, the guard holds the sound down. A sine at full scale has 0 dB.
 const LOUDEST: f64 = -9.0;
@@ -57,12 +76,19 @@ const MOST_HELD: usize = 128;
 /// How many messages the music sends within one piece of sound, or a few more. Then no more notes begin
 /// and nothing moves, and the pedal goes only to where it is at the end. Only a damaged file has so many.
 const MOST_AT_ONCE: usize = 1024;
-/// Room for these, for the end of each note that is held, and for all else that is sent.
-const QUEUE: usize = 4096;
-/// How long a sound without notes takes to fade out when somebody stops it. Others ring out by themselves.
+/// Room for these, for the end of each note that is held, both also for an effect that takes notes, and
+/// for all else that is sent.
+const QUEUE: usize = 8192;
+/// How long a sound without notes takes to fade out when somebody stops it, and any sound when somebody
+/// does not let it ring out.
 const FADE: Flicks = Flicks::new(Flicks::PER_SECOND / 5);
-/// How long a value of a file takes to the next one, so that its steps are not heard.
+/// How long a value of a file takes to the next one, and the sound to that with or without its effect, so
+/// that no step is heard. The fades of edits are as long.
 const SMOOTH: Flicks = Flicks::new(Flicks::PER_SECOND / 100);
+/// How long it takes to become as loud as the measure says, and by how much it has to be wrong before
+/// that, as a share of the gain: 0.1 dB.
+const SETTLE: Flicks = Flicks::new(Flicks::PER_SECOND / 10);
+const UNEQUAL: f64 = 0.0115;
 const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
 /// The seed of all chance. With some others, wind and surf begin in a long lull each time, and Play seems
 /// to do nothing.
@@ -73,10 +99,12 @@ const SILENT: f32 = 1e-5;
 /// The node types of the page and no others, as each one makes the program larger.
 pub(crate) fn types() -> Registry<f32> {
     let mut types = Registry::new();
-    let added = types.insert(compressor::Compressor);
-    let added = INSTRUMENTS
-        .iter()
-        .fold(added, |added, one| added.and((one.add)(&mut types)));
+    let added = types.insert(Gain).and(types.insert(Mix));
+    // The guard is one of the effects.
+    let instruments = INSTRUMENTS.iter().map(|one| one.add);
+    let added = instruments
+        .chain(EFFECTS.iter().map(|one| one.add))
+        .fold(added, |added, add| added.and(add(&mut types)));
     added.expect("each type describes itself, and has a name of its own");
     types
 }
@@ -84,9 +112,23 @@ pub(crate) fn types() -> Registry<f32> {
 pub(crate) struct Engine {
     control: ControlSide<f32>,
     audio: AudioSide<f32>,
+    instrument: &'static Instrument,
     sound: Sound,
     /// What the sound was before somebody changed it.
-    origin: Preset,
+    origin: Sound,
+    effect: Option<Applied>,
+    /// Whether the effect is heard, and whether the louder one of the two is turned down to the other.
+    is_with: bool,
+    is_equal: bool,
+    /// The gains of [`TO_BOTH`] that were sent last.
+    gains: [f64; 2],
+    loudness: Loudness,
+    /// By how many decibels it is louder with the effect, as far as this is known.
+    louder: f64,
+    /// Whether what rang out was silenced, and nothing has begun since.
+    is_silenced: bool,
+    /// For how many samples nothing came, not even from an effect that is left out.
+    quiet: u64,
     transport: Transport,
     /// How fast a melody is played, in quarter notes in a minute, and a file, in percent.
     tempo: u32,
@@ -110,6 +152,22 @@ pub(crate) struct Engine {
     events: Vec<Event>,
     /// One of each instrument, never played. What the nodes of a type share stays computed with it.
     kept: Vec<PreparedEdit<f32>>,
+}
+
+/// An effect that is chosen.
+#[derive(Debug, Clone)]
+pub(crate) struct Applied {
+    pub(crate) effect: &'static Effect,
+    pub(crate) sound: Sound,
+    /// What the sound was before somebody changed it.
+    pub(crate) origin: Sound,
+}
+
+/// What has values of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Instrument,
+    Effect,
 }
 
 /// A file that can be played.
@@ -213,13 +271,30 @@ pub(crate) struct Computed {
     /// Whether the guard holds it down.
     pub(crate) is_held_down: bool,
     pub(crate) is_silent: bool,
+    /// By how many decibels the music is louder with the effect than without it, once that is known.
+    pub(crate) louder: Option<f64>,
     /// What the core reports, for a log.
     pub(crate) reports: Vec<String>,
 }
 
-impl AudioIo<f32> for Computed {
-    fn write(&mut self, _: NodeId, _: usize, sound: Audio<'_, f32>) {
-        for (channel, samples) in self.channels.iter_mut().zip(sound.channels()) {
+/// What leaves the graph: what is heard, the sound as it came, and what the effect gives.
+#[derive(Default)]
+struct Output {
+    speakers: [Vec<f32>; 2],
+    dry: [Vec<f32>; 2],
+    wet: [Vec<f32>; 2],
+}
+
+impl AudioIo<f32> for Output {
+    fn write(&mut self, sink: NodeId, _: usize, sound: Audio<'_, f32>) {
+        let channels = if sink == DRY {
+            &mut self.dry
+        } else if sink == WET {
+            &mut self.wet
+        } else {
+            &mut self.speakers
+        };
+        for (channel, samples) in channels.iter_mut().zip(sound.channels()) {
             channel.extend_from_slice(samples);
         }
     }
@@ -239,11 +314,17 @@ impl Engine {
         Ok(Self {
             control,
             audio,
-            sound: Sound {
-                instrument,
-                values: Preset::new("", ""),
-            },
-            origin: Preset::new("", ""),
+            instrument,
+            sound: Sound::new(instrument.name),
+            origin: Sound::new(instrument.name),
+            effect: None,
+            is_with: true,
+            is_equal: false,
+            gains: NO_EFFECT,
+            loudness: Loudness::new(f64::from(rate.hz())),
+            louder: 0.0,
+            is_silenced: false,
+            quiet: 0,
             transport: Transport::new(rate, score.paces.tempo(0), meter),
             tempo: 96,
             speed: 100,
@@ -270,8 +351,29 @@ impl Engine {
         &self.sound
     }
 
-    pub(crate) const fn origin(&self) -> &Preset {
+    pub(crate) const fn origin(&self) -> &Sound {
         &self.origin
+    }
+
+    pub(crate) const fn instrument(&self) -> &'static Instrument {
+        self.instrument
+    }
+
+    pub(crate) const fn effect(&self) -> Option<&Applied> {
+        self.effect.as_ref()
+    }
+
+    pub(crate) const fn is_with(&self) -> bool {
+        self.is_with
+    }
+
+    pub(crate) const fn is_equal(&self) -> bool {
+        self.is_equal
+    }
+
+    /// By how many decibels the music is louder with the effect than without it, once that is known.
+    pub(crate) fn louder(&self) -> Option<f64> {
+        self.loudness.difference()
     }
 
     /// The melody that is chosen, unless it is a file.
@@ -280,7 +382,7 @@ impl Engine {
     }
 
     const fn takes_notes(&self) -> bool {
-        self.sound.instrument.takes_notes()
+        self.instrument.takes_notes()
     }
 
     /// The file that is chosen. What takes no notes leaves it to the other instruments.
@@ -320,20 +422,58 @@ impl Engine {
         self.control.session()
     }
 
-    pub(crate) fn described(&self) -> Result<Described, String> {
-        Described::new(&self.sound, self.types(), self.session())
+    /// What the instrument and the effect can be told.
+    pub(crate) fn described(&self) -> Result<(Described, Option<Described>), String> {
+        let of = |sound| Described::new(sound, self.types(), self.session());
+        let effect = self.effect.as_ref().map(|one| of(&one.sound));
+        Ok((of(&self.sound)?, effect.transpose()?))
     }
 
-    /// Makes one of each instrument. The first piano takes so long that the sound would stop if it
-    /// were made while another instrument plays.
+    /// The whole sound as a [text].
+    pub(crate) fn text(&self) -> Result<String, String> {
+        let (instrument, effect) = self.described()?;
+        let effect = self.effect.as_ref().zip(effect.as_ref());
+        Ok(text::write(
+            (&self.sound, &instrument),
+            effect.map(|(one, described)| (&one.sound, described)),
+        ))
+    }
+
+    /// The sound of a part, and what it was before somebody changed it.
+    fn part(&self, part: Part) -> Result<(&Sound, &Sound), String> {
+        match (part, &self.effect) {
+            (Part::Instrument, _) => Ok((&self.sound, &self.origin)),
+            (Part::Effect, Some(one)) => Ok((&one.sound, &one.origin)),
+            (Part::Effect, None) => Err("There is no effect.".to_owned()),
+        }
+    }
+
+    /// The preset of a type with this id, or its defaults if the id is empty.
+    fn preset(&self, node: &str, id: &str) -> Result<Preset, String> {
+        if id.is_empty() {
+            return Ok(Preset::new("", ""));
+        }
+        let presets = self.types().presets(node).unwrap_or_default();
+        let known = presets.into_iter().find(|known| known.id == id);
+        known.ok_or_else(|| format!("There is no preset “{id}”."))
+    }
+
+    /// Makes one of each instrument and effect. The first piano takes so long that the sound would stop if
+    /// it were made while another instrument plays.
     pub(crate) fn prepare(&mut self) -> Result<(), String> {
         let preparer = self.control.preparer().map_err(told)?;
         let made = INSTRUMENTS.iter().map(|instrument| {
             let id = INSTRUMENT;
             let node = NodeSpec::new(instrument.name);
-            let edit = Edit::new([Change::ReplaceNode { id, node }]);
-            preparer.prepare(edit).map_err(told)
+            vec![Change::ReplaceNode { id, node }]
         });
+        let present = self.effect.as_ref().map(|one| one.effect);
+        let effects = EFFECTS
+            .iter()
+            .map(|one| exchanged(present, Some(one), NodeSpec::new(one.name)));
+        let made = made
+            .chain(effects)
+            .map(|changes| preparer.prepare(Edit::new(changes)).map_err(told));
         self.kept = made.collect::<Result<_, _>>()?;
         Ok(())
     }
@@ -344,25 +484,112 @@ impl Engine {
         instrument: &'static Instrument,
         preset: &str,
     ) -> Result<(), String> {
-        let values = if preset.is_empty() {
-            Preset::new("", "")
-        } else {
-            let presets = self.types().presets(instrument.name).unwrap_or_default();
-            let known = presets.into_iter().find(|known| known.id == preset);
-            known.ok_or_else(|| format!("There is no preset “{preset}”."))?
+        let origin = Sound {
+            values: self.preset(instrument.name, preset)?,
+            ..Sound::new(instrument.name)
         };
-        self.exchange(Sound {
-            instrument,
-            values: values.clone(),
-        })?;
-        self.origin = values;
+        self.exchange(instrument, origin.clone())?;
+        self.origin = origin;
+        Ok(())
+    }
+
+    /// Goes to a preset of an effect, or to its defaults if the id is empty, or to no effect. It is heard
+    /// at once.
+    pub(crate) fn select_effect(
+        &mut self,
+        effect: Option<&'static Effect>,
+        preset: &str,
+    ) -> Result<(), String> {
+        let applied = effect.map(|effect| {
+            let origin = self.origin_of(effect, preset)?;
+            Ok::<_, String>(Applied {
+                effect,
+                sound: origin.clone(),
+                origin,
+            })
+        });
+        let applied = applied.transpose()?;
+        self.is_with = true;
+        self.loudness.clear();
+        self.louder = 0.0;
+        self.put_effect(applied)
+    }
+
+    /// An effect as one of its presets has it, in the way that suits it.
+    fn origin_of(&self, effect: &Effect, preset: &str) -> Result<Sound, String> {
+        let values = self.preset(effect.name, preset)?;
+        Ok(Sound {
+            node: effect.name,
+            way: effect.way(&values),
+            values,
+        })
+    }
+
+    /// Puts another effect in the place of the one that is there, whose tail is cut.
+    fn put_effect(&mut self, applied: Option<Applied>) -> Result<(), String> {
+        let node = applied.as_ref().map_or_else(
+            || NodeSpec::new(gain::NAME),
+            |one| NodeSpec::from_preset(one.sound.node, &one.sound.values),
+        );
+        let [present, next] = [&self.effect, &applied].map(|one| Some(one.as_ref()?.effect));
+        let time = self.edit(exchanged(present, next, node), Flicks::ZERO)?;
+        self.effect = applied;
+        if self.effect_takes_notes() {
+            // Those that only a pedal of the instrument holds are over for the effect.
+            let has_pedal = self.instrument.pedal.is_some();
+            let held = self.playing.iter().flat_map(|playing| &playing.held);
+            let held = held.filter(|note| !(has_pedal && note.is_up));
+            for action in held.flat_map(|note| note.again(time)) {
+                self.control.send_note(EFFECT, time, action).map_err(told)?;
+            }
+        }
+        self.send_gains(time, SMOOTH)
+    }
+
+    /// Lets the effect be heard, or the sound without it, at the same place in the music.
+    pub(crate) fn set_with(&mut self, is_with: bool) -> Result<(), String> {
+        self.is_with = is_with;
+        self.send_gains(self.now(), SMOOTH)
+    }
+
+    /// Lets both be equally loud, or as loud as they are.
+    pub(crate) fn set_equal(&mut self, is_equal: bool) -> Result<(), String> {
+        self.is_equal = is_equal;
+        self.send_gains(self.now(), SETTLE)
+    }
+
+    /// How much is to be heard of the sound as it came, and of the effect.
+    fn wanted(&self) -> [f64; 2] {
+        let Some(applied) = &self.effect else {
+            return NO_EFFECT;
+        };
+        // The louder one is turned down, as the guard could hold down what is turned up.
+        // Beside one that is as good as silent, nothing would be left of the other.
+        let can_be_equal = self.is_equal && self.louder.abs() < loudness::MOST;
+        let louder = if can_be_equal { self.louder } else { 0.0 };
+        let gain = |level: f64| Ratio::from(Decibels(level.min(0.0))).0;
+        if self.is_with {
+            effects::shares(&applied.sound.way).map(|share| share * gain(-louder))
+        } else {
+            NO_EFFECT.map(|share| share * gain(louder))
+        }
+    }
+
+    fn send_gains(&mut self, time: Flicks, over: Flicks) -> Result<(), String> {
+        self.gains = self.wanted();
+        for (edge, gain) in TO_BOTH.into_iter().zip(self.gains) {
+            let point = Point::new(time + over, Ratio(gain), Shape::Linear);
+            let curve = Curve::new(time, [point]).map_err(told)?;
+            self.control.send_gain_curve(edge, &curve).map_err(told)?;
+        }
         Ok(())
     }
 
     /// Takes the sound of a text, and says what of it does not count.
     pub(crate) fn load(&mut self, text: &str) -> Result<Vec<String>, String> {
-        let (sound, mut problems) = text::read(text, self.types(), self.session())?;
-        if let Err(error) = self.exchange(sound.clone()) {
+        let (sounds, mut problems) = text::read(text, self.types(), self.session())?;
+        let (instrument, sound) = sounds.instrument;
+        if let Err(error) = self.exchange(instrument, sound.clone()) {
             // Only the node itself knows whether a list of numbers makes sense.
             let mut rest = sound;
             let settings = rest.values.settings.iter();
@@ -370,43 +597,54 @@ impl Engine {
             let lists = lists.map(|(name, place, _)| At {
                 name: name.to_owned(),
                 place,
-                is_setting: true,
+                kin: Kin::Setting,
             });
             for list in lists.collect::<Vec<_>>() {
                 problems.push(format!("“{}” is left out: {error}.", list.name));
                 rest.put(&list, None);
             }
-            self.exchange(rest)?;
+            self.exchange(instrument, rest)?;
         }
-        let id = self.sound.values.id.clone();
-        let presets = self.types().presets(self.sound.instrument.name);
-        let mut presets = presets.into_iter().flatten();
-        self.origin = presets
-            .find(|preset| preset.id == id)
-            .unwrap_or_else(|| Preset::new("", ""));
+        self.origin = Sound {
+            values: self.preset(instrument.name, &self.sound.values.id)?,
+            ..Sound::new(instrument.name)
+        };
+        let effect = sounds.effect.map(|(effect, sound)| {
+            Ok::<_, String>(Applied {
+                effect,
+                origin: self.origin_of(effect, &sound.values.id)?,
+                sound,
+            })
+        });
+        self.is_with = true;
+        self.louder = 0.0;
+        self.put_effect(effect.transpose()?)?;
         Ok(problems)
     }
 
-    /// Changes one value of the sound, given as in a [text].
-    pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<Vec<String>, String> {
-        let described = self.described()?;
-        let mut sound = self.sound.clone();
+    /// Changes one value of a part, given as in a [text].
+    pub(crate) fn set(
+        &mut self,
+        part: Part,
+        key: &str,
+        value: &str,
+    ) -> Result<Vec<String>, String> {
+        let (sound, _) = self.part(part)?;
+        let described = Described::new(sound, self.types(), self.session())?;
+        let mut sound = sound.clone();
         let at = sound.read_value(&described, key, value);
         let at = at.map_err(|error| format!("{key}: {error}."))?;
-        self.change(sound, &described, &at)
+        self.change(part, sound, &described, &at)
     }
 
-    /// Lets one value go back to where it was in the preset.
-    pub(crate) fn reset(&mut self, key: &str) -> Result<Vec<String>, String> {
-        let described = self.described()?;
+    /// Lets one value of a part go back to where it was in the preset.
+    pub(crate) fn reset(&mut self, part: Part, key: &str) -> Result<Vec<String>, String> {
+        let (sound, origin) = self.part(part)?;
+        let described = Described::new(sound, self.types(), self.session())?;
         let (_, at) = described
             .find(key)
             .ok_or_else(|| format!("{key} is not there."))?;
-        let mut sound = self.sound.clone();
-        let origin = Sound {
-            instrument: sound.instrument,
-            values: self.origin.clone(),
-        };
+        let mut sound = sound.clone();
         let value = origin.value(&at).map(|value| {
             let data = match value {
                 Value::Data(id) => origin.values.data.iter().find(|(known, _)| known == id),
@@ -415,74 +653,124 @@ impl Engine {
             (value.clone(), data.map(|(_, data)| data.clone()))
         });
         sound.put(&at, value);
-        self.change(sound, &described, &at)
+        self.change(part, sound, &described, &at)
     }
 
     /// Goes to a sound that differs in one value. A parameter moves there. A setting needs another
     /// node, which can be without some of the parameters.
     fn change(
         &mut self,
+        part: Part,
         mut sound: Sound,
         described: &Described,
         at: &At,
     ) -> Result<Vec<String>, String> {
-        if at.is_setting {
-            let lost = sound.forget_unknown(&Described::new(&sound, self.types(), self.session())?);
-            self.exchange(sound)?;
-            return Ok(lost);
+        self.loudness.hurry();
+        let lost = if at.kin == Kin::Setting {
+            sound.forget_unknown(&Described::new(&sound, self.types(), self.session())?)
+        } else {
+            Vec::new()
+        };
+        match (part, self.effect.clone()) {
+            (Part::Effect, Some(present)) => {
+                let applied = Applied { sound, ..present };
+                self.change_effect(applied, described, at)?;
+            }
+            _ => self.change_instrument(sound, described, at)?,
         }
-        let time = self.now();
+        Ok(lost)
+    }
+
+    fn change_effect(
+        &mut self,
+        applied: Applied,
+        described: &Described,
+        at: &At,
+    ) -> Result<(), String> {
+        match at.kin {
+            Kin::Setting => return self.put_effect(Some(applied)),
+            Kin::Parameter => {
+                self.send_parameter(EFFECT, &applied.sound, described, at)?;
+                self.effect = Some(applied);
+            }
+            Kin::Way => {
+                self.effect = Some(applied);
+                self.send_gains(self.now(), GLIDE)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn change_instrument(
+        &mut self,
+        sound: Sound,
+        described: &Described,
+        at: &At,
+    ) -> Result<(), String> {
+        if at.kin == Kin::Setting {
+            return self.exchange(self.instrument, sound);
+        }
         if !self.takes_notes() && self.playing.is_none() {
             // It is silent, and begins as another node.
             self.sound = sound;
-            return Ok(Vec::new());
+            return Ok(());
         }
-        if sound
+        if self
             .instrument
             .pedal
             .is_some_and(|key| key.name() == at.name)
         {
             self.sound = sound;
-            self.send_pedal(time, GLIDE)?;
-            return Ok(Vec::new());
+            return self.send_pedal(self.now(), GLIDE);
         }
+        let time = self.now();
+        let moves = self.send_parameter(INSTRUMENT, &sound, described, at)?;
+        // Many of the others hold only for notes that start later. A long note would keep the listener
+        // waiting.
+        if !moves {
+            self.strike_again(time)?;
+        }
+        self.sound = sound;
+        Ok(())
+    }
+
+    /// Brings a parameter of a node to where a sound has it, and says whether it is a number, which moves
+    /// there.
+    fn send_parameter(
+        &mut self,
+        node: NodeId,
+        sound: &Sound,
+        described: &Described,
+        at: &At,
+    ) -> Result<bool, String> {
+        let time = self.now();
         let one = described
             .parameters
             .get(&at.name)
             .ok_or("the parameter is gone")?;
         let value = sound.value(at).or_else(|| one.default_value(at.place));
+        let value = value.ok_or("the parameter has no value")?;
         match value {
-            Some(&Value::Number { number, unit }) if one.kind().numbers().count() == 1 => {
-                let point = Point::new(time + GLIDE, number, Shape::Linear);
-                let curve = Curve::new_in(unit, time, [point]).map_err(told)?;
-                let sent = self
-                    .control
-                    .send_curve_by_name(INSTRUMENT, &at.name, at.place, &curve);
-                sent.map_err(told)?;
+            Value::Number { number, unit } if one.kind().numbers().count() == 1 => {
+                let point = Point::new(time + GLIDE, *number, Shape::Linear);
+                let curve = Curve::new_in(*unit, time, [point]).map_err(told)?;
+                self.control
+                    .send_curve_by_name(node, &at.name, at.place, &curve)
             }
-            Some(value) => {
-                let sent = self
-                    .control
-                    .send_value_by_name(INSTRUMENT, &at.name, at.place, time, value);
-                sent.map_err(told)?;
-                // Many of these hold only for notes that start later. A long note would keep the
-                // listener waiting.
-                if one.kind().numbers().next().is_none() {
-                    self.strike_again(time)?;
-                }
-            }
-            None => return Err("the parameter has no value".to_owned()),
+            value => self
+                .control
+                .send_value_by_name(node, &at.name, at.place, time, value),
         }
-        self.sound = sound;
-        Ok(Vec::new())
+        .map_err(told)?;
+        Ok(one.kind().numbers().next().is_some())
     }
 
     /// Goes to another sound. The notes whose keys are down start again there, so the melody goes on.
     /// Those that only the pedal holds are over: a bar of them would start all at once.
-    fn exchange(&mut self, sound: Sound) -> Result<(), String> {
-        let (was_kit, from_file) = (self.sound.instrument.is_kit, self.played().is_some());
-        let time = self.replace(sound, self.playing.is_some())?;
-        let instrument = self.sound.instrument;
+    fn exchange(&mut self, instrument: &'static Instrument, sound: Sound) -> Result<(), String> {
+        let (was_kit, from_file) = (self.instrument.is_kit, self.played().is_some());
+        let time = self.replace(instrument, sound, self.playing.is_some())?;
+        self.loudness.clear();
         let to_file = self.played().is_some();
         let goes_on = if from_file && to_file {
             instrument.is_kit == was_kit
@@ -518,7 +806,7 @@ impl Engine {
 
     /// Writes out what is to be played.
     fn write(&mut self) {
-        let is_kit = self.sound.instrument.is_kit;
+        let is_kit = self.instrument.is_kit;
         self.score = Rc::new(match self.played() {
             Some(opened) => opened.file.score(opened.chosen(is_kit)),
             None => Score::of(self.melody),
@@ -526,8 +814,13 @@ impl Engine {
     }
 
     /// Puts another node in the place of the instrument, and says from when on it is there. What sounds
-    /// fades out within milliseconds. One that sounds by itself is silent unless it is to be heard.
-    fn replace(&mut self, sound: Sound, is_heard: bool) -> Result<Flicks, String> {
+    /// fades out within milliseconds.
+    fn replace(
+        &mut self,
+        instrument: &'static Instrument,
+        sound: Sound,
+        is_heard: bool,
+    ) -> Result<Flicks, String> {
         // Each node holds the data that it reads, and these handles only bring it there.
         let mut handles = Vec::new();
         let store = self.control.data_mut();
@@ -537,32 +830,50 @@ impl Engine {
                 None => store.insert(*id, data.clone()).map_err(told)?,
             });
         }
-        let node = NodeSpec::from_preset(sound.instrument.name, &sound.values);
-        let node = match sound.instrument.level {
-            Some(level) if !is_heard => node.with_value(level, SILENCE),
-            _ => node,
-        };
-        let edit = Edit::new([Change::ReplaceNode {
-            id: INSTRUMENT,
-            node,
-        }]);
-        let edit = self
-            .control
-            .preparer()
-            .map_err(told)?
-            .prepare(edit)
-            .map_err(told)?;
+        let id = INSTRUMENT;
+        let node = instrument.node(&sound, is_heard);
+        let time = self.edit(vec![Change::ReplaceNode { id, node }], Flicks::ZERO)?;
+        if self.effect_takes_notes() {
+            // It is still there, but the notes start again or are over.
+            let sent = self.control.send_note(EFFECT, time, NoteAction::AllEnd);
+            sent.map_err(told)?;
+        }
+        self.foot = Foot::default();
+        self.control.data_mut().free_unused();
+        (self.instrument, self.sound) = (instrument, sound);
+        Ok(time)
+    }
+
+    /// Edits the graph as soon as possible, but not before a time, and says when. From then on everything
+    /// is sent to what is there after the edit.
+    fn edit(&mut self, changes: Vec<Change>, earliest: Flicks) -> Result<Flicks, String> {
+        let preparer = self.control.preparer().map_err(told)?;
+        let edit = preparer.prepare(Edit::new(changes)).map_err(told)?;
         // The other node runs for a whole control step before it is heard.
         let rate = self.session().rate();
-        let sample = self.now().sample(rate) + 2 * self.session().step().samples() as u64;
+        let begin = self.now().max(earliest).sample(rate);
+        let sample = begin + 2 * self.session().step().samples() as u64;
         let time = Flicks::from_sample(sample, rate);
         self.play_until(time)?;
         self.control.send_edit(edit, time).map_err(told)?;
         self.since = time;
-        self.foot = Foot::default();
-        self.control.data_mut().free_unused();
-        self.sound = sound;
         Ok(time)
+    }
+
+    fn effect_takes_notes(&self) -> bool {
+        self.effect
+            .as_ref()
+            .is_some_and(|one| one.effect.takes_notes)
+    }
+
+    /// Lets the instrument play, and the effect too if it takes notes.
+    fn send_note(&mut self, time: Flicks, action: NoteAction) -> Result<(), String> {
+        if self.effect_takes_notes() {
+            self.control.send_note(EFFECT, time, action).map_err(told)?;
+        }
+        self.control
+            .send_note(INSTRUMENT, time, action)
+            .map_err(told)
     }
 
     /// Brings the pedal of an instrument that has one to where the melody or the listener holds it down
@@ -573,7 +884,7 @@ impl Engine {
     /// instrument hears one value in each control step, so the pedal stays up for one of them. How long its
     /// dampers need is its own matter.
     fn send_pedal(&mut self, time: Flicks, over: Flicks) -> Result<(), String> {
-        let Some(key) = self.sound.instrument.pedal else {
+        let Some(key) = self.instrument.pedal else {
             return Ok(());
         };
         let own = match self.sound.values.values.by_name(key.name(), 0) {
@@ -611,9 +922,7 @@ impl Engine {
         let held: Vec<_> = held.filter(|note| !note.is_up).collect();
         for note in &held {
             for action in note.again(time) {
-                self.control
-                    .send_note(INSTRUMENT, time, action)
-                    .map_err(told)?;
+                self.send_note(time, action)?;
             }
         }
         if !held.is_empty() {
@@ -625,9 +934,9 @@ impl Engine {
     /// Plays the music from its beginning, or from where somebody wants it to begin.
     ///
     /// The instrument is replaced by one of the same kind, as strings under a pedal would ring on into
-    /// what comes now.
+    /// what comes now. The effect goes on, as a room does.
     pub(crate) fn play(&mut self) -> Result<(), String> {
-        let time = self.replace(self.sound.clone(), true)?;
+        let time = self.replace(self.instrument, self.sound.clone(), true)?;
         self.begin(time)
     }
 
@@ -641,6 +950,7 @@ impl Engine {
     }
 
     fn begin(&mut self, time: Flicks) -> Result<(), String> {
+        self.is_silenced = false;
         let first = std::mem::take(&mut self.first);
         let playing = Playing::new(Rc::clone(&self.score), first);
         let tempo = self.paced(self.score.paces.tempo(first));
@@ -718,8 +1028,12 @@ impl Engine {
         self.play_again()
     }
 
-    /// Lets go of all notes and of the pedal. What sounds rings out, or fades out if it takes no notes.
+    /// Lets go of all notes and of the pedal. What sounds rings out, or fades out if it takes no notes, and
+    /// the effect rings out by itself. If nothing plays any more, that fades out too.
     pub(crate) fn stop(&mut self) -> Result<(), String> {
+        if self.playing.is_none() {
+            return self.silence();
+        }
         self.end_all()?;
         self.playing = None;
         self.send_pedal(self.now(), Flicks::ZERO)?;
@@ -727,20 +1041,51 @@ impl Engine {
         self.control.send_transport(self.transport).map_err(told)
     }
 
+    /// Lets everything fade out that still rings. Then other nodes are there, which have heard nothing, so
+    /// whatever plays next begins in silence. It begins after the fade.
+    fn silence(&mut self) -> Result<(), String> {
+        if std::mem::replace(&mut self.is_silenced, true) {
+            return Ok(());
+        }
+        let start = self.now();
+        self.send_out(start, start + FADE, 0.0)?;
+        let instrument = Change::ReplaceNode {
+            id: INSTRUMENT,
+            node: self.instrument.node(&self.sound, false),
+        };
+        let effect = self.effect.as_ref().map(|one| Change::ReplaceNode {
+            id: EFFECT,
+            node: NodeSpec::from_preset(one.sound.node, &one.sound.values),
+        });
+        let changes = [instrument].into_iter().chain(effect).collect();
+        let time = self.edit(changes, start + FADE)?;
+        self.foot = Foot::default();
+        // By then those before them are gone.
+        self.since = time + GLIDE;
+        self.send_out(self.since, self.since, 1.0)
+    }
+
+    /// Moves the gain of everything that is heard.
+    fn send_out(&mut self, from: Flicks, to: Flicks, gain: f64) -> Result<(), String> {
+        let curve = Curve::new(from, [Point::new(to, Ratio(gain), Shape::Linear)]);
+        let curve = curve.map_err(told)?;
+        self.control.send_gain_curve(TO_GUARD, &curve).map_err(told)
+    }
+
     fn end_all(&mut self) -> Result<(), String> {
         let time = self.now();
         if let Some(playing) = &mut self.playing {
             playing.held.clear();
             playing.pedal = Way::at_rest(0.0);
-            match self.sound.instrument.level {
+            match self.instrument.level {
                 Some(level) => {
                     let silence = Point::new(time + FADE, SILENCE, Shape::Linear);
                     let curve = Curve::new(time, [silence]).map_err(told)?;
-                    self.control.send_curve(INSTRUMENT, level, &curve)
+                    let sent = self.control.send_curve(INSTRUMENT, level, &curve);
+                    sent.map_err(told)?;
                 }
-                None => self.control.send_note(INSTRUMENT, time, NoteAction::AllEnd),
+                None => self.send_note(time, NoteAction::AllEnd)?,
             }
-            .map_err(told)?;
             self.tell(time, false);
         }
         Ok(())
@@ -748,7 +1093,7 @@ impl Engine {
 
     /// Chooses another melody. If one plays, this one begins at once.
     pub(crate) fn choose(&mut self, name: &str) -> Result<(), String> {
-        let melody = self.sound.instrument.melody(name);
+        let melody = self.instrument.melody(name);
         self.melody = melody.ok_or_else(|| format!("There is no melody “{name}”."))?;
         self.file = None;
         self.begin_other()
@@ -782,7 +1127,7 @@ impl Engine {
     /// Chooses the parts of the file that instruments of this kind play. The music goes on from its
     /// place.
     pub(crate) fn choose_parts(&mut self, parts: &[usize]) -> Result<(), String> {
-        let is_kit = self.sound.instrument.is_kit;
+        let is_kit = self.instrument.is_kit;
         let opened = self.file.as_mut().ok_or("There is no file.")?;
         let chosen = &mut opened.chosen[usize::from(is_kit)];
         if let Some(wrong) = parts.iter().find(|part| **part >= chosen.len()) {
@@ -833,10 +1178,13 @@ impl Engine {
             ..Computed::default()
         };
         self.play_until(Flicks::from_sample(end, rate))?;
-        self.audio.compute(frames as usize, &mut computed);
+        let mut output = Output::default();
+        self.audio.compute(frames as usize, &mut output);
+        self.compare(&output)?;
+        computed.louder = self.louder();
+        computed.is_silent = self.is_over(&output, u64::from(frames));
+        computed.channels = output.speakers;
         computed.events = std::mem::take(&mut self.events);
-        let samples = || computed.channels.iter().flatten().copied();
-        computed.is_silent = samples().all(|sample| sample.abs() < SILENT);
         let power = |channel: &Vec<f32>| {
             let squares = channel.iter().map(|&sample| f64::from(sample).powi(2));
             squares.sum::<f64>() / f64::from(frames)
@@ -854,13 +1202,48 @@ impl Engine {
         Ok(computed)
     }
 
+    /// Whether nothing is heard, and nothing comes any more unless something begins. What an effect that is
+    /// left out still has would be heard later, and an echo may come after a long pause.
+    fn is_over(&mut self, output: &Output, frames: u64) -> bool {
+        let mut samples = output.speakers.iter().chain(&output.wet).flatten();
+        if samples.any(|sample| sample.abs() >= SILENT) {
+            self.quiet = 0;
+            return false;
+        }
+        self.quiet += frames;
+        let pause = self.effect.as_ref().and_then(|one| {
+            let (key, usual) = one.effect.pause?;
+            Some(one.sound.values.settings.get(key).unwrap_or(usual))
+        });
+        let Seconds(pause) = pause.unwrap_or(Seconds(0.0));
+        #[expect(clippy::cast_precision_loss, reason = "nobody waits for so long")]
+        let quiet = self.quiet as f64 / f64::from(self.session().rate().hz());
+        self.is_silenced || quiet > pause
+    }
+
+    /// Measures how loud the music is with the effect and without it, and keeps both equal if they are to
+    /// be. After the end of the music, only the effect is left.
+    fn compare(&mut self, output: &Output) -> Result<(), String> {
+        let Some(applied) = self.effect.as_ref().filter(|_| self.playing.is_some()) else {
+            return Ok(());
+        };
+        let shares = effects::shares(&applied.sound.way);
+        self.loudness.hear([&output.dry, &output.wet], shares);
+        self.louder = self.loudness.difference().unwrap_or(self.louder);
+        let mut gains = self.gains.into_iter().zip(self.wanted());
+        if gains.any(|(sent, wanted)| (sent - wanted).abs() > UNEQUAL * wanted) {
+            self.send_gains(self.now(), SETTLE)?;
+        }
+        Ok(())
+    }
+
     /// Sends everything of the melody before a time that the core does not have yet.
     fn play_until(&mut self, end: Flicks) -> Result<(), String> {
         // Each key of a kit is a drum, and not a pitch.
-        let is_kit = self.sound.instrument.is_kit;
+        let is_kit = self.instrument.is_kit;
         let transposition = if is_kit { 0 } else { self.transposition };
         let now = self.now();
-        let has_pedal = self.sound.instrument.pedal.is_some();
+        let has_pedal = self.instrument.pedal.is_some();
         // The eye follows what moves from piece to piece, and for one piece more, to where it ends.
         let longer = GLIDE.max(end.max(now) - now);
         if self.playing.as_ref().is_some_and(|playing| {
@@ -909,9 +1292,7 @@ impl Engine {
             let is_strike = !actions.is_empty() && matches!(step.what, What::Start(..));
             left = left.saturating_sub(actions.len().max(1));
             for action in actions {
-                self.control
-                    .send_note(INSTRUMENT, time, action)
-                    .map_err(told)?;
+                self.send_note(time, action)?;
             }
             if matches!(step.what, What::Pedal { .. }) {
                 if left == 0 {
@@ -951,6 +1332,20 @@ impl Engine {
                 pedal,
                 is_strike,
             }),
+        }
+    }
+}
+
+/// What is heard of the sound as it came, and of an effect that is not there.
+const NO_EFFECT: [f64; 2] = [1.0, 0.0];
+
+impl Instrument {
+    /// A node with this sound. One that sounds by itself is silent unless it is to be heard.
+    fn node(&self, sound: &Sound, is_heard: bool) -> NodeSpec {
+        let node = NodeSpec::from_preset(sound.node, &sound.values);
+        match self.level {
+            Some(level) if !is_heard => node.with_value(level, SILENCE),
+            _ => node,
         }
     }
 }
@@ -1238,7 +1633,22 @@ fn within(number: u32, [low, high]: [u32; 2]) -> Result<u32, String> {
     }
 }
 
-/// The instrument, the guard behind it, and the way out.
+/// What puts an effect in the place of another one. The edge to a sidechain can only be there with it.
+fn exchanged(present: Option<&Effect>, next: Option<&Effect>, node: NodeSpec) -> Vec<Change> {
+    let id = TO_SIDECHAIN;
+    let sidechain = |effect: Option<&Effect>| effect.and_then(|one| one.sidechain);
+    let gone = sidechain(present).map(|_| Change::RemoveEdge { id });
+    let added = sidechain(next).map(|key| Change::AddEdge {
+        id,
+        edge: Edge::new((INSTRUMENT, synthesizer::OUT), (EFFECT, key)),
+        group: None,
+    });
+    let replaced = Change::ReplaceNode { id: EFFECT, node };
+    let changes = [gone, Some(replaced), added];
+    changes.into_iter().flatten().collect()
+}
+
+/// The instrument, the way through the effect and the one past it, the guard, and the ways out.
 fn graph(instrument: &Instrument) -> Graph {
     let guard = NodeSpec::new(compressor::NAME)
         .with_value(compressor::THRESHOLD, Decibels(LOUDEST))
@@ -1247,18 +1657,53 @@ fn graph(instrument: &Instrument) -> Graph {
         .with_value(compressor::ATTACK, Seconds(0.001))
         .with_value(compressor::RELEASE, Seconds(0.2));
     let mut graph = Graph::default();
-    graph
-        .nodes
-        .insert(INSTRUMENT, NodeSpec::new(instrument.name));
-    graph.nodes.insert(GUARD, guard);
-    graph.nodes.insert(SPEAKERS, NodeSpec::new(sink::NAME));
-    // Every instrument of Tonemill calls its output the same.
-    let to_guard = Edge::new((INSTRUMENT, synthesizer::OUT), (GUARD, compressor::IN));
-    let to_speakers = Edge::new((GUARD, compressor::OUT), (SPEAKERS, sink::IN));
-    graph.edges.insert(EdgeId::from_name("to guard"), to_guard);
-    graph
-        .edges
-        .insert(EdgeId::from_name("to speakers"), to_speakers);
+    for (id, node) in [
+        (INSTRUMENT, NodeSpec::new(instrument.name)),
+        (EFFECT, NodeSpec::new(gain::NAME)),
+        (BOTH, NodeSpec::new(mix::NAME)),
+        (GUARD, guard),
+        (SPEAKERS, NodeSpec::new(sink::NAME)),
+        (DRY, NodeSpec::new(sink::NAME)),
+        (WET, NodeSpec::new(sink::NAME)),
+    ] {
+        graph.nodes.insert(id, node);
+    }
+    // Every instrument and every effect of Tonemill calls its output the same, and every effect its input.
+    let [dry, wet] = [INSTRUMENT, EFFECT].map(|node| (node, synthesizer::OUT));
+    let [to_dry, to_wet] = TO_BOTH;
+    let [dry_gain, wet_gain] = NO_EFFECT.map(Ratio);
+    for (id, edge) in [
+        (
+            EdgeId::from_name("to effect"),
+            Edge::new(dry, (EFFECT, gain::IN)),
+        ),
+        (
+            to_dry,
+            Edge::new(dry, (BOTH, mix::IN.at(0))).with_gain(dry_gain),
+        ),
+        (
+            to_wet,
+            Edge::new(wet, (BOTH, mix::IN.at(1))).with_gain(wet_gain),
+        ),
+        (
+            TO_GUARD,
+            Edge::new((BOTH, mix::OUT), (GUARD, compressor::IN)),
+        ),
+        (
+            EdgeId::from_name("to speakers"),
+            Edge::new((GUARD, compressor::OUT), (SPEAKERS, sink::IN)),
+        ),
+        (
+            EdgeId::from_name("dry out"),
+            Edge::new(dry, (DRY, sink::IN)),
+        ),
+        (
+            EdgeId::from_name("wet out"),
+            Edge::new(wet, (WET, sink::IN)),
+        ),
+    ] {
+        graph.edges.insert(id, edge);
+    }
     graph
 }
 
@@ -1283,14 +1728,17 @@ fn told(error: impl std::error::Error) -> String {
 }
 
 #[cfg(test)]
+mod with_effect;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::instruments;
     use crate::midi::written::{After, bend, control, file, key, numbers, tempo};
 
-    const RATE: u32 = 48_000;
+    pub(super) const RATE: u32 = 48_000;
 
-    fn engine(preset: &str, melody: &str) -> Engine {
+    pub(super) fn engine(preset: &str, melody: &str) -> Engine {
         let rate = SampleRate::new(RATE).expect("a valid rate");
         let mut engine = Engine::new(rate).expect("a graph that fits");
         engine
@@ -1308,7 +1756,7 @@ mod tests {
     }
 
     /// Computes as the page does, in small pieces.
-    fn run(engine: &mut Engine, milliseconds: u32) -> Computed {
+    pub(super) fn run(engine: &mut Engine, milliseconds: u32) -> Computed {
         let mut all = Computed::default();
         for _ in 0..milliseconds / 10 {
             let piece = engine.compute(RATE / 100).expect("a valid melody");
@@ -1318,6 +1766,7 @@ mod tests {
             }
             all.events.extend(piece.events);
             all.is_silent = piece.is_silent;
+            all.louder = piece.louder;
             all.is_held_down |= piece.is_held_down;
         }
         all
@@ -1408,7 +1857,7 @@ mod tests {
     }
 
     /// The largest step from one sample to the next.
-    fn steepest(sound: &[f32]) -> f32 {
+    pub(super) fn steepest(sound: &[f32]) -> f32 {
         sound
             .windows(2)
             .fold(0.0, |most, pair| most.max((pair[1] - pair[0]).abs()))
@@ -1435,7 +1884,9 @@ mod tests {
             ("level", "-3"),
             ("voices", "3"),
         ] {
-            engine.set(key, value).expect("a valid value");
+            engine
+                .set(Part::Instrument, key, value)
+                .expect("a valid value");
             around.push(steepest(&run(&mut engine, 100).channels[0]));
             steady = steady.max(steepest(&run(&mut engine, 300).channels[0]));
         }
@@ -1457,7 +1908,9 @@ mod tests {
                 .select(&INSTRUMENTS[0], &preset.id)
                 .expect("a valid preset");
             if index % 3 == 0 {
-                engine.set("tempo", "9").expect_err("no parameter");
+                engine
+                    .set(Part::Instrument, "tempo", "9")
+                    .expect_err("no parameter");
                 engine.set_tempo(60 + 3 * index).expect("a valid tempo");
             }
             run(&mut engine, 30);
@@ -1473,7 +1926,7 @@ mod tests {
     }
 
     /// Stops, and waits until nothing sounds.
-    fn falls_silent(engine: &mut Engine) {
+    pub(super) fn falls_silent(engine: &mut Engine) {
         engine.stop().expect("it plays");
         let end = run(engine, 15_000);
         assert!(end.is_silent);
@@ -1496,13 +1949,13 @@ mod tests {
                 },
                 |engine| engine.choose("Broken chords").expect("the same once more"),
                 |engine| {
-                    engine.set("voices", "8").expect("a valid value");
+                    engine
+                        .set(Part::Instrument, "voices", "8")
+                        .expect("a valid value");
                 },
                 |engine| {
                     let other = ["synthesizer", "piano"];
-                    let other = other
-                        .iter()
-                        .find(|name| **name != engine.sound().instrument.name);
+                    let other = other.iter().find(|name| **name != engine.instrument().name);
                     let other = instruments::find(other.expect("two names")).expect("it is there");
                     engine.select(other, "").expect("the defaults");
                 },
@@ -1577,7 +2030,11 @@ mod tests {
             assert!(before.last().is_some_and(|event| event.held.len() > 3));
             match change {
                 0 => engine.transpose(5).expect("a valid step"),
-                1 => drop(engine.set("voices", "9").expect("a valid value")),
+                1 => drop(
+                    engine
+                        .set(Part::Instrument, "voices", "9")
+                        .expect("a valid value"),
+                ),
                 2 => organ(&mut engine),
                 _ => {
                     let piano = instruments::find("piano").expect("it is there");
@@ -1603,7 +2060,7 @@ mod tests {
         }
     }
 
-    fn peak(sound: &[f32]) -> f32 {
+    pub(super) fn peak(sound: &[f32]) -> f32 {
         sound.iter().fold(0.0, |most, x| most.max(x.abs()))
     }
 
@@ -1645,15 +2102,14 @@ mod tests {
     #[test]
     fn the_pedal_of_a_melody_is_no_value_of_the_sound() {
         let mut engine = piano("Broken chords");
-        let text = |engine: &Engine| {
-            let described = engine.described().expect("a valid sound");
-            engine.sound().write(&described)
-        };
+        let text = |engine: &Engine| engine.text().expect("a valid sound");
         let before = text(&engine);
         engine.play().expect("a valid melody");
         run(&mut engine, 1_500);
         assert_eq!(text(&engine), before);
-        engine.set("sustain pedal", "0.7").expect("a valid value");
+        engine
+            .set(Part::Instrument, "sustain pedal", "0.7")
+            .expect("a valid value");
         let own = engine.sound().values.clone();
         run(&mut engine, 5_000);
         assert_eq!(engine.sound().values, own);
@@ -1734,7 +2190,7 @@ mod tests {
     }
 
     /// With a sound that follows its keys at once, and a file.
-    fn opened(tracks: &[Vec<After>]) -> Engine {
+    pub(super) fn opened(tracks: &[Vec<After>]) -> Engine {
         let mut engine = engine("sub-bass", "Slow line");
         engine.open(&file(1, 480, tracks)).expect("a valid file");
         assert!(engine.melody().is_none());
@@ -2138,7 +2594,9 @@ mod tests {
     fn the_pedal_of_the_listener_stays_down_without_that_of_the_melody() {
         let level = |own: &str| {
             let mut engine = piano("Broken chords");
-            engine.set("sustain pedal", own).expect("a valid value");
+            engine
+                .set(Part::Instrument, "sustain pedal", own)
+                .expect("a valid value");
             engine.play().expect("a valid melody");
             run(&mut engine, 1_500);
             engine.stop().expect("it plays");
@@ -2176,7 +2634,7 @@ mod tests {
             engine.play().expect("a valid melody");
             run(engine, 1_600);
         }
-        let piano = steady.sound().instrument;
+        let piano = steady.instrument();
         changed.select(piano, "").expect("the defaults");
         let [other, usual] = [&mut changed, &mut steady].map(|engine| {
             run(engine, 1_600);
@@ -2193,7 +2651,9 @@ mod tests {
         let last = run(&mut engine, 3_000).events;
         let last = last.last().expect("it plays");
         assert!(last.held.len() > 3);
-        engine.set("wave 1", "pulse").expect("a valid value");
+        engine
+            .set(Part::Instrument, "wave 1", "pulse")
+            .expect("a valid value");
         let after = run(&mut engine, 100).events;
         assert!(after.iter().all(|event| !event.is_strike), "{after:?}");
     }
@@ -2219,7 +2679,7 @@ mod tests {
         }
     }
 
-    fn select(engine: &mut Engine, instrument: &str, preset: &str) {
+    pub(super) fn select(engine: &mut Engine, instrument: &str, preset: &str) {
         let instrument = instruments::find(instrument).expect("it is there");
         engine.select(instrument, preset).expect("a valid preset");
     }
@@ -2271,9 +2731,26 @@ mod tests {
         select(&mut engine, "noise", "");
         let hiss = "Tonemill settings 1\ninstrument = noise\nhigh cut = 9000 hertz";
         let changes: [fn(&mut Engine); 7] = [
-            |engine| assert_eq!(engine.set("level", "6").expect("a level"), [""; 0]),
-            |engine| assert_eq!(engine.reset("level").expect("a level"), [""; 0]),
-            |engine| assert_eq!(engine.set("colour", "0").expect("a colour"), [""; 0]),
+            |engine| {
+                assert_eq!(
+                    engine.set(Part::Instrument, "level", "6").expect("a level"),
+                    [""; 0]
+                );
+            },
+            |engine| {
+                assert_eq!(
+                    engine.reset(Part::Instrument, "level").expect("a level"),
+                    [""; 0]
+                );
+            },
+            |engine| {
+                assert_eq!(
+                    engine
+                        .set(Part::Instrument, "colour", "0")
+                        .expect("a colour"),
+                    [""; 0]
+                );
+            },
             |engine| select(engine, "noise", "far-wind"),
             |engine| engine.set_tempo(200).expect("a tempo"),
             |engine| engine.seek(0.0).expect("where it is"),
@@ -2286,11 +2763,15 @@ mod tests {
         assert_eq!(engine.load(hiss).expect("a text"), [""; 0]);
         assert_eq!(run(&mut engine, 100).channels[0], vec![0.0; 4_800]);
         // A value that is out of its range is refused all the same.
-        engine.set("level", "40").expect_err("too loud");
-        engine.set("level", "-20").expect("a level");
+        engine
+            .set(Part::Instrument, "level", "40")
+            .expect_err("too loud");
+        engine
+            .set(Part::Instrument, "level", "-20")
+            .expect("a level");
         engine.play().expect("it sounds");
         let soft = decibels(&run(&mut engine, 2_000).channels[0]);
-        engine.set("level", "0").expect("a level");
+        engine.set(Part::Instrument, "level", "0").expect("a level");
         run(&mut engine, 100);
         let loud = decibels(&run(&mut engine, 2_000).channels[0]);
         assert!((loud - soft - 20.0).abs() < 1.0, "{soft} dB, {loud} dB");
@@ -2478,7 +2959,9 @@ mod tests {
             ("oscillator level 1", "0"),
             ("oscillator level 2", "0"),
         ] {
-            engine.set(key, value).expect("a valid value");
+            engine
+                .set(Part::Instrument, key, value)
+                .expect("a valid value");
         }
         engine.play().expect("a valid melody");
         run(&mut engine, 200);
@@ -2494,23 +2977,39 @@ mod tests {
     #[test]
     fn a_value_goes_there_and_back() {
         let mut engine = engine("round-bass", "Bass line");
-        let origin = engine.origin().values.clone();
-        engine.set("cutoff", "9 hertz").expect_err("too low");
-        engine.set("wave", "saw").expect_err("which of the two?");
+        let origin = engine.origin().values.values.clone();
+        engine
+            .set(Part::Instrument, "cutoff", "9 hertz")
+            .expect_err("too low");
+        engine
+            .set(Part::Instrument, "wave", "saw")
+            .expect_err("which of the two?");
         assert_eq!(engine.sound().values.values, origin);
-        engine.set("cutoff", "1234").expect("a valid value");
-        engine.set("wave 2", "saw").expect("a valid value");
+        engine
+            .set(Part::Instrument, "cutoff", "1234")
+            .expect("a valid value");
+        engine
+            .set(Part::Instrument, "wave 2", "saw")
+            .expect("a valid value");
         assert_ne!(engine.sound().values.values, origin);
-        engine.reset("cutoff").expect("it is there");
-        engine.reset("wave 2").expect("it is there");
+        engine
+            .reset(Part::Instrument, "cutoff")
+            .expect("it is there");
+        engine
+            .reset(Part::Instrument, "wave 2")
+            .expect("it is there");
         assert_eq!(engine.sound().values.values, origin);
 
         // The last drums have values that a smaller kit has no place for.
         let drums = instruments::find("drums").expect("it is there");
         engine.select(drums, "").expect("the defaults");
-        engine.set("tuning 47", "3").expect("a valid value");
+        engine
+            .set(Part::Instrument, "tuning 47", "3")
+            .expect("a valid value");
         assert_eq!(engine.sound().values.values.iter().count(), 1);
-        let lost = engine.set("places", "40").expect("a valid value");
+        let lost = engine
+            .set(Part::Instrument, "places", "40")
+            .expect("a valid value");
         assert_eq!(lost, ["tuning 47"]);
         run(&mut engine, 100);
     }

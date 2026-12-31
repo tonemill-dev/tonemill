@@ -1,5 +1,5 @@
 //! A sound as text, to share it or to keep it: every value that differs from the defaults of its
-//! instrument, by the names and in the units of the engine.
+//! instrument and of its effect, by the names and in the units of the engine.
 //!
 //! ```text
 //! Tonemill settings 1
@@ -14,7 +14,18 @@
 //! mode = legato
 //! wave 2 = sine
 //! cutoff = 480 hertz
+//!
+//! [effect]
+//! effect = reverb
+//! preset = hall
+//! way = beside
+//! send level = -10 decibels
+//!
+//! [parameters]
+//! decay = 2.6 seconds
 //! ```
+//!
+//! Without an effect, the text ends before that heading, and its version is 1.
 //!
 //! A line that says something unknown, or a value that is not possible, is left out and reported, and
 //! all others count. So a text can be read by a version that knows more or less than the one that
@@ -29,12 +40,18 @@ use tonemill::preset::Preset;
 use tonemill::registry::Registry;
 use tonemill::unit::Unit;
 
+use crate::effects::{self, Effect};
 use crate::instruments::{self, Instrument};
 
 /// The first words of every text. The version of the form follows them.
 const HEAD: &str = "Tonemill settings";
-/// Rises when a text could be misunderstood by a program that knows only the one before.
-const VERSION: u32 = 1;
+/// Rises when a text could be misunderstood by a program that knows only the one before. The second one
+/// can have an effect, whose values have names that instruments use as well.
+const VERSION: u32 = 2;
+/// What is written for a sound without an effect, so that every program can read it.
+const WITHOUT_EFFECT: u32 = 1;
+/// Everything after this line is about the effect.
+const EFFECT: &str = "[effect]";
 /// The longest text that is read, in bytes. The longest one that is written is a fifth of this.
 const LONGEST: usize = 64 * 1024;
 /// The longest list of numbers, which is more harmonics than anybody hears.
@@ -44,20 +61,39 @@ const MOST_PROBLEMS: usize = 20;
 /// The level at which nothing is heard.
 const SILENCE: &str = "silence";
 
-/// The values that an instrument has. As in every preset, only what differs from the defaults is
-/// there.
+/// The values that an instrument or an effect has. As in every preset, only what differs from the
+/// defaults is there.
 #[derive(Debug, Clone)]
 pub(crate) struct Sound {
-    pub(crate) instrument: &'static Instrument,
+    /// The name of its type.
+    pub(crate) node: &'static str,
+    /// What the page adds for an [effect](effects::placing).
+    pub(crate) way: Values,
     /// Its id is that of the preset from which this sound began, or empty.
     pub(crate) values: Preset,
 }
 
-/// What an instrument can be told, with the settings that a sound has.
+/// What a text is about.
+#[derive(Debug)]
+pub(crate) struct Sounds {
+    pub(crate) instrument: (&'static Instrument, Sound),
+    pub(crate) effect: Option<(&'static Effect, Sound)>,
+}
+
+/// What an instrument or an effect can be told, with the settings that a sound has.
 #[derive(Debug)]
 pub(crate) struct Described {
+    pub(crate) way: Descriptions,
     pub(crate) settings: Descriptions,
     pub(crate) parameters: Descriptions,
+}
+
+/// To what a value belongs: to the page, or to the node, which can move a parameter but no setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kin {
+    Way,
+    Setting,
+    Parameter,
 }
 
 /// Where a value belongs.
@@ -66,7 +102,7 @@ pub(crate) struct At {
     pub(crate) name: String,
     /// Counted from 0.
     pub(crate) place: u32,
-    pub(crate) is_setting: bool,
+    pub(crate) kin: Kin,
 }
 
 impl Described {
@@ -75,10 +111,11 @@ impl Described {
         types: &Registry<f32>,
         session: &Session,
     ) -> Result<Self, String> {
-        let name = sound.instrument.name;
-        let settings = types.settings(name).ok_or("the instrument is not there")?;
+        let name = sound.node;
+        let settings = types.settings(name).ok_or("its type is not there")?;
         let node = types.describe(name, &sound.values.settings, session);
         Ok(Self {
+            way: effects::placing(name),
             settings: settings.clone(),
             parameters: node
                 .map_err(|error| error.to_string())?
@@ -87,10 +124,18 @@ impl Described {
         })
     }
 
+    /// All of it, in the order in which people see it.
+    pub(crate) const fn lists(&self) -> [(Kin, &Descriptions); 3] {
+        [
+            (Kin::Way, &self.way),
+            (Kin::Setting, &self.settings),
+            (Kin::Parameter, &self.parameters),
+        ]
+    }
+
     /// The description for a key as [`key`] writes it, and where its value belongs.
     pub(crate) fn find(&self, key: &str) -> Option<(&Description, At)> {
-        let lists = [(&self.settings, true), (&self.parameters, false)];
-        lists.into_iter().find_map(|(descriptions, is_setting)| {
+        self.lists().into_iter().find_map(|(kin, descriptions)| {
             let (one, place) = descriptions.iter().find_map(|one| {
                 let rest = key.strip_prefix(one.name())?;
                 match one.count() {
@@ -102,14 +147,7 @@ impl Described {
                 }
             })?;
             let name = one.name().to_owned();
-            Some((
-                one,
-                At {
-                    name,
-                    place,
-                    is_setting,
-                },
-            ))
+            Some((one, At { name, place, kin }))
         })
     }
 }
@@ -123,13 +161,25 @@ fn key(one: &Description, place: u32) -> String {
 }
 
 impl Sound {
+    /// The defaults.
+    pub(crate) fn new(node: &'static str) -> Self {
+        Self {
+            node,
+            way: Values::new(),
+            values: Preset::new("", ""),
+        }
+    }
+
+    const fn list(&self, kin: Kin) -> &Values {
+        match kin {
+            Kin::Way => &self.way,
+            Kin::Setting => &self.values.settings,
+            Kin::Parameter => &self.values.values,
+        }
+    }
+
     pub(crate) fn value(&self, at: &At) -> Option<&Value> {
-        let values = if at.is_setting {
-            &self.values.settings
-        } else {
-            &self.values.values
-        };
-        values.by_name(&at.name, at.place)
+        self.list(at.kin).by_name(&at.name, at.place)
     }
 
     /// The numbers under an id that a setting names.
@@ -143,10 +193,10 @@ impl Sound {
 
     /// Puts a value in its place, or takes away the one that is there, which leaves the default.
     pub(crate) fn put(&mut self, at: &At, value: Option<(Value, Option<Data>)>) {
-        let values = if at.is_setting {
-            &mut self.values.settings
-        } else {
-            &mut self.values.values
+        let values = match at.kin {
+            Kin::Way => &mut self.way,
+            Kin::Setting => &mut self.values.settings,
+            Kin::Parameter => &mut self.values.values,
         };
         match value {
             Some((value, data)) => {
@@ -200,30 +250,21 @@ impl Sound {
         Ok(at)
     }
 
-    /// The whole text.
-    pub(crate) fn write(&self, described: &Described) -> String {
-        let mut text = format!(
-            "{HEAD} {VERSION}\n\ninstrument = {}\n",
-            self.instrument.name
-        );
+    /// The lines after the name of the node.
+    fn write(&self, text: &mut String, described: &Described) {
         if !self.values.id.is_empty() {
             let _ = writeln!(text, "preset = {}", self.values.id);
         }
-        text.push_str(
-            "\n# What is not here is at the default of the instrument, whatever the preset says.\n\
-             # Where there are several, they count from 1. In Rust, 1 is at(0).\n",
-        );
-        for (title, descriptions, values) in [
-            ("settings", &described.settings, &self.values.settings),
-            ("parameters", &described.parameters, &self.values.values),
-        ] {
-            let mut title = Some(title);
+        for (kin, descriptions) in described.lists() {
+            let mut title = match kin {
+                Kin::Way => None,
+                Kin::Setting => Some("settings"),
+                Kin::Parameter => Some("parameters"),
+            };
             for one in descriptions {
                 for place in 0..one.count().unwrap_or(1) {
-                    let Some(value) = values.by_name(one.name(), place) else {
-                        continue;
-                    };
-                    let Some(value) = self.value_text(value) else {
+                    let value = self.list(kin).by_name(one.name(), place);
+                    let Some(value) = value.and_then(|value| self.value_text(value)) else {
                         continue;
                     };
                     if let Some(title) = title.take() {
@@ -233,10 +274,9 @@ impl Sound {
                 }
             }
         }
-        text
     }
 
-    /// `None` for what has no text, as a layout, which no instrument of the page asks for.
+    /// `None` for what has no text, as a layout, which nothing on the page asks for.
     fn value_text(&self, value: &Value) -> Option<String> {
         Some(match value {
             Value::Number { number, .. } if *number == f64::NEG_INFINITY => SILENCE.to_owned(),
@@ -255,6 +295,27 @@ impl Sound {
             _ => return None,
         })
     }
+}
+
+/// The whole text of an instrument and of an effect behind it.
+pub(crate) fn write(
+    (instrument, described): (&Sound, &Described),
+    effect: Option<(&Sound, &Described)>,
+) -> String {
+    let version = effect.map_or(WITHOUT_EFFECT, |_| VERSION);
+    let mut text = format!(
+        "{HEAD} {version}\n\n\
+         # What is not here is at its default, whatever the preset says.\n\
+         # Where there are several, they count from 1. In Rust, 1 is at(0).\n\n\
+         instrument = {}\n",
+        instrument.node
+    );
+    instrument.write(&mut text, described);
+    if let Some((effect, described)) = effect {
+        let _ = write!(text, "\n{EFFECT}\neffect = {}\n", effect.node);
+        effect.write(&mut text, described);
+    }
+    text
 }
 
 /// Those values that belong somewhere.
@@ -346,7 +407,15 @@ fn read_numbers(text: &str) -> Result<Option<(Value, Option<Data>)>, String> {
     Ok(data.map(|(id, data)| (Value::Data(id), Some(data))))
 }
 
-/// Reads a text: the sound, and what of the text does not count, for people.
+/// What a text says about an instrument or about an effect.
+#[derive(Default)]
+struct Said<'a> {
+    name: Option<&'a str>,
+    preset: Option<&'a str>,
+    values: Vec<(&'a str, &'a str)>,
+}
+
+/// Reads a text: what it is about, and what of the text does not count, for people.
 ///
 /// # Errors
 ///
@@ -355,7 +424,7 @@ pub(crate) fn read(
     text: &str,
     types: &Registry<f32>,
     session: &Session,
-) -> Result<(Sound, Vec<String>), String> {
+) -> Result<(Sounds, Vec<String>), String> {
     if text.len() > LONGEST {
         return Err(format!("The text is longer than {} kB.", LONGEST / 1024));
     }
@@ -372,52 +441,46 @@ pub(crate) fn read(
             .push("The text is from a later version, and may mean more than is read.".to_owned());
     }
 
-    let mut head = [None; 2];
-    let mut values = Vec::new();
+    let (mut of_instrument, mut of_effect) = (Said::default(), None);
     for line in lines {
+        let (said, own) = match &mut of_effect {
+            Some(said) => (said, "effect"),
+            None => (&mut of_instrument, "instrument"),
+        };
         match line
             .split_once('=')
             .map(|(key, value)| (key.trim(), value.trim()))
         {
-            Some(("instrument", name)) => head[0] = Some(name),
-            Some(("preset", id)) => head[1] = Some(id),
-            Some((key, value)) => values.push((key, value)),
+            Some((key, name)) if key == own => said.name = Some(name),
+            Some(("preset", id)) => said.preset = Some(id),
+            Some(value) => said.values.push(value),
+            None if line == EFFECT => {
+                if of_effect.replace(Said::default()).is_some() {
+                    problems.push("Of several effects, only the last one counts.".to_owned());
+                }
+            }
             None if matches!(line, "[settings]" | "[parameters]") => {}
             None => problems.push(format!("“{}” is not understood.", short(line))),
         }
     }
-    let [Some(name), preset] = head else {
-        return Err("The text does not say for which instrument it is.".to_owned());
-    };
+    let name = of_instrument
+        .name
+        .ok_or("The text does not say for which instrument it is.")?;
     let instrument = instruments::find(name)
         .ok_or_else(|| format!("There is no instrument “{}” here.", short(name)))?;
-    let mut sound = Sound {
-        instrument,
-        values: Preset::new("", ""),
+    let sound = of_instrument.read(instrument.name, types, session, &mut problems)?;
+    let mut sounds = Sounds {
+        instrument: (instrument, sound),
+        effect: None,
     };
-    if let Some(preset) = preset {
-        let presets = types.presets(name).unwrap_or_default();
-        if presets.iter().any(|known| known.id == preset) {
-            sound.values.id = preset.to_owned().into();
-        } else {
-            problems.push(format!("There is no preset “{}” here.", short(preset)));
-        }
-    }
-
-    // Settings come first, wherever they stand: which parameters there are depends on them.
-    let described = Described::new(&sound, types, session)?;
-    let is_setting = |(key, _): &(&str, &str)| {
-        let found = described.find(key);
-        found.is_some_and(|(_, at)| at.is_setting)
-    };
-    let (settings, parameters): (Vec<_>, Vec<_>) = values.into_iter().partition(is_setting);
-    for part in [settings, parameters] {
-        let described = Described::new(&sound, types, session)?;
-        for (key, value) in part {
-            if let Err(error) = sound.read_value(&described, key, value) {
-                let line = short(&format!("{key} = {value}"));
-                problems.push(format!("“{line}” is left out: {error}."));
+    if let Some(said) = of_effect {
+        let name = said.name.unwrap_or_default();
+        match effects::find(name) {
+            Some(effect) => {
+                let sound = said.read(effect.name, types, session, &mut problems)?;
+                sounds.effect = Some((effect, sound));
             }
+            None => problems.push(format!("There is no effect “{}” here.", short(name))),
         }
     }
     if problems.len() > MOST_PROBLEMS {
@@ -425,7 +488,45 @@ pub(crate) fn read(
         problems.truncate(MOST_PROBLEMS);
         problems.push(format!("There are {more} more like these."));
     }
-    Ok((sound, problems))
+    Ok((sounds, problems))
+}
+
+impl Said<'_> {
+    /// The values for a node of this type.
+    fn read(
+        self,
+        node: &'static str,
+        types: &Registry<f32>,
+        session: &Session,
+        problems: &mut Vec<String>,
+    ) -> Result<Sound, String> {
+        let mut sound = Sound::new(node);
+        if let Some(preset) = self.preset {
+            let presets = types.presets(node).unwrap_or_default();
+            if presets.iter().any(|known| known.id == preset) {
+                sound.values.id = preset.to_owned().into();
+            } else {
+                problems.push(format!("There is no preset “{}” here.", short(preset)));
+            }
+        }
+        // Settings come first, wherever they stand: which parameters there are depends on them.
+        let described = Described::new(&sound, types, session)?;
+        let is_setting = |(key, _): &(&str, &str)| {
+            let found = described.find(key);
+            found.is_some_and(|(_, at)| at.kin == Kin::Setting)
+        };
+        let (settings, rest): (Vec<_>, Vec<_>) = self.values.into_iter().partition(is_setting);
+        for part in [settings, rest] {
+            let described = Described::new(&sound, types, session)?;
+            for (key, value) in part {
+                if let Err(error) = sound.read_value(&described, key, value) {
+                    let line = short(&format!("{key} = {value}"));
+                    problems.push(format!("“{line}” is left out: {error}."));
+                }
+            }
+        }
+        Ok(sound)
+    }
 }
 
 /// The beginning of what somebody wrote, for a message.
@@ -442,12 +543,42 @@ mod tests {
     use tonemill::SampleRate;
 
     use super::*;
+    use crate::effects::EFFECTS;
     use crate::engine::types;
     use crate::instruments::INSTRUMENTS;
 
     fn known() -> (Registry<f32>, Session) {
         let rate = SampleRate::new(48_000).expect("a valid rate");
         (types(), Session::new(rate))
+    }
+
+    fn described(sound: &Sound) -> Described {
+        let (types, session) = known();
+        Described::new(sound, &types, &session).expect("a valid sound")
+    }
+
+    /// What a text says of an instrument that has no effect.
+    fn alone(text: &str) -> (Sound, Vec<String>) {
+        let (types, session) = known();
+        let (sounds, problems) = read(text, &types, &session).expect("a valid text");
+        assert!(sounds.effect.is_none());
+        (sounds.instrument.1, problems)
+    }
+
+    fn assert_same(one: &Sound, other: &Sound) {
+        let name = &one.values.id;
+        assert_eq!((one.node, &one.way), (other.node, &other.way), "{name}");
+        let [one, other] = [&one.values, &other.values];
+        assert_eq!(one.id, other.id);
+        assert_eq!(one.settings, other.settings, "{name}");
+        assert_eq!(one.values, other.values, "{name}");
+        // Their order says nothing, as each is named by its id.
+        let sorted = |preset: &Preset| {
+            let mut data = preset.data.clone();
+            data.sort_by_key(|(id, _)| *id);
+            data
+        };
+        assert_eq!(sorted(one), sorted(other), "{name}");
     }
 
     /// A developer writes a preset from the text, so nothing of the sound may be missing there.
@@ -457,27 +588,77 @@ mod tests {
         for instrument in INSTRUMENTS {
             for preset in types.presets(instrument.name).expect("it is there") {
                 let sound = Sound {
-                    instrument,
-                    values: preset.clone(),
+                    values: preset,
+                    ..Sound::new(instrument.name)
                 };
-                let described = Described::new(&sound, &types, &session).expect("a valid sound");
-                let text = sound.write(&described);
-                // A link holds it.
-                assert!(text.len() < 4_000, "{}: {}", preset.id, text.len());
-                let (back, problems) = read(&text, &types, &session).expect("a valid text");
-                assert_eq!(problems, [""; 0], "{}", preset.id);
-                let [one, other] = [&preset, &back.values];
-                assert_eq!(one.id, other.id);
-                assert_eq!(one.settings, other.settings, "{}", preset.id);
-                assert_eq!(one.values, other.values, "{}", preset.id);
-                // Their order says nothing, as each is named by its id.
-                let sorted = |preset: &Preset| {
-                    let mut data = preset.data.clone();
-                    data.sort_by_key(|(id, _)| *id);
-                    data
-                };
-                assert_eq!(sorted(one), sorted(other), "{}", preset.id);
+                let text = write((&sound, &described(&sound)), None);
+                // A link holds it, and every version of the page reads it.
+                assert!(text.len() < 4_000, "{}: {}", sound.values.id, text.len());
+                assert!(text.starts_with("Tonemill settings 1\n"));
+                let (back, problems) = alone(&text);
+                assert_eq!(problems, [""; 0], "{}", sound.values.id);
+                assert_same(&sound, &back);
             }
+        }
+        // The names of their values are also in this one.
+        let instrument = Sound::new("synthesizer");
+        for effect in EFFECTS {
+            let mut presets = types.presets(effect.name).expect("it is there");
+            presets.push(Preset::new("", ""));
+            for values in presets {
+                let sound = Sound {
+                    node: effect.name,
+                    way: effect.way(&values),
+                    values,
+                };
+                let text = write(
+                    (&instrument, &described(&instrument)),
+                    Some((&sound, &described(&sound))),
+                );
+                assert!(text.len() < 2_000, "{}: {}", sound.values.id, text.len());
+                assert!(text.starts_with("Tonemill settings 2\n"));
+                let (back, problems) = read(&text, &types, &session).expect("a valid text");
+                assert_eq!(problems, [""; 0], "{}", sound.values.id);
+                assert_same(&instrument, &back.instrument.1);
+                let (_, back) = back.effect.expect("an effect");
+                assert_same(&sound, &back);
+            }
+        }
+    }
+
+    /// Both have a decay and a preset, and what is wrong with one leaves the other alone.
+    #[test]
+    fn an_effect_has_values_of_its_own() {
+        let (types, session) = known();
+        let text = "Tonemill settings 2\ninstrument = synthesizer\npreset = round-bass\n\
+                    [parameters]\ndecay = 1 seconds\nway = beside\n[effect]\neffect = reverb\n\
+                    preset = hall\nway = beside\nsend level = -7 decibels\n[settings]\n\
+                    [parameters]\ndecay = 9 seconds\ncutoff = 300 hertz\ninstrument = drums";
+        let (sounds, problems) = read(text, &types, &session).expect("a valid text");
+        let (_, effect) = sounds.effect.as_ref().expect("an effect");
+        let (_, instrument) = &sounds.instrument;
+        let text = write(
+            (instrument, &described(instrument)),
+            Some((effect, &described(effect))),
+        );
+        let lines: Vec<_> = text.lines().filter(|line| line.contains(" = ")).collect();
+        let expected = [
+            "instrument = synthesizer",
+            "preset = round-bass",
+            "decay = 1 seconds",
+            "effect = reverb",
+            "preset = hall",
+            "way = beside",
+            "send level = -7 decibels",
+            "decay = 9 seconds",
+        ];
+        assert_eq!(lines, expected);
+        assert_eq!(problems.len(), 3, "{problems:#?}");
+
+        for wrong in ["effect = theremin\nmix = 1", "mix = 1", ""] {
+            let text = format!("Tonemill settings 2\ninstrument = drums\n[effect]\n{wrong}");
+            let (_, problems) = alone(&text);
+            assert_eq!(problems.len(), 1, "{problems:#?}");
         }
     }
 
@@ -487,7 +668,6 @@ mod tests {
     /// oscillator and the slow fade in.
     #[test]
     fn a_text_from_before_an_addition_keeps_its_sound() {
-        let (types, session) = known();
         let text = "Tonemill settings 1\n\ninstrument = synthesizer\npreset = struck-glass\n\n\
                     [parameters]\nstart phase = fixed\nwave 1 = sine\nwave 2 = sine\n\
                     tuning 2 = 21 semitones\nfine tuning 2 = 0.7 semitones\n\
@@ -498,10 +678,9 @@ mod tests {
                     release = 2 seconds\nfilter attack = 0.001 seconds\n\
                     filter decay = 1.6 seconds\nfilter sustain = 0 ratio\n\
                     filter release = 1.6 seconds\n";
-        let (sound, problems) = read(text, &types, &session).expect("a valid text");
+        let (sound, problems) = alone(text);
         assert_eq!(problems, [""; 0]);
-        let described = Described::new(&sound, &types, &session).expect("a valid sound");
-        let written = sound.write(&described);
+        let written = write((&sound, &described(&sound)), None);
         let values = |text: &str| -> Vec<String> {
             let lines = text.lines().filter(|line| line.contains(" = "));
             lines.map(str::to_owned).collect()
@@ -512,16 +691,14 @@ mod tests {
 
     #[test]
     fn what_does_not_fit_is_told_and_the_rest_counts() {
-        let (types, session) = known();
         let text = "\u{feff}Tonemill settings 7\r\ninstrument = synthesizer\r\npreset = Gone\r\n\
                     cutoff = 480 hertz\r\ncutoff = 99999 hertz\r\nresonance = lots\r\n\
                     wave 3 = saw\r\nwave 2 = cube\r\nwave 1 = pulse\r\nmagic = 4\r\nattack = 1 mile\r\n\
                     slow rate 1 = 0.5 quarter notes\r\nvoices = 0\r\nwhat is this\r\n\
                     noise level = silence\r\nlevel = silence\r\nslow restart 1 = maybe\r\n\
                     own wave = 1, 2, x\r\ndecay = NaN seconds\r\n<img src=x onerror=alert(1)> = 1";
-        let (sound, problems) = read(text, &types, &session).expect("a valid head");
-        let described = Described::new(&sound, &types, &session).expect("a valid sound");
-        let written = sound.write(&described);
+        let (sound, problems) = alone(text);
+        let written = write((&sound, &described(&sound)), None);
         let values: Vec<_> = written
             .lines()
             .filter(|line| line.contains(" = "))
@@ -564,10 +741,9 @@ mod tests {
     /// The number of drums is a setting, and the last ones have values of their own.
     #[test]
     fn settings_count_first_wherever_they_stand() {
-        let (types, session) = known();
         let text = "Tonemill settings 1\ninstrument = drums\ntuning 9 = 2 semitones\n\
                     tuning 10 = 2 semitones\nplaces = 9";
-        let (sound, problems) = read(text, &types, &session).expect("a valid text");
+        let (sound, problems) = alone(text);
         assert_eq!(sound.values.values.iter().count(), 1);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("tuning 10"));

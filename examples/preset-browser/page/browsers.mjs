@@ -107,6 +107,7 @@ for (const name of names) {
   try {
     await test(browser, name);
     await testFiles(browser, name);
+    await testEffects(browser, name);
   } catch (error) {
     failed += 1;
     console.error(`${name}: ${error.stack}`);
@@ -130,7 +131,7 @@ async function test(browser, name) {
   const missing = () => told.filter((text) => text.includes("missing"));
 
   await page.getByRole("button", { name: "Play" }).click();
-  await page.getByRole("button", { name: "Stop" }).waitFor();
+  await page.locator("#stop:enabled").waitFor();
   await page.waitForTimeout(1000);
 
   // Every preset is heard, nothing is missing, and nothing on the page moves. For what is in a closed panel,
@@ -216,10 +217,10 @@ async function test(browser, name) {
   assert.deepEqual(await places(), around, "the indicators move something");
   // When something else stops the output, the pedal is up.
   await page.evaluate(() => globalThis.heard.context.suspend());
-  await page.getByRole("button", { name: "Play" }).waitFor();
+  await page.locator("#play:enabled").waitFor();
   await page.waitForFunction(() => document.querySelector(".filled i").style.getPropertyValue("--at") === "0.000", undefined, { timeout: 2000 });
   await page.getByRole("button", { name: "Play" }).click();
-  await page.getByRole("button", { name: "Stop" }).waitFor();
+  await page.locator("#stop:enabled").waitFor();
   await page.waitForTimeout(500);
 
   // The place runs along with the melody. The keys take it elsewhere, and so does a hand once it lets go.
@@ -403,9 +404,9 @@ async function test(browser, name) {
     };
   });
   await page.getByRole("button", { name: "Stop" }).click();
-  await page.waitForFunction(() => document.querySelector("#play").textContent === "Stop", undefined, { timeout: 60_000 });
+  await page.locator("#play:disabled").waitFor({ timeout: 60_000 });
   await page.waitForTimeout(1500);
-  assert.equal(await page.locator("#play").textContent(), "Stop");
+  assert(await page.locator("#play").isDisabled() && await page.locator("#stop").isEnabled());
   assert(await peak(page) > 0.001, "it does not start while it goes to rest");
   assert.deepEqual(missing(), []);
   if (process.env.PICTURES) await take(browser, name);
@@ -474,6 +475,178 @@ async function testNoise(page, { choose, message, name }) {
   await page.waitForFunction(() => document.querySelector("#melody").value === "Low line");
   assert.deepEqual(await desk(page), before, "something moved on the way back");
   console.log(`${name}: noise passed`);
+}
+
+/// One effect behind the instrument: chosen, changed, left out, and ringing out.
+async function testEffects(browser, name) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+  const told = [];
+  page.on("console", (message) => message.text().includes("AudioContext") || told.push(message.text()));
+  page.on("pageerror", (error) => told.push(`error: ${error.message}`));
+  await page.addInitScript(silence);
+  await page.goto(address);
+  const [play, stop] = ["Play", "Stop"].map((name) => page.getByRole("button", { name, exact: true }));
+  await play.click();
+  const click = (group, value) => page.locator(`label:has(input[name="${group}"][value="${value}"])`).click();
+  await click("preset", "sub-bass");
+  await page.locator("#melody").selectOption("Slow line");
+  const places = () => page.evaluate(() => [...document.querySelectorAll(".desk *, main *, footer")]
+    .filter((part) => part.checkVisibility({ visibilityProperty: true }) && !part.closest("svg, select, .track, #effect-presets, #effect-settings, #share") && part.tagName !== "SPAN")
+    .map((part) => ["x", "y", "width", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
+
+  // The two parts of the sound are in one place. Nothing in it moves, whatever is chosen.
+  await click("panel", "effect");
+  assert(await page.locator("#presets").isHidden());
+  await page.locator("#louder").filter({ hasText: "no effect" }).waitFor();
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  const before = await places();
+  const effects = await page.locator("#effects input").evaluateAll((all) => all.map(({ value }) => value).filter(Boolean));
+  let count = 0;
+  for (const effect of effects) {
+    await click("effect", effect);
+    await page.locator("#now-effect").filter({ hasText: new RegExp(effect, "i") }).waitFor();
+    const presets = page.locator(`input[name="preset of ${effect}"]`);
+    assert(await presets.first().isChecked(), `${effect}: the first preset is not chosen`);
+    for (const preset of await presets.evaluateAll((all) => all.map(({ value }) => value))) {
+      await click(`preset of ${effect}`, preset);
+      await page.waitForTimeout(250);
+      assert.deepEqual(await places(), before, `${effect}, ${preset}: something moved`);
+      count += 1;
+    }
+  }
+  assert(await peak(page) > 0.001, "silence behind an effect");
+  assertQuiet(told);
+
+  // Another effect has another loudness, also before anything is computed again.
+  await click("effect", "saturation");
+  await click("preset of saturation", "fuzz");
+  await page.locator("#louder").filter({ hasText: "dB louder" }).waitFor();
+  await stop.click();
+  await page.locator("#stop:disabled").waitFor();
+  await click("effect", "limiter");
+  await page.locator("#louder").filter({ hasText: "Play it" }).waitFor();
+  await play.click();
+  // This sound stays below the ceiling.
+  await page.locator("#louder").filter({ hasText: "As loud with the effect as without it." }).waitFor();
+
+  // With it and without it, while the music goes on. A value of it is changed as that of an instrument.
+  await click("effect", "reverb");
+  await click("preset of reverb", "endless-space");
+  await page.locator("#louder").filter({ hasText: "dB louder" }).waitFor();
+  await click("with", "off");
+  await page.locator("#now-effect").filter({ hasText: "left out" }).waitFor();
+  await page.getByRole("checkbox", { name: "At equal loudness" }).check();
+  await page.locator("#louder").filter({ hasText: "This is evened out" }).waitFor();
+  const room = page.locator("#effect-settings summary").filter({ hasText: "Room" });
+  await room.click();
+  await page.getByRole("textbox", { name: "Decay", exact: true }).fill("33");
+  await page.keyboard.press("Enter");
+  await room.click();
+  await page.locator("#now-effect").filter({ hasText: "changed" }).waitFor();
+  await click("with", "on");
+  assert.deepEqual(await places(), before, "comparing moves something");
+  // The button goes to sleep, and the keyboard stays near it.
+  await page.locator("#effect-back").focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#effect-back:disabled").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), "SUMMARY");
+  await room.click();
+  await page.getByRole("textbox", { name: "Decay", exact: true }).fill("33");
+  await page.keyboard.press("Enter");
+  await room.click();
+  await assertRuns(page);
+
+  // It goes with a link, and an old one brings none.
+  await page.locator("#share > summary").click();
+  await page.waitForFunction(() => document.querySelector("#text").value.includes("decay = 33 seconds"));
+  const text = await page.locator("#text").inputValue();
+  assert(text.includes("[effect]\neffect = reverb\npreset = endless-space\nway = beside"), text);
+  const other = await browser.newPage();
+  await other.addInitScript(silence);
+  await other.goto(`${address}#${new URLSearchParams([["settings", text]])}`);
+  await other.locator("#now-effect").filter({ hasText: "Endless space, changed" }).waitFor();
+  assert.equal(await other.locator("#message.wrong").count(), 0);
+  await other.goto(`${address}#${new URLSearchParams([["settings", "Tonemill settings 1\ninstrument = drums"]])}`);
+  await other.locator("#now-effect").filter({ hasText: "None" }).waitFor();
+  await other.close();
+  await page.locator("#share > summary").click();
+
+  // The room rings out after Stop, and the next press ends it. With the keyboard, both are at the same key.
+  await stop.focus();
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(2500);
+  const ringing = await peak(page);
+  assert(ringing > 0.001, "nothing rings out");
+  await page.locator("#message").filter({ hasText: "Press Stop again" }).waitFor();
+  assert(await play.isEnabled() && await stop.isEnabled());
+  assert.deepEqual(await places(), before, "ringing out moves something");
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(1200);
+  assert(await peak(page) < 1e-6, "it cannot be silenced");
+  // Nothing is left to stop, and the key plays again.
+  await page.locator("#stop:disabled").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "play");
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(1500);
+  assert(await peak(page) > 0.001, "silence after Play");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "stop");
+
+  // What takes no notes goes through an effect as well, and that rings out after it.
+  await click("effect", "reverb");
+  for (const instrument of ["noise", "surf"]) {
+    await click("panel", "instrument");
+    await click("instrument", instrument);
+    await click("panel", "effect");
+    await click("preset of reverb", "endless-space");
+    await page.locator("#now-instrument").filter({ hasText: new RegExp(instrument, "i") }).waitFor();
+    await page.locator("#louder").filter({ hasText: "dB louder" }).waitFor();
+    // A wave takes a while to come.
+    await page.waitForTimeout(4000);
+    assert(await peak(page) > 0.001, `${instrument}: silence`);
+    await stop.click();
+    await page.waitForTimeout(1500);
+    assert(await peak(page) > 1e-4, `${instrument}: nothing rings out`);
+    await stop.click();
+    await page.waitForTimeout(1200);
+    assert(await peak(page) < 1e-6, `${instrument}: it cannot be silenced`);
+    await play.click();
+  }
+  await click("panel", "instrument");
+  await click("instrument", "synthesizer");
+  await click("panel", "effect");
+
+  // All that is said fits, at the widths where there is least room for it.
+  await click("effect", "reverb");
+  await click("preset of reverb", "light-ambience");
+  await page.locator("#louder").filter({ hasText: "This is evened out" }).waitFor();
+  const fits = async (part, about) => {
+    const [needs, has] = await page.locator(part).evaluate((text) => [text.scrollHeight, text.clientHeight]);
+    assert(needs <= has + 1, `${about}: ${part} needs ${needs} pixels of ${has}`);
+  };
+  for (const width of [320, 390, 768, 992, 1280]) {
+    await page.setViewportSize({ width, height: 640 });
+    await fits("#louder", width);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the page is wider than ${width}`);
+    const cut = await page.locator("#effects span, #effect-presets span").evaluateAll((all) => all
+      .filter((key) => key.scrollWidth > key.clientWidth).map((key) => key.textContent));
+    assert.deepEqual(cut, [], `cut off at ${width}`);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const effect of effects) {
+    await click("effect", effect);
+    await page.locator("#now-effect").filter({ hasText: new RegExp(effect, "i") }).waitFor();
+    for (const part of ["#effect", "#about-effect"]) await fits(part, effect);
+  }
+  await click("panel", "instrument");
+  for (const melody of await page.locator("#melody option").evaluateAll((all) => all.map(({ value }) => value))) {
+    await page.locator("#melody").selectOption(melody);
+    await page.waitForFunction((name) => document.querySelector("#melody").value === name, melody);
+    await page.waitForTimeout(100);
+    await fits("#message", melody);
+  }
+  assertQuiet(told);
+  await page.close();
+  console.log(`${name}: ${count} effects passed`);
 }
 
 /// Files that somebody opens, in a browser that keeps them and in one that does not.
@@ -852,6 +1025,10 @@ async function take(browser, name) {
       await page.locator("#melody").selectOption("Bends and pressure");
       await page.waitForTimeout(1500);
       await page.screenshot({ path: `${process.env.PICTURES}/${name}-${size}-${colorScheme}.png` });
+      await page.locator('label:has(input[name="panel"][value="effect"])').click();
+      await page.locator('label:has(input[name="effect"][value="reverb"])').click();
+      await page.locator("#louder").filter({ hasText: "dB" }).waitFor();
+      await page.screenshot({ path: `${process.env.PICTURES}/${name}-${size}-${colorScheme}-effect.png` });
       await page.close();
     }
   }

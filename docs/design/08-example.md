@@ -31,7 +31,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 
 **The page** has a button to play and stop, a position that can be clicked, the level of each strip with mute and solo, and the piece as it goes by. Three things show what a graph can do during playback: exchange the reverb, add a strip with another instrument, and play notes with the keys of the computer. Below is what the core reports: speed, latency and conditions.
 
-**The preset browser** is a page of its own beside the piece, to try the instruments one at a time. A melody runs while a listener goes through the presets, changes every setting, and sees the waveform. It takes presets and settings from what the engine says about its nodes, so they appear there by themselves. A sound can be passed on as a text, from which a developer can write a preset.
+**The preset browser** is a page of its own beside the piece, to try the instruments one at a time, with one effect behind them if one likes. An effect can be left out and brought back while the music goes on, and the page says how much louder it makes the sound. A melody runs while a listener goes through the presets, changes every setting, and sees the waveform. It takes presets and settings from what the engine says about its nodes, so they appear there by themselves. A sound can be passed on as a text, from which a developer can write a preset.
 
 **The command line** plays the piece through the speakers or bounces it. With an option it lists node types and their parameters, and prints the graph.
 
@@ -46,7 +46,7 @@ Tests show that each part keeps its promises. They do not show whether the parts
 | `examples/piece` | The music, the graph, and sending both to a core. A library without a device, used by the other two |
 | `examples/browser` | The page, its worker, and passing sound to the browser |
 | `examples/command-line` | Playing live on two threads, bouncing, listing node types |
-| `examples/preset-browser` | The page for the instruments, with its engine, its melodies and the text form of a sound. It needs none of the others |
+| `examples/preset-browser` | The page for the instruments and effects, with its engine, its melodies and the text form of a sound. It needs none of the others |
 
 None of them is published on crates.io. They depend on `tonemill` like any other application: CI fails if they use one of the other crates by name.
 
