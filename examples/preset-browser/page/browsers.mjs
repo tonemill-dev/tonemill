@@ -35,6 +35,15 @@ const peak = (page) => page.evaluate(() => {
   return samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
 });
 
+/// Fails unless the place runs on. It stops when the thread of the sound hangs: what was computed ahead
+/// lasts for a moment, and `peak` finds the last sound for ever. Firefox says nothing about such a thread
+/// until the page is left.
+async function assertRuns(page) {
+  const place = await page.locator("#place").evaluate((slider) => slider.valueAsNumber);
+  await page.waitForFunction((place) => Math.abs(document.querySelector("#place").valueAsNumber - place) > 1, place, { timeout: 10_000 })
+    .catch(() => assert.fail(`the sound hangs at ${place} seconds`));
+}
+
 /// So many pictures of the waveform in a row, as heights.
 const pictures = (page, count) => page.evaluate(async (count) => {
   const line = document.querySelector(".trace");
@@ -58,6 +67,23 @@ function moved(one, other) {
     }
   }
   return Math.abs(best);
+}
+
+/// Runs in the page: the next time that it asks for its database, it gets it only at `answer()`.
+function wait() {
+  const open = IDBFactory.prototype.open;
+  IDBFactory.prototype.open = function (...which) {
+    IDBFactory.prototype.open = open;
+    const late = {};
+    globalThis.answer = () => {
+      const request = open.apply(this, which);
+      request.onsuccess = () => {
+        late.result = request.result;
+        late.onsuccess();
+      };
+    };
+    return late;
+  };
 }
 
 /// Fails with what the page has told, if it has told anything.
@@ -130,6 +156,7 @@ async function test(browser, name) {
     }
   }
   assertQuiet(told);
+  await assertRuns(page);
   console.log(`${name}: ${count} sounds, none missing`);
 
   // A steady note stands still.
@@ -382,7 +409,18 @@ async function testFiles(browser, name) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1400 } });
   const page = await context.newPage();
   const told = [];
-  page.on("console", (message) => message.text().includes("AudioContext") || told.push(message.text()));
+  // When a page is left while it plays, Firefox stops the thread of the sound, and sometimes remarks on it.
+  // It says the same of one that hangs, so whoever leaves a page looks before whether it runs.
+  let isLeaving = false;
+  const isUsual = (text) => text.includes("AudioContext") || (isLeaving && text.includes("Script terminated"));
+  page.on("console", (message) => isUsual(message.text()) || told.push(message.text()));
+  const reload = async () => {
+    isLeaving = true;
+    await page.reload();
+    // The remark may come a little later. The page that is there by then does not play yet.
+    await page.waitForTimeout(100);
+    isLeaving = false;
+  };
   page.on("pageerror", (error) => told.push(`error: ${error.message}`));
   // Nothing may leave the browser, and the page needs nothing more once it is there.
   const asked = [];
@@ -401,6 +439,21 @@ async function testFiles(browser, name) {
   const places = () => page.evaluate(() => [...document.querySelectorAll(".desk *")]
     .filter((part) => !part.closest("svg, select, .track, [popover], [hidden]") && part.tagName !== "SPAN")
     .map((part) => ["x", "y", "height"].map((key) => Math.round(part.getBoundingClientRect()[key])).join()));
+  /// Waits until the browser keeps so many files.
+  const holds = async (count) => {
+    let held;
+    for (let tries = 0; tries < 50 && held !== count; tries += 1) {
+      await page.waitForTimeout(100);
+      held = await page.evaluate(async () => {
+        const answer = (request) => new Promise((resolve) => { request.onsuccess = () => resolve(request.result); });
+        const database = await answer(indexedDB.open("tonemill-preset-browser"));
+        const all = await answer(database.transaction("midi files").objectStore("midi files").count());
+        database.close();
+        return all;
+      });
+    }
+    assert.equal(held, count, "so many files are kept");
+  };
   const parts = page.getByRole("button", { name: /^Parts/ });
   const remove = page.getByRole("button", { name: "Remove", exact: true });
   await page.locator("#play:enabled").waitFor();
@@ -471,6 +524,7 @@ async function testFiles(browser, name) {
   assert.equal(await tempo.inputValue(), "96");
 
   // A hand that brings the slider back to where it was lets go of it as well.
+  await assertRuns(page);
   await page.getByRole("button", { name: "Stop" }).click();
   const track = await page.locator("#place").boundingBox();
   const across = await page.locator("#place").evaluate((slider) => slider.valueAsNumber / slider.max);
@@ -496,7 +550,9 @@ async function testFiles(browser, name) {
   assert.deepEqual(asked, [], "something was sent");
 
   // They are there after a reload, until they are removed.
-  await page.reload();
+  await page.getByRole("button", { name: "Play" }).click();
+  await assertRuns(page);
+  await reload();
   await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
   assert.deepEqual(await listed(), ["Song", evil]);
   await page.locator("#play:enabled").waitFor();
@@ -506,7 +562,7 @@ async function testFiles(browser, name) {
   assert.deepEqual(await listed(), ["Song"]);
   assert.equal(await page.evaluate(() => document.activeElement.id), "melody");
   await page.waitForFunction(() => document.querySelector("#remove").disabled && document.querySelector("#melody").value !== "");
-  await page.reload();
+  await reload();
   await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
   assert.deepEqual(await listed(), ["Song"]);
   await page.locator("#play:enabled").waitFor();
@@ -533,20 +589,8 @@ async function testFiles(browser, name) {
   // One that is opened again before the browser has found it, where there is no room for another copy.
   const again = await context.newPage();
   await again.addInitScript(silence);
+  await again.addInitScript(wait);
   await again.addInitScript(() => {
-    const open = IDBFactory.prototype.open;
-    IDBFactory.prototype.open = function (...which) {
-      IDBFactory.prototype.open = open;
-      const late = {};
-      globalThis.answer = () => {
-        const request = open.apply(this, which);
-        request.onsuccess = () => {
-          late.result = request.result;
-          late.onsuccess();
-        };
-      };
-      return late;
-    };
     IDBObjectStore.prototype.add = () => {
       throw new DOMException("No room", "QuotaExceededError");
     };
@@ -558,9 +602,72 @@ async function testFiles(browser, name) {
   await again.evaluate(() => globalThis.answer());
   await on(again).said("Kept in this browser");
   assert.deepEqual(await on(again).listed(), ["Dropped", "Song"]);
-  await page.reload();
+  await reload();
   await page.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
   assert.deepEqual(await listed(), ["Song", "Dropped"]);
+
+  // One that is opened and removed again before the browser has found it stays away.
+  await again.reload();
+  await again.locator("#play:enabled").waitFor();
+  await on(again).open(["Song.mid", song()]);
+  await on(again).message("2 of 3 parts");
+  await again.getByRole("button", { name: "Remove", exact: true }).click();
+  await again.evaluate(() => globalThis.answer());
+  await again.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
+  assert.deepEqual(await on(again).listed(), ["Dropped"]);
+  await holds(1);
+
+  // Two windows keep one copy each. The next visit leaves one, and somebody who removes it removes both.
+  await reload();
+  const other = await context.newPage();
+  await other.addInitScript(silence);
+  await other.goto(address);
+  const both = async (name) => {
+    // Neither of them finds the copy of the other.
+    for (const one of [page, other]) {
+      await one.locator('#melody optgroup[label="Your MIDI files"]').waitFor({ state: "attached" });
+      await one.locator("#play:enabled").waitFor();
+    }
+    for (const one of [page, other]) {
+      await on(one).open([name, song("Both")]);
+      await on(one).said("Kept in this browser");
+    }
+  };
+  await both("Dropped.mid");
+  assert.deepEqual(await listed(), ["Dropped", "Dropped (2)"]);
+  await holds(3);
+  for (const one of [page, other]) await one.reload();
+  await holds(2);
+  await both("Both.mid");
+  await holds(4);
+  await remove.click();
+  await said("is removed");
+  await holds(2);
+
+  // One that is opened again while the browser still forgets it stays.
+  await page.evaluate(wait);
+  await page.locator("#melody").selectOption({ label: "Dropped" });
+  await page.waitForFunction(() => !document.querySelector("#remove").disabled);
+  await remove.click();
+  await said("is removed");
+  await open(["Dropped.mid", song()]);
+  await said("Kept in this browser");
+  await page.evaluate(() => globalThis.answer());
+  await holds(2);
+  await page.waitForTimeout(500);
+  await holds(2);
+
+  // One that is removed is gone also when the page finds no time to look for other copies.
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.getAll = () => {
+      throw new DOMException("The page is closed", "AbortError");
+    };
+  });
+  await remove.click();
+  await holds(1);
+  // The other window still has it in its list, and keeps it again when somebody opens it there.
+  await on(other).open(["Dropped.mid", song()]);
+  await holds(2);
   await context.close();
 
   // Where the browser forbids to keep something, or has no room, files play all the same.
@@ -581,11 +688,18 @@ async function testFiles(browser, name) {
     await other.getByRole("button", { name: "Play" }).click();
     await other.waitForTimeout(1500);
     assert(await peak(other) > 0.001, "a file that is not kept is silent");
+    await assertRuns(other);
     await other.getByRole("button", { name: "Remove", exact: true }).click();
     await said("is removed");
     assert.deepEqual(await listed(), []);
+    await open(["Song.mid", song()], ["Song.mid", song("Another")]);
+    await said("did not let the page keep “Song”, “Song (2)”");
     await open(...Array.from({ length: 101 }, (_, index) => [`${index}.mid`, song()]));
     await said("“100”: There are 100 files already.");
+    assert.equal((await listed()).length, 100);
+    // One of them can be opened all the same.
+    await open(["50.mid", song()]);
+    await other.waitForFunction(() => document.querySelector("#melody").selectedOptions[0].textContent === "50");
     assert.equal((await listed()).length, 100);
     await other.close();
   }
@@ -635,6 +749,7 @@ async function testFiles(browser, name) {
   assert.equal(await waits.chosen(), "Song");
   await slow.waitForTimeout(1500);
   assert(await peak(slow) > 0.001, "a file waits for the disk");
+  await assertRuns(slow);
   // It is gone again before the disk has answered.
   await slow.getByRole("button", { name: "Remove", exact: true }).click();
   await waits.said("is removed");

@@ -6,7 +6,7 @@
 import { button, element } from "../../../docs/reports/page/controls.ts";
 import type { MidiPart, OpenedFile } from "./messages.ts";
 import { part } from "./parts.ts";
-import { allKept, forget, keep, type Kept } from "./store.ts";
+import { allKept, forget, isKept, keep, type Kept } from "./store.ts";
 
 /// The most files in the list. All of them are in memory.
 const MOST = 100;
@@ -23,6 +23,10 @@ export interface MidiFile extends Kept {
   key: Promise<IDBValidKey | undefined>;
 }
 
+function notKept(error: unknown): undefined {
+  console.warn(error);
+}
+
 function isSame(one: Kept, other: Kept): boolean {
   return one.name === other.name && one.bytes.length === other.bytes.length
     && one.bytes.every((byte, at) => byte === other.bytes[at]);
@@ -32,6 +36,17 @@ function isSame(one: Kept, other: Kept): boolean {
 export function shownName(name: string): string {
   const short = name.replace(/\.(midi?|kar)$/i, "").trim();
   return (short || name || "Without a name").slice(0, LONGEST_NAME);
+}
+
+/// Names that differ: those that are there already have a number behind them.
+export function apart(names: string[]): string[] {
+  const taken = new Set<string>();
+  return names.map((name) => {
+    let shown = name;
+    for (let count = 2; taken.has(shown); count += 1) shown = `${name} (${count})`;
+    taken.add(shown);
+    return shown;
+  });
 }
 
 /// What tells a part from the others of its file.
@@ -84,7 +99,9 @@ export class MidiFiles {
   #files: MidiFile[] = [];
   /// What the browser has from earlier visits, by the files in the list. Nothing is kept before this is
   /// known, so that a file that was there already has only one copy, which is on the disk.
-  readonly #earlier: Promise<Map<MidiFile, IDBValidKey>>;
+  readonly #earlier: Promise<WeakMap<MidiFile, IDBValidKey>>;
+  /// Those that somebody removes before that. They stay away when the browser finds them.
+  #removed: MidiFile[] | undefined = [];
   #count = 0;
   /// How often something was said.
   #said = 0;
@@ -111,8 +128,19 @@ export class MidiFiles {
   /// The files as lines of the list of melodies.
   options(): HTMLOptGroupElement[] {
     if (this.#files.length === 0) return [];
-    const options = this.#files.map(({ value, name }) => element("option", { value }, shownName(name)));
+    const names = this.#names();
+    const options = this.#files.map(({ value }, index) => element("option", { value }, names[index] ?? ""));
     return [element("optgroup", { label: "Your MIDI files" }, ...options)];
+  }
+
+  /// How the list calls its files.
+  #names(): string[] {
+    return apart(this.#files.map(({ name }) => shownName(name)));
+  }
+
+  /// Of a file that is in the list.
+  #nameOf(file: MidiFile): string {
+    return this.#names()[this.#files.indexOf(file)] ?? shownName(file.name);
   }
 
   /// The file with this value in the list.
@@ -124,9 +152,10 @@ export class MidiFiles {
   /// that, so none of them waits for the disk.
   async add(files: File[]) {
     const [added, problems]: [MidiFile[], string[]] = [[], []];
-    const names = (files: { name: string }[]) => files.map(({ name }) => `“${shownName(name)}”`).join(", ");
+    const quoted = (names: string[]) => names.map((name) => `“${name}”`).join(", ");
     // The engine may still be getting ready.
-    const waiting = setTimeout(() => this.#say(`Reading ${names(files)}…`), SOON);
+    const reading = quoted(files.map(({ name }) => shownName(name)));
+    const waiting = setTimeout(() => this.#say(`Reading ${reading}…`), SOON);
     for (const file of files) {
       try {
         const read = await this.#read(file);
@@ -148,7 +177,8 @@ export class MidiFiles {
     // One that has been removed since is no loss.
     const lost = added.filter((file, index) => keys[index] === undefined && this.#files.includes(file));
     if (lost.length > 0) {
-      problems.push(`This browser did not let the page keep ${names(lost)}. You can play it until you close the page.`);
+      const names = quoted(lost.map((file) => this.#nameOf(file)));
+      problems.push(`This browser did not let the page keep ${names}. You can play it until you close the page.`);
       this.#say(problems.join(" "), true);
     } else if (problems.length === 0 && said === this.#said) {
       // Unless something else has been said since.
@@ -193,7 +223,6 @@ export class MidiFiles {
   }
 
   async #read(file: File): Promise<MidiFile> {
-    if (this.#files.length >= MOST) throw new Error(`There are ${MOST} files already. Remove one of them first.`);
     if (file.size > this.#page.mostBytes) {
       throw new Error(`Files of more than ${this.#page.mostBytes / 1e6} MB are too large.`);
     }
@@ -205,11 +234,14 @@ export class MidiFiles {
     const name = file.name.slice(-LONGEST_NAME);
     const kept: Kept = { name, bytes };
     const same = this.#files.find((other) => isSame(other, kept));
-    if (same) return same;
-    const key = this.#earlier.then((earlier) => earlier.get(listed) ?? keep(kept)).catch((error) => {
-      console.warn(error);
-      return undefined;
-    });
+    if (same) {
+      // Another window of this page may have removed it since.
+      same.key = same.key.then(async (key) => (key !== undefined && await isKept(key) ? key : keep(kept)))
+        .catch(notKept);
+      return same;
+    }
+    if (this.#files.length >= MOST) throw new Error(`There are ${MOST} files already. Remove one of them first.`);
+    const key = this.#earlier.then((earlier) => earlier.get(listed) ?? keep(kept)).catch(notKept);
     const listed: MidiFile = this.#numbered(kept, key);
     this.#files.push(listed);
     return listed;
@@ -220,13 +252,13 @@ export class MidiFiles {
     return { ...file, value: `file ${this.#count}`, key };
   }
 
-  async #bringBack(): Promise<Map<MidiFile, IDBValidKey>> {
-    const earlier = new Map<MidiFile, IDBValidKey>();
+  async #bringBack(): Promise<WeakMap<MidiFile, IDBValidKey>> {
+    const earlier = new WeakMap<MidiFile, IDBValidKey>();
     try {
       const others: MidiFile[] = [];
       for (const [key, file] of await allKept()) {
         // Somebody may have opened it again in this moment.
-        let listed = [...this.#files, ...others].find((other) => isSame(other, file));
+        let listed = [...this.#files, ...others, ...(this.#removed ?? [])].find((other) => isSame(other, file));
         if (!listed) {
           listed = this.#numbered(file, Promise.resolve(key));
           others.push(listed);
@@ -240,6 +272,7 @@ export class MidiFiles {
       // Somebody who opens a file is told.
       console.warn(error);
     }
+    this.#removed = undefined;
     if (this.#files.length > 0) this.#page.listed();
     return earlier;
   }
@@ -247,18 +280,32 @@ export class MidiFiles {
   async #removePresent() {
     const file = this.#present;
     if (!file) return;
+    const name = this.#nameOf(file);
     this.#files = this.#files.filter((other) => other !== file);
+    this.#removed?.push(file);
     this.#page.leave(file);
     this.#page.listed();
     // The button goes to sleep, and the keyboard would start again at the top of the page.
     part("melody").focus();
-    this.#say(`“${shownName(file.name)}” is removed.`);
+    this.#say(`“${name}” is removed.`);
+    const key = await file.key;
+    if (key === undefined) return;
     try {
-      const key = await file.key;
-      if (key !== undefined) await forget(key);
+      // This comes first, as somebody may close the page while it looks for other copies.
+      await forget(key);
     } catch (error) {
-      this.#say(`“${shownName(file.name)}” cannot be removed for good, and comes back with the page. (${error})`, true);
+      this.#say(`“${name}” cannot be removed for good, and comes back with the page. (${error})`, true);
+      return;
     }
+    await this.#forgetCopies(file).catch(console.warn);
+  }
+
+  /// Another window of this page may have kept a copy of its own.
+  async #forgetCopies(file: Kept) {
+    const copies = (await allKept()).filter(([, kept]) => isSame(kept, file));
+    // Somebody may have opened it again since.
+    const again = await this.#files.find((other) => isSame(other, file))?.key;
+    for (const [key] of copies) if (key !== again) await forget(key);
   }
 
   #takeDrops() {
