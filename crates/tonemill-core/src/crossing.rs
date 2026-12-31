@@ -831,7 +831,8 @@ struct Rewired {
     entrance: Entrance,
     /// How many samples after the edit the sound of its moment reaches the place.
     delay: u64,
-    /// Whether nothing led there before either, but that began [later](Coming::brings_forward).
+    /// Nothing led there before this edit either; it only lets the end of what was there [come
+    /// sooner](Coming::brings_forward).
     brings_forward: bool,
 }
 

@@ -1812,16 +1812,17 @@ impl Plan {
 }
 
 /// Lets each end that an edit [brings forward](Coming::brings_forward) stay where the one before it is, if that
-/// comes first. That one is next to it, as edges to one place are, the oldest first. Only if it is over, this is
-/// the oldest of its place. Then there is silence under it, wherever it is.
-fn settle_ends<T>(
-    edges: &mut [T],
-    coming: impl Fn(&mut T) -> &mut Option<Coming>,
-    first: &impl Fn(Option<Coming>) -> u64,
+/// comes first. That one is the entry before it, as edges to one place are next to each other, the oldest first.
+///
+/// If that one is over, it is not there any more, and the entry before this one belongs to another place. Copying its
+/// [`Coming`] does no harm: the end is the oldest entry of its own place then, with silence under it, so it makes no
+/// difference when it begins.
+fn settle_ends<'a>(
+    entries: impl Iterator<Item = &'a mut Option<Coming>>,
+    first: impl Fn(Option<Coming>) -> u64,
 ) {
     let mut before = None;
-    for edge in edges {
-        let own = coming(edge);
+    for own in entries {
         if own.is_some_and(|own| own.brings_forward) && first(before) <= first(*own) {
             *own = before;
         }
@@ -1936,12 +1937,15 @@ impl<S: Sample> Wiring<S> {
     /// of the node since then. `first` says when something begins. Notes have no shares, so there the first end
     /// counts in any case.
     pub(crate) fn settle_ends(&mut self, first: impl Fn(Option<Coming>) -> u64) {
-        settle_ends(&mut self.steered, |edge| &mut edge.arrival.coming, &first);
+        let steered = self.steered.iter_mut();
+        settle_ends(steered.map(|edge| &mut edge.arrival.coming), &first);
         for edges in &mut self.inputs.cv {
-            settle_ends(edges, |edge| &mut edge.arrival.coming, &first);
+            let edges = edges.iter_mut();
+            settle_ends(edges.map(|edge| &mut edge.arrival.coming), &first);
         }
         for input in &mut self.inputs.audio {
-            settle_ends(&mut input.edges, |edge| &mut edge.arrival.coming, &first);
+            let edges = input.edges.iter_mut();
+            settle_ends(edges.map(|edge| &mut edge.arrival.coming), &first);
         }
     }
 

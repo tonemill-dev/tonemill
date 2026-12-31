@@ -681,6 +681,26 @@ impl Case {
         }
     }
 
+    /// What is sent for a graph of a test.
+    fn of(mut graph: Graph, planned: Vec<(Flicks, What)>) -> Self {
+        let planned = planned.into_iter().map(|(time, what)| Planned {
+            time,
+            late: None,
+            back: Flicks::new(0),
+            what,
+        });
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        let held = Edit::default().apply(&mut graph, &registry::<f32>(), &session);
+        held.expect("a graph that makes sense");
+        Self {
+            session,
+            graph,
+            planned: planned.collect(),
+            withdrawal: None,
+            is_quiet: false,
+        }
+    }
+
     /// Plays the graph in a core that is asked for so many samples at a time, over and over. Gives
     /// what the sinks gave, all that was accepted, and how much of it found nobody.
     ///
@@ -2725,10 +2745,7 @@ fn the_reference_knows_an_end_that_comes_forward_before_its_reader_goes() {
             ]),
             Edit::new([Change::RemoveNode { id: sink }]),
         ];
-        let rate = SampleRate::new(48_000).expect("a valid rate");
-        let times = [960, 1100, 1300].map(|sample| Flicks::from_sample(sample, rate));
-        let planned = times.into_iter().zip(edits.map(What::Edit));
-        check_beyond(graph, planned.collect(), false);
+        check_ends(&graph, &edits, by, None);
     }
 }
 
@@ -2764,6 +2781,12 @@ fn the_reference_knows_an_end_of_cv_and_notes_that_comes_forward() {
         (NodeSpec::new("level"), value.to_vec()),
         (mono("tone"), notes.to_vec()),
     ];
+    // It sounds until its edge goes.
+    let note = NoteAction::Start {
+        id: NoteId(1),
+        pitch: Pitch::new(60.0).expect("in range"),
+        velocity: Amount::clamped(0.5),
+    };
     for (kind, ways) in kinds {
         for by in [By::Hundred, By::MoreThanAFade] {
             let mut graph = Graph::default();
@@ -2790,10 +2813,7 @@ fn the_reference_knows_an_end_of_cv_and_notes_that_comes_forward() {
                     edge: direct,
                 }]),
             ];
-            let rate = SampleRate::new(48_000).expect("a valid rate");
-            let times = [960, 1100].map(|sample| Flicks::from_sample(sample, rate));
-            let planned = times.into_iter().zip(edits.map(What::Edit));
-            check_beyond(graph, planned.collect(), false);
+            check_ends(&graph, &edits, by, Some((harmony, note)));
         }
     }
 }
@@ -2848,26 +2868,54 @@ fn the_reference_knows_where_the_music_is_in_the_first_step_of_a_node() {
     }
 }
 
+/// Plays a graph with two edits: the removing one takes something away that is heard so much later, and the latency
+/// one takes the latency away. A third one can follow. What was taken away ends when the removing edit says so or when
+/// the latency edit does, whichever is first.
+///
+/// All is compared with the reference, and then with edits that come late. Those are sent in the middle of a call that
+/// goes beyond their times, so the control side does not know that they are late.
+///
+/// - If all are late, they apply together, and the latency edit lets it end. By the planned times the removing one would.
+/// - If the removing edit is in time, that one lets it end. By the planned times the latency one would.
+fn check_ends(graph: &Graph, edits: &[Edit], by: By, note: Option<(NodeId, NoteAction)>) {
+    const FIRST: usize = 300;
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let at = |sample: usize| Flicks::from_sample(sample as u64, rate);
+    let note = note.map(|(node, note)| (at(100), What::Note(node, note)));
+    let begin = FIRST - 60;
+    for (first_sent, second) in [(begin + 1, by.samples() + 40), (0, by.samples() - 20)] {
+        let times = [FIRST, FIRST + second, FIRST + second + 60];
+        let edits: Vec<_> = times.map(at).into_iter().zip(edits).collect();
+        let planned = edits.iter();
+        let planned = planned.map(|(time, edit)| (*time, What::Edit((*edit).clone())));
+        let planned = note.clone().into_iter().chain(planned);
+        check_beyond(graph.clone(), planned.collect(), false);
+
+        let case = Case::of(graph.clone(), note.clone().into_iter().collect());
+        let end = times[2] + 20;
+        let calls = [begin, end - begin, SAMPLES];
+        let after = [first_sent].into_iter().chain(repeat(begin + 1));
+        let late = edits.iter().zip(after);
+        let late = late.map(|(&(time, edit), after)| Late { after, time, edit });
+        let late: Vec<_> = late.collect();
+        let applied = case.play_meanwhile(&calls, late.clone()).applied();
+        let are_late = applied.iter().filter(|edit| edit.applied >= end as u64);
+        assert_eq!(are_late.count(), edits.len() - usize::from(first_sent == 0));
+        let difference = case.difference_to_in_time(&late, &calls);
+        assert_eq!(
+            difference,
+            None,
+            "sent at {first_sent}, {}",
+            case.story(&[])
+        );
+    }
+}
+
 /// Plays a graph with what is sent at these times, all of which has to be accepted, and compares it with the
 /// reference. With samples of 32 bits something is no number or not, and with samples of 64 bits everything
 /// is one.
-fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool) {
-    let planned = planned.into_iter().map(|(time, what)| Planned {
-        time,
-        late: None,
-        back: Flicks::new(0),
-        what,
-    });
-    let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
-    let held = Edit::default().apply(&mut graph, &registry::<f32>(), &session);
-    held.expect("a graph that makes sense");
-    let case = Case {
-        session,
-        graph,
-        planned: planned.collect(),
-        withdrawal: None,
-        is_quiet: false,
-    };
+fn check_beyond(graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool) {
+    let case = Case::of(graph, planned);
     let (heard, sent) = case.play::<f32>(&[SAMPLES], 0);
     let story = || case.story(&sent);
     // What is refused is not sent, and then the case would be another one than it says.
