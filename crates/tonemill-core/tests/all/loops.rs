@@ -1422,6 +1422,11 @@ fn a_loop_delay_can_go_while_its_loop_still_fades_out() {
         vec![replace(DELAY, behind(By::MoreThanAFade))],
         vec![replace(DELAY, whole)],
         around(),
+        // Another loop delay comes, so that there are as many as before.
+        vec![
+            replace(DELAY, NodeSpec::new("level")),
+            node(20, lasting(1000)),
+        ],
     ];
     for by in [By::One, By::MoreThanAFade] {
         let graph = vec![
@@ -1460,6 +1465,88 @@ fn a_loop_delay_can_go_while_its_loop_still_fades_out() {
                 let over = TIME + 6000;
                 assert_close(&heard[over..], &after[over..], &what);
             }
+        }
+    }
+}
+
+/// A loop delay is two parts, and neither of them leads to the other. So what takes its place is not on the way of
+/// what it still gives, and the other way around. A source and a sink have only one side as well. Where nothing
+/// goes around, all other nodes stay, with what rings in them.
+#[test]
+fn what_takes_the_place_of_another_kind_of_node_closes_no_loop_with_it() {
+    let [other, second] = [20, 21];
+    let level = || NodeSpec::new("level");
+    let end = |name| NodeSpec::new(name).with_setting(LAYOUT, Layout::mono());
+    let graph = |kind: NodeSpec, edges: Vec<Change>| {
+        let nodes = vec![
+            mono(SOURCE, source::NAME),
+            mono(SINK, sink::NAME),
+            plain(MIX, "mix"),
+            plain(EFFECT, "level"),
+            plain(second, "mix"),
+            node(other, kind),
+            edge(10, into_mix(SOURCE, MIX, 0, 1.0)),
+            edge(11, way(MIX, EFFECT)),
+            edge(12, into_mix(EFFECT, second, 0, 1.0)),
+            edge(13, way(second, SINK)),
+        ];
+        [nodes, edges].concat()
+    };
+    let gone = |id| Change::RemoveEdge {
+        id: EdgeId::new(id),
+    };
+    let back = || into_mix(other, MIX, 1, 0.5);
+    let on = || into_mix(other, second, 1, 0.5);
+    let into = || edge(30, way(EFFECT, other));
+    let cases = [
+        // A loop delay that nothing hears any more, and an effect that becomes one.
+        (
+            lasting(1000),
+            vec![into(), edge(31, back())],
+            vec![gone(31)],
+            level(),
+        ),
+        (
+            level(),
+            vec![into(), edge(31, on())],
+            vec![edge(32, back())],
+            lasting(1000),
+        ),
+        // Something else comes out where a source was, and goes in where a sink was.
+        (
+            end(source::NAME),
+            vec![edge(31, back())],
+            vec![gone(31), into(), edge(32, on())],
+            level(),
+        ),
+        (
+            end(sink::NAME),
+            vec![into()],
+            vec![gone(30), edge(33, way(SOURCE, other)), edge(31, back())],
+            level(),
+        ),
+        (
+            end(source::NAME),
+            vec![edge(31, back())],
+            vec![gone(31), into()],
+            end(sink::NAME),
+        ),
+        (
+            end(sink::NAME),
+            vec![into()],
+            vec![gone(30), edge(31, back())],
+            end(source::NAME),
+        ),
+    ];
+    for (before, edges, changes, after) in cases {
+        let graph = graph(before.clone(), edges);
+        let after = vec![replace(other, after)];
+        let what = format!("{} to {after:?}", before.type_name);
+        let together = vec![(3000, [changes.clone(), after.clone()].concat())];
+        assert_eq!(renewed(graph.clone(), together), [[0; 0]], "{what}");
+        if before.type_name == loop_delay::NAME {
+            let edits = vec![(3000, changes), (3100, after)];
+            assert_eq!(renewed(graph, edits), [[0; 0]; 2], "{what}, one by one");
         }
     }
 }

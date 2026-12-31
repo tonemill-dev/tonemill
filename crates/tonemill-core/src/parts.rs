@@ -372,7 +372,7 @@ pub(crate) struct Lag {
     pub(crate) coming: Option<Coming>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PartKind {
     Source,
     Sink,
@@ -547,6 +547,11 @@ impl Way {
 impl Part {
     pub(crate) const fn key(&self) -> PartKey {
         PartKey::new(self.id, self.kind)
+    }
+
+    /// The same as [that](crate::edit::CheckedNode::identity) of a node in a graph.
+    pub(crate) const fn identity(&self) -> (NodeId, PartKind) {
+        (self.id, self.kind)
     }
 
     /// Whether it is the half of a loop delay for CV that stores.

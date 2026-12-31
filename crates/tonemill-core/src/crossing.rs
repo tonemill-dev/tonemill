@@ -11,8 +11,8 @@ use crate::node::{Session, Signal};
 use crate::nodes::{sink, source};
 use crate::parameter::CheckedValue;
 use crate::parts::{
-    Accounts, Coming, Entrance, Fade, Gain, Lag, LinkPlace, Part, PartKey, PartKind, Parts, Reach,
-    Storing, Way,
+    Accounts, Coming, Entrance, Fade, Gain, Lag, LinkPlace, Part, PartKind, Parts, Reach, Storing,
+    Way,
 };
 use crate::schedule::loops::ShortDelay;
 use crate::schedule::{Output, Slot, clusters};
@@ -172,7 +172,7 @@ impl Fitted {
     /// made for this graph and nothing else fades.
     pub(crate) fn between_places(&self, before: &Checked, session: &Session) -> Vec<NodeId> {
         let step = step_of(session);
-        let key = |place: usize| before.nodes[place].key();
+        let key = |place: usize| before.nodes[place].identity();
         let short = before.short_loop_delays(step);
         let short: Vec<_> = short.map(|delay| delay.map(key)).collect();
         if !self.can_close_loops(&short, step) {
@@ -188,9 +188,9 @@ impl Fitted {
         let old = Old {
             edges: edges.collect(),
             short,
-            whole_steps: whole_steps.map(CheckedNode::key).collect(),
+            whole_steps: whole_steps.map(CheckedNode::identity).collect(),
         };
-        self.on_both_ways(Some, old, step)
+        self.on_both_ways(|node| Some(node.identity()), old, step)
     }
 
     /// Whether there can be loops that are in neither graph, if these loop delays were short before.
@@ -210,7 +210,9 @@ impl Fitted {
     ///
     /// An effect does not, even if all others there are exchanged in any case: its old way out would
     /// give what comes in by the new one, without the effect that was there before. So a new node counts
-    /// as the one in whose place it comes, which the first argument finds among the old ones.
+    /// as the one in whose place it comes, which the first argument finds among the old ones. It has to
+    /// be of the same kind: nothing goes through a source, a sink or a half of a loop delay, so an effect
+    /// that takes the place of one is on no way with it.
     ///
     /// A loop can go through a loop delay. If that is shorter than a control step, no node there can
     /// need whole ones, which the check of a graph sees to. But old and new edges can bring such a node
@@ -218,13 +220,13 @@ impl Fitted {
     /// that nothing is on both ways.
     fn on_both_ways<K: Ord>(
         &self,
-        find: impl Fn(PartKey) -> Option<K>,
+        find: impl Fn(&CheckedNode) -> Option<K>,
         old: Old<K>,
         step: u64,
     ) -> Vec<NodeId> {
         let nodes = self.checked.nodes.iter();
         let nodes = nodes.zip(0..);
-        let known = nodes.filter_map(|(node, place)| Some((find(node.key())?, place)));
+        let known = nodes.filter_map(|(node, place)| Some((find(node)?, place)));
         let mut places: BTreeMap<K, usize> = known.collect();
         let count = self.checked.nodes.len();
         let mut place_of = |node| {
@@ -433,7 +435,11 @@ impl Parts {
             short,
             whole_steps: whole_steps.map(|(slot, _)| slot).collect(),
         };
-        fitted.on_both_ways(|key| self.nodes.get(&key).copied(), old, step)
+        let find = |node: &CheckedNode| {
+            let slot = *self.nodes.get(&node.key())?;
+            (self.all[slot].identity() == node.identity()).then_some(slot)
+        };
+        fitted.on_both_ways(find, old, step)
     }
 
     /// The parts after an edit that leads to this graph.
