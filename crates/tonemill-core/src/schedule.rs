@@ -1811,6 +1811,24 @@ impl Plan {
     }
 }
 
+/// Lets each end that an edit [brings forward](Coming::brings_forward) stay where the one before it is, if that
+/// comes first. That one is next to it, as edges to one place are, the oldest first. Only if it is over, this is
+/// the oldest of its place. Then there is silence under it, wherever it is.
+fn settle_ends<T>(
+    edges: &mut [T],
+    coming: impl Fn(&mut T) -> &mut Option<Coming>,
+    first: &impl Fn(Option<Coming>) -> u64,
+) {
+    let mut before = None;
+    for edge in edges {
+        let own = coming(edge);
+        if own.is_some_and(|own| own.brings_forward) && first(before) <= first(*own) {
+            *own = before;
+        }
+        before = *own;
+    }
+}
+
 impl<S: Sample> Wiring<S> {
     /// The first sample at which something reaches the inputs for sound of a new node. `None` if nothing
     /// leads there.
@@ -1911,6 +1929,19 @@ impl<S: Sample> Wiring<S> {
             if self.lags[0].samples == 0 {
                 self.lags[0].arrival.coming = None;
             }
+        }
+    }
+
+    /// Lets what an edit has taken away end at the earlier one of two samples, if another one has lowered the lag
+    /// of the node since then. `first` says when something begins. Notes have no shares, so there the first end
+    /// counts in any case.
+    pub(crate) fn settle_ends(&mut self, first: impl Fn(Option<Coming>) -> u64) {
+        settle_ends(&mut self.steered, |edge| &mut edge.arrival.coming, &first);
+        for edges in &mut self.inputs.cv {
+            settle_ends(edges, |edge| &mut edge.arrival.coming, &first);
+        }
+        for input in &mut self.inputs.audio {
+            settle_ends(&mut input.edges, |edge| &mut edge.arrival.coming, &first);
         }
     }
 

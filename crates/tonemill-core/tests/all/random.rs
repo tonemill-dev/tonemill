@@ -15,8 +15,7 @@ use tonemill_core::control::{ControlSide, Core, Selection, SendError};
 use tonemill_core::curve::{Curve, Point, Shape};
 use tonemill_core::edit::{Change, Edit, EditNumber, Refusal, Refusals};
 use tonemill_core::graph::{
-    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Owner,
-    Target,
+    CvAction, Edge, EdgeId, End, EndKind, Graph, Group, GroupId, Id, NodeId, NodeSpec, Target,
 };
 use tonemill_core::math;
 use tonemill_core::node::{NodeDescription, Session, Signal};
@@ -776,15 +775,11 @@ impl Case {
                 let _ = send_message(&mut control, planned.time, &planned.what);
             }
         }
-        let latencies = latencies(&control, &self.graph);
         let mut player = Meanwhile {
             device: Device::new(SAMPLES, false),
             control,
             waiting: edits.into(),
             sent: Vec::new(),
-            graph: self.graph.clone(),
-            latencies,
-            empty: Vec::new(),
         };
         for frames in calls.iter().cycle() {
             let first = player.device.first;
@@ -829,13 +824,9 @@ impl Case {
     /// Where the sound begins to differ from that of the same edits if each is sent long before, for
     /// the time at which it has applied.
     ///
-    /// There are two exceptions, and what follows from the control step of the first of them on is not
-    /// compared:
-    ///
-    /// - If a node hears the music less late from an edit on, what was taken away from it before ends
-    ///   earlier as well. Whether that is so follows from the planned times.
-    /// - Where effects change places, an edit exchanges more nodes if one that was replaced still fades at
-    ///   the planned time. That can be over when the edit applies.
+    /// There is one exception, and what follows from its control step on is not compared: where effects
+    /// change places, an edit exchanges more nodes if one that was replaced still fades at the planned time.
+    /// That can be over when the edit applies.
     fn difference_to_in_time(
         &self,
         edits: &[Late<'_>],
@@ -851,14 +842,12 @@ impl Case {
         let in_time = self.play_meanwhile(&[SAMPLES], in_time.collect());
         let again = in_time.applied().into_iter().map(Some);
         let again = again.chain(repeat(None));
-        let mut is_late = false;
         let differs = applied.iter().zip(again).find(|(edit, again)| {
             let is_same = again.as_ref().is_some_and(|again| {
                 (again.applied, again.fades) == (edit.applied, edit.fades)
                     && again.renewed == edit.renewed
             });
-            is_late |= edit.applied != edit.planned;
-            !is_same || is_late && edit.shortens
+            !is_same
         });
         // CV has one value for each step, and so differs from the beginning of the step on.
         let step = self.session.step().samples() as u64;
@@ -1200,17 +1189,6 @@ struct Meanwhile<'a> {
     control: ControlSide<f32>,
     waiting: VecDeque<Late<'a>>,
     sent: Vec<Accepted<'a>>,
-    /// The graph after the last edit, and its latencies.
-    graph: Graph,
-    latencies: BTreeMap<NodeId, Flicks>,
-    /// Where something was taken away, and nothing leads since.
-    empty: Vec<Target>,
-}
-
-fn latencies(control: &ControlSide<f32>, graph: &Graph) -> BTreeMap<NodeId, Flicks> {
-    let nodes = graph.all_nodes().into_keys();
-    let latencies = nodes.filter_map(|id| Some((id, control.latency_of(id)?)));
-    latencies.collect()
 }
 
 /// An edit that the core has accepted.
@@ -1218,15 +1196,10 @@ fn latencies(control: &ControlSide<f32>, graph: &Graph) -> BTreeMap<NodeId, Flic
 struct Accepted<'a> {
     number: EditNumber,
     edit: &'a Edit,
-    /// The sample for which it was planned.
-    planned: u64,
-    /// The one at which it has applied. That for which it was planned as long as it has not.
+    /// The sample at which it has applied. That for which it was planned as long as it has not.
     applied: u64,
     /// When its fades begin and end, from the time for which it was planned on.
     fades: [Flicks; 2],
-    /// Whether a node hears the music less late from then on, from which something was taken away
-    /// before.
-    shortens: bool,
     /// The nodes that it exchanges without naming them.
     renewed: Vec<NodeId>,
 }
@@ -1244,29 +1217,11 @@ impl<'a> Meanwhile<'a> {
             let sent = self.control.send_edit(prepared, late.time);
             let sent = sent.expect("in order, and not too many");
             let sample = sent.at.sample(self.control.session().rate());
-            let latencies = latencies(&self.control, &sent.graph);
-            let shortens = self.empty.iter().any(|to| {
-                let is_less =
-                    |(node, latency): (&NodeId, &Flicks)| Some(latency) < self.latencies.get(node);
-                match to.end().of {
-                    Owner::Node(node) => latencies.get_key_value(&node).is_some_and(is_less),
-                    // It leads on to one of its nodes.
-                    Owner::Group(_) => latencies.iter().any(is_less),
-                }
-            });
-            let before = self.graph.edges.values().map(|edge| edge.to.clone());
-            self.empty.extend(before);
-            let is_empty = |to: &Target| sent.graph.edges.values().all(|edge| edge.to != *to);
-            self.empty.retain(is_empty);
-            self.graph = (*sent.graph).clone();
-            self.latencies = latencies;
             self.sent.push(Accepted {
                 number: sent.number,
                 edit: late.edit,
-                planned: sample,
                 applied: sample,
                 fades: [sent.begins - sent.at, sent.ends - sent.at],
-                shortens,
                 renewed: sent.renewed,
             });
         }
@@ -2735,6 +2690,111 @@ fn the_reference_knows_where_the_music_is_as_a_node_comes_and_goes() {
         let mut planned = vec![(Flicks::ZERO, What::Transport(playing))];
         planned.extend(edits.clone().map(|edit| (time, What::Edit(edit))));
         check_beyond(graph.clone(), planned, false);
+    }
+}
+
+/// An edge to a sink is taken away behind latency, then the latency, and then the sink. Whichever of the first
+/// two edits lets the sound end first, it ends once.
+#[test]
+fn the_reference_knows_an_end_that_comes_forward_before_its_reader_goes() {
+    let [source, sink, late, other] = [1, 2, 3, 4].map(NodeId::new);
+    for by in [By::Hundred, By::MoreThanAFade] {
+        let mono = |name| NodeSpec::new(name).with_setting(simple::LAYOUT, Layout::mono());
+        let mut graph = Graph::default();
+        graph.nodes.extend([
+            (source, mono(source::NAME)),
+            (sink, mono(sink::NAME)),
+            (late, NodeSpec::new("late").with_setting(simple::BY, by)),
+            (other, mono(sink::NAME)),
+        ]);
+        let way = |from, to| Edge::new((from, simple::OUT), (to, simple::IN));
+        // All sinks are heard together, so the first one waits for the other one.
+        let ways = [way(source, sink), way(source, late), way(late, other)];
+        graph.edges.extend((10..).map(EdgeId::new).zip(ways));
+        let edits = [
+            Edit::new([Change::RemoveEdge {
+                id: EdgeId::new(10),
+            }]),
+            Edit::new([
+                Change::RemoveNode { id: late },
+                Change::AddEdge {
+                    id: EdgeId::new(13),
+                    edge: way(source, other),
+                    group: None,
+                },
+            ]),
+            Edit::new([Change::RemoveNode { id: sink }]),
+        ];
+        let rate = SampleRate::new(48_000).expect("a valid rate");
+        let times = [960, 1100, 1300].map(|sample| Flicks::from_sample(sample, rate));
+        let planned = times.into_iter().zip(edits.map(What::Edit));
+        check_beyond(graph, planned.collect(), false);
+    }
+}
+
+/// CV and notes are taken away from a node that hears the music later, and then it does no more. Whichever of
+/// both edits lets them end first, they end once.
+#[test]
+fn the_reference_knows_an_end_of_cv_and_notes_that_comes_forward() {
+    let [source, sink, late, wave, harmony, reader, last] = [1, 2, 3, 4, 5, 6, 7].map(NodeId::new);
+    let mono = |name| NodeSpec::new(name).with_setting(simple::LAYOUT, Layout::mono());
+    let way = |from, to| Edge::new((from, simple::OUT), (to, simple::IN));
+    let to_sink = way(reader, sink);
+    let into_cv = |from| Edge::new((from, simple::CV_OUT), (reader, simple::CV));
+    let cv = [
+        Edge::new((wave, simple::CV_OUT), (reader, simple::CVS.at(1))),
+        into_cv(late),
+        into_cv(wave),
+        Edge::new((reader, simple::CV_OUT), (last, simple::CV)),
+        way(last, sink),
+    ];
+    let to = Target::parameter(reader, simple::LEVEL, CvAction::Moves);
+    let level = Edge::new((wave, simple::CV_OUT), to);
+    let value = [
+        level,
+        way(late, reader),
+        way(source, reader),
+        to_sink.clone(),
+    ];
+    let into_side = |from| Edge::new((from, simple::OUT), (reader, simple::SIDECHAIN));
+    let notes = Edge::new((harmony, simple::NOTES_OUT), (reader, simple::NOTES));
+    let notes = [notes, into_side(late), into_side(source), to_sink];
+    let kinds = [
+        (NodeSpec::new("cv mix"), cv.to_vec()),
+        (NodeSpec::new("level"), value.to_vec()),
+        (mono("tone"), notes.to_vec()),
+    ];
+    for (kind, ways) in kinds {
+        for by in [By::Hundred, By::MoreThanAFade] {
+            let mut graph = Graph::default();
+            graph.nodes.extend([
+                (source, mono(source::NAME)),
+                (sink, mono(sink::NAME)),
+                (late, NodeSpec::new("late").with_setting(simple::BY, by)),
+                (
+                    wave,
+                    NodeSpec::new("wave").with_value(simple::HEIGHT, Ratio(0.5)),
+                ),
+                (harmony, NodeSpec::new("harmony")),
+                (reader, kind.clone()),
+                (last, NodeSpec::new("to audio")),
+            ]);
+            let mut edges: BTreeMap<_, _> = (10..).map(EdgeId::new).zip(ways.clone()).collect();
+            let [taken_away, slow, direct] = [10, 11, 12].map(EdgeId::new);
+            let direct = edges.remove(&direct).expect("the third one");
+            graph.edges = edges;
+            let edits = [
+                Edit::new([Change::RemoveEdge { id: taken_away }]),
+                Edit::new([Change::ReplaceEdge {
+                    id: slow,
+                    edge: direct,
+                }]),
+            ];
+            let rate = SampleRate::new(48_000).expect("a valid rate");
+            let times = [960, 1100].map(|sample| Flicks::from_sample(sample, rate));
+            let planned = times.into_iter().zip(edits.map(What::Edit));
+            check_beyond(graph, planned.collect(), false);
+        }
     }
 }
 

@@ -427,6 +427,10 @@ pub(crate) struct Coming {
     /// How many samples after the edit it begins, which can be another number at each place.
     pub(crate) delay: u64,
     pub(crate) entrance: Entrance,
+    /// Whether it only lets the end of what an earlier edit has taken away come forward, as its reader hears the
+    /// music less late from this edit on. That end counts if it is not later, which only the audio side
+    /// [knows](crate::schedule::Wiring::settle_ends).
+    pub(crate) brings_forward: bool,
 }
 
 /// How sound or CV begins to be heard. Notes have no fades and always begin at their sample.

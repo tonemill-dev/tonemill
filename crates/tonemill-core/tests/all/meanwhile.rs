@@ -582,6 +582,59 @@ fn latency_fades_if_an_edit_takes_it_away_that_should_have_come_with_the_node() 
     }
 }
 
+/// One edit takes an edge away behind latency, and the next one the latency. What went away ends when the
+/// sound does that has less latency from then on, also if both edits come late and apply together. If only the next
+/// one comes late, it ends as it was to end before.
+#[test]
+fn what_an_edit_takes_away_ends_by_the_latency_of_the_next_one() {
+    let (beside, other_sink) = (NodeId::new(3), NodeId::new(4));
+    let mut graph = graph(&vec![(5, Some(By::MoreThanAFade))]);
+    let mono = NodeSpec::new(sink::NAME).with_setting(LAYOUT, Layout::mono());
+    graph
+        .nodes
+        .extend([(beside, spec(None)), (other_sink, mono)]);
+    // Both sinks are heard together, so this one waits for the other one.
+    let ways = [way(SOURCE, 3), way(3, 4)];
+    graph.edges.extend((50..).map(EdgeId::new).zip(ways));
+    let play = |sent: [usize; 2], times: [usize; 2]| {
+        let (mut device, mut audio) = Device::start(&graph);
+        let taken_away = Change::RemoveEdge {
+            id: EdgeId::new(51),
+        };
+        let shorter = vec![remove(5), connect(52, way(SOURCE, SINK))];
+        device.waiting = vec![
+            (sent[0], edit(times[0], vec![taken_away])),
+            (sent[1], edit(times[1], shorter)),
+        ];
+        device.send_due();
+        for frames in [2901, 1100, 5000] {
+            device.play(&mut audio, frames);
+        }
+        let applied = device.applied();
+        (device.heard, applied)
+    };
+    for (sent, times, together) in [
+        ([2902; 2], [3000, 3600], true),
+        ([0, 2902], [3200, 3500], false),
+    ] {
+        let (late, applied) = play(sent, times);
+        let [first, second] = applied[..] else {
+            panic!("both apply: {applied:?}")
+        };
+        let [planned, _] = times.map(|time| time as u64);
+        assert_eq!([first == second, first == planned], [together, !together]);
+        assert!(second > 3600, "{applied:?}");
+        let times = [first, second].map(|time| usize::try_from(time).expect("a short time"));
+        let (in_time, again) = play([0; 2], times);
+        assert_eq!(again, applied);
+        let differs = late.iter().zip(&in_time);
+        let differs = differs
+            .skip(times[0])
+            .position(|(one, other)| (one - other).abs() > 0.0);
+        assert_eq!(differs, None, "{applied:?}");
+    }
+}
+
 /// An edit that changes how much later new nodes hear the music.
 #[derive(Debug, Clone)]
 struct Turn {
