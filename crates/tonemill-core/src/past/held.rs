@@ -205,8 +205,10 @@ impl<S: Sample> Taken<S> {
     }
 }
 
-/// How many values of CV there can be for one control step. With more, the two oldest become one.
-const MOST_VALUES: usize = 4;
+/// How many values of CV there can be for one control step: one for each edit that changes how long the loop delay
+/// holds everything, for as long as they fade. With more, the two oldest become one. A value from between them
+/// that is stored after that counts as older than both, so this has to be more than come together in practice.
+const MOST_VALUES: usize = 16;
 
 /// The values of CV for the end of one control step. While edits follow each other, there can be
 /// several, and each takes the place of those of earlier edits by its share.

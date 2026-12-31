@@ -150,9 +150,28 @@ fn a_later_value_takes_the_place_of_earlier_ones_whenever_it_is_stored() {
 }
 
 proptest! {
+    /// Halves of a loop delay that hold everything for different times store out of turn. The last one can still find its
+    /// place where there is no room for it. So there is one more here than there is room for, and their number is
+    /// written out on purpose: taken from the room, it would follow any mistake in that.
+    #[test]
+    fn it_does_not_matter_in_which_order_values_are_stored(
+        all in vec((-1.0..1.0f64, 0.0..1.0f64), 17),
+        order in vec(any::<u32>(), 17),
+    ) {
+        let in_turn = |all: &mut dyn Iterator<Item = (u64, &(f64, f64))>| {
+            let mut stored = StoredValues::<f64>::default();
+            all.for_each(|(number, (value, share))| stored.add(number, *value, *share));
+            stored.after(9.0)
+        };
+        let mut mixed: Vec<_> = (1..).zip(&all).zip(&order).collect();
+        mixed.sort_by_key(|(_, order)| **order);
+        let mixed = in_turn(&mut mixed.into_iter().map(|(value, _)| value));
+        prop_assert_eq!(mixed.to_bits(), in_turn(&mut (1..).zip(&all)).to_bits());
+    }
+
     #[test]
     fn many_values_are_like_one_after_the_other(
-        all in vec((-1.0..1.0f64, prop_oneof![4 => 0.0..1.0f64, 1 => Just(1.0), 1 => Just(0.0)]), 1..20),
+        all in vec((-1.0..1.0f64, prop_oneof![4 => 0.0..1.0f64, 1 => Just(1.0), 1 => Just(0.0)]), 1..3 * MOST_VALUES),
         goes_down in any::<bool>(),
     ) {
         let expected = all.iter().fold(9.0, |before, (value, share)| before + (value - before) * share);

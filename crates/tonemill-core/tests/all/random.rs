@@ -1381,7 +1381,7 @@ fn sound_of_source(id: NodeId, channel: usize, sample: u64) -> f64 {
 }
 
 /// A core begins with music that stands still.
-fn at_the_start(rate: SampleRate) -> Transport {
+pub(crate) fn at_the_start(rate: SampleRate) -> Transport {
     let tempo = Tempo::from_bpm(120).expect("not 0");
     Transport::new(rate, tempo, Meter::new(4, 4).expect("not 0"))
 }

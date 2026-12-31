@@ -25,6 +25,8 @@ use tonemill_core::{
 };
 
 use crate::errors;
+use crate::random::at_the_start;
+use crate::reference::{Reference, Sent, What};
 use crate::simple::{BY, By, CV, CV_OUT, CVS, IN, INS, LAYOUT, NOTES_OUT, OUT, registry};
 
 const SOURCE: u64 = 1;
@@ -1955,6 +1957,13 @@ fn cv_lasting(length: u32) -> NodeSpec {
     NodeSpec::new(loop_delay::CV_NAME).with_setting(loop_delay::LENGTH, length)
 }
 
+fn lasts_for_cv(length: u32) -> Change {
+    Change::ChangeSettings {
+        id: NodeId::new(DELAY),
+        settings: cv_lasting(length).settings,
+    }
+}
+
 #[test]
 fn cv_goes_around_as_sound_does() {
     const END: usize = 6000;
@@ -2032,13 +2041,8 @@ fn many_edits_change_nothing_of_cv_before_their_moments() {
     let lengths = [1290, 1315, 1340, 1375];
     let edits = |count: usize| {
         let edits = lengths[..count].iter().enumerate();
-        let edits = edits.map(|(place, &length)| {
-            let change = Change::ChangeSettings {
-                id: NodeId::new(DELAY),
-                settings: cv_lasting(length).settings,
-            };
-            (1000 + 64 * place + 20, vec![change])
-        });
+        let edits =
+            edits.map(|(place, &length)| (1000 + 64 * place + 20, vec![lasts_for_cv(length)]));
         edits.collect::<Vec<_>>()
     };
     let heard = [3, 4].map(|count| {
@@ -2058,6 +2062,47 @@ fn many_edits_change_nothing_of_cv_before_their_moments() {
     // its length. It takes a control step until sound from the source is there.
     let first = moment.next_multiple_of(32) + 1375 + 1;
     assert_eq!(same.count(), first);
+}
+
+/// Each edit lets another half of the loop delay store. The later ones store for longer, so for one moment they
+/// store before the earlier ones, and all of them still fade.
+#[test]
+fn eight_lengths_of_a_loop_delay_for_cv_can_follow_each_other_within_one_fade() {
+    const END: usize = 4000;
+    const COUNT: u32 = 8;
+    let session = session(32);
+    let edits = (0..COUNT).map(|place| {
+        let change = lasts_for_cv(1290 + 30 * place);
+        (1000 + 32 * place as usize, vec![change])
+    });
+    let edits: Vec<_> = edits.collect();
+    let (heard, _) = play(&session, cv_loop(1280), &noise, edits.clone(), (147, END));
+
+    let sent = edits.into_iter().map(|(time, changes)| Sent {
+        time: Flicks::from_sample(time as u64, rate()),
+        // All are sent before the first sample.
+        arrives: 0,
+        what: What::Edit(Edit::new(changes)),
+        renewed: Vec::new(),
+    });
+    let types = registry::<f64>();
+    let reference = Reference {
+        types: &types,
+        session: &session,
+        transport: at_the_start(rate()),
+        source: |_, _, sample| noise(usize::try_from(sample).expect("a short time")),
+        steps: END / 32,
+    };
+    let expected = reference.compute(&graph(&session, cv_loop(1280)), &sent.collect::<Vec<_>>());
+    let expected = expected.expect("it is a number");
+    // The core has room for all of them, so nothing depends on which of them come together first.
+    assert!(!expected.is_rounded);
+    let expected = &expected.sounds[&(NodeId::new(SINK), 1)][0];
+    let differs = heard
+        .iter()
+        .zip(expected)
+        .position(|(a, b)| (a - b).abs() > 0.0);
+    assert_eq!(differs, None, "to the last bit");
 }
 
 /// Which node makes a loop longer, if it is not the profile, and how many samples it has to last at least.
