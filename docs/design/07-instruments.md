@@ -69,7 +69,7 @@ In `crates/tonemill-nodes/src`:
 | `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs`, `tuned_noise.rs`, `additive.rs` | One instrument each, with a folder for its parts |
 | `noise.rs` | The node for noise |
 | `surf.rs` | The node for the surf, with a folder for its waves and its filters |
-| `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
+| `struck/materials.rs`, `piano/numbers.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
 | `piano/strings.rs`, `piano/board.rs`, `piano/sound.rs` | The keys with their strings and hammers, the soundboard, and the sound of one note |
@@ -176,7 +176,7 @@ The materials follow recordings in the public domain, which the file of numbers 
 
 ### Piano
 
-A grand, a tall upright and a small upright are kinds of one node, chosen by a setting. All of them are computed in the same way from different numbers: how stiff the thick strings are, how soft the hammers, how much the soundboard takes from the strings and what it gives of low and high tones, how loud the knock is, and how fast the dampers. A grand has a deep bass that rings for long. A tall upright has less of the lowest tones. A small one has a rough bass, softer hammers and more of their knock. The dampers of both are slower.
+A grand, a tall upright and a small upright are kinds of one node, chosen by a setting. All of them are computed in the same way from different numbers: how stiff the thick strings are, how soft the hammers, how much the soundboard takes from the strings and what it gives of low and high tones, how loud the knock is, and how fast the dampers. A grand has a deep bass that rings for long. A tall upright has less of the lowest tones. A small one has softer hammers, and a rough bass with more of their knock. The dampers of both are slower.
 
 A hammer of felt meets the strings of a key, is pressed and is thrown back. How long that takes decides which partials sound, so soft notes are dark without a filter. This is computed once for each key at some strengths, and a strike lies between two of them. Below a certain strength, strikes get darker by less and less. With softer felt still, the high keys would be a thump without a tone. What the hammer pushes also goes through key and frame into the soundboard: that is the knock. It gets weaker towards the top, as hammers and strings get lighter, so one hears it as a part of each note and not beside it.
 

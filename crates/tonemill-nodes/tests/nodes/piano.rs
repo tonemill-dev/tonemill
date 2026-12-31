@@ -343,7 +343,7 @@ fn the_hammer_knocks() {
 }
 
 /// What one knows them by: a tall one has less of the lowest tones, the thick strings of a small one have
-/// partials that do not fit, and the dampers of both are slower.
+/// partials that do not fit and more of the knock with them, and the dampers of both are slower.
 #[test]
 fn an_upright_is_no_small_grand() {
     let measured = KINDS.map(|kind| {
@@ -354,11 +354,15 @@ fn an_upright_is_no_small_grand() {
         let ended = [(0, start(1, 50.0, 0.7)), (SECOND / 2, end(1))];
         let sound = play(of(kind), 1.2, &ended);
         let damped = mean(part(&sound, 0.55, 0.1)) - mean(part(&sound, 0.8, 0.1));
-        (deep, too_high, damped)
+        let strings = ring(of(kind), 0.3, 24.0, 0.7);
+        let note = ring(of(kind).with(piano::NOISE, Decibels(0.0)), 0.3, 24.0, 0.7);
+        let knock = mean(&without(&note, &strings)) - mean(&strings);
+        (deep, too_high, damped, knock)
     });
     let [grand, tall, small] = measured;
     assert!(grand.0 > tall.0 + 3.0, "{measured:?}");
     assert!(small.1 > tall.1 && tall.1 > grand.1, "{measured:?}");
+    assert!(small.3 > grand.3 + 3.0, "{measured:?}");
     assert!(
         grand.2 > tall.2 + 3.0 && tall.2 > small.2 + 2.0,
         "{measured:?}"
@@ -384,7 +388,7 @@ fn felt_makes_notes_darker_and_quieter() {
             }
             // Half is the strip of an upright, which nobody takes for a change of level alone. High notes have
             // few partials that it could take.
-            let darker = if pitch < 70.0 { 3.0 } else { 0.5 };
+            let darker = if pitch < 70.0 { 3.0 } else { 0.75 };
             assert!(steps[2].1 < steps[0].1 - darker, "{which}");
         }
     }
@@ -532,7 +536,7 @@ fn change_pedal(
 /// hardly begin.
 #[test]
 fn a_change_of_pedal_ends_what_only_the_pedal_held() {
-    // The dampers of an upright are slower.
+    // The dampers of an upright are slower. Under a grand's, the strings above its dampers ring along, and nothing else.
     let grand: (fn() -> Rig<f64>, f64) = (with_knock, 50.0);
     let small = || with_knock().set(piano::KIND, Kind::SmallUpright);
     let keys = [29.0, 48.0, 72.0];
@@ -1123,7 +1127,13 @@ fn the_growl_of_the_lowest_notes_fades_first() {
         .into_iter()
         .flat_map(|kind| pitches.map(|pitch| (kind, pitch)));
     for (kind, pitch) in each {
-        let sound = ring(of(kind), 1.5, pitch, 1.0);
+        // The softer hammers of a small upright bring them out with the hardest strikes, and leave some out even then.
+        let (velocity, least) = if kind == Kind::SmallUpright {
+            (1.0, -50.0)
+        } else {
+            (0.8, -44.0)
+        };
+        let sound = ring(of(kind), 1.5, pitch, velocity);
         let mut highs = sound.clone();
         for _ in 0..8 {
             cut(&mut highs, FilterKind::LowCut, 2_500.0);
@@ -1131,14 +1141,14 @@ fn the_growl_of_the_lowest_notes_fades_first() {
         let level = |sound: &[f64], from| mean(part(sound, from, 0.5));
         let growl = level(&highs, 0.0) - level(&sound, 0.0);
         let falls = level(&highs, 0.0) - level(&highs, 1.0);
-        // The softer hammers of a small upright leave some of it out.
-        let least = if kind == Kind::SmallUpright {
-            -50.0
-        } else {
-            -44.0
-        };
         within(least..-28.0, growl, "how loud the growl is");
-        within(18.0..45.0, falls, "how far it falls in a second");
+        // The lowest key of a real tall upright loses this much as well.
+        let most = if kind == Kind::TallUpright {
+            48.0
+        } else {
+            45.0
+        };
+        within(18.0..most, falls, "how far it falls in a second");
     }
 }
 

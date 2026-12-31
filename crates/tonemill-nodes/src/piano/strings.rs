@@ -272,11 +272,13 @@ fn stroke(octaves: f64, velocity: f64, hammer: Felt) -> f64 {
         (felt_bends(octaves) - 1.0) * slower - numbers::MUTED * soft * soft
     };
     let middle = struck(numbers::MIDDLE_STRIKE);
+    let up = math::max(octaves, 0.0);
+    let strip = numbers::STRIP + numbers::STRIP_RISES * up;
     let hard = middle
         + hammer.brightens * (struck(velocity) - middle)
         + numbers::HARDNESS * (hammer.hardness - 0.5)
-        - numbers::STRIP * hammer.strip;
-    let lower = numbers::STRIP_SOFT - numbers::STRIP_SOFT_FALLS * math::max(octaves, 0.0);
+        - strip * hammer.strip;
+    let lower = numbers::STRIP_SOFT - numbers::STRIP_SOFT_FALLS * up;
     let lower = math::max(lower, 0.0) * math::min(2.0 * hammer.strip, 1.0);
     let soft = numbers::SOFT - lower;
     let below = math::max(soft - hard, 0.0);

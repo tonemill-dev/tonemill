@@ -84,10 +84,10 @@ const GRAND: Body = Body {
     felt: 21.6,
     pull: 0.95,
     pull_rises: 0.55,
-    lasting_bass: [5.0, 0.75],
+    lasting_bass: [7.0, 1.25],
     lasting_bell: 6.0,
     board_from: 58.0,
-    board_bass: [3.0, 100.0],
+    board_bass: [3.0, 115.0],
     board_dip: [-2.5, 650.0],
     knock: -65.6,
     knock_falls: 8.0,
@@ -104,14 +104,14 @@ const TALL_UPRIGHT: Body = Body {
     felt: 21.6,
     pull: 1.2,
     pull_rises: 0.45,
-    lasting_bass: [1.5, 0.0],
+    lasting_bass: [2.5, 1.5],
     lasting_bell: 0.0,
-    board_from: 85.0,
-    board_bass: [4.0, 200.0],
+    board_from: 100.0,
+    board_bass: [5.0, 230.0],
     board_dip: [-2.5, 650.0],
     knock: -64.5,
     knock_falls: 9.0,
-    release: 0.85,
+    release: 0.9,
     loud: 0.060,
     treble_falls: 0.25,
     seed: 12,
@@ -121,14 +121,14 @@ const TALL_UPRIGHT: Body = Body {
 const SMALL_UPRIGHT: Body = Body {
     wound_stiffness: 4e-5,
     wound_stiffness_falls: 1.13,
-    felt: 21.0,
+    felt: 20.7,
     pull: 1.35,
     pull_rises: 0.4,
     lasting_bass: [2.5, 0.0],
     lasting_bell: 0.0,
-    board_from: 60.0,
-    board_bass: [4.0, 180.0],
-    board_dip: [0.0, 650.0],
+    board_from: 70.0,
+    board_bass: [4.5, 250.0],
+    board_dip: [-1.2, 650.0],
     knock: -62.0,
     knock_falls: 10.0,
     release: 1.1,
@@ -195,7 +195,7 @@ pub(super) const MASS: f64 = 0.008_6;
 /// By how many octaves this falls. More makes the treble brighter and the bass darker.
 pub(super) const MASS_FALLS: f64 = 0.3;
 /// How much the logarithm of how stiff the felt is goes up in the bass. Less makes the bass brighter.
-pub(super) const FELT_RISES: f64 = 0.85;
+pub(super) const FELT_RISES: f64 = 0.7;
 /// How much it goes up in the treble. Less turns soft notes there into a mere thump.
 pub(super) const FELT_RISES_HIGH: f64 = 2.75;
 /// How much stiffer felt gets when it is pressed. More makes a larger difference in color between soft
@@ -208,7 +208,10 @@ pub(super) const FELT_BENDS_RISES: f64 = 0.17;
 pub(super) const HARDNESS: f64 = 5.0;
 /// How much softer than its hammers a strip of felt makes a piano that hangs between them and the strings, at
 /// the full thickness and as the same logarithm. More is darker.
-pub(super) const STRIP: f64 = 2.6;
+pub(super) const STRIP: f64 = 2.2;
+/// How much more this is with each octave above the C in the middle. Hammers get lighter and harder up there, so
+/// the same strip changes more of them. More mutes the treble.
+pub(super) const STRIP_RISES: f64 = 0.5;
 /// How many decibels quieter the full strip makes it. More is closer to a whisper.
 pub(super) const STRIP_LEVEL: f64 = 16.0;
 /// How much softer than [`SOFT`] a stroke can be with a strip before softer ones get darker by less and
@@ -219,7 +222,7 @@ pub(super) const STRIP_SOFT: f64 = 1.3;
 pub(super) const STRIP_SOFT_FALLS: f64 = 0.65;
 /// How many decibels the full strip takes from the knock with each octave above the C in the middle, beside
 /// what it takes from the tone. Less lets one hear the hammers of the highest notes apart from their tone.
-pub(super) const STRIP_KNOCK_FALLS: f64 = 2.0;
+pub(super) const STRIP_KNOCK_FALLS: f64 = 4.5;
 /// Where it strikes, in parts of the string. Partials with a knot there are missing. Less is thinner.
 pub(super) const PLACE: f64 = 0.12;
 /// How much closer to the end this is with each octave of the highest keys. More makes the top brighter.

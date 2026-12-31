@@ -116,7 +116,7 @@ pub enum Kind {
     Grand,
     /// A tall upright, close to a small grand, with less of the lowest tones and slower dampers.
     TallUpright,
-    /// A small upright, with a rough bass, softer hammers, more of their knock and slow dampers.
+    /// A small upright, with softer hammers, a rough bass with more of their knock, and slow dampers.
     SmallUpright,
 }
 
@@ -406,7 +406,12 @@ impl<S: Sample> MakeNode<S> for Piano {
         // From here on, all of the piano has the rate at which it is computed.
         let (rate, step) = half.unwrap_or((rate, step));
         let body = settings.kind.body();
-        let instruments = &self.instruments[settings.kind as usize];
+        let [grand, tall, small] = &self.instruments;
+        let instruments = match settings.kind {
+            Kind::Grand => grand,
+            Kind::TallUpright => tall,
+            Kind::SmallUpright => small,
+        };
         let instrument = instruments.get(rate, || Instrument::<S>::new(body, rate));
         let along = Along::new(body);
         let along_banks = along.banks(Tuned::USUAL, rate);
