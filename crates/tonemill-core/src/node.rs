@@ -323,12 +323,14 @@ pub struct Session {
     profile: Profile,
     note_events: usize,
     delay_memory: usize,
+    cv_loop_edits: usize,
 }
 
 impl Session {
     /// A session with this rate, the [usual control step](ControlStep::for_rate), the profile
-    /// *render*, 64 [events for notes](Self::with_note_events) and up to 256 MiB of
-    /// [memory for delays](Self::with_delay_memory).
+    /// *render*, 64 [events for notes](Self::with_note_events), up to 256 MiB of
+    /// [memory for delays](Self::with_delay_memory), and room for 16
+    /// [overlapping edits](Self::with_cv_loop_edits) of a loop delay for CV.
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
@@ -337,6 +339,7 @@ impl Session {
             profile: Profile::render(),
             note_events: 64,
             delay_memory: 256 << 20,
+            cv_loop_edits: 16,
         }
     }
 
@@ -383,6 +386,26 @@ impl Session {
         }
     }
 
+    /// The same with another number of edits that can overlap while each changes how long a
+    /// [loop delay for CV](crate::nodes::loop_delay::CV_NAME) holds everything. They overlap as long as
+    /// their fades do.
+    ///
+    /// With more of them than this, what the loop delay stores while they overlap can have wrong values. That is heard
+    /// when it comes out, and again if the loop brings it back. Everything stored after the fades is right. So a small
+    /// number is for an application that seldom changes such lengths. At least one edit has room, so 0 is the same
+    /// as 1.
+    ///
+    /// Each edit takes memory for every control step that such a loop delay holds, 16 bytes with samples of 32
+    /// bits and 24 with 64, whether it is ever used or not. That counts towards the
+    /// [memory for delays](Self::with_delay_memory).
+    #[must_use]
+    pub fn with_cv_loop_edits(self, edits: usize) -> Self {
+        Self {
+            cv_loop_edits: edits.max(1),
+            ..self
+        }
+    }
+
     /// How many events a note output can give in one control step.
     #[must_use]
     pub const fn note_events(&self) -> usize {
@@ -393,6 +416,12 @@ impl Session {
     #[must_use]
     pub const fn delay_memory(&self) -> usize {
         self.delay_memory
+    }
+
+    /// How many edits that change how long a loop delay holds CV can overlap.
+    #[must_use]
+    pub const fn cv_loop_edits(&self) -> usize {
+        self.cv_loop_edits
     }
 
     /// The sample rate.

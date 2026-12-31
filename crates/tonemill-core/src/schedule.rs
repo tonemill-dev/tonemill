@@ -21,7 +21,7 @@ use crate::parameter::{self, Description, Descriptions};
 use crate::parts::{
     Coming, EdgeKey, Entrance, Layer, LinkPlace, Name, Part, PartKind, Parts, Storing, Way,
 };
-use crate::past::held::{Held, StoredValues};
+use crate::past::held::{Held, StoredValue};
 use crate::past::{NotePast, Onset, Past, Taken};
 use crate::unit::Unit;
 use crate::{
@@ -1201,7 +1201,7 @@ pub(crate) struct NodePast<S> {
     pub(crate) notes: Vec<NotePast>,
     /// What the half of a loop delay still has to give.
     pub(crate) held_sound: Held<Taken<S>>,
-    pub(crate) held_cv: Held<StoredValues<S>>,
+    pub(crate) held_cv: Held<StoredValue<S>>,
     /// The last control step for which it holds sound.
     pub(crate) sounds_until: u64,
 }

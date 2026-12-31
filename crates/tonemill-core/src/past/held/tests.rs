@@ -15,8 +15,10 @@ const STEP: usize = 4;
 struct All(Vec<u32>);
 
 impl Store for All {
-    fn clear(&mut self) {
-        self.0.clear();
+    fn clear(all: &mut [Self]) {
+        for own in all {
+            own.0.clear();
+        }
     }
 }
 
@@ -26,7 +28,7 @@ type Next = (Option<u64>, Vec<u64>);
 
 proptest! {
     #[test]
-    fn everything_is_there_at_its_time(all in vec((prop::option::weighted(0.2, 1..9u64), vec(0..9u64, 0..3)), 1..60)) {
+    fn everything_is_there_at_its_time(all in vec((prop::option::weighted(0.2, 1..9u64), vec(0..9u64, 0..3)), 1..60), each in 1..4usize) {
         let all: Vec<Next> = all;
         let mut held = Held::<All>::default();
         let mut expected = BTreeMap::<u64, Vec<u32>>::new();
@@ -41,7 +43,7 @@ proptest! {
                 false
             });
             if let Some(steps) = other {
-                let mut memory = Held::new(steps, All::default);
+                let mut memory = Held::new(steps, each, All::default);
                 let until = memory.take_place(&mut held, number);
                 prop_assert!(until <= number + 9);
                 comes_back.push((memory, until));
@@ -50,11 +52,14 @@ proptest! {
             for later in later.into_iter().filter(|later| *later < room) {
                 stored += 1;
                 let there = held.store(number + later).expect("there is room");
-                there.0.push(stored);
+                prop_assert_eq!(there.len(), each);
+                there[stored as usize % each].0.push(stored);
                 expected.entry(number + later).or_default().push(stored);
             }
-            let there = held.get(number).map(|all| &all.0);
-            prop_assert_eq!(there.filter(|all| !all.is_empty()), expected.get(&number));
+            let there = held.get(number).unwrap_or_default().iter();
+            let mut there: Vec<_> = there.flat_map(|all| &all.0).copied().collect();
+            there.sort_unstable();
+            prop_assert_eq!(&there, expected.entry(number).or_default());
         }
         // Nothing of the memory that came before others stays there for good.
         if comes_back.is_empty() {
@@ -81,7 +86,7 @@ fn sounds_add_up_across_control_steps() {
         sound: AudioBuffer::new(1, STEP),
         is_silent: true,
     };
-    let mut held = Held::new(4, taken);
+    let mut held = Held::new(4, 1, taken);
     let mut sound = AudioBuffer::<f32>::new(1, STEP);
     for channel in sound.write(0..STEP).channels_mut() {
         channel.copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
@@ -89,7 +94,7 @@ fn sounds_add_up_across_control_steps() {
     held.add(6, sound.read(0..STEP), STEP);
     held.add(5, sound.read(0..2), STEP);
     let heard = |number| {
-        let taken = held.get(number)?;
+        let taken = held.get(number)?.first()?;
         let mut buffer = AudioBuffer::new(1, STEP);
         taken.copy_to(0..STEP, &mut buffer);
         let channel = buffer.read(0..STEP).channels().next()?.to_vec();
@@ -106,7 +111,7 @@ fn hardly_anything_is_silence() {
         sound: AudioBuffer::new(1, STEP),
         is_silent: true,
     };
-    let mut held = Held::new(4, taken);
+    let mut held = Held::new(4, 1, taken);
     let mut sound = AudioBuffer::<f32>::new(1, STEP);
     let mut store = |held: &mut Held<_>, samples: [f32; STEP]| {
         for channel in sound.write(0..STEP).channels_mut() {
@@ -116,11 +121,11 @@ fn hardly_anything_is_silence() {
     };
     let tiny = f32::from_bits(1);
     store(&mut held, [tiny, -tiny, 0.0, tiny]);
-    assert!(held.get(2).is_none_or(|taken| taken.is_silent));
+    assert!(held.get(2).is_none_or(|taken| taken[0].is_silent));
     // Together with other sound or without it, so that it does not matter how that is cut.
     store(&mut held, [tiny, 1.0, -tiny, f32::MIN_POSITIVE]);
     store(&mut held, [1.0, 0.0, 0.0, tiny]);
-    let taken = held.get(2).expect("it was stored");
+    let taken = &held.get(2).expect("it was stored")[0];
     assert!(!taken.is_silent);
     let mut buffer = AudioBuffer::new(1, STEP);
     taken.copy_to(0..STEP, &mut buffer);
@@ -133,64 +138,93 @@ fn hardly_anything_is_silence() {
     assert_eq!(heard, [1.0, 1.0, 0.0, f32::MIN_POSITIVE]);
 }
 
+/// Stores these for one control step where so many edits can overlap, and says what comes out if it was this before.
+fn after<S: Sample>(before: S, edits: usize, all: impl IntoIterator<Item = (u64, S, S)>) -> S {
+    let mut held = Held::for_values(3, edits);
+    // Something is left over from the control step that had this place before.
+    for number in [9, 8, 7] {
+        let own = StoredValue {
+            number,
+            value: S::ONE,
+            share: S::ONE,
+        };
+        held.add_value(1, own);
+    }
+    for (number, value, share) in all {
+        let own = StoredValue {
+            number,
+            value,
+            share,
+        };
+        held.add_value(4, own);
+    }
+    held.value(4, before)
+}
+
 #[test]
 fn a_later_value_takes_the_place_of_earlier_ones_whenever_it_is_stored() {
-    let values = [(3, 5.0, 0.5), (1, 2.0, 1.0), (2, 4.0, 0.5)];
+    let values = [(3, 5.0_f32, 0.5), (1, 2.0, 1.0), (2, 4.0, 0.5)];
     let expected = 2.0_f32.midpoint(4.0).midpoint(5.0);
     for first in 0..3 {
-        let mut stored = StoredValues::<f32>::default();
-        for at in 0..3 {
-            let (number, value, share) = values[(first + at) % 3];
-            stored.add(number, value, share);
-        }
-        assert_eq!(stored.after(9.0).to_bits(), expected.to_bits());
+        let all = (0..3).map(|at| values[(first + at) % 3]);
+        assert_eq!(after(9.0, 16, all).to_bits(), expected.to_bits());
     }
-    let nothing = StoredValues::<f32>::default();
-    assert_eq!(nothing.after(3.0).to_bits(), 3.0_f32.to_bits());
+    assert_eq!(after(3.0_f32, 16, []).to_bits(), 3.0_f32.to_bits());
+}
+
+/// How many edits can overlap, mostly few of them.
+fn room() -> impl Strategy<Value = usize> {
+    prop_oneof![3 => 1..5usize, 1 => 5..20usize]
+}
+
+fn share() -> impl Strategy<Value = f64> {
+    prop_oneof![4 => 0.0..1.0f64, 1 => Just(1.0), 1 => Just(0.0)]
 }
 
 proptest! {
-    /// Halves of a loop delay that hold everything for different times store out of turn. The last one can still find its
-    /// place where there is no room for it. So there is one more here than there is room for, and their number is
-    /// written out on purpose: taken from the room, it would follow any mistake in that.
+    /// Halves of a loop delay that hold everything for different times store out of turn. Besides one value for each
+    /// edit there is that of the half from before all of them, for which there is no room. It can still find its place.
     #[test]
     fn it_does_not_matter_in_which_order_values_are_stored(
-        all in vec((-1.0..1.0f64, 0.0..1.0f64), 17),
-        order in vec(any::<u32>(), 17),
+        edits in room(),
+        all in vec((-1.0..1.0f64, 0.0..1.0f64, any::<u32>()), 20),
     ) {
-        let in_turn = |all: &mut dyn Iterator<Item = (u64, &(f64, f64))>| {
-            let mut stored = StoredValues::<f64>::default();
-            all.for_each(|(number, (value, share))| stored.add(number, *value, *share));
-            stored.after(9.0)
-        };
-        let mut mixed: Vec<_> = (1..).zip(&all).zip(&order).collect();
-        mixed.sort_by_key(|(_, order)| **order);
-        let mixed = in_turn(&mut mixed.into_iter().map(|(value, _)| value));
-        prop_assert_eq!(mixed.to_bits(), in_turn(&mut (1..).zip(&all)).to_bits());
+        let all = &all[..=edits];
+        let in_turn: Vec<_> = (1..).zip(all).map(|(number, (value, share, _))| (number, *value, *share)).collect();
+        let mut mixed: Vec<_> = in_turn.iter().copied().zip(all).collect();
+        mixed.sort_by_key(|(_, (.., order))| *order);
+        let mixed = after(9.0, edits, mixed.into_iter().map(|(own, _)| own));
+        prop_assert_eq!(mixed.to_bits(), after(9.0, edits, in_turn).to_bits());
     }
 
     #[test]
     fn many_values_are_like_one_after_the_other(
-        all in vec((-1.0..1.0f64, prop_oneof![4 => 0.0..1.0f64, 1 => Just(1.0), 1 => Just(0.0)]), 1..3 * MOST_VALUES),
+        edits in room(),
+        all in vec((-1.0..1.0f64, share()), 1..50),
         goes_down in any::<bool>(),
     ) {
         let expected = all.iter().fold(9.0, |before, (value, share)| before + (value - before) * share);
-        let mut stored = StoredValues::<f64>::default();
-        let mut numbered: Vec<_> = (1..).zip(&all).collect();
+        let mut numbered: Vec<_> = (1..).zip(all).map(|(number, (value, share))| (number, value, share)).collect();
         if goes_down {
             numbered.reverse();
         }
-        for (number, (value, share)) in numbered {
-            stored.add(number, *value, *share);
-        }
-        prop_assert!((stored.after(9.0) - expected).abs() < 1e-9);
+        prop_assert!((after(9.0, edits, numbered) - expected).abs() < 1e-9);
+    }
+
+    /// Too many of them that come out of turn give something between the values and never anything else.
+    #[test]
+    fn more_values_than_there_is_room_for_do_no_harm(
+        edits in room(),
+        all in vec((1..60u64, -1.0..1.0f64, share()), 1..60),
+    ) {
+        let value = after(0.5, edits, all);
+        prop_assert!((-1.0..=1.0).contains(&value), "{value}");
     }
 }
 
 #[test]
 fn a_level_fades_from_silence() {
-    let mut stored = StoredValues::<f64>::default();
-    stored.add(1, 0.0, 0.5);
     let half = crate::math::gain_to_db(0.5);
-    assert!((stored.after(f64::NEG_INFINITY) - half).abs() < 1e-9);
+    let level = after(f64::NEG_INFINITY, 1, [(1, 0.0, 0.5)]);
+    assert!((level - half).abs() < 1e-9);
 }

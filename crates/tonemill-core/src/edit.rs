@@ -20,7 +20,7 @@ use crate::node::{
 };
 use crate::parameter::{CheckedValue, Key, Value, ValueError, ValueType, Values, ValuesError};
 use crate::parts::{LinkPlace, PartKey, PartKind};
-use crate::past::held::{Held, StoredValues, steps_to_hold};
+use crate::past::held::{Held, StoredValue, steps_to_hold};
 use crate::past::{Taken, events_for, steps_for};
 use crate::profile::ShortestLoopDelay;
 use crate::registry::{Make, Registry, TypeError};
@@ -1136,13 +1136,16 @@ impl Checked {
             let each = node.description.outputs().map(|end| {
                 let layout = self.layouts[delay.giver].of(end);
                 let channels = layout.map(|layout| layout.channels().len());
-                channels.map_or(Held::<StoredValues<S>>::EACH, |channels| {
-                    let sound = channels * session.step().samples() * size_of::<S>();
-                    Held::<Taken<S>>::EACH + sound
-                })
+                let Some(channels) = channels else {
+                    let places = StoredValue::<S>::places_for(session.cv_loop_edits());
+                    return Held::<StoredValue<S>>::bytes_for(places);
+                };
+                let sound = channels * session.step().samples() * size_of::<S>();
+                Held::<Taken<S>>::bytes_for(1)?.checked_add(sound)
             });
+            let each = each.sum::<Option<usize>>()?;
             let steps = usize::try_from(steps_to_hold(*samples, step)).ok()?;
-            held = held.checked_add(steps.checked_mul(each.sum())?)?;
+            held = held.checked_add(steps.checked_mul(each)?)?;
         }
         let sample: usize = size_of::<S>();
         let steps = |delay: u64| usize::try_from(steps_for(delay, step)).ok();

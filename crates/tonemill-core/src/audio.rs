@@ -17,6 +17,7 @@ use crate::live::{Cv, LiveValue};
 use crate::node::{Activity, Heard, Session, Stretch};
 use crate::parameter::Reading;
 use crate::parts::{Coming, Entrance, Name};
+use crate::past::held::StoredValue;
 use crate::past::{NotePast, Onset, StepEnd, arrive};
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Rank, Selected, Waiting};
 use crate::schedule::awake::Nodes;
@@ -1268,8 +1269,7 @@ impl<S: Sample> Memory<S> {
         let (outputs, held) = (&mut self.outputs[place], &self.pasts[place]);
         for output in &mut outputs.cv {
             let before = output.line.end();
-            let stored = held.held_cv.get(step.number);
-            let now = stored.map_or(before, |stored| stored.after(before));
+            let now = held.held_cv.value(step.number, before);
             output.line = Line::new(before, now, step.session.step());
         }
         let Some(output) = outputs.audio.first_mut() else {
@@ -1277,6 +1277,7 @@ impl<S: Sample> Memory<S> {
         };
         output.silent |= step.begins();
         let taken = held.held_sound.get(step.number);
+        let taken = taken.and_then(<[_]>::first);
         let Some(taken) = taken.filter(|taken| !taken.is_silent) else {
             // If there was sound in this control step, zeros are there for the rest of it.
             return true;
@@ -1322,9 +1323,12 @@ impl<S: Sample> Memory<S> {
         let line = edge.and_then(|edge| edge.heard);
         let frame = usize::try_from(sample - step.start).unwrap_or(0);
         let value = line.map_or(S::ZERO, |line| line.at(frame));
-        if let Some(stored) = held.held_cv.store(number) {
-            stored.add(storer.number, value, share);
-        }
+        let own = StoredValue {
+            number: storer.number,
+            value,
+            share,
+        };
+        held.held_cv.add_value(number, own);
     }
 
     /// Keeps what a node has given in a control step for those that hear it later, and says how many

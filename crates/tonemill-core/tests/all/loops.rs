@@ -11,6 +11,7 @@ use tonemill_core::condition::{Condition, Lengthening, Phase};
 use tonemill_core::control::{ControlSide, Core, EditErrorReason};
 use tonemill_core::edit::{Change, Edit, Refusal};
 use tonemill_core::graph::{Edge, EdgeId, End, Graph, NodeId, NodeSpec};
+use tonemill_core::math;
 use tonemill_core::node::{
     Activity, AudioInput, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription,
     NodeError, NodeType, NoteOutput, Place, Session, Start, Stretch,
@@ -2105,6 +2106,53 @@ fn eight_lengths_of_a_loop_delay_for_cv_can_follow_each_other_within_one_fade() 
     assert_eq!(differs, None, "to the last bit");
 }
 
+/// The number of edits that can overlap belongs to the session. With as many as there are, the CV is right but for
+/// rounding. With fewer, what is stored while they overlap is wrong, and everything after that is right.
+#[test]
+fn a_session_says_how_many_lengths_of_a_loop_delay_for_cv_can_overlap() {
+    const LAST: usize = 1000 + 32 * 7;
+    let edits = (0..8).map(|place| {
+        let change = lasts_for_cv(1290 + 30 * place);
+        (1000 + 32 * place as usize, vec![change])
+    });
+    let edits: Vec<_> = edits.collect();
+    let heard = |count| {
+        let session = session(32).with_cv_loop_edits(count);
+        assert_eq!(session.cv_loop_edits(), count.max(1));
+        // It goes around once only, so that nothing that was wrong comes back.
+        let mut graph = cv_loop(1280);
+        graph.retain(
+            |change| !matches!(change, Change::AddEdge { id, .. } if *id == EdgeId::new(12)),
+        );
+        let to_sound = Edge::new(
+            End::new(NodeId::new(DELAY), loop_delay::CV_OUT.name()),
+            (NodeId::new(30), CV),
+        );
+        graph.extend([
+            plain(30, "to audio"),
+            mono(31, sink::NAME),
+            edge(40, to_sound),
+            edge(41, way(30, 31)),
+        ]);
+        play(&session, graph, &noise, edits.clone(), (147, 5000)).0
+    };
+    let expected = heard(16);
+    for enough in [8, 9, 100] {
+        assert_close(&heard(enough), &expected, "as many as there are");
+    }
+    let largest = |apart: &[f64]| apart.iter().copied().fold(0.0, math::max);
+    for few in [0, 1, 4] {
+        let apart: Vec<_> = heard(few)
+            .iter()
+            .zip(&expected)
+            .map(|(one, other)| (one - other).abs())
+            .collect();
+        let over = LAST + FADE + 1500 + 64;
+        assert!(largest(&apart[..over]) > 1e-3, "{few}");
+        assert!(largest(&apart[over..]) < 1e-12, "{few}");
+    }
+}
+
 /// Which node makes a loop longer, if it is not the profile, and how many samples it has to last at least.
 type Longer = (Option<NodeId>, u64);
 
@@ -2481,6 +2529,30 @@ fn what_loop_delays_hold_counts_as_memory() {
     assert!(matches!(one_less[..], [Refusal::DelayMemory { .. }]));
 }
 
+/// There is as much memory for CV as the session says, to the byte: for each control step its number, and a number, a
+/// value and a share for each edit that can overlap and for one more.
+#[test]
+fn each_edit_of_a_loop_delay_for_cv_that_can_overlap_takes_memory() {
+    let needed = |edits| {
+        let session = session(32).with_delay_memory(0).with_cv_loop_edits(edits);
+        let refusals = refused(&session, cv_loop(100_000));
+        let [Refusal::DelayMemory { bytes, .. }] = refusals[..] else {
+            panic!("{refusals:?}");
+        };
+        bytes
+    };
+    // What there is room for is a power of two, and the present control step.
+    let steps = 131_072 / 32 + 1;
+    let other = needed(1).expect("not too much to count") - steps * (8 + 2 * 24);
+    for edits in [2, 16, 1000] {
+        assert_eq!(needed(edits), Some(other + steps * (8 + (edits + 1) * 24)));
+    }
+    assert_eq!(needed(0), needed(1));
+    for too_many in [usize::MAX, usize::MAX / 24] {
+        assert_eq!(needed(too_many), None);
+    }
+}
+
 /// What an edit replaces stays until everything in it has come out, so edits that follow each other add up.
 #[test]
 fn edits_on_their_way_take_a_few_times_the_memory_that_is_allowed() {
@@ -2562,8 +2634,7 @@ fn the_memory_of_loop_delays_is_counted_closely() {
         ("stereo", lengths.map(stereo)),
         ("CV", lengths.map(cv)),
     ];
-    let session = session(32);
-    let needed = |changes: Vec<Change>| {
+    let needed = |session: &Session, changes: Vec<Change>| {
         let refusals = refused(&session.clone().with_delay_memory(0), changes);
         match refusals[..] {
             [
@@ -2574,8 +2645,8 @@ fn the_memory_of_loop_delays_is_counted_closely() {
             _ => panic!("{refusals:?}"),
         }
     };
-    let taken = |changes: Vec<Change>| {
-        let graph = graph(&session, changes);
+    let taken = |session: &Session, changes: Vec<Change>| {
+        let graph = graph(session, changes);
         let mut sides = None;
         let core = Core::<f64>::new(session.clone(), registry());
         let used = allocation_counter::measure(|| sides = core.start(&graph).ok());
@@ -2583,11 +2654,14 @@ fn the_memory_of_loop_delays_is_counted_closely() {
         usize::try_from(used.bytes_current).expect("it takes some")
     };
     for (name, [long, short]) in kinds {
-        let counted = needed(long.clone()) - needed(short.clone());
-        let taken = taken(long) - taken(short);
-        assert!(
-            counted.abs_diff(taken) < 2000,
-            "{name}: {counted}, not {taken}"
-        );
+        for edits in [16, 3] {
+            let session = session(32).with_cv_loop_edits(edits);
+            let counted = needed(&session, long.clone()) - needed(&session, short.clone());
+            let taken = taken(&session, long.clone()) - taken(&session, short.clone());
+            assert!(
+                counted.abs_diff(taken) < 2000,
+                "{name}, {edits} edits: {counted}, not {taken}"
+            );
+        }
     }
 }
