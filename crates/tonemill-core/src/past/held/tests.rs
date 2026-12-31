@@ -222,6 +222,25 @@ proptest! {
     }
 }
 
+/// The first two have become one when the last comes, which is from between them.
+#[test]
+fn a_value_from_between_two_that_became_one_is_older_than_both() {
+    let [first, between, second, third] = [(1.0, 0.5), (8.0, 0.75), (3.0, 0.25), (5.0, 0.5)];
+    let numbered =
+        |all: [(u64, (f64, f64)); 4]| all.map(|(number, (value, share))| (number, value, share));
+    let late = after(
+        9.0,
+        2,
+        numbered([(1, first), (4, second), (5, third), (2, between)]),
+    );
+    let older = after(
+        9.0,
+        16,
+        numbered([(1, between), (2, first), (4, second), (5, third)]),
+    );
+    assert!((late - older).abs() < 1e-12, "{late}, not {older}");
+}
+
 #[test]
 fn a_level_fades_from_silence() {
     let half = crate::math::gain_to_db(0.5);
