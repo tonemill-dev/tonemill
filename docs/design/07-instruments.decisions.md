@@ -81,3 +81,4 @@
 | 84 | The level does not follow the mean loudness, as that of `noise` does | surf | More waves are louder than fewer. Size and distance hardly change how loud a single wave is, so these are no volumes |
 | 85 | Distances are a share from 0 to 1, for about 10 to 80 metres | surf | There is no unit for lengths in the core, and one parameter does not need one |
 | 86 | `noise` and `surf` share when waves come and how high they are, and no more | surf | In `noise`, a wave is one strength that opens a filter. In the surf it is a list of sounds |
+| 87 | The angle at which a key meets the soundboard grows evenly with the key, and chance has no part in it | piano | On a real piano these angles are scattered, and differ from ear to ear. With angles by chance, some octaves would still lose the first partial of their upper note, always the same ones, and stick out |

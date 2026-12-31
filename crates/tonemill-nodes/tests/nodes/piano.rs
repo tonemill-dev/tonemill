@@ -672,6 +672,43 @@ fn a_soft_strike_does_not_silence_a_loud_note() {
     assert!((many - one).abs() < 4.0, "{many}, {one}");
 }
 
+/// Notes that are struck together share partials, and the lower one must not take them from the upper one.
+/// One hears that most where octaves come back at an even pace with the pedal down: as a flanger.
+#[test]
+fn a_lower_note_leaves_the_upper_one_its_partials() {
+    const PACE: usize = SECOND / 5;
+    // The interval, the partial of the upper note, how little of it is allowed, and the lower keys. Twelfths
+    // lose some, and single fifths above these keys most of this partial, which is the price for the octaves.
+    let octaves = [36.0, 40.0, 43.0, 47.0, 50.0, 54.0, 57.0];
+    for (interval, partial, least, lows) in [
+        (12.0, 1, 0.0, &octaves[..]),
+        (7.0, 2, -5.0, &octaves[..4]),
+        (19.0, 1, -5.0, &octaves[..]),
+    ] {
+        let strikes = || (0_usize..).zip(lows.iter().cycle().take(2 * lows.len()));
+        let sound = |has_lower: bool| {
+            let mut notes = Vec::new();
+            for ((strike, low), id) in strikes().zip((1..).step_by(2)) {
+                notes.push((strike * PACE, start(id, low + interval, 0.45)));
+                if has_lower {
+                    notes.push((strike * PACE, start(id + 1, *low, 0.45)));
+                }
+            }
+            play_with_pedal(rig(), 3.0, &notes, &[(0, 1.0)])
+        };
+        let [alone, both] = [false, true].map(sound);
+        for (strike, low) in strikes() {
+            let level = |sound: &[f64]| {
+                let from = number(strike * PACE) / number(SECOND);
+                partials(part(sound, from, 0.2), low + interval, partial)[partial - 1]
+            };
+            let more = level(&both) - level(&alone);
+            let what = format!("strike {strike}, {interval} semitones above {low}");
+            within(least..10.0, more, &what);
+        }
+    }
+}
+
 /// The strings beside those that are struck stay as they are.
 #[test]
 fn a_held_neighbour_rings_on() {
@@ -1211,6 +1248,19 @@ fn notes_ring_as_exactly_in_f32() {
     }
 }
 
+/// The levels of the first partials of a plain string, looked for where its stiffness puts them.
+fn stiff_partials(hz: u32, sound: &[f64], pitch: f64, count: usize) -> Vec<f64> {
+    let stiffness = 3.2e-4 * math::exp2(1.6 * (pitch - 60.0) / 12.0);
+    let level = |partial| {
+        let square = number(partial * partial);
+        let ratio = ((1.0 + stiffness * square) / (1.0 + stiffness)).sqrt();
+        let near = (-3..=3).map(|step| 1.0 + 0.001 * f64::from(step));
+        near.map(|near| level_at(sound, hz, near * ratio * hertz(pitch, partial)))
+            .fold(-300.0, math::max)
+    };
+    (1..=count).map(level).collect()
+}
+
 /// At half the rate, the piano is that of a session with half the rate behind a filter, whatever moves it.
 /// Against the whole rate, the partials of a chord are as loud, and it comes a few samples later.
 #[test]
@@ -1282,8 +1332,7 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
         assert!((3..=6).contains(&late), "{what}: {late} samples later");
 
         for pitch in CHORD {
-            // Up to 8 kHz. Above that, they are too weak to tell them from the others.
-            let levels = [&half, &usual].map(|sound| partials_at(hz, sound, pitch, 7));
+            let levels = [&half, &usual].map(|sound| stiff_partials(hz, sound, pitch, 7));
             for (number, (half, usual)) in (1..).zip(levels[0].iter().zip(&levels[1])) {
                 let differs = half - usual;
                 assert!(
