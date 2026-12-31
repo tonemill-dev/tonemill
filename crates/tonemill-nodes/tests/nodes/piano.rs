@@ -9,7 +9,7 @@ use tonemill_core::profile::{Fidelity, Profile};
 use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, SampleRate, math};
 use tonemill_nodes::control::slow_oscillator;
-use tonemill_nodes::piano::{self, ComputingRate, Piano, Seat};
+use tonemill_nodes::piano::{self, ComputingRate, Kind, Piano, Seat};
 use tonemill_nodes::tools::{Factor, FilterKind, PhaseResponse, Raiser};
 
 use crate::every_instrument::{amount, at, change, end, start};
@@ -43,6 +43,13 @@ fn in_session<S: Sample>(session: Session) -> Rig<S> {
 /// Without the knock of the hammer, so that only strings are heard.
 fn rig() -> Rig<f64> {
     with_knock().with(piano::NOISE, Decibels(f64::NEG_INFINITY))
+}
+
+const KINDS: [Kind; 3] = [Kind::Grand, Kind::TallUpright, Kind::SmallUpright];
+
+/// A kind of piano, without the knock.
+fn of(kind: Kind) -> Rig<f64> {
+    rig().set(piano::KIND, kind)
 }
 
 /// A note that is held.
@@ -156,10 +163,17 @@ fn within(range: Range<f64>, found: f64, what: &str) {
 /// The strings of a key first pull at the bridge together, and then sing. High notes are shorter.
 #[test]
 fn a_note_falls_fast_at_first_and_then_sings() {
-    let mut last = 0.0;
     // The high one is soft, as a tone that is taken for silence too soon would be missed there first.
-    for (pitch, velocity) in [(36.0, 0.7), (60.0, 0.7), (84.0, 0.3)] {
-        let sound = ring(rig(), 6.0, pitch, velocity);
+    let notes = [(36.0, 0.7), (60.0, 0.7), (84.0, 0.3)];
+    let mut last = 0.0;
+    for (kind, (pitch, velocity)) in KINDS
+        .into_iter()
+        .flat_map(|kind| notes.map(|note| (kind, note)))
+    {
+        if pitch < 40.0 {
+            last = 0.0;
+        }
+        let sound = ring(of(kind), 6.0, pitch, velocity);
         let level = |from| mean(part(&sound, from, 0.2));
         let early = (level(0.0) - level(0.4)) / 0.4;
         let late = (level(2.5) - level(5.5)) / 3.0;
@@ -227,17 +241,29 @@ fn a_key_sounds_the_same_each_time() {
 }
 
 #[test]
-fn hard_strikes_are_louder_and_much_brighter() {
+fn hard_strikes_are_louder_and_brighter() {
     let sound = |velocity| ring(rig(), 0.3, 48.0, velocity);
     let sounds = [0.2, 0.5, 1.0].map(sound);
     let [soft, middle, hard] = sounds.each_ref().map(|sound| brightness(sound));
     assert!(
-        1.2 * soft < middle && 1.2 * middle < hard,
+        1.15 * soft < middle && 1.15 * middle < hard,
         "{soft}, {middle}, {hard}"
     );
     // What a player gets out of a grand between a whisper and all strength.
     let range = mean(&sounds[2]) - mean(&sound(0.08));
     within(19.0..28.0, range, "from the softest to the hardest");
+
+    // With less of it, only the color differs less.
+    let alike = |share: f64| {
+        let rig = || rig().with(piano::VELOCITY_TO_BRIGHTNESS, Ratio(share));
+        let [soft, hard] = [0.2, 1.0].map(|velocity| ring(rig(), 0.3, 48.0, velocity));
+        let brighter = math::log2(brightness(&hard) / brightness(&soft));
+        (brighter, mean(&hard) - mean(&soft))
+    };
+    let [(none, range), (half, _), (all, usual)] = [0.0, 0.5, 1.0].map(alike);
+    assert!(none.abs() < 0.02, "{none}");
+    within(0.3..0.7, half / all, "how much of the difference is left");
+    assert!((range - usual).abs() < 1.5, "{range}, {usual}");
 
     let even = || rig().with(piano::VELOCITY, Ratio(0.0));
     assert_eq!(ring(even(), 0.1, 48.0, 0.1), ring(even(), 0.1, 48.0, 1.0));
@@ -316,21 +342,79 @@ fn the_hammer_knocks() {
     within(5.9..6.1, mean(&louder) - mean(&usual), "a louder knock");
 }
 
+/// What one knows them by: a tall one has less of the lowest tones, the thick strings of a small one have
+/// partials that do not fit, and the dampers of both are slower.
+#[test]
+fn an_upright_is_no_small_grand() {
+    let measured = KINDS.map(|kind| {
+        let low = ring(of(kind), 0.8, 26.0, 0.8);
+        let levels = partials(&low, 26.0, 8);
+        let deep = levels[0] - levels[3..].iter().copied().fold(-300.0, math::max);
+        let too_high = cents(&low, 26.0, 9) - cents(&low, 26.0, 2);
+        let ended = [(0, start(1, 50.0, 0.7)), (SECOND / 2, end(1))];
+        let sound = play(of(kind), 1.2, &ended);
+        let damped = mean(part(&sound, 0.55, 0.1)) - mean(part(&sound, 0.8, 0.1));
+        (deep, too_high, damped)
+    });
+    let [grand, tall, small] = measured;
+    assert!(grand.0 > tall.0 + 3.0, "{measured:?}");
+    assert!(small.1 > tall.1 && tall.1 > grand.1, "{measured:?}");
+    assert!(
+        grand.2 > tall.2 + 3.0 && tall.2 > small.2 + 2.0,
+        "{measured:?}"
+    );
+}
+
+/// A strip of felt between hammers and strings makes notes darker and quieter, step by step.
+#[test]
+fn felt_makes_notes_darker_and_quieter() {
+    for kind in KINDS {
+        for pitch in [40.0, 60.0, 76.0] {
+            let steps = [0.0, 0.25, 0.5, 0.75, 1.0].map(|strip| {
+                let sound = ring(of(kind).with(piano::FELT, Ratio(strip)), 0.5, pitch, 0.6);
+                let mut highs = sound.clone();
+                cut(&mut highs, FilterKind::LowCut, 1_500.0);
+                (mean(&sound), mean(&highs) - mean(&sound))
+            });
+            let which = format!("{kind:?}, {pitch}: {steps:?}");
+            for near in steps.windows(2) {
+                let quieter = near[0].0 - near[1].0;
+                assert!((2.0..7.0).contains(&quieter), "{which}");
+                assert!(near[1].1 < near[0].1, "{which}");
+            }
+            // Half is the strip of an upright, which nobody takes for a change of level alone. High notes have
+            // few partials that it could take.
+            let darker = if pitch < 70.0 { 3.0 } else { 0.5 };
+            assert!(steps[2].1 < steps[0].1 - darker, "{which}");
+        }
+    }
+}
+
 /// The knock is a part of the note, up to the highest key. Where it comes close to the strings, one hears
 /// two things. Only soft strikes at the top may have more of it, as those strings hardly sound then, on a
 /// real grand as well.
 #[test]
 fn the_knock_stays_with_the_note() {
-    for velocity in [0.3, 0.6, 0.9] {
-        for key in (60..=108).step_by(4) {
-            let pitch = f64::from(key);
-            let strings = ring(rig(), 0.1, pitch, velocity);
-            let knock = without(&ring(with_knock(), 0.1, pitch, velocity), &strings);
-            let behind = mean(&strings) - mean(&knock);
-            let least = if velocity < 0.5 { 5.0 } else { 18.0 };
-            assert!(behind > least, "key {key} at {velocity}: {behind}");
-            // One would miss it.
-            assert!(behind < 36.0, "key {key} at {velocity}: {behind}");
+    for (kind, strip) in [
+        (Kind::Grand, 0.0),
+        (Kind::Grand, 1.0),
+        (Kind::TallUpright, 0.0),
+        (Kind::SmallUpright, 0.0),
+        (Kind::SmallUpright, 0.5),
+    ] {
+        let rig = |rig: Rig<f64>| rig.set(piano::KIND, kind).with(piano::FELT, Ratio(strip));
+        for velocity in [0.3, 0.6, 0.9] {
+            for key in (60..=108).step_by(4) {
+                let pitch = f64::from(key);
+                let strings = ring(rig(self::rig()), 0.1, pitch, velocity);
+                let knock = without(&ring(rig(with_knock()), 0.1, pitch, velocity), &strings);
+                let behind = mean(&strings) - mean(&knock);
+                let least = if velocity < 0.5 { 5.0 } else { 18.0 };
+                let which = format!("{kind:?}, {strip}, key {key} at {velocity}: {behind}");
+                assert!(behind > least, "{which}");
+                // One would miss it.
+                assert!(behind < 36.0, "{which}");
+            }
         }
     }
 }
@@ -448,10 +532,15 @@ fn change_pedal(
 /// hardly begin.
 #[test]
 fn a_change_of_pedal_ends_what_only_the_pedal_held() {
-    for key in [29.0, 48.0, 72.0] {
+    // The dampers of an upright are slower.
+    let grand: (fn() -> Rig<f64>, f64) = (with_knock, 50.0);
+    let small = || with_knock().set(piano::KIND, Kind::SmallUpright);
+    let keys = [29.0, 48.0, 72.0];
+    let each = [grand, (small, 35.0)].into_iter();
+    for (rig, least, key) in each.flat_map(|(rig, least)| keys.map(|key| (rig, least, key))) {
         let notes = [(0, start(1, key, 0.7)), (SECOND / 5, end(1))];
         let left = |is_whole, pedal: &[(usize, f64)]| {
-            let sound = change_pedal(with_knock, is_whole, &notes, pedal);
+            let sound = change_pedal(rig, is_whole, &notes, pedal);
             mean(part(&sound, 2.3, 0.2))
         };
         let never = left(true, &[(0, 1.0)]);
@@ -460,7 +549,7 @@ fn a_change_of_pedal_ends_what_only_the_pedal_held() {
             let pedal = [(0, down), (SECOND, up), (SECOND + lift, down)];
             let changed = left(true, &pedal);
             assert!(
-                changed < never - 50.0,
+                changed < never - least,
                 "key {key}, {lift}: {never}, {changed}"
             );
             // Without the parameter, a short lift only thins the sound.
@@ -1029,8 +1118,12 @@ fn upper_partials_sing_on() {
 /// The wire around their strings rubs, so the growl is gone long before the note, or it would buzz.
 #[test]
 fn the_growl_of_the_lowest_notes_fades_first() {
-    for pitch in [21.0, 24.0] {
-        let sound = ring(rig(), 1.5, pitch, 0.8);
+    let pitches = [21.0, 24.0];
+    let each = KINDS
+        .into_iter()
+        .flat_map(|kind| pitches.map(|pitch| (kind, pitch)));
+    for (kind, pitch) in each {
+        let sound = ring(of(kind), 1.5, pitch, 1.0);
         let mut highs = sound.clone();
         for _ in 0..8 {
             cut(&mut highs, FilterKind::LowCut, 2_500.0);
@@ -1038,7 +1131,13 @@ fn the_growl_of_the_lowest_notes_fades_first() {
         let level = |sound: &[f64], from| mean(part(sound, from, 0.5));
         let growl = level(&highs, 0.0) - level(&sound, 0.0);
         let falls = level(&highs, 0.0) - level(&highs, 1.0);
-        within(-44.0..-28.0, growl, "how loud the growl is");
+        // The softer hammers of a small upright leave some of it out.
+        let least = if kind == Kind::SmallUpright {
+            -50.0
+        } else {
+            -44.0
+        };
+        within(least..-28.0, growl, "how loud the growl is");
         within(18.0..45.0, falls, "how far it falls in a second");
     }
 }

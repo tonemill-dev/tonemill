@@ -1,4 +1,4 @@
-//! A grand piano.
+//! A piano: a grand or an upright.
 
 use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
@@ -11,7 +11,7 @@ use tonemill_core::{ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
 
 mod board;
 mod four;
-mod grand;
+mod numbers;
 #[cfg(feature = "presets")]
 mod presets;
 mod sound;
@@ -20,7 +20,7 @@ mod uneven;
 
 use self::board::{Bank, Crossing, highest};
 use self::sound::Sound;
-use self::strings::{Along, Grand, Tuned};
+use self::strings::{Along, Felt, Instrument, Tuned};
 use crate::choices::names;
 use crate::common::{Library, activity, level, ratio, semitones};
 pub use crate::common::{NOTES, OUT};
@@ -31,6 +31,8 @@ use crate::tools::{
 
 /// The name of the type.
 pub const NAME: &str = "piano";
+/// The setting for the kind of piano. It begins with the [`Grand`](Kind::Grand).
+pub const KIND: Key<Kind> = Key::new("kind");
 /// The setting for how many notes ring at once, from 1 to 64. It begins at 32.
 pub const VOICES: Key<u32> = Key::new("voices");
 /// The setting for the rate at which the piano is computed. It begins as the quality says.
@@ -57,6 +59,11 @@ pub const WHOLE_PEDAL_CHANGES: Key<bool> = Key::new("whole pedal changes");
 /// The parameter for how hard the felt of the hammers is, from 0 to 1, for the notes that start from then
 /// on. It begins at 0.5. Soft notes are dark as they are, and change little below half.
 pub const HARDNESS: Key<Ratio> = Key::new("hardness");
+/// The parameter for how thick the strip of felt is that hangs between hammers and strings, from 0, which is
+/// none, to 1, for the notes that start from then on. It begins at 0. Half is the strip that many uprights
+/// have for the hours in which others sleep. More is darker and quieter, and leaves the knock as loud against
+/// the tone as it was.
+pub const FELT: Key<Ratio> = Key::new("felt");
 /// The parameter for the knock of the hammers, from silence to 12 dB, for the notes that start from then
 /// on. It begins at 0.
 pub const NOISE: Key<Decibels> = Key::new("noise");
@@ -75,9 +82,13 @@ pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how much wider each octave is than a tuner makes it on this piano, from -0.5 to 0.5
 /// semitones, counted from the A at 440 Hz. It begins at 0.
 pub const STRETCH: Key<Semitones> = Key::new("stretch");
-/// The parameter for how much velocity changes level and brightness, from 0 to 1, for the notes that
+/// The parameter for how much of the velocity counts, for level and brightness, from 0 to 1, for the notes that
 /// start from then on. It begins at 1.
 pub const VELOCITY: Key<Ratio> = Key::new("velocity");
+/// The parameter for how much brighter hard strikes are than soft ones, from 0 to 1, for the notes that
+/// start from then on. It begins at 0.5, as on real pianos. At 0 all of them have the color of a strike of
+/// middle strength. It leaves the level alone.
+pub const VELOCITY_TO_BRIGHTNESS: Key<Ratio> = Key::new("velocity to brightness");
 /// The parameter for how much pressure damps a note, from 0 to 1. It begins at 0, as a key of a
 /// piano does nothing more once it is down.
 pub const PRESSURE: Key<Ratio> = Key::new("pressure");
@@ -95,6 +106,19 @@ pub const DISTANCE: Key<Ratio> = Key::new("distance");
 pub const WIDTH: Key<Ratio> = Key::new("width");
 /// The parameter for the level, from silence to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
+
+/// What kind of piano a [`Piano`] is.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// A grand piano, with a deep bass that rings for long.
+    #[default]
+    Grand,
+    /// A tall upright, close to a small grand, with less of the lowest tones and slower dampers.
+    TallUpright,
+    /// A small upright, with a rough bass, softer hammers, more of their knock and slow dampers.
+    SmallUpright,
+}
 
 /// The rate at which a [`Piano`] is computed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +149,11 @@ pub enum Seat {
 }
 
 names! {
+    Kind {
+        Grand: "grand",
+        TallUpright: "tall upright",
+        SmallUpright: "small upright",
+    }
     ComputingRate {
         ByQuality: "by quality",
         Half: "half",
@@ -160,7 +189,7 @@ impl Seat {
         match self {
             Self::Player => 1.0,
             // The other way round.
-            Self::Front => -grand::FRONT_SPAN,
+            Self::Front => -numbers::FRONT_SPAN,
         }
     }
 
@@ -168,12 +197,12 @@ impl Seat {
     fn spread(self) -> f64 {
         match self {
             Self::Player => 1.0,
-            Self::Front => grand::FRONT_SPREAD,
+            Self::Front => numbers::FRONT_SPREAD,
         }
     }
 }
 
-/// A grand piano with all its keys, computed from what is known of hammers, strings and soundboards.
+/// A grand piano or an upright with all its keys, computed from what is known of hammers, strings and soundboards.
 ///
 /// The hammer of each key meets its strings, is pressed and is thrown back. How long that takes makes a
 /// note dark or brilliant, and gives it its knock. The strings pull at the bridge together, lose their
@@ -189,15 +218,18 @@ impl Seat {
 /// their keys. It takes much longer to compute than any other node takes to be made, and stays for as long
 /// as one of these values does, as in the [registry](tonemill_core::registry::Registry) of a core. So
 /// [prepare](tonemill_core::control::Preparer::prepare) an edit that adds a piano before the music needs one,
-/// and drop it. Every later piano with the same [`COMPUTING_RATE`] in effect is there at once.
+/// and drop it. Every later piano of the same [`KIND`] with the same [`COMPUTING_RATE`] in effect is there at
+/// once.
 #[derive(Debug, Default, Clone)]
 pub struct Piano {
-    grands: Library,
+    /// What is computed of each [`Kind`].
+    instruments: [Library; 3],
 }
 
 /// The settings of a [`Piano`].
 #[derive(Debug, Clone)]
 pub struct Settings {
+    kind: Kind,
     voices: u32,
     computing_rate: ComputingRate,
 }
@@ -210,10 +242,15 @@ impl NodeType for Piano {
     }
 
     fn text(&self) -> &'static str {
-        "Plays a grand piano."
+        "Plays a grand piano or an upright."
     }
 
     fn settings(&self) -> Result<Descriptions, NodeError> {
+        let kind = Description::choice(
+            KIND,
+            "What kind of piano it is, from a grand to a small upright with a rough bass and slow dampers.",
+            Kind::default(),
+        )?;
         let voices = Description::whole(
             VOICES,
             "How many notes ring at once before the quietest one that has ended makes room.",
@@ -226,11 +263,12 @@ impl NodeType for Piano {
              changes the sound a trace, and by quality a draft takes half and a render the whole.",
             ComputingRate::default(),
         )?;
-        Ok(Descriptions::settings([voices, computing_rate])?)
+        Ok(Descriptions::settings([kind, voices, computing_rate])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
+            kind: settings.get(KIND)?,
             voices: settings.get(VOICES)?,
             computing_rate: settings.get(COMPUTING_RATE)?,
         })
@@ -254,7 +292,7 @@ impl NodeType for Piano {
 }
 
 /// The descriptions of all parameters.
-fn parameters() -> Result<[Description; 16], NodeError> {
+fn parameters() -> Result<[Description; 18], NodeError> {
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         share(
@@ -344,6 +382,16 @@ fn parameters() -> Result<[Description; 16], NodeError> {
             0.5,
         )?,
         level(LEVEL, "How loud the instrument is.", 12.0, 0.0)?,
+        share(
+            VELOCITY_TO_BRIGHTNESS,
+            "How much brighter hard strikes are than soft ones, for notes that start from then on.",
+            0.5,
+        )?,
+        share(
+            FELT,
+            "How thick a strip of felt mutes the hammers, for notes that start from then on.",
+            0.0,
+        )?,
     ])
 }
 
@@ -354,11 +402,13 @@ impl<S: Sample> MakeNode<S> for Piano {
         let voices = Voices::new(settings.voices as usize, rate, step);
         let half = settings.computing_rate.half(session);
         let raised = half.map(|_| Raised::new(session));
-        let touch = whole(grand::TOUCH * f64::from(rate.hz())) as u64;
+        let touch = whole(numbers::TOUCH * f64::from(rate.hz())) as u64;
         // From here on, all of the piano has the rate at which it is computed.
         let (rate, step) = half.unwrap_or((rate, step));
-        let grand = self.grands.get(rate, || Grand::<S>::new(rate));
-        let along = Along::new();
+        let body = settings.kind.body();
+        let instruments = &self.instruments[settings.kind as usize];
+        let instrument = instruments.get(rate, || Instrument::<S>::new(body, rate));
+        let along = Along::new(body);
         let along_banks = along.banks(Tuned::USUAL, rate);
         Ok(Running {
             output: start.place(OUT)?,
@@ -366,6 +416,7 @@ impl<S: Sample> MakeNode<S> for Piano {
                 pedal: start.place(SUSTAIN_PEDAL)?,
                 has_whole_changes: start.place(WHOLE_PEDAL_CHANGES)?,
                 hardness: start.place(HARDNESS)?,
+                felt: start.place(FELT)?,
                 noise: start.place(NOISE)?,
                 decay: start.place(DECAY)?,
                 damping: start.place(DAMPING)?,
@@ -373,6 +424,7 @@ impl<S: Sample> MakeNode<S> for Piano {
                 tuning: start.place(TUNING)?,
                 stretch: start.place(STRETCH)?,
                 velocity: start.place(VELOCITY)?,
+                velocity_to_brightness: start.place(VELOCITY_TO_BRIGHTNESS)?,
                 pressure: start.place(PRESSURE)?,
                 timbre: start.place(TIMBRE)?,
                 seat: start.place(SEAT)?,
@@ -381,10 +433,10 @@ impl<S: Sample> MakeNode<S> for Piano {
                 level: start.place(LEVEL)?,
             },
             sounds: Strikes::new(&voices, rate, step, || {
-                Sound::new(rate, step, grand.clone())
+                Sound::new(rate, step, instrument.clone())
             }),
             crossing: Crossing::new(rate),
-            board: grand.bank.clone(),
+            board: instrument.bank.clone(),
             ended: along_banks[0].clone(),
             is_changing: false,
             pedal_before: 0.0,
@@ -412,6 +464,7 @@ struct Places {
     pedal: Place<Ratio>,
     has_whole_changes: Place<bool>,
     hardness: Place<Ratio>,
+    felt: Place<Ratio>,
     noise: Place<Decibels>,
     decay: Place<Plain>,
     damping: Place<Ratio>,
@@ -419,6 +472,7 @@ struct Places {
     tuning: Place<Semitones>,
     stretch: Place<Semitones>,
     velocity: Place<Ratio>,
+    velocity_to_brightness: Place<Ratio>,
     pressure: Place<Ratio>,
     timbre: Place<Ratio>,
     seat: Place<Seat>,
@@ -431,7 +485,7 @@ struct Places {
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Now {
     pedal: f64,
-    hardness: f64,
+    hammer: Felt,
     noise: f64,
     decay: f64,
     damping: f64,
@@ -448,7 +502,11 @@ impl Places {
         let share = |place| controls.parameter::<Ratio>(place).now.0;
         Now {
             pedal: share(self.pedal),
-            hardness: share(self.hardness),
+            hammer: Felt {
+                hardness: share(self.hardness),
+                brightens: share(self.velocity_to_brightness),
+                strip: share(self.felt),
+            },
             noise: math::db_to_gain(controls.parameter(self.noise).now.0),
             decay: controls.parameter(self.decay).now.0,
             damping: share(self.damping),
@@ -487,7 +545,7 @@ impl Now {
         let firm = if twice <= 1.0 {
             twice * twice * twice
         } else {
-            math::powf(grand::RELEASE_FIRMEST, twice - 1.0)
+            math::powf(numbers::RELEASE_FIRMEST, twice - 1.0)
         };
         let lifted = 1.0 - self.pedal;
         firm * lifted * lifted
@@ -511,9 +569,9 @@ fn follows(hertz: f64, rate: SampleRate) -> f64 {
 /// and how far it is behind, from the usual distance.
 fn close_by(hertz: f64, rate: SampleRate) -> Point {
     let back = Point::at(1.0, -std::f64::consts::TAU * hertz / f64::from(rate.hz()));
-    let follows = follows(grand::CLOSE_FROM, rate);
+    let follows = follows(numbers::CLOSE_FROM, rate);
     let held = (Point::ONE * follows).over(Point::ONE - back * (1.0 - follows));
-    (Point::ONE - held) * (math::db_to_gain(grand::CLOSE) * (1.0 - USUAL_DISTANCE))
+    (Point::ONE - held) * (math::db_to_gain(numbers::CLOSE) * (1.0 - USUAL_DISTANCE))
 }
 
 /// What the air and the microphones do.
@@ -534,7 +592,7 @@ impl<S: Sample> Air<S> {
         const TURNS: f64 = 5.0;
         let follow = |hertz: f64| S::from_f64(follows(hertz, rate));
         Self {
-            follow: [grand::CLOSE_FROM, grand::FAR_FROM].map(follow),
+            follow: [numbers::CLOSE_FROM, numbers::FAR_FROM].map(follow),
             held: [S::ZERO; 3],
             spread: S::ONE,
             turns: follow(TURNS),
@@ -544,9 +602,9 @@ impl<S: Sample> Air<S> {
     /// Adds what is heard of the strings themselves, and takes away highs and width with the distance.
     fn process(&mut self, seat: Seat, force: &[S], distances: &[S], [middle, side]: [&mut [S]; 2]) {
         let spread = S::from_f64(seat.spread());
-        let close = S::from_f64(math::db_to_gain(grand::CLOSE));
-        let dull = S::from_f64(1.0 - math::db_to_gain(grand::FAR_DULL));
-        let narrow = S::from_f64(1.0 - grand::FAR_WIDTH);
+        let close = S::from_f64(math::db_to_gain(numbers::CLOSE));
+        let dull = S::from_f64(1.0 - math::db_to_gain(numbers::FAR_DULL));
+        let narrow = S::from_f64(1.0 - numbers::FAR_WIDTH);
         let [close_by, far] = self.follow;
         let [held, low_middle, low_side] = &mut self.held;
         let sound = middle.iter_mut().zip(side);
@@ -753,7 +811,7 @@ impl<S: Sample> Node<S> for Running<S> {
             (&mut self.ended, self.now.with_dampers()),
         ];
         for (bank, now) in damped {
-            bank.damp(now.damps() * grand::ALONG_DAMPED, self.rate);
+            bank.damp(now.damps() * numbers::ALONG_DAMPED, self.rate);
         }
         self.follow(controls.sample(), true);
     }
@@ -870,8 +928,13 @@ mod tests {
         graph.nodes.insert(NodeId::new(1), NodeSpec::new(NAME));
         let rate = SampleRate::new(48_000).expect("a valid rate");
         drop(Core::new(Session::new(rate), types).start(&graph));
-        let is_there = || -> Grand<f32> { unreachable!("the piano in the graph has made it") };
-        let _grand = piano.grands.get(rate, is_there);
+        let is_there = || -> Instrument<f32> { unreachable!("the piano in the graph has made it") };
+        let [grands, tall, _] = &piano.instruments;
+        let _grand = grands.get(rate, is_there);
+        // Another kind is computed for itself.
+        let mut is_made = false;
+        tall.get(rate, || is_made = true);
+        assert!(is_made);
     }
 
     /// The quality chooses the rate, unless the setting does. Where half the rate would not hold all

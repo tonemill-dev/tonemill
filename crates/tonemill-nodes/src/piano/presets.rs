@@ -93,10 +93,11 @@ fn mix() -> Vec<Preset> {
         )
         .with_value(DISTANCE, Ratio(0.1))
         .with_value(HARDNESS, Ratio(0.7))
+        .with_value(VELOCITY, Ratio(0.75))
         .with_value(DECAY, Plain(0.35))
         .with_value(DAMPING, Ratio(0.85))
         .with_value(RINGING_ALONG, Decibels(-24.0))
-        .with_value(LEVEL, Decibels(1.0)),
+        .with_value(LEVEL, Decibels(0.1)),
         piano(
             "narrow-and-even",
             "Narrow and even",
@@ -146,11 +147,11 @@ fn character() -> Vec<Preset> {
         .with_value(WIDTH, Ratio(0.6))
         .with_value(HARDNESS, Ratio(0.2))
         .with_value(NOISE, Decibels(-9.0))
-        .with_value(VELOCITY, Ratio(0.7))
+        .with_value(VELOCITY, Ratio(0.6))
         .with_value(DECAY, Plain(0.15))
         .with_value(DAMPING, Ratio(0.8))
         .with_value(RINGING_ALONG, Decibels(-24.0))
-        .with_value(LEVEL, Decibels(3.5)),
+        .with_value(LEVEL, Decibels(2.8)),
         piano(
             "deep-and-huge",
             "Deep and huge",
@@ -172,10 +173,11 @@ fn character() -> Vec<Preset> {
         .with_value(WIDTH, Ratio(0.15))
         .with_value(HARDNESS, Ratio(1.0))
         .with_value(NOISE, Decibels(4.0))
+        .with_value(VELOCITY, Ratio(0.5))
         .with_value(DECAY, Plain(0.4))
         .with_value(DAMPING, Ratio(0.6))
         .with_value(TUNING, Semitones(12.0))
-        .with_value(LEVEL, Decibels(3.3)),
+        .with_value(LEVEL, Decibels(2.2)),
     ]
 }
 

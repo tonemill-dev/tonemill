@@ -94,3 +94,6 @@
 | 97 | No reflections | stream | With them, single tones stand out more, and a reverb can follow the node |
 | 98 | There is no noise in the water. Tiny bubbles fill the pauses | stream | Even noise sounds like wind, and a crowd of short bursts like something that rubs against a microphone |
 | 99 | Below a speed of 0.2, only the pauses grow | stream | If a gulp took still longer, its bubbles would no longer belong together, and the node would have to look back over minutes |
+| 100 | The kinds of piano are a setting of one node with a list of numbers for each, and the numbers that need not differ are shared | piano | A node for each kind would have the same parameters and the same code. With all numbers free for each kind, nobody could say what makes an upright |
+| 101 | The strip of felt is a parameter that moves the strike, with no tables of its own | piano | Felt that is softer and a strike that is slower do the same to the color of a note. As a kind of piano it could not be thinner or thicker, and would cost its memory for each kind |
+| 102 | How much velocity changes the color is a parameter beside the depth of velocity | piano | With one depth for both, whoever wants soft notes that are less dark loses the difference in level as well |
