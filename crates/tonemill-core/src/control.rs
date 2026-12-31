@@ -194,6 +194,7 @@ impl<S: Sample> Workshop<S> {
             debug!(nodes = ?renewed, "layouts change");
         }
         touched.renew(renewed.iter().copied());
+        touched.find_ways_through(before, &checked);
         let mut fitted = Fitted {
             is_fresh: touched.fresh(base, &checked),
             graph: Arc::new(graph),

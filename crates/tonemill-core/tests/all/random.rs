@@ -127,6 +127,11 @@ enum Happening {
     Rename(Index),
     /// An edit moves a value or a gain, or takes a value away.
     Move(Option<f64>, Vec<Around>),
+    /// An edge of a loop goes.
+    Open(Index),
+    /// A node of another type comes in the place of one, mostly of a loop delay. All its edges stay, except for
+    /// those that would close a loop without a loop delay.
+    Retype(Index, Chosen, f64, Index),
 }
 
 /// Something that is sent for the same value or gain as an edit moves.
@@ -424,6 +429,25 @@ fn backwards() -> impl Strategy<Value = Vec<Event>> {
     });
     let events = proptest::option::weighted(0.3, vec(event, 1..8));
     events.prop_map(Option::unwrap_or_default)
+}
+
+/// Nodes that become others, often right after a loop has been opened. This comes last as well.
+fn retyped() -> impl Strategy<Value = Vec<Event>> {
+    let kind = (any::<Index>(), chosen(), -1.0..1.0, any::<Index>());
+    let kind = kind
+        .prop_map(|(kind, chosen, value, opened)| Happening::Retype(kind, chosen, value, opened));
+    let before = proptest::option::weighted(0.7, (0..700u64, any::<Index>()));
+    let events = (at_some_time(kind), before).prop_map(|(event, before)| {
+        let opened = before.map(|(before, place)| Event {
+            time: event.time.saturating_sub(before * 10),
+            late: None,
+            place: event.place,
+            kind: Happening::Open(place),
+        });
+        opened.into_iter().chain([event]).collect::<Vec<_>>()
+    });
+    let events = proptest::option::weighted(0.3, vec(events, 1..4));
+    events.prop_map(|events| events.unwrap_or_default().concat())
 }
 
 fn at_some_time(kind: impl Strategy<Value = Happening>) -> impl Strategy<Value = Event> {
@@ -1971,6 +1995,79 @@ fn renamed(which: Index, graph: &Graph) -> Option<Vec<Change>> {
     Some(names_of([swapped]).collect())
 }
 
+/// The edges on loops through a node.
+fn around(graph: &Graph, id: NodeId) -> Vec<EdgeId> {
+    let after = reached(graph, id);
+    let is_on_it = |edge: &Edge| {
+        let from = after.iter().any(|own| edge.from.of == (*own).into());
+        let to = after.iter().find(|own| edge.to.end().of == (**own).into());
+        from && to.is_some_and(|to| reached(graph, *to).contains(&id))
+    };
+    let edges = graph.edges.iter().filter(|(_, edge)| is_on_it(edge));
+    edges.map(|(id, _)| *id).collect()
+}
+
+/// Takes an edge out of a loop.
+fn open(place: Index, which: Index, graph: &Graph) -> Option<Vec<Change>> {
+    let nodes = graph.nodes.iter();
+    let delays = nodes.filter(|(_, node)| is_loop_delay(&node.type_name));
+    let loops = delays.map(|(id, _)| around(graph, *id));
+    let loops: Vec<_> = loops.filter(|edges| !edges.is_empty()).collect();
+    let id = pick(which, &pick(place, &loops)?)?;
+    Some(vec![Change::RemoveEdge { id }])
+}
+
+/// Puts a node of another type where all the edges of one can stay. If they close a loop then, some of its edges go,
+/// which the third argument picks.
+fn retype(
+    place: Index,
+    (kind, chosen, value): (Index, &Chosen, f64),
+    opened: Index,
+    graph: &Graph,
+    session: &Session,
+) -> Option<Vec<Change>> {
+    let nodes = describe(graph, session);
+    let (delays, mut others): (Vec<_>, Vec<_>) = graph
+        .nodes
+        .iter()
+        .partition(|(_, node)| is_loop_delay(&node.type_name));
+    if !delays.is_empty() && place.index(4) > 0 {
+        others = delays;
+    }
+    let (&id, node) = pick(place, &others)?;
+    let outputs = all_outputs(&nodes);
+    let fits = |own: &(NodeId, NodeDescription)| {
+        let gives = all_outputs(&vec![own.clone()]);
+        let hears = targets(own);
+        graph.edges.values().all(|edge| {
+            let signal = outputs.iter().find(|(end, _)| *end == edge.from);
+            let (_, signal) = signal.expect("the graph makes sense");
+            let is_heard = |(to, signals): &(Target, Vec<Signal>)| {
+                to.end() == edge.to.end() && signals.contains(signal)
+            };
+            (edge.from.of != id.into() || gives.contains(&(edge.from.clone(), *signal)))
+                && (edge.to.end().of != id.into() || hears.iter().any(is_heard))
+        })
+    };
+    let all = EDITED.iter().filter(|name| **name != node.type_name);
+    let all = all.map(|name| node_spec(name, chosen, value, session));
+    let all = all.filter(|(_, description)| fits(&(id, description.clone())));
+    let node = pick(kind, &all.map(|(node, _)| node).collect::<Vec<_>>())?;
+    let mut changes = vec![Change::ReplaceNode { id, node }];
+    loop {
+        let after = attempted(graph, &changes);
+        let Err(refusals) = after.check(&registry::<f32>(), session) else {
+            return Some(changes);
+        };
+        let is_loop = |refusal: &Refusal| matches!(refusal, Refusal::LoopWithoutDelay(_));
+        if !refusals.reasons().iter().any(is_loop) {
+            return Some(changes);
+        }
+        let gone = pick(opened, &around(&after, id))?;
+        changes.insert(0, Change::RemoveEdge { id: gone });
+    }
+}
+
 /// If the core refused a graph for its layouts alone, the reference must find none for it either.
 fn check_layouts(refusals: &Refusals, graph: &Graph, session: &Session) {
     let mut refusals = refusals.reasons().iter();
@@ -2149,6 +2246,14 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
             Happening::Rename(which) => renamed(*which, &graph),
             _ => None,
         };
+        let changes_of_event = match &event.kind {
+            Happening::Open(which) => open(event.place, *which, &without_groups(&graph)),
+            Happening::Retype(kind, chosen, value, opened) => {
+                let to = (*kind, chosen, *value);
+                retype(event.place, to, *opened, &without_groups(&graph), session)
+            }
+            _ => changes_of_groups,
+        };
         let steps = match &event.kind {
             Happening::Edit(steps) => steps,
             Happening::Return(which) => {
@@ -2163,7 +2268,7 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
                 continue;
             }
             _ => {
-                let Some(changes) = changes_of_groups else {
+                let Some(changes) = changes_of_event else {
                     continue;
                 };
                 // It can be refused, as when a group comes into itself, and is sent all the same.
@@ -2238,7 +2343,9 @@ fn plan(events: &[Event], graph: &Graph, session: &Session) -> Vec<Planned> {
             | Happening::Return(_)
             | Happening::Group(..)
             | Happening::Rename(_)
-            | Happening::Move(..) => return None,
+            | Happening::Move(..)
+            | Happening::Open(_)
+            | Happening::Retype(..) => return None,
             Happening::Note(action) => {
                 let to = (!listeners.is_empty()).then(|| *event.place.get(&listeners))?;
                 What::Note(to, *action)
@@ -2727,8 +2834,9 @@ proptest! {
         more in more_events(),
         moves in moves(),
         backwards in backwards(),
+        retyped in retyped(),
     ) {
-        let case = Case::new(&recipe, &[more, moves, backwards].concat());
+        let case = Case::new(&recipe, &[more, moves, backwards, retyped].concat());
         let mut known: Vec<(Vec<Sent>, _, _)> = Vec::new();
         for calls in [&[SAMPLES][..], &[32], &odd] {
             let (heard, sent) = case.play::<f32>(calls, ahead);
@@ -2775,8 +2883,9 @@ proptest! {
         more in more_events(),
         moves in moves(),
         backwards in backwards(),
+        retyped in retyped(),
     ) {
-        let case = Case::new(&recipe, &[more, moves, backwards].concat());
+        let case = Case::new(&recipe, &[more, moves, backwards, retyped].concat());
         let edits = case.late_edits(&lates);
         let difference = case.difference_to_in_time(&edits, &calls);
         let story = || format!("{edits:?}, in calls of {calls:?}, {}", case.story(&[]));

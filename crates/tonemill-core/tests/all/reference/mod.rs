@@ -1099,7 +1099,9 @@ impl<S: Sample> Reference<'_, S> {
     /// all others are two of a kind, one for the old edges and one for the new ones.
     ///
     /// The players under each id before the edit come first, and then those of them that stay. Another
-    /// one that comes with this edit counts as the one before it.
+    /// one that comes with this edit counts as the one before it, as it does when effects change places. But
+    /// nothing goes through a source, a sink or a half of a loop delay. So where one of those takes
+    /// the place of something else, or the other way around, they are two.
     ///
     /// The old edges are those that [were there before](Self::led_before).
     fn between_places(
@@ -1117,8 +1119,15 @@ impl<S: Sample> Reference<'_, S> {
         } = next;
         let (old_pairs, led_there) = self.led_before(world, old, start);
         // Numbers for those that are not there yet.
-        let nodes = split.nodes.keys().zip(world.players.len()..);
-        let nodes = nodes.map(|(id, next)| (*id, old.get(id).copied().unwrap_or(next)));
+        let nodes = split.nodes.iter().zip(world.players.len()..);
+        let nodes = nodes.map(|((id, spec), next)| {
+            let before = old.get(id).copied();
+            let before = before.filter(|before| {
+                let before = &world.players[*before].type_name;
+                kind_without_a_way_through(before) == kind_without_a_way_through(&spec.type_name)
+            });
+            (*id, before.unwrap_or(next))
+        });
         let nodes: BTreeMap<_, _> = nodes.collect();
         let ends = split.edges.values();
         let ends = ends.map(|edge| [edge.from.of, edge.to.end().of].map(node_of));
@@ -2870,6 +2879,16 @@ struct LinedUp {
 
 fn is_loop_delay(spec: &NodeSpec) -> bool {
     [loop_delay::NAME, loop_delay::CV_NAME].contains(&spec.type_name.as_str())
+}
+
+/// The kind of a node through which nothing goes. `None` for an effect, as what comes into that goes out of it. A source
+/// and a sink have one side only, and what one half of a loop delay stores comes out of the other one.
+fn kind_without_a_way_through(type_name: &str) -> Option<&str> {
+    match type_name {
+        loop_delay::CV_NAME => Some(loop_delay::NAME),
+        source::NAME | sink::NAME | loop_delay::NAME | STORER => Some(type_name),
+        _ => None,
+    }
 }
 
 /// How many samples a loop delay lasts.

@@ -875,6 +875,12 @@ impl CheckedNode {
     pub(crate) const fn key(&self) -> PartKey {
         PartKey::new(self.id, self.kind)
     }
+
+    /// Two parts one after the other count as the same node in the search for loops if these are equal: an effect in
+    /// the place of a source, a sink or a half of a loop delay is another one.
+    pub(crate) const fn identity(&self) -> (NodeId, PartKind) {
+        (self.id, self.kind)
+    }
 }
 
 #[derive(Debug)]
