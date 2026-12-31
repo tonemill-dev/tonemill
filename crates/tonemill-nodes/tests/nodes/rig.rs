@@ -486,12 +486,6 @@ impl<S: Sample> Rig<S> {
         (control, audio, counts)
     }
 
-    /// A graph that nobody computes. While it is there, the node keeps what it shares.
-    pub(crate) fn keep(&self) -> AudioSide<S> {
-        let (_, audio, _) = self.start(&self.description(), &Arc::default());
-        audio
-    }
-
     /// Lets the node hear these sounds, one for each audio input.
     pub(crate) fn run(&self, inputs: &[&[Vec<S>]]) -> Heard<S> {
         self.run_with(inputs, |_, _, _| {})

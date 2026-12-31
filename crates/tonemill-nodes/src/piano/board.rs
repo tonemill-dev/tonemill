@@ -407,8 +407,9 @@ impl Board {
         sum
     }
 
-    /// It as a bank for what is heard around the middle, and for what lies to the side as a whole.
-    pub(super) fn bank<S: Sample>(&self) -> Bank<S, 2> {
+    /// It as a bank, for what is heard around the middle and, with a second sound, for what lies to the side
+    /// as a whole.
+    pub(super) fn bank<S: Sample, const INPUTS: usize>(&self) -> Bank<S, INPUTS> {
         let tones = self.tones.iter().map(|tone| Tone {
             turn: tone.turn,
             gains: tone.gains,

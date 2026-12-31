@@ -108,7 +108,7 @@ In `crates/tonemill-nodes/src`:
 
 - No harmonic below 0.9 of Nyquist changes its level while the pitch bends or glides.
 - A table depends on the wave and on its number of harmonics. A higher rate adds tables for low notes. Tables are not part of a snapshot.
-- Those of the built-in waves are ready when a node is made. The node type holds them. All cores that are given copies of the same type share them, and they are freed with the last node that uses them.
+- Those of the built-in waves are ready when a node is made. The node type holds them. All cores that are given copies of the same type share them, and they stay for as long as one of these copies or a node that uses them does. So an instrument that comes and goes with the music computes them once.
 - Waves are saw, pulse with a width that can move, triangle, sine, and any single cycle that an application gives as harmonics.
 - The synthesizer has no latency. Its way down from the higher rate uses filters with minimum phase, which delay sound by a small part of a millisecond, the highest pitches most. In return, a wave with sharp edges peaks further above full scale than it would with a constant delay.
 
@@ -188,7 +188,7 @@ The hardness of the felt, the noise of the hammer and the depth of velocity act 
 
 The C in the middle is in the middle, in the attack and after it. Seat, distance and width say from where one hears the piano, and in mono nothing is lost.
 
-What is computed of the keys follows from the rate at which the piano is computed and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables.
+What is computed of the keys follows from the rate at which the piano is computed and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables. The first piano at a computing rate takes much longer to make than any other node, so long that the sound can stop where one thread makes nodes and computes sound, as in a browser. There an application prepares an edit with a piano before the music begins, and drops it.
 
 A piano has nothing to give above 9.5 kHz, so it can be computed at half the rate of the session, for much less work, and a filter raises its sound to the whole rate. The setting *computing rate* follows the quality unless somebody fixes it at half or whole: *render* takes the whole rate, and *draft* takes half, as does any profile with reduced fidelity. Half of 96 kHz is 48 kHz, and half of 44.1 kHz just holds all partials. Half of 32 kHz would not, so there the piano keeps the whole rate, as it does where a rate or a control step cannot be halved. At half the rate the highs are a trace louder, and notes begin at every other sample. The filter has minimum phase, as that of the synthesizer has: at the usual rates the sound comes about a tenth of a millisecond later, and the highest partials two to four times as late. The piano gives 0 as its latency, as this is no single number of samples, and too little to be heard. All parameters act in front of the filter, so a curve still meets the notes that it is drawn for. A higher rate than that of the session would change next to nothing, so there is none.
 

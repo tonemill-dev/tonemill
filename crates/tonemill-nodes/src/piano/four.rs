@@ -93,6 +93,14 @@ impl<S: Sample> Points<S> {
         self.up.0[lane] = S::from_f64(point.up);
     }
 
+    /// Them one by one.
+    pub(super) fn each(self) -> [Point; 4] {
+        from_fn(|lane| Point {
+            across: self.across.0[lane].into(),
+            up: self.up.0[lane].into(),
+        })
+    }
+
     /// These after a turn.
     #[inline]
     pub(super) fn by(self, turn: Self) -> Self {

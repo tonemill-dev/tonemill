@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tonemill_core::{Sample, SampleRate, math};
 
 use super::board::{Bank, Board, Crossing, Tone, highest, turn};
-use super::four::Four;
+use super::four::{Four, Points};
 use super::{close_by, grand, uneven};
 use crate::tools::{Point, TIMES, number, whole};
 
@@ -21,8 +21,6 @@ pub(super) const PARTIALS: usize = 96;
 pub(super) const TONES: usize = 3 * PARTIALS;
 /// A tone of a note that is so much weaker than the strongest one is left out.
 pub(super) const QUIET: f64 = 2e-3;
-/// Ways to move that are computed side by side.
-const WAYS: usize = 8;
 /// How hard a stroke can be, as the logarithm of how stiff the felt is against that of the hardest one with
 /// usual felt: the least and the most, and how many between them are computed for each key.
 const STROKES: [f64; 2] = [-5.8, 2.6];
@@ -142,7 +140,7 @@ impl<S: Sample> Grand<S> {
         };
         Self {
             keys: (0..=Self::nearest(KEYS[1])).map(key).collect(),
-            bank,
+            bank: board.bank(),
         }
     }
 
@@ -325,7 +323,7 @@ impl<S: Sample> Key<S> {
 
     /// Finds out how far its attack leans. The soundboard has to build up first, and until then a note
     /// is somewhere else than where it rings, by another way for each key. So this listens to it.
-    fn lean_at_first(&mut self, bank: &Bank<S, 2>, rate: SampleRate) {
+    fn lean_at_first(&mut self, bank: &Bank<S, 1>, rate: SampleRate) {
         // Soft strikes have few partials, so they lean in their own way, and the softest all alike. From
         // the middle on, more partials change little.
         const SOFT: usize = 1;
@@ -341,7 +339,7 @@ impl<S: Sample> Key<S> {
     }
 
     /// How far the attack of a stroke leans.
-    fn leans_at_first(&self, row: &Row<S>, bank: &Bank<S, 2>, rate: SampleRate) -> f64 {
+    fn leans_at_first(&self, row: &Row<S>, bank: &Bank<S, 1>, rate: SampleRate) -> f64 {
         /// The seconds that count as the attack.
         const ATTACK: f64 = 0.06;
         /// Higher partials do not move a note.
@@ -354,20 +352,28 @@ impl<S: Sample> Key<S> {
                 *sample += *wave;
             }
         }
-        for part in self.parts.iter().filter(|part| part.partial < COUNT) {
-            let [across, up]: [f64; 2] = row.partials[part.partial].map(S::into);
-            let turn = turn(part.ratio * hertz(self.pitch()), part.loss, rate);
-            let mut place = Point { across, up }.by(part.share);
+        let parts = self.parts.iter().filter(|part| part.partial < COUNT);
+        let first = hertz(self.pitch());
+        for parts in parts.collect::<Vec<_>>().chunks(4) {
+            let [mut places, mut turns] = [Points::ZERO; 2];
+            for (lane, part) in parts.iter().enumerate() {
+                let [across, up]: [f64; 2] = row.partials[part.partial].map(S::into);
+                places.set(lane, Point { across, up }.by(part.share));
+                turns.set(lane, turn(part.ratio * first, part.loss, rate));
+            }
             for sample in force.iter_mut().skip(row.onset.len()) {
-                *sample += S::from_f64(place.up);
-                place = place.by(turn);
+                for up in places.up.0 {
+                    *sample += S::from_f64(up);
+                }
+                places = places.by(turns);
             }
         }
         let mut aside = vec![S::ZERO; samples];
         Crossing::new(rate).process([&mut force, &mut aside]);
         let [mut middle, mut side] = [(); 2].map(|()| vec![S::ZERO; samples]);
-        bank.clone()
-            .add([&force, &aside], |_| S::ONE, [&mut middle, &mut side]);
+        // Without what lies to the side as a whole, as there is nothing of it.
+        let mut bank = bank.clone();
+        bank.add([&force], |_| S::ONE, [&mut middle, &mut side]);
         let product = |one: &[S], other: &[S]| -> f64 {
             let products = one.iter().zip(other);
             products
@@ -609,9 +615,10 @@ impl Strings<'_> {
         let longest = blows.iter().map(|blow| blow.onset.len()).max();
         let longest = longest.unwrap_or_default();
         for blow in &mut blows {
+            blow.ways.take_steps_at_once(each);
             while blow.onset.len() < longest {
                 blow.onset.push(blow.ways.at_bridge());
-                (0..each).for_each(|_| blow.ways.go_on(0.0));
+                blow.ways.go_on(0.0);
             }
         }
         let falls = grand::KNOCK_FALLS * math::max(self.octaves, 0.0);
@@ -693,11 +700,12 @@ impl Hammer {
         let steps = f64::from(rate.hz()) * number(each);
         let (mut place, mut speed) = (0.0, 1.0);
         let (mut away, mut pushes, mut onset) = (0.0, Vec::new(), Vec::new());
+        let mut under_hammer = 0.0;
         while away < AWAY && pushes.len() < samples(LONGEST, rate) {
             onset.push(string.at_bridge());
             let mut push = 0.0;
             for _ in 0..each {
-                let pressed = place - string.under_hammer();
+                let pressed = place - under_hammer;
                 let force = if pressed > 0.0 {
                     away = 0.0;
                     self.felt * math::powf(pressed, self.bends)
@@ -707,7 +715,7 @@ impl Hammer {
                 };
                 speed -= force / self.mass / steps;
                 place += speed / steps;
-                string.go_on(force);
+                under_hammer = string.go_on(force);
                 push += force;
             }
             // The more steps there are in a second, the further they move the string.
@@ -744,20 +752,20 @@ fn knock(pushes: &[f64], gain: f64, samples: usize, rate: SampleRate) -> Vec<f64
         .collect()
 }
 
-/// The ways in which a string swings under the hammer, one for each partial.
+/// The ways in which a string swings under the hammer, one for each partial, and some more that stand still, as
+/// they are computed side by side.
 #[derive(Debug, Clone)]
-struct Ways {
-    /// How many there are, or some more, as they are computed side by side.
-    used: usize,
-    across: [f64; PARTIALS],
-    up: [f64; PARTIALS],
-    turn_across: [f64; PARTIALS],
-    turn_up: [f64; PARTIALS],
+struct Ways(Box<[[FourWays; 2]]>);
+
+#[derive(Debug, Clone, Copy)]
+struct FourWays {
+    places: Points<f64>,
+    turns: Points<f64>,
     /// How much the hammer moves each one, how much each one moves the string under it, and how strongly
     /// each one pulls at the bridge.
-    struck: [f64; PARTIALS],
-    gives: [f64; PARTIALS],
-    force: [f64; PARTIALS],
+    struck: Four<f64>,
+    gives: Four<f64>,
+    force: Four<f64>,
 }
 
 impl Ways {
@@ -768,87 +776,91 @@ impl Ways {
 
         // Those that are too high to be heard give way under the hammer as well.
         let count = (0..PARTIALS).take_while(|way| strings.hertz(*way) <= FASTEST);
-        let count = count.count();
-        let mut ways = Self {
-            used: count.next_multiple_of(WAYS),
-            across: [0.0; PARTIALS],
-            up: [0.0; PARTIALS],
-            turn_across: [0.0; PARTIALS],
-            turn_up: [0.0; PARTIALS],
-            struck: [0.0; PARTIALS],
-            gives: [0.0; PARTIALS],
-            force: [0.0; PARTIALS],
+        let still = FourWays {
+            places: Points::ZERO,
+            turns: Points::ZERO,
+            struck: Four::ZERO,
+            gives: Four::ZERO,
+            force: Four::ZERO,
         };
-        for way in 0..count {
+        let mut ways = Self(vec![[still; 2]; count.clone().count().div_ceil(8)].into());
+        for way in count {
             let (hertz, struck) = (strings.hertz(way), strings.struck(way));
-            let turn = Point::at(1.0, TAU * hertz / steps);
-            (ways.turn_across[way], ways.turn_up[way]) = (turn.across, turn.up);
-            ways.struck[way] = struck;
-            ways.gives[way] = 2.0 * struck / (mass * TAU * hertz * steps);
-        }
-        for (force, partial) in ways.force.iter_mut().zip(partials) {
-            *force = partial.force;
+            let (four, lane) = (&mut ways.0[way / 8][way / 4 % 2], way % 4);
+            four.turns.set(lane, Point::at(1.0, TAU * hertz / steps));
+            four.struck.0[lane] = struck;
+            four.gives.0[lane] = 2.0 * struck / (mass * TAU * hertz * steps);
+            four.force.0[lane] = partials.get(way).map_or(0.0, |partial| partial.force);
         }
         ways
     }
 
-    #[inline]
-    fn sum(&self, one: &[f64; PARTIALS], other: &[f64; PARTIALS]) -> f64 {
-        let [one, other] = [one, other].map(|all| &all[..self.used]);
-        let mut sums = [Four::ZERO; WAYS / 4];
-        for (one, other) in one.chunks_exact(WAYS).zip(other.chunks_exact(WAYS)) {
-            for (four, sum) in sums.iter_mut().enumerate() {
-                let get = |all: &[f64]| Four(std::array::from_fn(|lane| all[4 * four + lane]));
-                *sum += get(one) * get(other);
+    fn at_bridge(&self) -> f64 {
+        let mut sums = [Four::ZERO; 2];
+        for ways in &self.0 {
+            for (ways, sum) in ways.iter().zip(&mut sums) {
+                *sum += ways.places.up * ways.force;
             }
         }
         let [one, other] = sums;
         (one + other).sum()
     }
 
-    fn under_hammer(&self) -> f64 {
-        self.sum(&self.up, &self.gives)
-    }
-
-    fn at_bridge(&self) -> f64 {
-        self.sum(&self.up, &self.force)
-    }
-
-    /// Goes on by a step in which the hammer pushes.
+    /// Goes on by a step in which the hammer pushes, and gives the place of the string under it.
     #[inline]
-    fn go_on(&mut self, push: f64) {
-        let used = self.used;
-        let [across, up] = [&mut self.across[..used], &mut self.up[..used]];
-        let [turn_across, turn_up] = [&self.turn_across[..used], &self.turn_up[..used]];
-        let struck = &self.struck[..used];
-        for way in 0..used {
-            let pushed = across[way] + push * struck[way];
-            let before = up[way];
-            across[way] = pushed * turn_across[way] - before * turn_up[way];
-            up[way] = pushed * turn_up[way] + before * turn_across[way];
+    fn go_on(&mut self, push: f64) -> f64 {
+        let push = Four::all(push);
+        let mut sums = [Four::ZERO; 2];
+        for ways in &mut self.0 {
+            for (ways, sum) in ways.iter_mut().zip(&mut sums) {
+                ways.places.across += push * ways.struck;
+                ways.places = ways.places.by(ways.turns);
+                *sum += ways.places.up * ways.gives;
+            }
         }
+        let [one, other] = sums;
+        (one + other).sum()
+    }
+
+    /// From now on, goes on by so many steps at once. That is only right without a push.
+    fn take_steps_at_once(&mut self, steps: usize) {
+        for ways in self.0.iter_mut().flatten() {
+            let one = ways.turns;
+            ways.turns = (1..steps).fold(one, |turns, _| turns.by(one));
+        }
+    }
+
+    /// Where each partial is on its circle.
+    fn places(&self) -> impl Iterator<Item = Point> {
+        self.fours().flat_map(|ways| ways.places.each())
     }
 
     /// The force of each partial at the bridge, across and up.
     fn ends(&self) -> impl Iterator<Item = [f64; 2]> {
-        (0..self.used).map(|way| [self.across[way], self.up[way]].map(|end| end * self.force[way]))
+        let forces = self.fours().flat_map(|ways| ways.force.0);
+        let ends = self.places().zip(forces);
+        ends.map(|(place, force)| [place.across * force, place.up * force])
+    }
+
+    fn fours(&self) -> impl Iterator<Item = &FourWays> {
+        self.0.iter().flatten()
     }
 
     /// The power that is common to this stroke and another one, for an ear.
     fn power(&self, other: &Self, partials: &[Partial]) -> f64 {
-        let common = |(way, partial): (usize, &Partial)| {
-            let square = self.across[way] * other.across[way] + self.up[way] * other.up[way];
+        let both = self.places().zip(other.places());
+        let common = |((one, other), partial): ((Point, Point), &Partial)| {
+            let square = one.across * other.across + one.up * other.up;
             square * partial.heard * partial.heard
         };
-        partials.iter().enumerate().map(common).sum()
+        both.zip(partials).map(common).sum()
     }
 
     /// How far all partials together lean to the right, at first or when the attack is over.
     fn lean(&self, partials: &[Partial], when: usize) -> f64 {
         let (mut power, mut sum) = (0.0, 0.0);
-        for (way, partial) in partials.iter().enumerate() {
-            let square = self.across[way] * self.across[way] + self.up[way] * self.up[way];
-            let here = square * partial.levels[when] * partial.levels[when];
+        for (place, partial) in self.places().zip(partials) {
+            let here = place.power() * partial.levels[when] * partial.levels[when];
             power += here;
             sum += here * partial.lean;
         }

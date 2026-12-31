@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use tonemill::audio::{AudioIo, AudioSide};
 use tonemill::condition::Condition;
-use tonemill::control::{ControlSide, Core, PreparedEdit};
+use tonemill::control::{ControlSide, Core};
 use tonemill::curve::{Curve, Point, Shape};
 use tonemill::edit::{Change, Edit};
 use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
@@ -150,8 +150,6 @@ pub(crate) struct Engine {
     since: Flicks,
     /// What the page has not been told yet.
     events: Vec<Event>,
-    /// One of each instrument, never played. What the nodes of a type share stays computed with it.
-    kept: Vec<PreparedEdit<f32>>,
 }
 
 /// An effect that is chosen.
@@ -338,7 +336,6 @@ impl Engine {
             foot: Foot::default(),
             since: Flicks::ZERO,
             events: Vec::new(),
-            kept: Vec::new(),
         })
     }
 
@@ -458,11 +455,12 @@ impl Engine {
         known.ok_or_else(|| format!("There is no preset “{id}”."))
     }
 
-    /// Makes one of each instrument and effect. The first piano takes so long that the sound would stop if
-    /// it were made while another instrument plays.
+    /// Makes one of each instrument and effect, never to be played. What the nodes of a type share stays
+    /// computed. The first piano takes so long that the sound would stop if it were made while another
+    /// instrument plays.
     pub(crate) fn prepare(&mut self) -> Result<(), String> {
         let preparer = self.control.preparer().map_err(told)?;
-        let made = INSTRUMENTS.iter().map(|instrument| {
+        let instruments = INSTRUMENTS.iter().map(|instrument| {
             let id = INSTRUMENT;
             let node = NodeSpec::new(instrument.name);
             vec![Change::ReplaceNode { id, node }]
@@ -471,10 +469,9 @@ impl Engine {
         let effects = EFFECTS
             .iter()
             .map(|one| exchanged(present, Some(one), NodeSpec::new(one.name)));
-        let made = made
-            .chain(effects)
-            .map(|changes| preparer.prepare(Edit::new(changes)).map_err(told));
-        self.kept = made.collect::<Result<_, _>>()?;
+        for changes in instruments.chain(effects) {
+            preparer.prepare(Edit::new(changes)).map_err(told)?;
+        }
         Ok(())
     }
 
