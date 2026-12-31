@@ -150,8 +150,9 @@ fn a_later_value_takes_the_place_of_earlier_ones_whenever_it_is_stored() {
 }
 
 proptest! {
-    /// Halves of a loop delay that hold everything for different times store out of turn. There is room for as many
-    /// of them as ever come together, and the last one can still find its place.
+    /// Halves of a loop delay that hold everything for different times store out of turn. The last one can still find its
+    /// place where there is no room for it. So there is one more here than there is room for, and their number is
+    /// written out on purpose: taken from the room, it would follow any mistake in that.
     #[test]
     fn it_does_not_matter_in_which_order_values_are_stored(
         all in vec((-1.0..1.0f64, 0.0..1.0f64), 17),
