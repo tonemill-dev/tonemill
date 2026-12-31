@@ -65,6 +65,22 @@ fn a_value_is_still_when_nobody_can_find_another_one() {
 }
 
 #[test]
+fn what_is_missing_counts_as_what_was_kept_in_its_place_before() {
+    let mut past = Past::new(3, || 0);
+    let missing = |past: &Past<i32>, number| past.missing(number).copied().collect::<Vec<_>>();
+    // Nothing was kept yet, so nothing is missing.
+    assert_eq!(missing(&past, 9), [0; 0]);
+    for number in 1..=4 {
+        *past.next(number).expect("there is room") = i32::try_from(number).expect("small");
+        assert_eq!(missing(&past, number), [0; 0]);
+    }
+    assert_eq!(missing(&past, 5), [0; 0]);
+    assert_eq!(missing(&past, 6), [2]);
+    // Nobody can look back to step 5 from there.
+    assert_eq!(missing(&past, 8), [3, 4]);
+}
+
+#[test]
 fn another_memory_goes_on_with_what_there_was() {
     let value = |number: u64| 10 * number;
     for (length, oldest) in [(9, 3), (4, 4), (2, 6), (1, 7)] {

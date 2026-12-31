@@ -20,24 +20,37 @@ use tonemill_core::{
     Transport, math,
 };
 
-/// All of them.
+/// All of them, each as this makes it.
+macro_rules! all_types {
+    ($made:path) => {{
+        let mut types = Registry::new();
+        types.insert($made(Level)).expect("a new name");
+        types.insert($made(Leveler)).expect("a new name");
+        types.insert($made(Mix)).expect("a new name");
+        types.insert($made(Split)).expect("a new name");
+        types.insert($made(Tone)).expect("a new name");
+        types.insert($made(Harmony)).expect("a new name");
+        types.insert($made(Beats)).expect("a new name");
+        types.insert($made(Wave)).expect("a new name");
+        types.insert($made(CvMix)).expect("a new name");
+        types.insert($made(Follower)).expect("a new name");
+        types.insert($made(ToAudio)).expect("a new name");
+        types.insert($made(Swing)).expect("a new name");
+        types.insert($made(Late)).expect("a new name");
+        types.insert($made(Behind)).expect("a new name");
+        types.insert($made(Strip)).expect("a new name");
+        types.insert($made(Knob)).expect("a new name");
+        types
+    }};
+}
+
 pub(crate) fn registry<S: Sample>() -> Registry<S> {
-    let mut types = Registry::new();
-    types.insert(Level).expect("a new name");
-    types.insert(Leveler).expect("a new name");
-    types.insert(Mix).expect("a new name");
-    types.insert(Split).expect("a new name");
-    types.insert(Tone).expect("a new name");
-    types.insert(Harmony).expect("a new name");
-    types.insert(Beats).expect("a new name");
-    types.insert(Wave).expect("a new name");
-    types.insert(CvMix).expect("a new name");
-    types.insert(Follower).expect("a new name");
-    types.insert(ToAudio).expect("a new name");
-    types.insert(Swing).expect("a new name");
-    types.insert(Late).expect("a new name");
-    types.insert(Behind).expect("a new name");
-    types
+    all_types!(std::convert::identity)
+}
+
+/// The same, but none of the nodes ever rests.
+pub(crate) fn restless<S: Sample>() -> Registry<S> {
+    all_types!(Restless)
 }
 
 pub(crate) const IN: Key<AudioInput> = Key::new("in");
@@ -1060,6 +1073,211 @@ impl<S: Sample> Node<S> for LateNode<S> {
     }
 }
 
+node_type! {
+    /// CV that stands where its parameter does.
+    Knob as "knob", Carried: carries(), |settings| Ok(settings.get(CARRIES)?);
+    |carried| Ok(NodeDescription::new()
+        .with_cv_output_in(carried.unit(), CV_OUT, "The value that it gives.")
+        .with_parameters(Descriptions::parameters([ratio(LEVEL)?])?));
+    KnobNode { output: CvOutput<f64> = CV_OUT, level: Ratio = LEVEL, }
+}
+
+impl<S: Sample> Node<S> for KnobNode {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        stretch.set_cv(self.output, stretch.parameter(self.level).now.0);
+    }
+}
+
+/// Gives its sound and its notes so many samples later, and says so. Each note that begins says where
+/// all its values stand. Nothing else shows them, so it rests as soon as nothing is on its way.
+pub(crate) struct Strip;
+
+impl NodeType for Strip {
+    type Settings = By;
+
+    fn name(&self) -> &'static str {
+        "strip"
+    }
+
+    fn text(&self) -> &'static str {
+        "Does what a test needs."
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        Late.settings()
+    }
+
+    fn read(&self, settings: &Values) -> Result<By, NodeError> {
+        Late.read(settings)
+    }
+
+    fn describe(&self, by: &By, _: &Session) -> Result<NodeDescription, NodeError> {
+        let mono = || Channels::Fixed(Layout::mono());
+        let time = Description::time(
+            TIME,
+            "What it does.",
+            Seconds(0.0)..=Seconds(1.0),
+            QuarterNotes(0.0)..=QuarterNotes(16.0),
+            Time::QuarterNotes(1.0),
+        )?;
+        Ok(NodeDescription::new()
+            .with_audio_input(IN, "The sound that it hears.", mono())
+            .with_note_input(NOTES, "The notes that it hears.")
+            .with_cv_input(PLAIN_CV, "The value that it hears.")
+            .with_audio_output(OUT, "The sound that it gives.", mono())
+            .with_note_output(NOTES_OUT, "The notes that it gives.")
+            .with_cv_output(PLAIN_CV_OUT, "How loud its last note was.")
+            .with_parameters(Descriptions::parameters([ratio(LEVEL)?, time])?)
+            .with_latency(by.samples()))
+    }
+}
+
+impl<S: Sample> MakeNode<S> for Strip {
+    fn make(&self, by: &By, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        let by = by.samples();
+        Ok(StripNode {
+            input: start.place(IN)?,
+            cv: start.place(PLAIN_CV)?,
+            output: start.place(OUT)?,
+            notes_out: start.place(NOTES_OUT)?,
+            cv_out: start.place(PLAIN_CV_OUT)?,
+            level: start.place(LEVEL)?,
+            time: start.place(TIME)?,
+            sound: std::iter::repeat_n(S::ZERO, by).collect(),
+            events: VecDeque::with_capacity(4096),
+            by,
+            velocity: 0.0,
+        })
+    }
+}
+
+struct StripNode<S> {
+    input: Place<AudioInput>,
+    cv: Place<CvInput<Plain>>,
+    output: Place<AudioOutput>,
+    notes_out: Place<NoteOutput>,
+    cv_out: Place<CvOutput<Plain>>,
+    level: Place<Ratio>,
+    time: Place<Time>,
+    /// All that is on its way.
+    sound: VecDeque<S>,
+    events: VecDeque<NoteEvent>,
+    by: usize,
+    velocity: f64,
+}
+
+impl<S: Sample> StripNode<S> {
+    fn is_silent(&self) -> bool {
+        self.sound.iter().all(|sample| *sample == S::ZERO)
+    }
+}
+
+impl<S: Sample> Node<S> for StripNode<S> {
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        let level = line(stretch, stretch.parameter(self.level));
+        let (cv, time) = (stretch.cv(self.cv), stretch.parameter(self.time));
+        let values = [cv.before.0, cv.now.0, time.before.0, time.now.0];
+        let weights = [1.0, 0.1, 0.01, 0.001];
+        let sum: f64 = values.iter().zip(weights).map(|(own, by)| own * by).sum();
+        let mut sound = [S::ZERO; 64];
+        let sound = &mut sound[..stretch.frames()];
+        let input = stretch.input(self.input);
+        let [input] = input.channel_array().expect("mono");
+        for ((sound, input), level) in sound.iter_mut().zip(input).zip(level) {
+            *sound = *input * level;
+        }
+        let (by, rate) = (self.by as u64, stretch.session().rate());
+        for event in stretch.notes() {
+            if let NoteAction::Start { velocity, .. } = event.action {
+                let place = usize::try_from(event.sample - stretch.sample()).expect("small");
+                sound[place] += level[place] + S::from_f64(sum);
+                self.velocity = velocity.get();
+            }
+            assert!(self.events.len() < 4096, "a test has fewer");
+            self.events.push_back(event.later(by, rate));
+        }
+        stretch.set_cv(self.cv_out, Plain(self.velocity));
+        if !self.is_silent() || sound.iter().any(|sample| *sample != S::ZERO) {
+            let mut output = stretch.output(self.output);
+            let [output] = output.channel_array_mut().expect("mono");
+            for (output, sound) in output.iter_mut().zip(sound) {
+                *output = go_through(&mut self.sound, *sound);
+            }
+        }
+        let end = stretch.sample() + stretch.frames() as u64;
+        while self.events.front().is_some_and(|event| event.sample < end) {
+            let event = self.events.pop_front().expect("it was seen");
+            stretch.send_note(self.notes_out, event);
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if self.events.is_empty() && self.is_silent() {
+            Activity::Resting
+        } else {
+            Activity::Sounding
+        }
+    }
+}
+
+/// A type whose nodes always say that they still sound, so that they are never left out.
+pub(crate) struct Restless<T>(T);
+
+impl<T: NodeType> NodeType for Restless<T> {
+    type Settings = T::Settings;
+
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn text(&self) -> &'static str {
+        self.0.text()
+    }
+
+    fn settings(&self) -> Result<Descriptions, NodeError> {
+        self.0.settings()
+    }
+
+    fn read(&self, settings: &Values) -> Result<T::Settings, NodeError> {
+        self.0.read(settings)
+    }
+
+    fn describe(
+        &self,
+        settings: &T::Settings,
+        session: &Session,
+    ) -> Result<NodeDescription, NodeError> {
+        self.0.describe(settings, session)
+    }
+}
+
+impl<S: Sample, T: MakeNode<S>> MakeNode<S> for Restless<T> {
+    fn make(&self, settings: &T::Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(RestlessNode(self.0.make(settings, start)?))
+    }
+}
+
+struct RestlessNode<N>(N);
+
+impl<S: Sample, N: Node<S>> Node<S> for RestlessNode<N> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        self.0.begin_step(controls);
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        self.0.compute(stretch);
+    }
+
+    fn end_step(&mut self) -> Activity {
+        let _ = self.0.end_step();
+        Activity::Sounding
+    }
+
+    fn go_on_from(&mut self, old: &Self) {
+        self.0.go_on_from(&old.0);
+    }
+}
+
 /// Gives sound so many samples later, and says so. It can be called with stretches of any length.
 pub(crate) struct Behind;
 
@@ -1107,14 +1325,31 @@ struct BehindNode<S> {
     sound: VecDeque<S>,
 }
 
+impl<S: Sample> BehindNode<S> {
+    fn is_silent(&self) -> bool {
+        self.sound.iter().all(|sample| *sample == S::ZERO)
+    }
+}
+
 impl<S: Sample> Node<S> for BehindNode<S> {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        if stretch.is_silent(self.input) && self.is_silent() {
+            return;
+        }
         let input = stretch.input(self.input);
         let mut output = stretch.output(self.output);
         let [output] = output.channel_array_mut().expect("mono");
         let [input] = input.channel_array().expect("mono");
         for (output, input) in output.iter_mut().zip(input) {
             *output = go_through(&mut self.sound, *input);
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        if self.is_silent() {
+            Activity::Resting
+        } else {
+            Activity::Sounding
         }
     }
 }

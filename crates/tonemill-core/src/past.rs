@@ -133,8 +133,8 @@ impl<T> Past<T> {
         usize::try_from(number % self.steps.len() as u64).unwrap_or(0)
     }
 
-    /// The place for a control step, which takes that of the oldest one. Steps come one after the
-    /// other.
+    /// The place for a control step, which takes that of the oldest one. If steps are missing before it,
+    /// all that is kept has to be as if they were there.
     pub(crate) fn next(&mut self, number: u64) -> Option<&mut T> {
         if self.is_empty() {
             return None;
@@ -146,6 +146,14 @@ impl<T> Past<T> {
         self.steps.get_mut(place)
     }
 
+    /// What counts as that of the control steps which are missing before this one, once this one is kept.
+    pub(crate) fn missing(&self, number: u64) -> impl Iterator<Item = &T> {
+        let last = self.kept.map_or(number, |[_, last]| last);
+        let oldest = (number + 1).saturating_sub(self.steps.len() as u64);
+        let missing = oldest.max(last + 1)..number;
+        missing.map(|number| &self.steps[self.place(number)])
+    }
+
     /// What there was in a control step, if it is kept.
     pub(crate) fn exactly(&self, number: u64) -> Option<&T> {
         match self.kept {
@@ -154,6 +162,14 @@ impl<T> Past<T> {
             }
             _ => self.before.as_ref()?.exactly(number),
         }
+    }
+
+    /// Whether there still is memory of what was here before.
+    #[cfg(test)]
+    pub(crate) fn has_more(&self) -> bool {
+        self.before
+            .as_ref()
+            .is_some_and(|before| !before.is_empty())
     }
 
     /// Whether anything is kept here or in what was here before.

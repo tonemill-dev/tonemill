@@ -19,10 +19,11 @@ use crate::parameter::Reading;
 use crate::parts::{Coming, Entrance, Name};
 use crate::past::{NotePast, Onset, StepEnd, arrive};
 use crate::queue::{Address, Arrival, AudioEnd, Back, Content, Rank, Selected, Waiting};
+use crate::schedule::awake::Nodes;
 use crate::schedule::{
     AudioEdge, AudioWay, CvEdge, CvWay, Fault, Gathered, HandSize, Hands, LagStage, Lead,
-    LiveValues, Memory, NoteEdge, NotePlace, Output, Outputs, Places, Planned, Playing, Role,
-    Running, Schedule, Slot, Steered, Storer, Wiring,
+    LiveValues, Memory, NoteEdge, NotePlace, Output, Outputs, Plan, Planned, Playing, Role,
+    Running, Schedule, Slot, Steered, Storer, Turn, Wiring,
 };
 use crate::transport::{LagSpan, TransportPast};
 use crate::unit::Movement;
@@ -205,11 +206,13 @@ impl<S: Sample> AudioSide<S> {
             } = &mut self.schedule;
             for &source in &plan.sources {
                 if nodes[source].plays(&memory.fades) {
-                    nodes[source].gather(done, part.clone(), io);
+                    let source = nodes.in_turn(source);
+                    source.gather(done, part.clone(), io);
                 }
             }
             for turn in memory.fades.coming().flat_map(|edit| &edit.turns) {
-                nodes[turn.node].gather(done, part.clone(), io);
+                let node = nodes.in_turn(turn.node);
+                node.gather(done, part.clone(), io);
             }
             for &sink in &self.schedule.plan.sinks {
                 let node = &self.schedule.nodes[sink];
@@ -279,12 +282,46 @@ impl<const WHOLE: bool> Step<'_, WHOLE> {
     }
 }
 
-/// Runs all nodes of a plan in a control step, or some of them in a stretch of it.
+/// Runs the nodes of a plan in a control step, but for those that are left out.
+fn run_awake<S: Sample>(
+    plan: &mut Plan,
+    step: &Step<'_, true>,
+    nodes: &mut Nodes<S>,
+    memory: &mut Memory<S>,
+    hands: &mut Hands<S>,
+    queue: &mut AudioEnd<S>,
+) {
+    debug_assert_eq!(plan.awake.now(), step.number);
+    let mut next = 0;
+    while let Some(places) = plan.next_turn(next) {
+        let place = places.start;
+        next = places.end;
+        match plan.turns[place] {
+            Planned::Turn(turn) => {
+                let node = nodes.in_turn(turn.node);
+                node.take_turn(&turn, step, &plan.buffers, memory, hands, queue);
+                node.end_turn(&turn, [place; 2], step, memory, plan);
+            }
+            Planned::Loop { .. } => {
+                let own = &plan.turns[places.clone()];
+                run_all(own, &plan.buffers, step, nodes, memory, hands, queue);
+                for at in places {
+                    if let Planned::Turn(turn) = plan.turns[at] {
+                        nodes[turn.node].end_turn(&turn, [at, place], step, memory, plan);
+                    }
+                }
+            }
+        }
+        plan.awake.rest(place);
+    }
+}
+
+/// Runs all of some nodes of a plan in a control step, or in a stretch of it.
 fn run_all<S: Sample, const WHOLE: bool>(
     planned: &[Planned],
     buffers: &[usize],
     step: &Step<'_, WHOLE>,
-    nodes: &mut Places<Running<S>>,
+    nodes: &mut Nodes<S>,
     memory: &mut Memory<S>,
     hands: &mut Hands<S>,
     queue: &mut AudioEnd<S>,
@@ -294,12 +331,8 @@ fn run_all<S: Sample, const WHOLE: bool>(
         rest = after;
         match *next {
             Planned::Turn(turn) => {
-                // A plan can name the place of a node that has gone. Then nobody is there.
-                let node = &mut nodes[turn.node];
-                if node.plays(&memory.fades) {
-                    let buffers = &buffers[turn.buffers..];
-                    node.run(turn.node, step, buffers, memory, hands, queue);
-                }
+                let node = nodes.in_turn(turn.node);
+                node.take_turn(&turn, step, buffers, memory, hands, queue);
             }
             Planned::Loop { count, stretch } => {
                 let (own, after) = rest.split_at(count);
@@ -329,6 +362,7 @@ impl<S: Sample> AudioSide<S> {
         self.transports.next_step(start);
         self.hands.lag = None;
         let number = start / self.session.step().samples() as u64 + 1;
+        self.schedule.plan.awake.begin_step(number);
         self.end_fades(start, number);
         // Before the messages, as some of them can be for what an edit brings.
         self.join_edits(number, begin);
@@ -344,6 +378,9 @@ impl<S: Sample> AudioSide<S> {
         };
         self.apply_messages(after, start, begin);
         let changes = self.transports.changes();
+        if !changes.is_empty() {
+            self.schedule.plan.wake_all();
+        }
         self.skipped += self.past.keep(changes, start, self.schedule.plan.lag);
         let count = self.skipped;
         if count > 0 && self.queue.report(Condition::TransportSkipped { count }) {
@@ -365,7 +402,7 @@ impl<S: Sample> AudioSide<S> {
         sent.sort_unstable_by_key(|note| (note.node, note.order));
         let mut first = 0;
         for notes in sent.chunk_by(|note, next| note.node == next.node) {
-            nodes[notes[0].node].sent = first..first + notes.len();
+            nodes.reach(plan, notes[0].node).sent = first..first + notes.len();
             first += notes.len();
         }
 
@@ -382,26 +419,18 @@ impl<S: Sample> AudioSide<S> {
         };
         let transport = step.transports.at_end();
         memory.fades.keep_together(&mut memory.values, step.end);
-        memory.values.stir(nodes, number);
+        memory.values.stir(nodes, plan, number);
         memory.values.keep(number, step.end, transport);
         memory.values.step(step.end, transport, &mut self.queue);
         for (moment, heir) in memory.fades.heirs(start) {
             // Another edit since then can let sound reach the new node sooner.
             let begin = nodes[heir.new].wiring.first_sound(&memory.fades);
             if memory.fades.is_fading_in(begin.unwrap_or(moment), start) {
-                nodes.hand_over(heir, number);
+                nodes.hand_over(plan, heir, number);
             }
         }
         let (hands, queue) = (&mut self.hands, &mut self.queue);
-        run_all(
-            &plan.turns,
-            &plan.buffers,
-            &step,
-            nodes,
-            memory,
-            hands,
-            queue,
-        );
+        run_awake(plan, &step, nodes, memory, hands, queue);
         // What comes with the next step runs beside all that, on buffers of its own.
         let mut lent = Lent::default();
         let count = memory.fades.coming().len();
@@ -410,7 +439,8 @@ impl<S: Sample> AudioSide<S> {
             std::mem::swap(&mut memory.buffers, &mut lent.buffers);
             for turn in &lent.turns {
                 let buffers = &lent.places[turn.buffers..];
-                nodes[turn.node].run(turn.node, &step, buffers, memory, hands, queue);
+                let node = nodes.in_turn(turn.node);
+                node.run(turn.node, &step, buffers, memory, hands, queue);
             }
             std::mem::swap(&mut memory.buffers, &mut lent.buffers);
             memory.fades.lend(place, &mut lent);
@@ -554,7 +584,7 @@ impl<S: Sample> AudioSide<S> {
             }
             Content::Transport(transport) => {
                 self.transports.change(transport);
-                values.wake_in_music();
+                values.move_in_music();
             }
         }
         true
@@ -620,15 +650,17 @@ impl<S: Sample> Schedule<S> {
 impl LiveValues {
     /// A value that something is sent to, so that it has to be computed from here on.
     fn moves(&mut self, place: Slot) -> &mut LiveValue {
-        self.wake(place);
+        self.begin_moving(place);
         &mut self.all[place].value
     }
 
-    /// Tells the nodes whose parameters may move in a control step, as they have to look at them.
-    fn stir<S>(&self, nodes: &mut Places<Running<S>>, number: u64) {
+    /// Reaches all nodes for which a parameter or a gain of CV may move in a control step. They have to
+    /// look at it, and to say when the tempo holds a time. With CV or latency they work out where it stands
+    /// themselves.
+    fn stir<S: Sample>(&self, nodes: &mut Nodes<S>, plan: &mut Plan, number: u64) {
         for &place in self.moving.iter().chain(&self.kept) {
             if let Some(owner) = self.all[place].owner {
-                nodes[owner].stirred = number;
+                nodes.reach(plan, owner).stirred = number;
             }
         }
     }
@@ -758,6 +790,24 @@ impl<S: Sample> Running<S> {
         Some(self.parameters.at(place))
     }
 
+    /// Computes one control step in the place of the node, or a stretch of it, if it is there. `buffers`
+    /// has those of the whole plan.
+    #[inline]
+    fn take_turn<const WHOLE: bool>(
+        &mut self,
+        turn: &Turn,
+        step: &Step<'_, WHOLE>,
+        buffers: &[usize],
+        memory: &mut Memory<S>,
+        hands: &mut Hands<S>,
+        queue: &mut AudioEnd<S>,
+    ) {
+        if self.plays(&memory.fades) {
+            let buffers = &buffers[turn.buffers..];
+            self.run(turn.node, step, buffers, memory, hands, queue);
+        }
+    }
+
     /// Computes one control step in the place of the node, or a stretch of it. `buffers` begins with those
     /// of the node.
     ///
@@ -804,17 +854,15 @@ impl<S: Sample> Running<S> {
                 }
                 continue;
             }
+            let gains = &mut hands.gains;
+            if input.edges.len() > 1 {
+                memory.hear_all(&mut input.edges, &mut buffers, step, gains, &mut is_right);
+                continue;
+            }
             for (edge, own) in input.edges.iter_mut().zip(&mut buffers) {
                 let way = edge.way.as_ref();
                 edge.heard = way.and_then(|way| {
-                    memory.hear(
-                        way,
-                        own,
-                        way.may_share,
-                        step,
-                        &mut hands.gains,
-                        &mut is_right,
-                    )
+                    memory.hear(way, own, way.may_share, step, gains, &mut is_right)
                 });
             }
         }
@@ -873,6 +921,59 @@ impl<S: Sample> Running<S> {
             self.dropped += memory.keep(place, step);
         }
         self.tell(is_right, &memory.values, step, queue);
+    }
+
+    /// Wakes who hears what it gave in a control step, and stays awake for as long as it has something to
+    /// do itself. The places are that of its turn, and the same or that of the loop that it is on.
+    #[inline]
+    fn end_turn(
+        &self,
+        turn: &Turn,
+        [own, place]: [usize; 2],
+        step: &Step<'_, true>,
+        memory: &Memory<S>,
+        plan: &mut Plan,
+    ) {
+        let gives = memory.outputs[turn.node].give();
+        if plan.awake.turns_to(own, gives) {
+            plan.count_giver(turn, place, gives, memory.pasts[turn.node].steps());
+        }
+        if gives {
+            // That keeps it awake, whatever else it has to do.
+            return;
+        }
+        if let Role::Storer(storer) = &self.role {
+            let other = storer.storing.giver;
+            plan.hold(other, memory.pasts[other].sounds_until);
+        }
+        if self.is_busy(turn.node, step, memory) {
+            plan.awake.hold(place, step.number + 1);
+        }
+    }
+
+    /// Whether it has something to do in the next control step, also if nothing reaches it.
+    #[inline]
+    fn is_busy(&self, node: Slot, step: &Step<'_, true>, memory: &Memory<S>) -> bool {
+        let works = match &self.role {
+            Role::Node(_) => !self.rests,
+            // The application can bring sound at any time, and takes some at any time.
+            Role::Source(_) | Role::Sink => true,
+            // CV is stored for each control step anew, and also where it stands still.
+            Role::Giver => !memory.outputs[node].cv.is_empty(),
+            Role::Storer(_) => self.wiring.inputs.audio.is_empty(),
+            Role::Vacant => false,
+        };
+        works
+            // Fades go on also where nothing sounds.
+            || !self.wiring.is_unchanging
+            // The application has not heard of all this yet, or not that it is over.
+            || self.fault.is_some()
+            || self.timed.iter().any(|timed| timed.held.is_some())
+            || (self.dropped, self.misplaced) != (0, 0)
+            // CV in quarter notes moves a time with the tempo.
+            || self.wiring.has_cv
+                && !self.timed.is_empty()
+                && !step.transports.at_end().has_steady_tempo(step.end)
     }
 
     /// Tells the application what is wrong, as far as there is room.
@@ -1202,6 +1303,8 @@ impl<S: Sample> Memory<S> {
                 let sound = self.buffers[heard].read(step.frames());
                 let first = step.on_clock().start + storing.samples;
                 held.held_sound.add(first, sound, step.samples());
+                let until = (step.on_clock().end + storing.samples) / step.samples() as u64 + 1;
+                held.sounds_until = held.sounds_until.max(until);
             }
             return;
         }
@@ -1230,6 +1333,7 @@ impl<S: Sample> Memory<S> {
     fn keep<const WHOLE: bool>(&mut self, place: Slot, step: &Step<'_, WHOLE>) -> u64 {
         let (outputs, past) = (&self.outputs[place], &mut self.pasts[place]);
         for (output, past) in outputs.audio.iter().zip(&mut past.audio) {
+            debug_assert!(past.missing(step.number).all(|taken| taken.is_silent));
             if let Some(taken) = past.next(step.number) {
                 let was_silent = step.begins() || taken.is_silent;
                 taken.is_silent = output.silent;
@@ -1639,6 +1743,26 @@ impl<S: Sample> Memory<S> {
             heard_in(taken.sound.read(frames), first, self.fades.inaudible)
         });
         heard.reduce(|[first, _], [_, last]| [first, last])
+    }
+
+    /// Finds the sound behind all edges to an input that repeats. A mix can have a thousand of them, most of
+    /// which are silent.
+    #[inline(never)]
+    fn hear_all<const WHOLE: bool>(
+        &mut self,
+        edges: &mut [AudioEdge],
+        buffers: &mut impl Iterator<Item = usize>,
+        step: &Step<'_, WHOLE>,
+        gains: &mut [S],
+        is_right: &mut bool,
+    ) {
+        for (edge, own) in edges.iter_mut().zip(buffers) {
+            edge.heard = None;
+            let Some(way) = &edge.way else { continue };
+            if way.lead.delay > 0 || !self.outputs.is_silent(way.lead.from) {
+                edge.heard = self.hear(way, own, way.may_share, step, gains, is_right);
+            }
+        }
     }
 
     /// The buffer with the sound behind an edge: `own`, or that of the output if the reader may

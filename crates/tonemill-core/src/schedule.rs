@@ -1,6 +1,7 @@
 //! What the audio side works on: every node in its place, the order in which they run, and the memory
 //! that they share.
 
+pub(crate) mod awake;
 pub(crate) mod loops;
 #[cfg(test)]
 mod tests;
@@ -11,7 +12,6 @@ use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
 use crate::condition::{ParameterNumber, Recipient};
-use crate::crossing::Heir;
 use crate::edit::EditNumber;
 use crate::fade::{Arrival, Fades};
 use crate::graph::{CvAction, EdgeId, NodeId};
@@ -28,6 +28,7 @@ use crate::{
     AudioBuffer, Conversion, Flicks, Layout, Line, NoteAction, NoteBuffer, NoteEvent, NoteOrigin,
     Sample, Transport, TransportBuffer,
 };
+use awake::{Awake, Nodes};
 use loops::Arranged;
 
 /// Puts so many nodes in an order in which each one comes after all that it hears. An edge is a pair
@@ -631,7 +632,7 @@ impl Room {
 
 /// Everything that the audio side needs to run a graph.
 pub(crate) struct Schedule<S> {
-    pub(crate) nodes: Places<Running<S>>,
+    pub(crate) nodes: Nodes<S>,
     pub(crate) plan: Plan,
     pub(crate) book: Book,
     pub(crate) memory: Memory<S>,
@@ -651,6 +652,12 @@ pub(crate) struct Plan {
     pub(crate) sinks: Vec<Slot>,
     /// By how many samples the last of the nodes hears the music later.
     pub(crate) lag: u64,
+    /// For each node the place of its turn, or that of the loop that it is on.
+    pub(crate) turn_of: BySlot<usize>,
+    /// For each node the turns of those that hear it.
+    pub(crate) readers: Vec<usize>,
+    /// Which turns are taken in a control step.
+    pub(crate) awake: Awake,
 }
 
 /// What comes next in a plan.
@@ -664,11 +671,40 @@ pub(crate) enum Planned {
     },
 }
 
+impl Planned {
+    /// How many places it has among the turns, with all that is on a loop.
+    pub(crate) const fn count(&self) -> usize {
+        match self {
+            Self::Turn(_) => 1,
+            Self::Loop { count, .. } => *count + 1,
+        }
+    }
+}
+
+/// All nodes with the places of their turns, where a loop has one for all that is on it.
+fn turn_places(turns: &[Planned]) -> impl Iterator<Item = (Slot, usize)> {
+    let (mut own, mut end) = (0, 0);
+    turns
+        .iter()
+        .enumerate()
+        .filter_map(move |(place, planned)| {
+            if place >= end {
+                (own, end) = (place, place + planned.count());
+            }
+            match planned {
+                Planned::Turn(turn) => Some((turn.node, own)),
+                Planned::Loop { .. } => None,
+            }
+        })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Turn {
     pub(crate) node: Slot,
     /// The place of its first buffer in the list of the plan.
     pub(crate) buffers: usize,
+    /// The places of its readers in the list of the plan, from the first one to the one after the last.
+    pub(crate) readers: [usize; 2],
 }
 
 /// Which node and which gain messages reach at present. A message says for whom it is, and finds its
@@ -724,10 +760,19 @@ impl Book {
 }
 
 impl<S: Sample> Schedule<S> {
+    /// Changes what a node hears, and lets the gains of its CV wake it from here on.
+    pub(crate) fn rewire(&mut self, slot: Slot, change: impl FnOnce(&mut Running<S>)) {
+        let node = self.nodes.reach(&mut self.plan, slot);
+        change(node);
+        for lead in node.wiring.cv() {
+            self.memory.values.all[lead.gain].owner = Some(slot);
+        }
+    }
+
     /// One without places, for the first transition to fill. So many edits can fade at the same time.
     pub(crate) fn new(session: &Session, edits: usize) -> Self {
         Self {
-            nodes: Places::new(),
+            nodes: Nodes::new(),
             plan: Plan::default(),
             book: Book::default(),
             memory: Memory {
@@ -861,23 +906,6 @@ pub(crate) enum Role<S> {
     Vacant,
 }
 
-impl<S: Sample> Places<Running<S>> {
-    /// Lets a new node go on from the one in whose place it comes, before it computes this control step.
-    pub(crate) fn hand_over(&mut self, heir: &Heir, number: u64) {
-        let mut role = std::mem::replace(&mut self[heir.new].role, Role::Vacant);
-        if let (Role::Node(new), Role::Node(old)) = (&mut role, &self[heir.old].role) {
-            // Not that of the box.
-            new.go_on_from_any((**old).as_any());
-        }
-        let new = &mut self[heir.new];
-        new.role = role;
-        // What it has taken over can fall also while nothing reaches it.
-        new.rests = false;
-        // It can have worked something out from what it had before.
-        new.stirred = number;
-    }
-}
-
 /// What the half of a loop delay does that stores.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Storer {
@@ -924,6 +952,8 @@ pub(crate) struct Wiring<S> {
     pub(crate) settled: Option<u64>,
     /// Whether CV reaches the node, which can move in every control step.
     pub(crate) has_cv: bool,
+    /// Whether nothing of this takes the place of something else, and the node stays.
+    pub(crate) is_unchanging: bool,
 }
 
 /// By how many samples a node hears the music later, from some moment on.
@@ -946,6 +976,7 @@ impl<S> Default for Wiring<S> {
             lags: Vec::new(),
             settled: Some(0),
             has_cv: false,
+            is_unchanging: false,
         }
     }
 }
@@ -1108,9 +1139,23 @@ impl<S: Sample> Outputs<S> {
         }
         outputs
     }
+
+    /// Whether there is anything to hear in this control step: sound, CV that moves, or notes.
+    #[inline]
+    pub(crate) fn give(&self) -> bool {
+        let Self { audio, cv, notes } = self;
+        audio.iter().any(|output| !output.silent)
+            || cv.iter().any(|output| !output.line.is_still())
+            || notes.iter().any(|notes| !notes.events().is_empty())
+    }
 }
 
 impl<S> Places<Outputs<S>> {
+    #[inline]
+    pub(crate) fn is_silent(&self, from: Output) -> bool {
+        self[from.node].audio[from.place].silent
+    }
+
     pub(crate) fn cv(&self, from: Output) -> &CvOut<S> {
         &self[from.node].cv[from.place]
     }
@@ -1157,6 +1202,8 @@ pub(crate) struct NodePast<S> {
     /// What the half of a loop delay still has to give.
     pub(crate) held_sound: Held<Taken<S>>,
     pub(crate) held_cv: Held<StoredValues<S>>,
+    /// The last control step for which it holds sound.
+    pub(crate) sounds_until: u64,
 }
 
 impl<S> Default for NodePast<S> {
@@ -1167,6 +1214,7 @@ impl<S> Default for NodePast<S> {
             notes: Vec::new(),
             held_sound: Held::default(),
             held_cv: Held::default(),
+            sounds_until: 0,
         }
     }
 }
@@ -1219,7 +1267,7 @@ pub(crate) struct LiveValues {
 
 impl LiveValues {
     /// Lets a value be computed from here on.
-    pub(crate) fn wake(&mut self, place: Slot) {
+    pub(crate) fn begin_moving(&mut self, place: Slot) {
         let playing = &mut self.all[place];
         if !playing.past.is_empty() && !std::mem::replace(&mut playing.is_kept, true) {
             self.kept.push(place);
@@ -1230,12 +1278,12 @@ impl LiveValues {
     }
 
     /// Lets all values that follow the tempo be computed again, as it may be another one.
-    pub(crate) fn wake_in_music(&mut self) {
+    pub(crate) fn move_in_music(&mut self) {
         while let Some(place) = self.in_music.pop() {
             // It is in the list until the tempo changes, whatever is in its place by now.
             let place = self.all.present(place);
             self.all[place].is_in_music = false;
-            self.wake(place);
+            self.begin_moving(place);
         }
     }
 
@@ -1249,7 +1297,7 @@ impl LiveValues {
             std::mem::swap(&mut place.is_kept, &mut other.is_kept);
             std::mem::swap(place, other);
             if self.all[*slot].is_there {
-                self.wake(*slot);
+                self.begin_moving(*slot);
             }
         }
     }
@@ -1271,7 +1319,7 @@ impl LiveValues {
     /// both nodes under an id are there, what is sent reaches one of them, and the other goes along.
     pub(crate) fn go_along(&mut self, place: Slot, other: Slot, end: Flicks) {
         if self.with(place, other, |value, other| value.stand_beside(other, end)) {
-            self.wake(place);
+            self.begin_moving(place);
         }
     }
 }
@@ -1284,7 +1332,7 @@ impl LiveValues {
 )]
 pub(crate) struct Playing {
     pub(crate) value: LiveValue,
-    /// The node whose parameter it is. `None` for a gain.
+    /// The node whose parameter it is, or the one that hears CV through it. `None` for all other gains.
     pub(crate) owner: Option<Slot>,
     /// Where its base stood in the last control steps, if somebody hears the music later.
     pub(crate) past: Past<Stand>,
@@ -1558,7 +1606,113 @@ impl Plan {
         }
         // What replaces a sink is written after it, whatever places they are in.
         plan.sinks.sort_by_key(|slot| parts[*slot].serial);
+        plan.find_readers(parts);
+        // An edge delays what arrives early for a node, which hears the music later by at least as much.
+        debug_assert!(parts.iter().all(|(_, part)| {
+            let mut ways = part.links.iter().flat_map(|link| &link.layers);
+            ways.all(|layer| {
+                let way = layer.way.as_ref();
+                way.is_none_or(|way| way.delay.max(way.lag) <= plan.lag)
+            })
+        }));
+        let way = plan.lag.div_ceil(pool.session.step().samples() as u64);
+        plan.awake = Awake::new(plan.turns.len(), way);
         plan
+    }
+
+    /// Finds for each node who hears it.
+    fn find_readers(&mut self, parts: &BySlot<Arc<Part>>) {
+        self.turn_of = turn_places(&self.turns).collect();
+        let edges = parts.edges();
+        let mut edges: Vec<_> = edges
+            .filter_map(|(from, to)| Some((from, *self.turn_of.get(to)?)))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for planned in &mut self.turns {
+            let Planned::Turn(turn) = planned else {
+                continue;
+            };
+            turn.readers = [
+                edges.partition_point(|(from, _)| *from < turn.node),
+                edges.partition_point(|(from, _)| *from <= turn.node),
+            ];
+        }
+        self.readers = edges.into_iter().map(|(_, to)| to).collect();
+    }
+
+    /// Lets a node take its turns until what sets out to it now has arrived, if it is there.
+    fn wake(&mut self, slot: Slot) {
+        if let Some(place) = self.turn_of.get(slot) {
+            self.awake.wake(*place);
+        }
+    }
+
+    /// Lets a node take its turns up to the control step with this number, if it is there.
+    pub(crate) fn hold(&mut self, slot: Slot, number: u64) {
+        if let Some(place) = self.turn_of.get(slot) {
+            self.awake.hold(*place, number);
+        }
+    }
+
+    /// Lets all that hear a node take their turns from now on, as it begins to give something. Once it stops,
+    /// they do so until all of that has arrived.
+    ///
+    /// The node itself does so too. Its outputs stay as they are until it empties them, and so does all that
+    /// is kept of them for so many control steps.
+    #[inline(never)]
+    pub(crate) fn count_giver(&mut self, turn: &Turn, place: usize, gives: bool, steps: u64) {
+        let [first, end] = turn.readers;
+        for &reader in &self.readers[first..end] {
+            if gives {
+                self.awake.begin(reader);
+            } else {
+                self.awake.stop(reader, None);
+            }
+        }
+        if gives {
+            self.awake.begin(place);
+        } else {
+            self.awake.stop(place, Some(steps));
+        }
+    }
+
+    /// Lets all nodes take their turns.
+    pub(crate) fn wake_all(&mut self) {
+        let mut place = 0;
+        while let Some(planned) = self.turns.get(place) {
+            self.awake.wake(place);
+            place += planned.count();
+        }
+    }
+
+    /// Lets those take their turns that would do so in the plan before this one, for as long. Who gives
+    /// something is counted anew with the next turns.
+    pub(crate) fn go_on_from<S: Sample>(&mut self, before: &Self, pasts: &Places<NodePast<S>>) {
+        self.awake.begin_step(before.awake.now());
+        let mut next = 0;
+        while let Some(places) = before.next_turn(next) {
+            next = places.end;
+            let until = before.awake.until(places.start);
+            for at in places {
+                if let Planned::Turn(turn) = &before.turns[at] {
+                    let mut until = until;
+                    if before.awake.gives(at) {
+                        // It has to say in the next step whether it goes on.
+                        let steps = pasts[turn.node].steps().max(1);
+                        until = until.max((before.awake.now() + steps).saturating_sub(1));
+                    }
+                    self.hold(turn.node, until);
+                }
+            }
+        }
+    }
+
+    /// The place of the next turn to take from this one on, with those of all that is on its loop.
+    #[inline]
+    pub(crate) fn next_turn(&self, from: usize) -> Option<Range<usize>> {
+        let place = self.awake.next(from)?;
+        Some(place..place + self.turns[place].count())
     }
 
     /// All nodes, each before those that hear it.
@@ -1613,6 +1767,7 @@ impl Plan {
         self.turns.push(Planned::Turn(Turn {
             node: slot,
             buffers: self.buffers.len(),
+            readers: [0; 2],
         }));
         match part.kind {
             PartKind::Source => self.sources.push(slot),
@@ -1669,6 +1824,7 @@ impl<S: Sample> Wiring<S> {
     pub(crate) fn new(part: &Part, pool: &mut Pool<'_, S>) -> Self {
         let mut wiring = Self {
             leaves: part.leaves.map(|edit| (edit, part.lag)),
+            is_unchanging: part.leaves.is_none() && !part.is_fading(),
             ..Self::default()
         };
         if part.lags.iter().any(|lag| lag.samples > 0) {
@@ -1711,6 +1867,14 @@ impl<S: Sample> Wiring<S> {
         let behind = (!self.lags.is_empty()).then(|| parameters.iter());
         let steered = self.steered.iter().map(|steered| steered.parameter);
         behind.into_iter().flatten().chain(steered)
+    }
+
+    /// All that brings CV, to inputs and to parameters.
+    pub(crate) fn cv(&self) -> impl Iterator<Item = &Lead> {
+        let steered = self.steered.iter().filter_map(|edge| edge.way.as_ref());
+        let inputs = self.inputs.cv.iter().flatten();
+        let inputs = inputs.filter_map(|edge| edge.way.as_ref());
+        steered.map(|way| &way.lead).chain(inputs)
     }
 
     /// Finds out what has always been there for the node, of all that came [after
