@@ -6,9 +6,10 @@ use tonemill::nodes::drums::Drums;
 use tonemill::nodes::noise::Noise;
 use tonemill::nodes::piano::Piano;
 use tonemill::nodes::struck::Struck;
+use tonemill::nodes::surf::Surf;
 use tonemill::nodes::synthesizer::Synthesizer;
 use tonemill::nodes::tuned_noise::TunedNoise;
-use tonemill::nodes::{additive, drums, noise, piano, struck, synthesizer, tuned_noise};
+use tonemill::nodes::{additive, drums, noise, piano, struck, surf, synthesizer, tuned_noise};
 use tonemill::parameter::Key;
 use tonemill::preset::Preset;
 use tonemill::registry::{Registry, RegistryError};
@@ -277,6 +278,21 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("movement", "Movement"),
             ("gust depth", "Gusts and waves"),
             ("level", "Width and level"),
+        ],
+    },
+    Instrument {
+        name: surf::NAME,
+        add: |types| types.insert(Surf),
+        melodies: NO_NOTES,
+        is_kit: false,
+        pedal: None,
+        level: Some(surf::LEVEL),
+        suggestions: &[],
+        headings: &[
+            ("wave time", "Waves"),
+            ("distance", "Distance and movement"),
+            ("wash", "Wash and far surf"),
+            ("width", "Width and level"),
         ],
     },
 ];

@@ -31,6 +31,7 @@ use tonemill_nodes::resonators::Resonators;
 use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::struck::Struck;
+use tonemill_nodes::surf::Surf;
 use tonemill_nodes::synthesizer::Synthesizer;
 use tonemill_nodes::tuned_noise::TunedNoise;
 
@@ -215,6 +216,7 @@ fn every_type() -> Vec<Shown> {
         show::<Noise>(&first),
         show::<Piano>(&first),
         show::<Struck>(&first),
+        show::<Surf>(&first),
         show::<Synthesizer>(&first),
         show::<TunedNoise>(&first),
         show::<Additive>(&first),

@@ -42,7 +42,7 @@ An instrument turns notes into sound. Most of the work is the same in all of the
 
 A sound such as "warm pad" is a set of parameter values for one of them, or a group with effects behind it.
 
-**Noise without notes.** Wind, surf and the air of a room have no notes. The node `noise` sounds as long as it is in a graph, and its level is a parameter that a curve, a hand or an envelope moves.
+**Noise without notes.** Wind, surf and the air of a room have no notes. The nodes `noise` and `surf` sound as long as they are in a graph, and their level is a parameter that a curve, a hand or an envelope moves.
 
 **Presets.** Each instrument lists such sounds as places to start from, each with an id, a name, a category and one sentence on how it sounds and when to use it. For the drum kit, each is a kit on the keys of General MIDI, and one that leaves some of them silent says so. An application copies the values into a node, so a saved graph does not depend on them. Ids are as permanent as the names of parameters, and all the rest may change with any version. All presets of this repository are behind the feature `presets` of `tonemill-nodes`, which is on by default, and without it none of them is compiled in.
 
@@ -57,6 +57,7 @@ In `crates/tonemill-nodes/src`:
 | `tools/envelope.rs` | Envelopes |
 | `tools/noise.rs` | White noise, pink noise, which has the same strength in each octave, and brown noise, which is darker still. All sound equally loud at every rate |
 | `tools/moving_noise.rs` | Noise for left and right whose colour moves and whose loudness stays |
+| `tools/waves.rs` | When waves come to a shore, and how high they are |
 | `tools/partials.rs` | Many decaying sines at once |
 | `tools/carriers.rs` | Sines that carry something slow, such as noise: two gains for each side move the level and the phase |
 | `tools/slow_noise.rs` | The noise that a sine carries, which makes a band around its pitch |
@@ -67,6 +68,7 @@ In `crates/tonemill-nodes/src`:
 | `sustained.rs` | The sound of a note that lasts, made of such sines, and which of its tones give way |
 | `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs`, `tuned_noise.rs`, `additive.rs` | One instrument each, with a folder for its parts |
 | `noise.rs` | The node for noise |
+| `surf.rs` | The node for the surf, with a folder for its waves and its filters |
 | `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
@@ -227,9 +229,21 @@ Noise in stereo with a slope from white, at 0 dB for each octave, over pink to b
 
 Wind is all around, so by default a gust comes everywhere at once, while the noise itself is as wide as its width says. A parameter lets the gusts differ between left and right: the two fast swells blow on each side for themselves, and a gust reaches one side a little before the other.
 
-**Waves.** The same strength can come as waves instead: one after the other, a fifth of the time rising and then falling, in sets of about seven, with heights and distances that differ. Some break much brighter than others that are as loud. In between, gusts and waves mix. A surf close by, with its boom, roar and wash at places of their own, is a node of its own and not part of this one.
+**Waves.** The same strength can come as waves instead: one after the other, a fifth of the time rising and then falling, in sets of about seven, with heights and distances that differ. Some break much brighter than others that are as loud. In between, gusts and waves mix. A surf close by, with its boom, roar and wash at places of their own, is the node `surf`.
 
 It has no input that could wake it, so it never rests. While its level is silence it computes no sound, and what was heard before has no part in what follows.
+
+### Surf
+
+A beach on which waves break one after the other. Like `noise` it has no input and no settings, never rests, and computes no sound while its level is silence.
+
+**Waves.** A wave does not break everywhere at once, but in seven pieces, spread over the time that a parameter gives. Each piece has a boom, a roar and a spray, which begin one after the other and fade at paces of their own. After them the water runs up the beach and drains. When the waves come and how high they are follows from the same chance as in `noise`: in uneven sets of about seven. A wave keeps what the parameters say when it begins, as a note does, so that none is torn when a value leaps. Only the time between waves, the level, the width and the surf in the distance follow at once.
+
+**Distance.** Each piece has a distance. The further away it is, the softer and duller it is, and the less of it comes straight from its place. While a wave breaks it comes closer or goes away, as chance says, and a parameter says how far. Between left and right nothing moves, unless another parameter asks for it.
+
+**One row of filters.** Many independent noises with the same spectrum add up to one noise whose power is the sum of theirs. So all pieces of all waves, the wash and the surf in the distance share two noises, one for what both sides have in common and one for what sets them apart, and one row of filters for each. Only the gain of each of the seven bands moves. So a wave costs little more than its gains, and nothing can leap or ring. At rates below 32 kHz the wash gets softer and duller, as there is no room for its highest band.
+
+**Even noise.** Within a piece, the noise is as even as it is by itself. Unrest between 10 and 40 Hz and short clicks were tried, as they are in recorded surf. They sounded like an overdriven microphone.
 
 ### Tuned noise
 
@@ -287,6 +301,7 @@ The struck instrument has partials as well. It is the one to take for what is hi
 | Four instruments | One for each kind of sound | A kind of sound is a set of values. More types prove nothing more about the core |
 | A piano of its own | A material of the struck instrument; recordings | What makes a piano is what its parts do to each other: hammer and string, strings and bridge, all notes and one soundboard. A list of partials for each note has none of this. Recordings need files and memory |
 | A node for noise without notes | Noise as an instrument with voices; the noise of the synthesizer | Wind has no beginning that a note could give. Held notes would each add a noise of their own, and a player would have to hold one all the time. The synthesizer has three colours and no movement in them, and computes much that such a noise does not need |
+| A node of its own for the surf | More parameters for `noise`; a group of several `noise` nodes | One noise has one colour at a time, and no boom, roar and spray side by side. In a group, each part would need the same waves at the same time, and each piece a node of its own |
 | Tuned noise as an instrument | More noise in the synthesizer; only a recipe of `noise` and resonators | Four bands with swells of their own are more than one filter can give. The recipe rings, but gives no breath, its loudness follows the chord, and a scene of several costs too much |
 | Own partials as parameters too | Only the list of the setting; a parameter that fades between two lists; a type of its own | Another list makes another node, and its notes have to fade out while the next ones ring in. Two lists fix where the way leads. A type of its own would repeat all that strikes, damps and spreads a note |
 | Additive as an instrument of its own | The synthesizer with own waves; struck sounds that are held | A wave is one tone, so none of its harmonics can give way or sway alone. The struck instrument computes its tones once, at the strike, which is why it can have hundreds. Holding and moving them costs more for each, and all of that would be for nothing in a bell |
@@ -306,6 +321,7 @@ Smaller choices: [decisions file](07-instruments.decisions.md).
 | `tools/noise.rs` | Strength in each octave at every rate; the same chance gives the same noise | 95% |
 | `tools/partials.rs` | Pitch and decay over a minute, in both sample types | 95% |
 | `noise.rs` | The slope and the cuts at every rate, the same loudness whatever moves, no tick and no burst when a parameter leaps | 90% |
+| `surf.rs` | When waves come, how long each breaks, that it comes closer or goes away, the same at every rate, no crackle, no tick when a parameter leaps | 90% |
 | `tuned_noise.rs` | Where the bands lie and how wide they are at every rate, the same loudness whatever moves, which bands give way, no tick when a parameter leaps | 90% |
 | `additive.rs` | Where the partials lie and how strong they are at every rate, the same loudness whatever moves, which partials give way and when they come back, no tick when a parameter leaps | 90% |
 | Each instrument | Its parameters at their ends, its modes, notes with changes | 90% |

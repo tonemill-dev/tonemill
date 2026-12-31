@@ -18,6 +18,7 @@ pub mod reverb;
 pub mod saturation;
 mod strike;
 pub mod struck;
+pub mod surf;
 mod sustained;
 pub mod synthesizer;
 pub mod tools;
@@ -71,6 +72,7 @@ fn fill<S: Sample>() -> Result<Registry<S>, RegistryError> {
     types.insert(reverb::Reverb)?;
     types.insert(saturation::Saturation)?;
     types.insert(struck::Struck)?;
+    types.insert(surf::Surf)?;
     types.insert(synthesizer::Synthesizer::default())?;
     types.insert(tuned_noise::TunedNoise)?;
     Ok(types)

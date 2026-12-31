@@ -73,3 +73,10 @@
 | 73 | Gusts and waves come everywhere at once, unless a parameter of their own lets them differ between left and right | noise | Wind is all around, and one that moves from side to side takes the attention. The width of the noise is another thing: it only says how much both sides have in common |
 | 74 | How bright a wave breaks follows from chance, beside its height | noise | With height alone, two waves that are as loud sound the same |
 | 75 | How many gusts come at once is a parameter | noise | The four swells rise as slowly as they fall, at any depth, so no other value makes a gust sudden |
+| 80 | All waves share one row of filters, and only gains move | surf | With filters of its own for each piece, a wave costs as much as several instruments. A piece loses the exact edges of its bands: a crash 30 metres away and the surf in the distance stay within about 2 dB from 60 Hz to 8 kHz, a crash at 80 metres gets up to 4 dB more of the highs, and large waves at the far end of their way up to 7. The wash gets more below 1 kHz than it asks for, where the surf in the distance covers it |
+| 81 | A wave keeps the values with which it began | surf | Otherwise each step would have to work out the spectra of all pieces again, and a value that leaps would tear the wave |
+| 82 | A wave comes closer or goes away with equal chance | surf | Always the same way, waves sound alike |
+| 83 | The pieces of a wave are spread evenly over its time, each a little early or late | surf | When most came in the middle, the crash was too short, whatever its time |
+| 84 | The level does not follow the mean loudness, as that of `noise` does | surf | More waves are louder than fewer. Size and distance hardly change how loud a single wave is, so these are no volumes |
+| 85 | Distances are a share from 0 to 1, for about 10 to 80 metres | surf | There is no unit for lengths in the core, and one parameter does not need one |
+| 86 | `noise` and `surf` share when waves come and how high they are, and no more | surf | In `noise`, a wave is one strength that opens a filter. In the surf it is a list of sounds |

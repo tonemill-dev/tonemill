@@ -274,6 +274,18 @@ struck, late by 0
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
   parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
+surf, late by 0
+  output "out": audio in stereo
+  parameter "wave time": 4 to 60 seconds, logarithmic, by 0.1 seconds; 9
+  parameter "size": 0 to 1 ratio, by 0.01 ratio; 0.5
+  parameter "crash time": 0.5 to 3 seconds, logarithmic, by 0.01 seconds; 1
+  parameter "distance": 0 to 1 ratio, by 0.01 ratio; 0.5
+  parameter "distance movement": 0 to 1 ratio, by 0.01 ratio; 1
+  parameter "side movement": 0 to 1 ratio, by 0.01 ratio; 0
+  parameter "wash": -inf to 12 decibels, by 0.1 decibels; 0
+  parameter "far surf": -inf to 12 decibels, by 0.1 decibels; 0
+  parameter "width": 0 to 1 ratio, by 0.01 ratio; 1
+  parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
 synthesizer, late by 0
   input "notes": notes
   input "modulation": audio in mono

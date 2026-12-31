@@ -33,6 +33,7 @@ mod tables;
 mod tail;
 mod voice_filter;
 mod voices;
+mod waves;
 
 pub(crate) use allpass::{VoiceRaiser, VoiceRaiserPast};
 pub(crate) use burst::level_in;
@@ -68,6 +69,7 @@ pub use voice_filter::{
 pub use voices::{
     GivingWay, Glide, GlideNotes, GlideTime, Playing, Voice, VoiceAction, VoiceMode, Voices,
 };
+pub(crate) use waves::ShoreWave;
 
 /// In which something falls by 60 dB that falls to 37% in 1.
 pub(crate) const TIMES: f64 = 6.907_755_278_982_137;
