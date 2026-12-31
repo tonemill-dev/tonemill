@@ -3,13 +3,14 @@
 import { button, element, slider } from "../../../docs/reports/page/controls.ts";
 import type { NumberControl } from "../../../docs/reports/page/data.ts";
 import { Changes } from "./changes.ts";
-import type { Catalog, Reach, State } from "./messages.ts";
+import type { Catalog, Instrument, Reach, State } from "./messages.ts";
 import { MidiFiles, type MidiFile, about } from "./midi.ts";
 import { Indicators } from "./moves.ts";
 import { capital, part } from "./parts.ts";
 import { Place } from "./place.ts";
 import { Drawing } from "./picture.ts";
 import { Player } from "./player.ts";
+import type { Shown } from "./scope.ts";
 import { Settings } from "./settings.ts";
 import { Share, textOf } from "./share.ts";
 
@@ -36,6 +37,17 @@ function reached({ keys, leftOut, all }: Reach, isLower: boolean): string {
   const range = `From ${named(keys[0])} to ${named(keys[1])}.`;
   const end = isLower ? "low" : "high";
   return leftOut === 0 ? range : `${range} ${leftOut} of ${all} notes are too ${end} for a key and left out.`;
+}
+
+function shown(instrument: Instrument | undefined): Shown {
+  if (instrument?.takesNotes === false) return "time";
+  return instrument?.isKit ? "strikes" : "cycles";
+}
+
+/// A control that means nothing for a sound sleeps in its place, so that nothing moves.
+function sleep(control: HTMLElement, isIdle: boolean) {
+  for (const input of control.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")) input.disabled = isIdle;
+  control.classList.toggle("idle", isIdle);
 }
 
 /// The line beside the Play button has one message at a time: the first of these that there is.
@@ -67,7 +79,7 @@ const player = new Player({
 });
 
 let state: State;
-/// The file that plays, if it is not a melody.
+/// The file that is chosen, if it is not a melody. It waits while the instrument takes no notes.
 let opened: MidiFile | undefined;
 let show: (state: State) => void;
 
@@ -147,9 +159,10 @@ async function begin() {
   function fillMelodies() {
     const all = now()?.melodies ?? [];
     const groups = [...new Set(all.map(({ group }) => group))];
-    melody.replaceChildren(...files.options(), ...groups.map((group) => element("optgroup", { label: group },
+    const own = now()?.takesNotes ? files.options() : [];
+    melody.replaceChildren(...own, ...groups.map((group) => element("optgroup", { label: group },
       ...all.filter((one) => one.group === group).map(({ name }) => element("option", { value: name }, name)))));
-    melody.value = opened?.value ?? state.melody ?? "";
+    melody.value = state.melody ?? opened?.value ?? "";
   }
 
   const drawing = new Drawing(part("picture"), part("full"), part("span"));
@@ -187,7 +200,7 @@ async function begin() {
           .map(({ id, name }) => choice("preset", id, name, select(id))))),
     );
     fillMelodies();
-    drawing.rule(instrument.isKit);
+    drawing.rule(shown(instrument));
     const chosen = melodies.get(instrument.name);
     // A file stays, whatever plays it.
     if (chosen && !state.file && chosen !== state.melody) change("melody", `melody ${chosen}`);
@@ -196,11 +209,14 @@ async function begin() {
   show = () => {
     list();
     const instrument = now();
+    const [isKit, takesNotes] = [instrument?.isKit ?? false, instrument?.takesNotes ?? true];
+    // What takes no notes leaves the file to the other instruments.
+    const file = takesNotes ? state.file : null;
     const preset = instrument?.presets.find(({ id }) => id === state.preset);
     check("instrument", state.instrument);
     check("preset", state.preset);
-    melody.value = opened?.value ?? state.melody ?? "";
-    files.show(opened, state.file);
+    melody.value = state.melody ?? opened?.value ?? "";
+    files.show(file ? opened : undefined, file);
     const changes = settings.show(state);
     part("changes").textContent = changes > 0 ? `${changes} changed` : "";
     part<HTMLButtonElement>("back").disabled = changes === 0;
@@ -208,15 +224,16 @@ async function begin() {
     part("about").textContent = preset?.text ?? "The instrument as it is without a preset.";
     const suiting = (preset ?? instrument)?.melody;
     part("suits").textContent = suiting ? `Suits this sound: ${suiting}` : "";
-    for (const input of transposition.part.querySelectorAll("input")) input.disabled = instrument?.isKit ?? false;
-    unmoved.disabled = semitones === 0 || (instrument?.isKit ?? false);
-    transposition.part.classList.toggle("idle", instrument?.isKit ?? false);
-    part("reach").textContent = instrument?.isKit
-      ? "Each key is another drum, so there is nothing to transpose."
+    for (const control of [melody.parentElement as HTMLElement, part("placed"), tempo.part, speed.part]) sleep(control, !takesNotes);
+    sleep(transposition.part, isKit || !takesNotes);
+    unmoved.disabled = semitones === 0 || isKit || !takesNotes;
+    part("reach").textContent = !takesNotes ? "There are no notes, so there is nothing to transpose."
+      : isKit ? "Each key is another drum, so there is nothing to transpose."
       : reached(state.reach, semitones < 0);
     const played = instrument?.melodies.find(({ name }) => name === state.melody);
-    say("usual", state.file ? about(state.file, instrument?.isKit ?? false) : played?.text ?? "");
-    indicators.use(state.file?.uses ?? played?.uses ?? []);
+    const waiting = state.file && !takesNotes ? " Your MIDI file waits." : "";
+    say("usual", file ? about(file, isKit) : `${played?.text ?? ""}${waiting}`);
+    indicators.use(file?.uses ?? played?.uses ?? []);
     tempo.part.hidden = state.file !== null;
     speed.part.hidden = state.file === null;
     place.show(state.length, state.place, player.computed);
@@ -298,9 +315,8 @@ async function begin() {
   playing.disabled = messages.failure !== "";
 
   function frame(time: number) {
-    const isKit = now()?.isKit ?? false;
     drawing.draw(time, (count) => {
-      const picture = player.picture(isKit, count);
+      const picture = player.picture(shown(now()), count);
       indicators.draw(picture?.moves ?? { held: [], pedal: 0 });
       return picture;
     });

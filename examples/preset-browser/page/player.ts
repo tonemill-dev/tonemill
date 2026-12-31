@@ -1,8 +1,9 @@
 /// Brings the sound of the engine to the loudspeaker, and tells the page what is heard.
 
 import type { Command, FromWorker, Moves, State, Taken, ToWorker } from "./messages.ts";
+import { Loud } from "./loud.ts";
 import type { Passed } from "./place.ts";
-import { Height, Memory, Scope, type View, drawn } from "./scope.ts";
+import { Height, Memory, Scope, type Shown, type View, drawn } from "./scope.ts";
 import speakerAddress from "./speaker.ts?worker&url";
 
 /// How much sound is kept ready, in seconds: as little as lets a change be heard at once, and more
@@ -50,13 +51,14 @@ export class Player {
   #isStarting = false;
   /// One after the last frame that can be heard.
   #loud = 0;
-  /// The pieces that the guard holds down, by their first frame.
-  #heldDown: number[] = [];
+  /// The pieces that the guard holds down.
+  readonly #heldDown: Loud;
   /// Where the melody is at the beginning of each piece that can be heard.
   #places: Passed[] = [];
 
   constructor(listener: Listener) {
     this.#listener = listener;
+    this.#heldDown = new Loud(this.#context.sampleRate);
     this.#volume.connect(this.#context.destination);
     this.#worker.onmessage = ({ data }: MessageEvent<FromWorker>) => this.#hear(data);
     this.#worker.onerror = (event) => listener.failure(event.message || "The engine did not start.");
@@ -131,13 +133,13 @@ export class Player {
   }
 
   /// What is heard at this moment, or nothing while the output is off.
-  picture(isKit: boolean, count: number): Picture | undefined {
+  picture(shown: Shown, count: number): Picture | undefined {
     if (!this.#isOn) return undefined;
     const heard = this.#heard();
-    const view = this.#scope.view(heard, isKit);
+    const view = this.#scope.view(heard, shown);
     if (!view) return undefined;
     const points = drawn(this.#memory, view, count);
-    if (isKit) {
+    if (shown === "strikes") {
       // The rest of the stroke is still to come.
       const seen = Math.max(0, Math.ceil(((heard - view.start) / view.length) * (count - 1)));
       points.fill(0, seen);
@@ -146,12 +148,11 @@ export class Player {
     return { points, full: this.#height.fit(peak, heard / this.#context.sampleRate), view, moves: this.#scope.moves };
   }
 
-  /// Whether what is heard at this moment is held down.
+  /// Whether the page says at this moment that the sound is held down. When the output is off, time stands
+  /// still, and it would be said until the next Play.
   isHeldDown(): boolean {
-    const heard = this.#heard();
-    const HELD = this.#context.sampleRate / 2;
-    this.#heldDown = this.#heldDown.filter((frame) => frame > heard - HELD);
-    return this.#heldDown.some((frame) => frame <= heard);
+    const isSaid = this.#heldDown.isSaid(this.#heard());
+    return this.#isOn && isSaid;
   }
 
   /// How many frames are computed. What the engine has answered by now holds from there on.
@@ -190,7 +191,7 @@ export class Player {
       this.#scope.add(piece.events);
       this.#places.push({ frame: piece.frame, place: piece.place });
       if (!piece.isSilent) this.#loud = piece.frame + piece.mono.length;
-      if (piece.isHeldDown) this.#heldDown.push(piece.frame);
+      if (piece.isHeldDown) this.#heldDown.add(piece.frame);
     } else if (message.kind === "missing") {
       console.warn(`${message.frames} samples were missing at the output`);
       this.#listener.missing();
@@ -205,8 +206,9 @@ export class Player {
   #take(taken: Taken) {
     this.#taken = taken;
     this.#scope.pass(this.#heard());
-    // Nobody asks for it while the page is hidden, and the list would grow all night.
+    // Nobody asks for these while the page is hidden, and their lists would grow all night.
     this.place();
+    this.isHeldDown();
     if (this.#isOn && !this.#isPlaying && taken.frames > this.#loud + REST * this.#context.sampleRate) {
       this.#switch(false);
       this.#context.suspend().catch((error) => console.warn(error));

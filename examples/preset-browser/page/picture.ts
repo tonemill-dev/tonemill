@@ -1,6 +1,6 @@
 /// Draws the waveform on ruled paper.
 
-import { CYCLES } from "./scope.ts";
+import { CYCLES, SPAN, type Shown } from "./scope.ts";
 import type { Picture } from "./player.ts";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -26,7 +26,7 @@ export class Drawing {
   readonly #full: HTMLElement;
   readonly #span: HTMLElement;
   readonly #isCalm = matchMedia("(prefers-reduced-motion: reduce)");
-  #isKit: boolean | undefined;
+  #shown: Shown | undefined;
   #last = 0;
 
   constructor(svg: SVGSVGElement, full: HTMLElement, span: HTMLElement) {
@@ -36,12 +36,12 @@ export class Drawing {
     this.#trace.setAttribute("class", "trace");
   }
 
-  /// Rules the paper: a strong line for each cycle, or for each 10 ms of a stroke.
-  rule(isKit: boolean) {
-    if (isKit === this.#isKit) return;
-    this.#isKit = isKit;
-    const parts = isKit ? 5 : CYCLES;
-    const faint = isKit ? 2 : 4;
+  /// Rules the paper: a strong line for each cycle, or for each 10 ms of what has none.
+  rule(shown: Shown) {
+    if (shown === this.#shown) return;
+    this.#shown = shown;
+    const parts = shown === "cycles" ? CYCLES : 5;
+    const faint = shown === "cycles" ? 4 : 2;
     const lines = Array.from({ length: parts * faint + 1 }, (_, index) => {
       const x = (WIDTH * index) / (parts * faint);
       return line(index % faint === 0 ? "strong" : "faint", x, 0, x, HEIGHT);
@@ -49,7 +49,11 @@ export class Drawing {
     for (const share of [0.25, 0.75]) lines.push(line("faint", 0, HEIGHT * share, WIDTH, HEIGHT * share));
     lines.push(line("zero", 0, MIDDLE, WIDTH, MIDDLE));
     this.#svg.replaceChildren(...lines, this.#trace);
-    this.#span.textContent = isKit ? "The first 50 ms of each stroke" : `${CYCLES} cycles of the lowest note`;
+    this.#span.textContent = {
+      cycles: `${CYCLES} cycles of the lowest note`,
+      strikes: `The first ${1000 * SPAN} ms of each stroke`,
+      time: `${1000 * SPAN} ms at a time`,
+    }[shown];
     this.#trace.setAttribute("points", `0,${MIDDLE} ${WIDTH},${MIDDLE}`);
   }
 

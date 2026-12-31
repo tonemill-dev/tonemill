@@ -10,6 +10,7 @@ import { midiFile, named, song } from "./midi-files.mjs";
 import { Queue, bounded } from "./queue.ts";
 import { marks, placed } from "./moves.ts";
 import { clock } from "./place.ts";
+import { Loud } from "./loud.ts";
 import { Height, Memory, Scope, drawn } from "./scope.ts";
 import { linkTo, textOf } from "./share.ts";
 
@@ -74,6 +75,31 @@ test("the program reads a file, chooses its parts, and goes back to a melody", a
   assert.deepEqual([file, melody], [null, instruments[0].melodies[0].name]);
 });
 
+test("the program plays what takes no notes, and keeps the file for the others", async () => {
+  const ask = await begin();
+  const { instruments } = json(ask("catalog"));
+  const [alone] = instruments.filter(({ takesNotes }) => !takesNotes);
+  const heading = () => {
+    const printed = ask("compute 4800");
+    return json(printed.subarray(0, printed.indexOf(0x0a)));
+  };
+  ask("file\n", song());
+  const { melody, file, length, place } = json(ask(`select ${alone.name}\n`));
+  assert.deepEqual([melody, length, place], [alone.melodies[0].name, 0, 0]);
+  assert.equal(file.parts.length, 3);
+  assert(heading().isSilent);
+  ask("play");
+  heading();
+  assert.deepEqual([heading().isSilent, heading().place], [false, null]);
+  ask("stop");
+  for (let piece = 0; piece < 3; piece += 1) heading();
+  assert(heading().isSilent);
+  const back = json(ask(`select ${instruments[0].name}\n`));
+  assert.equal(back.melody, null);
+  assert.deepEqual(back.file.parts, file.parts);
+  assert(back.length > 0);
+});
+
 test("the page says what a file has, and what is played of it", () => {
   assert.equal(shownName("Moon.river.MID"), "Moon.river");
   assert.equal(shownName(".mid"), ".mid");
@@ -122,7 +148,7 @@ function seen(sound, held) {
   scope.add([{ frame: 0, held: still(...held), pedal: 0, isStrike: true }]);
   const pictures = [];
   for (let heard = RATE / 4; heard < RATE; heard += 797.3) {
-    const view = scope.view(heard, false);
+    const view = scope.view(heard, "cycles");
     if (heard > RATE / 2) pictures.push(drawn(memory, view, 600));
   }
   return pictures;
@@ -173,17 +199,41 @@ test("the picture follows a sound that is out of tune, and the lowest note of a 
 test("a stroke stays where it begins", () => {
   const memory = new Memory(RATE);
   const scope = new Scope(memory, RATE);
-  assert.equal(scope.view(100, true), undefined);
+  assert.equal(scope.view(100, "strikes"), undefined);
   scope.add([{ frame: 1000, held: still(50), pedal: 0, isStrike: true }, { frame: 5000, held: [], pedal: 0, isStrike: false }]);
-  for (const heard of [1000, 3000, 9000]) assert.equal(scope.view(heard, true).start, 1000);
+  for (const heard of [1000, 3000, 9000]) assert.equal(scope.view(heard, "strikes").start, 1000);
+});
+
+test("a sound without notes is shown one stretch of time after the other", () => {
+  const scope = new Scope(new Memory(RATE), RATE);
+  // What was held before it says nothing about it.
+  scope.add([{ frame: 0, held: still(50), pedal: 0, isStrike: true }, { frame: 900, held: [], pedal: 0, isStrike: false }]);
+  const starts = [4800, 7199, 7200, 9599, 9600].map((heard) => scope.view(heard, "time").start);
+  assert.deepEqual(starts, [2400, 2400, 4800, 4800, 7200]);
+  assert.equal(scope.view(9600, "time").length, 2400);
+});
+
+test("a sound is said to be loud for long enough to be read, and not for one crest", () => {
+  const loud = new Loud(RATE);
+  const said = (from, to) => {
+    const all = [];
+    for (let heard = from; heard < to; heard += 800) all.push(loud.isSaid(heard));
+    return all;
+  };
+  // Crests far from each other, and one of four pieces.
+  for (const frame of [10_000, 100_000, 150_000, 200_000, 250_000, 250_512, 251_024, 251_536]) loud.add(frame);
+  assert(!said(0, 300_000).includes(true));
+  for (const frame of [400_000, 405_000, 410_000, 415_000, 420_000]) loud.add(frame);
+  // It can be told long before it is heard.
+  assert.deepEqual([loud.isSaid(419_999), loud.isSaid(420_000), loud.isSaid(515_999), loud.isSaid(516_000)], [false, true, true, false]);
 });
 
 test("a night in a hidden tab does not stop the page", () => {
   const scope = new Scope(new Memory(RATE), RATE);
   for (let index = 0; index < 300_000; index += 1) scope.add([{ frame: 100 * index, held: still(50), pedal: 0, isStrike: true }]);
   const start = performance.now();
-  assert.equal(scope.view(2e7 + 50, true).start, 2e7);
-  assert.equal(scope.view(1e9, true).start, 29_999_900);
+  assert.equal(scope.view(2e7 + 50, "strikes").start, 2e7);
+  assert.equal(scope.view(1e9, "strikes").start, 29_999_900);
   // It takes some milliseconds, and one after the other would take many seconds.
   assert(performance.now() - start < 2000);
 });
@@ -193,7 +243,7 @@ test("the indicators show what the melody does when it is heard", () => {
   const held = [[440, 2, 0.5, 0.75], [220, 0, 0, 0.5]];
   scope.add([{ frame: 1000, held, pedal: 0.5, isStrike: true }, { frame: 5000, held: [], pedal: 0, isStrike: false }]);
   const shown = (heard, uses) => {
-    scope.view(heard, false);
+    scope.view(heard, "cycles");
     return marks(scope.moves, uses);
   };
   const all = [true, true, true, true];
