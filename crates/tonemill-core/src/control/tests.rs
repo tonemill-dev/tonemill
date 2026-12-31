@@ -105,10 +105,10 @@ impl Playing {
         }
     }
 
-    /// How many places there are for nodes and for values.
+    /// How many places nodes and values have, with those that somebody can still name.
     fn places(&self) -> [usize; 2] {
         let rooms = &self.control.accounts.rooms;
-        [rooms.nodes.total(), rooms.values.total()]
+        [rooms.nodes.used(), rooms.values.used()]
     }
 }
 
@@ -159,11 +159,13 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 proptest! {
-    /// Each edit brings one node and one gain, and takes as many away, which others can still name. So there
-    /// are never more in use than a few for each edit that is not over.
+    /// Each edit brings one node and one gain, and takes as many away, which others can still name. If the last
+    /// one of those is withdrawn, these places wait for the next one that is over, and more can join them until
+    /// then. In the end there is only what the graph has.
     #[test]
-    fn places_grow_only_with_the_edits_that_are_not_over(steps in vec(step(), 300)) {
-        let (mut playing, mut most) = (Playing::new(), 0);
+    fn places_are_in_use_only_for_the_edits_that_are_not_over(steps in vec(step(), 300)) {
+        let mut playing = Playing::new();
+        let (at_first, mut most) = (playing.places(), 0);
         for step in steps {
             match step {
                 Step::Send(ahead) if playing.waiting.len() < 8 => playing.send(ahead),
@@ -174,10 +176,15 @@ proptest! {
                 Step::Send(_) | Step::Withdraw(_) => {}
             }
             most = most.max(playing.waiting.len());
+            let places = playing.places();
+            let is_right = places.iter().zip(at_first).all(|(now, first)| *now <= first + 3 * most);
+            prop_assert!(is_right, "{places:?}, {most} at once");
         }
-        // Room grows to the double.
-        let limit = (2 * (2 + 3 * most)).max(16);
-        let places = playing.places();
-        prop_assert!(places.iter().all(|count| *count <= limit), "{places:?}, {most} at once");
+        // What an edit could name that was withdrawn is free when the next one is over.
+        playing.send(0);
+        while !playing.waiting.is_empty() {
+            playing.play(1000);
+        }
+        prop_assert_eq!(playing.places(), at_first);
     }
 }

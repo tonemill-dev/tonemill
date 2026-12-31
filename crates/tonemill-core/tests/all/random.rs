@@ -2545,12 +2545,6 @@ fn the_reference_knows_where_the_music_is_as_a_node_comes_and_goes() {
     let third = [Change::ClearNode { id: swing }];
     let edits = [Edit::new(first), Edit::new(second), Edit::new(third)];
     let rate = SampleRate::new(48_000).expect("a valid rate");
-    // What is refused would not be sent, and nothing would be compared.
-    let (session, mut edited) = (Session::new(rate), graph.clone());
-    for edit in &edits {
-        let accepted = edit.apply(&mut edited, &registry::<f32>(), &session);
-        accepted.expect("an edit that makes sense");
-    }
     let playing = at_the_start(rate).started(Flicks::ZERO);
     for sample in [959, 960, 961] {
         let time = Flicks::from_sample(sample, rate);
@@ -2560,8 +2554,59 @@ fn the_reference_knows_where_the_music_is_as_a_node_comes_and_goes() {
     }
 }
 
-/// Plays a graph with what is sent at these times, and compares it with the reference. With samples of 32
-/// bits something is no number or not, and with samples of 64 bits everything is one.
+/// Two edits for one moment: the first one brings a node behind latency, and the second one takes that away. In
+/// its first step the music still waits for the node as the first one has it, and its CV goes on from there.
+#[test]
+fn the_reference_knows_where_the_music_is_in_the_first_step_of_a_node() {
+    let [sink, hear, swing, late] = [1, 2, 3, 4].map(NodeId::new);
+    let mono = NodeSpec::new(sink::NAME).with_setting(simple::LAYOUT, Layout::mono());
+    let mut graph = Graph::default();
+    graph.nodes.insert(sink, mono);
+    let add = |id, node| Change::AddNode {
+        id,
+        node,
+        group: None,
+    };
+    let connect = |id, edge| Change::AddEdge {
+        id: EdgeId::new(id),
+        edge,
+        group: None,
+    };
+    let cycle = Rate::Cycle(QuarterNotes(8.0));
+    let to = Target::parameter(swing, simple::TIME, CvAction::Moves);
+    // Who was there before would fade the CV in, and not hear from where it goes on.
+    let first = [
+        add(hear, NodeSpec::new("to audio")),
+        connect(10, Edge::new((hear, simple::OUT), (sink, simple::IN))),
+        add(
+            swing,
+            NodeSpec::new("swing").with_value(simple::RATE, cycle),
+        ),
+        add(
+            late,
+            NodeSpec::new("late").with_setting(simple::BY, By::Twenty),
+        ),
+        connect(
+            11,
+            Edge::new((late, simple::CV_OUT), to).with_gain(Octaves(1.0)),
+        ),
+        connect(12, Edge::new((swing, simple::CV_OUT), (hear, simple::CV))),
+    ];
+    let second = [Change::RemoveNode { id: late }];
+    let edits = [Edit::new(first), Edit::new(second)];
+    let rate = SampleRate::new(48_000).expect("a valid rate");
+    let playing = at_the_start(rate).started(Flicks::ZERO);
+    for sample in [960, 970, 991] {
+        let time = Flicks::from_sample(sample, rate);
+        let mut planned = vec![(Flicks::ZERO, What::Transport(playing))];
+        planned.extend(edits.clone().map(|edit| (time, What::Edit(edit))));
+        check_beyond(graph.clone(), planned, false);
+    }
+}
+
+/// Plays a graph with what is sent at these times, all of which has to be accepted, and compares it with the
+/// reference. With samples of 32 bits something is no number or not, and with samples of 64 bits everything
+/// is one.
 fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool) {
     let planned = planned.into_iter().map(|(time, what)| Planned {
         time,
@@ -2580,10 +2625,13 @@ fn check_beyond(mut graph: Graph, planned: Vec<(Flicks, What)>, is_beyond: bool)
     };
     let (heard, sent) = case.play::<f32>(&[SAMPLES], 0);
     let story = || case.story(&sent);
+    // What is refused is not sent, and then the case would be another one than it says.
+    assert_eq!(sent.len(), case.planned.len(), "{}", story());
     assert_eq!(heard.is_none(), is_beyond, "{}", story());
     let agree = same(heard.as_ref(), case.reference(&sent).as_ref(), &story);
     agree.expect("they agree");
     let (heard, sent) = case.play::<f64>(&[SAMPLES], 0);
+    assert_eq!(sent.len(), case.planned.len(), "{}", story());
     assert!(heard.is_some(), "{}", story());
     let agree = same(heard.as_ref(), case.reference(&sent).as_ref(), &story);
     agree.expect("they agree in 64 bits");

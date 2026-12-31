@@ -515,7 +515,9 @@ fn a_long_session_of_edits_takes_no_more_and_more_memory() {
 
 /// After an edit that takes latency away, somebody still looks back to the memory from before it, on one way
 /// for longer than on others. Meanwhile a node goes that had such memory, and the next one comes in its place.
-/// When the memory goes back, the new one keeps its own.
+/// When the memory goes back, the new one keeps its own. That does not reach the sink, as it would wait for the
+/// others then and come too late for this. What notices a wrong name for the place is the check of the core
+/// with debug assertions.
 #[test]
 fn the_memory_of_a_node_goes_back_when_another_one_is_in_its_place() {
     let [goes, short, both, comes] = [30, 31, 32, 33];

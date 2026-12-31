@@ -613,6 +613,16 @@ impl Room {
         self.total as usize
     }
 
+    /// How many places somebody has or can still name.
+    #[cfg(test)]
+    pub(crate) fn used(&self) -> usize {
+        let free = self
+            .free
+            .iter()
+            .map(|(&count, all)| count as usize * all.len());
+        self.total() - self.unused.count as usize - free.sum::<usize>()
+    }
+
     /// The sizes of the segments that the audio side does not have yet.
     pub(crate) fn grown(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.grown)

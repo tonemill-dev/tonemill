@@ -24,6 +24,19 @@ fn whoever_has_a_place_finds_what_is_in_it() {
 }
 
 #[test]
+fn what_is_left_where_too_many_come_for_it_stays_free() {
+    let mut room = Room::default();
+    // So many never fit twice.
+    let count = Room::LEAST as usize / 2 + 1;
+    let both = [room.take(count), room.take(count)];
+    assert_eq!(room.used(), 2 * count);
+    for slots in both {
+        room.give(slots);
+    }
+    assert_eq!(room.used(), 0);
+}
+
+#[test]
 #[cfg(all(debug_assertions, panic = "unwind"))]
 fn whoever_looks_for_somebody_else_in_a_place_panics() {
     let mut room = Room::default();
