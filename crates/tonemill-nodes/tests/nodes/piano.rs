@@ -9,7 +9,7 @@ use tonemill_core::profile::{Fidelity, Profile};
 use tonemill_core::unit::{Decibels, Degrees, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, SampleRate, math};
 use tonemill_nodes::control::slow_oscillator;
-use tonemill_nodes::piano::{self, ComputingRate, Kind, Microphone, Piano};
+use tonemill_nodes::piano::{self, ComputingRate, Kind, Microphone, Panels, Piano};
 use tonemill_nodes::tools::{Factor, FilterKind, PhaseResponse, Raiser};
 
 use crate::every_instrument::{amount, at, change, end, start};
@@ -1662,6 +1662,55 @@ fn the_strings_are_heard_beside_the_soundboard() {
         near > usual + 5.0 && usual > far + 4.0,
         "{near}, {usual}, {far}"
     );
+}
+
+/// Without its panels, an upright is brighter for whoever is in front of it, and no louder in the lows. Behind it nothing
+/// changes and over its top next to nothing, and a grand has no panels.
+#[test]
+fn an_upright_without_panels_is_brighter() {
+    let chord = [40.0, 52.0, 59.0, 64.0, 67.0, 76.0].into_iter().zip(1..);
+    let notes: Vec<_> = chord.map(|(key, id)| (0, start(id, key, 0.8))).collect();
+    let heard = |kind, place, panels| {
+        let rig = with_knock()
+            .set(piano::KIND, kind)
+            .set(piano::PANELS, panels);
+        sides(rig.with(piano::MICROPHONES, place), 0.6, &notes)
+    };
+    let bands = |sound: &[Vec<f64>; 2]| {
+        [FilterKind::HighCut, FilterKind::LowCut].map(|kind| {
+            let mut sound = both(sound);
+            for _ in 0..3 {
+                cut(
+                    &mut sound,
+                    kind,
+                    if kind == FilterKind::LowCut {
+                        2_000.0
+                    } else {
+                        300.0
+                    },
+                );
+            }
+            mean(&sound)
+        })
+    };
+    for kind in [Kind::TallUpright, Kind::SmallUpright] {
+        let at = |place| [Panels::On, Panels::Off].map(|panels| heard(kind, place, panels));
+        for place in [Microphone::Player, Microphone::Strings] {
+            let [closed, open] = at(place).map(|sound| bands(&sound));
+            let [lows, highs] = [open[0] - closed[0], open[1] - closed[1]];
+            assert!(
+                lows.abs() < 1.5 && highs > 2.0,
+                "{kind:?}, {place:?}: {lows}, {highs}"
+            );
+        }
+        let [closed, open] = at(Microphone::Hammers).map(|sound| bands(&sound));
+        within(-0.5..1.0, open[1] - closed[1], "over the top");
+        let [closed, open] = at(Microphone::Behind);
+        assert_eq!(closed, open);
+    }
+    let [closed, open] =
+        [Panels::On, Panels::Off].map(|panels| heard(Kind::Grand, Microphone::Player, panels));
+    assert_eq!(closed, open);
 }
 
 /// Microphones that are further apart hear more of a difference, in every place.

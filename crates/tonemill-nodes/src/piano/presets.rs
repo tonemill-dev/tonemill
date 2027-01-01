@@ -23,8 +23,8 @@ use tonemill_core::unit::{Decibels, Degrees, Plain, Ratio, Seconds, Semitones};
 
 use super::{
     ALONG_THE_STRINGS, ANGLE, DAMPING, DECAY, DISTANCE, FELT, HARDNESS, KIND, Kind, LEVEL,
-    LOOSE_STRENGTH, LOOSE_TIMING, MICROPHONES, Microphone, NOISE, PAIRS, PATTERN, RINGING_ALONG,
-    SPREAD, STRETCH, TO_THE_TREBLE, TUNING, VELOCITY, VELOCITY_TO_BRIGHTNESS,
+    LOOSE_STRENGTH, LOOSE_TIMING, MICROPHONES, Microphone, NOISE, PAIRS, PANELS, PATTERN, Panels,
+    RINGING_ALONG, SPREAD, STRETCH, TO_THE_TREBLE, TUNING, VELOCITY, VELOCITY_TO_BRIGHTNESS,
 };
 
 /// Every sound, sorted by category.
@@ -149,6 +149,19 @@ fn upright() -> Vec<Preset> {
         .with_value(LOOSE_STRENGTH, Ratio(0.05))
         .with_value(LEVEL, Decibels(-1.4)),
         piano(
+            "small-upright-open",
+            "Small upright, open",
+            "A small upright with its panels off, from where the player sits, bright and bare, for tunes with a beat.",
+        )
+        .with_setting(KIND, Kind::SmallUpright)
+        .with_setting(PANELS, Panels::Off)
+        .with_value(MICROPHONES.at(0), Microphone::Player)
+        .with_value(DISTANCE.at(0), Plain(0.7))
+        .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.6))
+        .with_value(LOOSE_TIMING, Seconds(0.001))
+        .with_value(LOOSE_STRENGTH, Ratio(0.05))
+        .with_value(LEVEL, Decibels(-3.0)),
+        piano(
             "living-room",
             "Living room",
             "A tall upright from across the room, mild and whole, for tunes that everybody knows.",
@@ -221,6 +234,21 @@ fn felt() -> Vec<Preset> {
         .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.6))
         .with_value(LOOSE_TIMING, Seconds(0.0015))
         .with_value(LEVEL, Decibels(5.0)),
+        piano(
+            "small-upright-open-with-felt",
+            "Small upright, open, with felt",
+            "A small upright with its panels off and its strip of felt down, soft but near, for slow melodies.",
+        )
+        .with_setting(KIND, Kind::SmallUpright)
+        .with_setting(PANELS, Panels::Off)
+        .with_value(FELT, Ratio(0.5))
+        .with_value(MICROPHONES.at(0), Microphone::Player)
+        .with_value(DISTANCE.at(0), Plain(0.7))
+        .with_value(NOISE, Decibels(2.0))
+        .with_value(RINGING_ALONG, Decibels(3.0))
+        .with_value(LOOSE_TIMING, Seconds(0.002))
+        .with_value(LOOSE_STRENGTH, Ratio(0.05))
+        .with_value(LEVEL, Decibels(5.1)),
         piano(
             "after-midnight",
             "After midnight",
