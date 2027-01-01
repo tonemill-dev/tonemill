@@ -15,7 +15,7 @@ use tonemill_nodes::tools::{Band, Filter, FilterKind, MovingBand};
 use crate::every_instrument::{amount, at, change, chords, end, start};
 use crate::measure::{lines, tick};
 use crate::rig::{NODE, Rig};
-use crate::support::{db, number, rate};
+use crate::support::{db, number, product, rate, turn};
 
 const HZ: u32 = 48_000;
 
@@ -108,11 +108,15 @@ fn hertz(pitch: f64) -> f64 {
 pub(crate) fn level_at(sound: &[f64], hz: u32, hertz: f64) -> f64 {
     let samples = number(sound.len());
     let (mut real, mut imaginary) = (0.0, 0.0);
-    for (place, sample) in sound.iter().enumerate() {
-        let window = 1.0 - math::cos(TAU * (number(place) + 0.5) / samples);
-        let turn = TAU * hertz * number(place) / f64::from(hz);
-        real += sample * window * math::cos(turn);
-        imaginary += sample * window * math::sin(turn);
+    // Both go on by the same angle with each sample, so a product does instead of a sine.
+    let (mut window, mut wave) = (turn(0.5 * TAU / samples), turn(0.0));
+    let (window_step, wave_step) = (turn(TAU / samples), turn(TAU * hertz / f64::from(hz)));
+    for sample in sound {
+        let weighed = sample * (1.0 - window.0);
+        real += weighed * wave.0;
+        imaginary += weighed * wave.1;
+        window = product(window, window_step);
+        wave = product(wave, wave_step);
     }
     db(2.0 * (real * real + imaginary * imaginary).sqrt() / samples)
 }
@@ -124,13 +128,13 @@ pub(crate) fn mean(sound: &[f64]) -> f64 {
 }
 
 /// The part from a time on, in seconds, for a time.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "some seconds"
+)]
 pub(crate) fn part(sound: &[f64], from: f64, seconds: f64) -> &[f64] {
-    let place = |seconds: f64| {
-        let place = seconds * f64::from(HZ);
-        (0..sound.len())
-            .find(|one| number(*one) >= place)
-            .unwrap_or(sound.len())
-    };
+    let place = |seconds: f64| sound.len().min((seconds * f64::from(HZ)).ceil() as usize);
     &sound[place(from)..place(from + seconds)]
 }
 
