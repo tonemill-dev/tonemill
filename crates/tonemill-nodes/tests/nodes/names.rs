@@ -26,7 +26,7 @@ use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::noise::Noise;
-use tonemill_nodes::piano::Piano;
+use tonemill_nodes::piano::{self, Piano};
 use tonemill_nodes::resonators::Resonators;
 use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
@@ -215,7 +215,7 @@ fn every_type() -> Vec<Shown> {
         show::<Resonators>(&first),
         show::<Drums>(&first),
         show::<Noise>(&first),
-        show::<Piano>(&first),
+        show::<Piano>(&Values::new().with(piano::PAIRS, 2)),
         show::<Struck>(&first),
         show::<Stream>(&first),
         show::<Surf>(&first),

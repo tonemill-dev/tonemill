@@ -296,6 +296,19 @@ fn sounds_of_running_water_are_about_equally_loud() {
     check_lasting::<Stream>(120, -10.0..-3.0);
 }
 
+/// What an application hears that mixes all pairs of microphones.
+fn all_pairs(sound: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let mut mix = sound[..2].to_vec();
+    for pair in sound[2..].chunks(2) {
+        for (mix, more) in mix.iter_mut().zip(pair) {
+            mix.iter_mut()
+                .zip(more)
+                .for_each(|(mix, more)| *mix += more);
+        }
+    }
+    mix
+}
+
 /// Low, middle and high keys count alike, as how long they ring differs most between them.
 #[test]
 fn sounds_of_the_piano_are_about_equally_loud() {
@@ -311,31 +324,46 @@ fn sounds_of_the_piano_are_about_equally_loud() {
             let notes = (0_usize..).zip(keys).zip(1..).flat_map(note);
             let rig = Rig::<f32>::new::<Piano>(HZ, Layout::stereo()).sharing(&piano);
             let rig = rig.preset(preset).play(notes).steps(2_000);
-            levels(&rig.run(&[]).sound).1
+            levels(&all_pairs(&rig.run(&[]).sound)).1
         };
         [36.0, 60.0, 84.0].map(level).iter().sum::<f64>() / 3.0
     };
     let usual = mean(&Preset::new("", ""));
     for preset in piano.presets() {
         let differs = mean(&preset) - usual;
-        assert!(differs.abs() < 1.5, "{}: {differs} dB", preset.name);
+        // Lower than the usual one, for the room that hard chords need.
+        assert!(
+            (-3.8..-1.3).contains(&differs),
+            "{}: {differs} dB",
+            preset.name
+        );
     }
 }
 
 /// As hard as it goes, again and again, while every string is free to ring along.
+///
+/// How late each hammer is depends on the number of its note, and so does how high the peak gets. So each sound is played
+/// with several chances, among them some of the loudest. The limit leaves a little room for others.
 #[test]
 fn hard_chords_of_the_piano_stay_below_full_scale() {
-    let chords = (0..6).flat_map(|_| [33.0, 45.0, 52.0, 57.0, 60.0, 64.0, 69.0, 76.0]);
-    let strikes = (0..).zip(chords).zip(1..);
-    let strikes = strikes.map(|((place, key), id)| (24_000 * (place / 8), start(id, key, 1.0)));
-    let strikes: Vec<_> = strikes.collect();
+    let chords = (0..4).flat_map(|_| [33.0, 45.0, 52.0, 57.0, 60.0, 64.0, 69.0, 76.0]);
+    let strikes: Vec<_> = (0..).zip(chords).collect();
     let piano = Piano::default();
     for preset in piano.presets() {
-        let rig = Rig::<f32>::new::<Piano>(HZ, Layout::stereo()).sharing(&piano);
-        let rig = rig.preset(&preset).with(SUSTAIN_PEDAL, Ratio(1.0));
-        let rig = rig.play(strikes.clone());
-        let (peak, _) = levels(&rig.steps(5_000).run(&[]).sound);
-        assert!(peak < 0.0, "{} has a peak of {peak} dB", preset.name);
+        for first in [57_u64, 1_001, 12_345] {
+            let strikes = strikes.iter().zip(first..);
+            let strikes =
+                strikes.map(|((place, key), id)| (24_000 * (place / 8), start(id, *key, 1.0)));
+            let rig = Rig::<f32>::new::<Piano>(HZ, Layout::stereo()).sharing(&piano);
+            let rig = rig.preset(&preset).with(SUSTAIN_PEDAL, Ratio(1.0));
+            let rig = rig.play(strikes.collect::<Vec<_>>());
+            let (peak, _) = levels(&all_pairs(&rig.steps(3_600).run(&[]).sound));
+            assert!(
+                peak < -0.5,
+                "{} has a peak of {peak} dB with notes from {first}",
+                preset.name
+            );
+        }
     }
 }
 

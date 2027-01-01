@@ -1,6 +1,5 @@
 //! The sound of one note of a piano, as the force with which its strings move the soundboard.
 
-use std::f64::consts::LN_10;
 use std::ops::Range;
 
 use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
@@ -8,8 +7,10 @@ use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
 use super::Now;
 use super::board::{highest, turn};
 use super::four::{BLOCK, Four, LANES, Lanes};
+use super::microphones::{Delay, Microphones, Pace, Past};
 use super::numbers;
 use super::strings::{Instrument, Key, PARTIALS, Part, QUIET, Shared, Stroke, TONES, hertz, wider};
+use crate::common::is;
 use crate::strike::{Loudness, Strike, pressed};
 use crate::tools::{Point, TIMES, number, whole};
 
@@ -22,9 +23,6 @@ const CHECKS: u32 = 8;
 
 /// The seconds in which the partials get to another gain. With less it cracks.
 const GLIDES: f64 = 0.003;
-
-/// The seconds in which a note gets to where its end is.
-const LEANS: f64 = 0.06;
 
 /// What the motion of a note follows from, so that a note that stays as it is costs nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,8 +101,8 @@ impl<S: Sample> Group<S> {
     /// Adds the next samples, each in four parts, of which the first is so many samples behind where the
     /// tones are.
     ///
-    /// Some samples are computed from one place, as this takes a third less than to move the tones with
-    /// each one. The sum is the same however a stretch of sound is cut.
+    /// Some samples are computed from one place, as this takes less time than to move the tones with each one. The sum
+    /// is the same however a stretch of sound is cut.
     #[inline]
     fn add(&mut self, behind: usize, sums: &mut [Four<S>]) {
         let by_one = self.turns;
@@ -160,6 +158,27 @@ impl<S: Sample> Group<S> {
             self.places = self.places.by(&self.turns);
         }
     }
+}
+
+/// Adds the next samples of all tones, of which the first is so many samples behind where they are, and tells how many the
+/// one after them is.
+///
+/// It is one function for all numbers of pairs of microphones, in one place, as a compiler makes a slower loop for WASM
+/// if it is there several times.
+#[inline(never)]
+fn ring<S: Sample>(groups: &mut [Group<S>], mut behind: usize, ringing: &mut [S]) -> usize {
+    for force in ringing.chunks_mut(BLOCK) {
+        let mut sums = [Four::ZERO; BLOCK];
+        let sums = &mut sums[..force.len()];
+        for group in groups.iter_mut().filter(|group| !group.is_silent) {
+            group.add(behind, sums);
+        }
+        behind = (behind + sums.len()) % TOGETHER;
+        for (sample, sum) in force.iter_mut().zip(sums) {
+            *sample += sum.sum();
+        }
+    }
+    behind
 }
 
 /// The gains of the partials of a note, as logarithms, and the way they go to others.
@@ -221,9 +240,9 @@ impl Gains {
     }
 }
 
-/// The sound of one note.
+/// The sound of one note, as some pairs of microphones hear it.
 #[derive(Debug)]
-pub(super) struct Sound<S> {
+pub(super) struct Sound<S, const PAIRS: usize> {
     rate: SampleRate,
     /// The samples in a control step.
     step: usize,
@@ -231,6 +250,8 @@ pub(super) struct Sound<S> {
     /// Its key, and how the hammer struck it.
     key: usize,
     stroke: Option<Stroke>,
+    /// How [soft](Stroke::soft) it was, for as long as the note rings.
+    soft: f64,
     /// How loud its knock is.
     knock: f64,
     /// How many samples it takes until the hammer arrives.
@@ -249,12 +270,10 @@ pub(super) struct Sound<S> {
     gains: Gains,
     /// How many control steps it has sounded.
     steps: u32,
-    /// How far the note as a whole is to the right, where its end is, how much it moves there with each
-    /// sample of this control step, and which share of what is left that is.
-    lean: S,
-    lean_at_end: S,
-    leans: S,
-    leans_by: f64,
+    /// What each pair of microphones hears of it, and at which sample of a control step the next sound is.
+    past: Past<S>,
+    heard: [[Heard; 2]; PAIRS],
+    offset: usize,
     /// The note as it was when the tones last followed it, and whether more than that has changed.
     note: Option<Note>,
     is_stale: bool,
@@ -269,7 +288,7 @@ pub(super) struct Sound<S> {
     touched: Range<u64>,
 }
 
-impl<S: Sample> Sound<S> {
+impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
     pub(super) fn new(rate: SampleRate, step: ControlStep, instrument: Shared<S>) -> Self {
         Self {
             rate,
@@ -277,6 +296,7 @@ impl<S: Sample> Sound<S> {
             instrument,
             key: 0,
             stroke: None,
+            soft: 0.0,
             knock: 0.0,
             waits: 0,
             passed: 0,
@@ -287,13 +307,9 @@ impl<S: Sample> Sound<S> {
             behind: 0,
             gains: Gains::USUAL,
             steps: 0,
-            lean: S::ZERO,
-            lean_at_end: S::ZERO,
-            leans: S::ZERO,
-            leans_by: {
-                let step = number(step.samples());
-                (1.0 - math::exp(-step / (LEANS * f64::from(rate.hz())))) / step
-            },
+            past: Past::of_pair(rate, step),
+            heard: [[Heard::default(); 2]; PAIRS],
+            offset: 0,
             note: None,
             is_stale: false,
             causes: None,
@@ -378,12 +394,8 @@ impl<S: Sample> Sound<S> {
         }
         let key = self.key();
         let stroke = key.stroke(velocity, now.hammer);
-        // What is left of the lean of the soundboard is taken away, so that each key is in its place.
-        let place = math::tanh(key.place() * now.seat.span() * LN_10 / 40.0);
-        let place = place / now.seat.spread();
-        [self.lean, self.lean_at_end] = stroke.leans.map(|lean| S::from_f64(place - lean));
-        self.lean_on();
         self.stroke = Some(stroke);
+        self.soft = stroke.soft;
         self.start_tones(&stroke);
     }
 
@@ -496,17 +508,70 @@ impl<S: Sample> Sound<S> {
         }
     }
 
-    /// Lets the note as a whole go on to where its end is, in a line for each control step, as the
-    /// processor would wait for each sample otherwise.
-    fn lean_on(&mut self) {
-        /// Nobody hears a step as small as this.
-        const THERE: f64 = 1e-4;
-        let left: f64 = (self.lean_at_end - self.lean).into();
-        if left.abs() < THERE {
-            (self.lean, self.leans) = (self.lean_at_end, S::ZERO);
-        } else {
-            self.leans = S::from_f64(left * self.leans_by);
+    /// Goes on to how a pair of microphones is to hear it, for a control step.
+    pub(super) fn heard_by(&mut self, pair: usize, microphones: &Microphones) {
+        self.offset = 0;
+        let moved = microphones.has_moved;
+        let levels = moved.then(|| Heard::levels(microphones, self.key, self.soft));
+        let sides = self.heard[pair]
+            .iter_mut()
+            .zip(microphones.delays[self.key]);
+        for (side, (heard, delay)) in sides.enumerate() {
+            let levels = levels.map_or(heard.levels, |levels| levels[side]);
+            heard.go(delay, levels, &microphones.pace);
         }
+    }
+
+    /// Begins as the pairs of microphones are to hear it, at a sample of a control step.
+    pub(super) fn begins_at<'a>(
+        &mut self,
+        pairs: impl Iterator<Item = &'a Microphones>,
+        offset: usize,
+    ) {
+        self.past.clear();
+        self.offset = offset;
+        for (heard, microphones) in self.heard.iter_mut().zip(pairs) {
+            let levels = Heard::levels(microphones, self.key, self.soft);
+            let delays = microphones.delays[self.key];
+            *heard = [0, 1].map(|side| Heard::at(delays[side], levels[side]));
+        }
+    }
+
+    /// Adds what each microphone hears of its force: all of it, and how much more or less there is of its highs.
+    fn reach(&mut self, force: &[S], (whole, highs): (&mut [&mut [S]], &mut [&mut [S]])) {
+        self.past.take(force);
+        let ways = whole.iter_mut().zip(highs);
+        for (heard, (whole, highs)) in self.heard.iter().flatten().zip(ways) {
+            if heard.is_steady() {
+                let [gain, even] = heard.levels.map(S::from_f64);
+                let parts = self.past.later(force.len(), heard.delay.now);
+                let [first, _] = parts;
+                let (whole, highs) = (
+                    whole.split_at_mut(first.len()),
+                    highs.split_at_mut(first.len()),
+                );
+                // One part after the other, as a compiler turns a loop over a slice into one that takes several
+                // samples at once, and one over a chain of both not.
+                let ways = [(whole.0, highs.0), (whole.1, highs.1)];
+                for ((whole, highs), force) in ways.into_iter().zip(parts) {
+                    for ((whole, highs), force) in whole.iter_mut().zip(highs).zip(force) {
+                        let force = *force * even;
+                        *whole += force;
+                        *highs += force * gain;
+                    }
+                }
+                continue;
+            }
+            let ways = whole.iter_mut().zip(highs.iter_mut());
+            for (sample, (whole, highs)) in ways.enumerate() {
+                let share = number(self.offset + sample + 1) / number(self.step);
+                let (delay, [gain, even]) = heard.at_share(share);
+                let force = self.past.between([sample, force.len()], delay) * S::from_f64(even);
+                *whole += force;
+                *highs += force * S::from_f64(gain);
+            }
+        }
+        self.offset += force.len();
     }
 
     /// Whether it has to follow a note.
@@ -527,11 +592,70 @@ fn joined(before: &Range<u64>, sample: u64, touches: &Range<u64>) -> Range<u64> 
     }
 }
 
-impl<S: Sample> Strike<S> for Sound<S> {
-    /// Adds the next samples of the force to the first channel, and what of it belongs to the sides to
-    /// the second one.
+/// How a microphone hears a note, on the way to where it is to be.
+#[derive(Debug, Default, Clone, Copy)]
+struct Heard {
+    delay: Delay,
+    /// How much more there is of its highs, and the gain that makes its key even.
+    levels: [f64; 2],
+    /// What they were a control step before.
+    delay_before: f64,
+    levels_before: [f64; 2],
+}
+
+impl Heard {
+    /// The levels of a key at both microphones by now, for a stroke that is so [soft](Stroke::soft).
+    fn levels(microphones: &Microphones, key: usize, soft: f64) -> [[f64; 2]; 2] {
+        let even = microphones.even(key, soft);
+        [0, 1].map(|side| [microphones.highs[key][side].now, even[side]])
+    }
+
+    fn at(delay: f64, levels: [f64; 2]) -> Self {
+        Self {
+            delay: Delay::at(delay),
+            levels,
+            delay_before: delay,
+            levels_before: levels,
+        }
+    }
+
+    fn go(&mut self, to: f64, levels: [f64; 2], pace: &Pace) {
+        self.delay_before = self.delay.now;
+        self.levels_before = self.levels;
+        self.delay.go(to, pace);
+        self.levels = levels;
+    }
+
+    fn is_steady(&self) -> bool {
+        let mut levels = self.levels_before.into_iter().zip(self.levels);
+        self.delay.is_steady(self.delay_before) && levels.all(|(before, now)| is(before, now))
+    }
+
+    /// The delay and the levels so far into the control step, from 0 to 1.
+    fn at_share(&self, share: f64) -> (f64, [f64; 2]) {
+        let between = |from: f64, to: f64| from + share * (to - from);
+        let [highs, even] = self.levels_before;
+        (
+            between(self.delay_before, self.delay.now),
+            [
+                between(highs, self.levels[0]),
+                between(even, self.levels[1]),
+            ],
+        )
+    }
+}
+
+/// The channels of a [`Sound`]: its force, what each microphone hears of that, and how much more there is of the highs.
+pub(super) const fn channels(pairs: usize) -> usize {
+    1 + 4 * pairs
+}
+
+impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> for Sound<S, PAIRS> {
     /// Leaves its force alone in the first memory.
-    fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], [force, ..]: [&mut [S]; 3]) {
+    fn add_rest(&mut self, mut sum: [&mut [S]; CHANNELS], [force, ..]: [&mut [S]; 3]) {
+        const { assert!(CHANNELS == channels(PAIRS)) };
+        let (middle, heard) = sum.split_at_mut(1);
+        let middle = &mut *middle[0];
         let force = &mut force[..middle.len()];
         force.fill(S::ZERO);
         let waits = self.waits.min(force.len());
@@ -550,30 +674,11 @@ impl<S: Sample> Strike<S> for Sound<S> {
         }
         let ringing = &mut struck[rings_from..];
         self.gains.pass(ringing.len());
-        for force in ringing.chunks_mut(BLOCK) {
-            let mut sums = [Four::ZERO; BLOCK];
-            let sums = &mut sums[..force.len()];
-            let groups = self.groups[..self.used].iter_mut();
-            for group in groups.filter(|group| !group.is_silent) {
-                group.add(self.behind, sums);
-            }
-            self.behind = (self.behind + sums.len()) % TOGETHER;
-            for (sample, sum) in force.iter_mut().zip(sums) {
-                *sample += sum.sum();
-            }
-        }
+        self.behind = ring(&mut self.groups[..self.used], self.behind, ringing);
         for (middle, force) in middle.iter_mut().zip(&*force) {
             *middle += *force;
         }
-        let sides = side.iter_mut().zip(&*force);
-        if self.leans == S::ZERO {
-            sides.for_each(|(side, force)| *side += *force * self.lean);
-        } else {
-            for (side, force) in sides {
-                *side += *force * self.lean;
-                self.lean += self.leans;
-            }
-        }
+        self.reach(force, heard.split_at_mut(2 * PAIRS));
     }
 
     fn end_step(&mut self) -> bool {
@@ -582,7 +687,6 @@ impl<S: Sample> Strike<S> for Sound<S> {
         if self.step >= TOGETHER {
             self.settle();
         }
-        self.lean_on();
         if let Dampers::Changing { left } = &mut self.dampers {
             *left = left.saturating_sub(self.step);
             if *left == 0 {

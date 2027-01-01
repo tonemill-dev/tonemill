@@ -1,12 +1,15 @@
 //! The soundboard, through which every note is heard, and banks of tones as it is one.
 
 use std::f64::consts::{PI, TAU};
+use std::ops::Add;
+use std::sync::Arc;
 
-use tonemill_core::{Sample, SampleRate, math};
+use tonemill_core::{ControlStep, Sample, SampleRate, math};
 
 use super::four::{BLOCK, FOURS, Four, LANES, Lanes, Points};
+use super::microphones::{LOUD, Microphones, Placed};
 use super::numbers::Body;
-use super::{numbers, uneven};
+use super::{Microphone, numbers, uneven};
 use crate::tools::{Memory, Point, number};
 
 /// The level at which nobody hears tones any more: -120 dB.
@@ -20,8 +23,7 @@ pub(super) fn highest(rate: SampleRate) -> f64 {
 
 /// Many tones that sounds set in motion, and that fade by themselves.
 ///
-/// They are heard in the middle and at the sides. If there is a second sound, it moves them apart from
-/// the first one, and what it gives in the middle is heard at the sides.
+/// They are heard at two microphones. If there is a second sound, each microphone hears what one of them gives.
 #[derive(Debug, Clone)]
 pub(super) struct Bank<S, const INPUTS: usize> {
     groups: Box<[Group<S, INPUTS>]>,
@@ -46,7 +48,7 @@ struct Tones<S, const INPUTS: usize> {
     alone: Points<S>,
     /// The same with what all of them lose beside that, as of the last stretch.
     moves: Points<S>,
-    /// How it is heard in the middle and at the sides.
+    /// How it is heard at each microphone.
     gains: [Four<S>; 2],
 }
 
@@ -55,7 +57,7 @@ struct Tones<S, const INPUTS: usize> {
 pub(super) struct Tone {
     /// Its turn with each sample.
     pub(super) turn: Point,
-    /// How it is heard in the middle and at the sides.
+    /// How it is heard at each microphone.
     pub(super) gains: [f64; 2],
 }
 
@@ -107,6 +109,20 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         }
     }
 
+    /// Lets each microphone hear the tones as loud as is said, in their order.
+    pub(super) fn hear_by(&mut self, gains: impl IntoIterator<Item = [f64; 2]>) {
+        let mut gains = gains.into_iter();
+        for group in &mut self.groups {
+            group.loudest = 0.0;
+            for (lane, both) in (0..LANES).zip(gains.by_ref()) {
+                for (gains, gain) in group.fours[lane / 4].gains.iter_mut().zip(both) {
+                    gains.0[lane % 4] = S::from_f64(gain);
+                    group.loudest = math::max(group.loudest, gain * gain);
+                }
+            }
+        }
+    }
+
     /// Adds something to the loss of all of them from now on.
     pub(super) fn damp(&mut self, loss: f64, rate: SampleRate) {
         let kept = math::exp(-loss / f64::from(rate.hz()));
@@ -130,8 +146,8 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         from.reset();
     }
 
-    /// Lets sounds move the tones, and adds what they give to the middle and to the sides, with a gain
-    /// for each sample.
+    /// Lets sounds move the tones, and adds what they give to two channels, with a gain for each
+    /// sample.
     pub(super) fn add(
         &mut self,
         inputs: [&[S]; INPUTS],
@@ -179,31 +195,19 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
     #[inline(always)]
     fn next(&mut self, inputs: [S; INPUTS]) -> [Four<S>; 2] {
         let inputs = inputs.map(Four::all);
-        let [mut middle, mut side] = [Four::ZERO; 2];
-        for group in &mut self.groups {
-            let mut apart = [Four::ZERO; FOURS];
-            for (tones, apart) in group.fours.iter_mut().zip(&mut apart) {
-                let [in_middle, at_sides] = tones.gains;
-                let mut ups = [Four::ZERO; INPUTS];
-                for ((up, place), input) in ups.iter_mut().zip(&mut tones.places).zip(inputs) {
-                    *place = place.moved(tones.moves);
-                    place.across += input;
-                    *up = place.up;
-                }
-                middle += ups[0] * in_middle;
-                side += ups[0] * at_sides;
-                if INPUTS > 1 {
-                    *apart = ups[1] * in_middle;
-                }
+        let mut heard = [Four::ZERO; 2];
+        for tones in self.groups.iter_mut().flat_map(|group| &mut group.fours) {
+            let mut ups = [Four::ZERO; INPUTS];
+            for ((up, place), input) in ups.iter_mut().zip(&mut tones.places).zip(inputs) {
+                *place = place.moved(tones.moves);
+                place.across += input;
+                *up = place.up;
             }
-            // Behind all that the first sound gives, as the order decides how the sum is rounded.
-            if INPUTS > 1 {
-                for apart in apart {
-                    side += apart;
-                }
+            for (side, heard) in heard.iter_mut().enumerate() {
+                *heard += ups[side % INPUTS] * tones.gains[side];
             }
         }
-        [middle, side]
+        heard
     }
 }
 
@@ -244,8 +248,8 @@ const CROSSINGS: usize = PASSES * AT_ONCE;
 const AT_ONCE: usize = 3;
 const PASSES: usize = 2;
 
-/// What came last before the first turn of a part, after it, and after the second one, in the middle and
-/// at the sides. They are in `f64` for every type of sample: at so low a pitch `f32` would add noise.
+/// What came last before the first turn of a part, after it, and after the second one, on each of two
+/// channels. They are in `f64` for every type of sample: at so low a pitch `f32` would add noise.
 type Part = [[f64; 2]; 3];
 
 impl Crossing {
@@ -273,12 +277,12 @@ impl Crossing {
         }
     }
 
-    pub(super) fn process<S: Sample>(&mut self, [middle, side]: [&mut [S]; 2]) {
+    pub(super) fn process<S: Sample>(&mut self, [one, other]: [&mut [S]; 2]) {
         let holds = self.holds;
         for parts in &mut self.parts {
             let mut now = *parts;
-            for (middle, side) in middle.iter_mut().zip(&mut *side) {
-                let mut sound = [*middle, *side];
+            for (one, other) in one.iter_mut().zip(&mut *other) {
+                let mut sound = [*one, *other];
                 for [came, between, went] in &mut now {
                     let comes: [f64; 2] = sound.map(S::into);
                     let turned = [0, 1].map(|of| holds * (comes[of] - between[of]) + came[of]);
@@ -286,7 +290,7 @@ impl Crossing {
                     (*came, *between) = (comes, turned);
                     sound = went.map(S::from_f64);
                 }
-                [*middle, *side] = sound;
+                [*one, *other] = sound;
             }
             *parts = now;
         }
@@ -296,6 +300,11 @@ impl Crossing {
     pub(super) fn rest(&mut self) {
         self.parts = Default::default();
     }
+}
+
+/// How often in a second a tone of the soundboard falls to 37%, for its pitch in hertz.
+pub(super) fn loss(hertz: f64) -> f64 {
+    numbers::BOARD_LOSS + numbers::BOARD_LOSS_RISES * hertz
 }
 
 /// The tones of the soundboard.
@@ -308,6 +317,8 @@ pub(super) struct Board {
     pub(super) body: &'static Body,
     rate: SampleRate,
     tones: Box<[BoardTone]>,
+    levels: Box<[[f64; 2]]>,
+    microphones: Microphones,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -317,11 +328,12 @@ struct BoardTone {
     /// How easily the bridge moves it, against the others.
     strength: f64,
     turn: Point,
-    /// What is heard of it in the middle and at the sides.
+    /// What is heard of it at both microphones in their usual place.
     gains: [f64; 2],
 }
 
 impl Board {
+    /// As a pair of microphones hears it in its usual place, for which all keys are even.
     pub(super) fn new(body: &'static Body, rate: SampleRate) -> Self {
         let highest = highest(rate);
         let mut tones = Vec::new();
@@ -333,67 +345,104 @@ impl Board {
             }
             let of = |what| uneven::by_chance(body, u64::from(index), what);
             let hertz = place + 0.5 * numbers::SCATTER * apart * of(uneven::BOARD_PITCH);
-            let loss = numbers::BOARD_LOSS + numbers::BOARD_LOSS_RISES * hertz;
+            let loss = loss(hertz);
             // So that all pitches are as loud on the average. All swing the same way at first, as at the
             // bridge of a real board. If some went the other way, there would be pitches at which they
             // cancel, and a note there would fade and come back before it rings steadily.
             let level = (1.0 + 0.4 * of(uneven::BOARD_LEVEL)) * (loss * apart).sqrt();
-            // By turns on one side and on the other, so that no region leans.
-            let side = if index % 2 == 0 { -1.0 } else { 1.0 };
             tones.push(BoardTone {
                 hertz,
                 loss,
                 strength: 1.0 + 0.7 * of(uneven::BOARD_STRENGTH),
                 turn: turn(hertz, loss, rate),
-                gains: [
-                    level,
-                    level * side * (2.0 + of(uneven::BOARD_SIDE)) * numbers::SPREAD,
-                ],
+                gains: [level; 2],
             });
             place += apart;
+        }
+        let all: Vec<_> = tones
+            .iter()
+            .map(|tone| [tone.hertz, tone.gains[0]])
+            .collect();
+        let heard = |levels: &[[f64; 2]]| {
+            let usual = Placed::at(Microphone::default());
+            let step = ControlStep::for_rate(rate);
+            Microphones::new(body.case, rate, step, levels, usual, Arc::default())
+        };
+        let microphones = heard(&all);
+        for (tone, heard) in tones.iter_mut().zip(&microphones.tones) {
+            tone.gains = heard.map(|level| level.now);
         }
         let mut board = Self {
             body,
             rate,
             tones: tones.into(),
+            levels: all.into(),
+            microphones,
         };
         // As loud as what moves it, in the middle of its range.
         let probes = 64;
         let power: f64 = (0..probes)
             .map(|probe| {
                 let hertz = 200.0 * math::exp2(3.0 * number(probe) / number(probes));
-                let [middle, _] = board.gives(hertz);
-                middle.level() * middle.level()
+                let [left, right] = board.gives(hertz);
+                f64::midpoint(left.power(), right.power())
             })
             .sum();
         let usual = (power / number(probes)).sqrt();
         for tone in &mut board.tones {
             tone.gains = tone.gains.map(|gain| gain / usual);
         }
+        for [_, level] in &mut board.levels {
+            *level /= usual;
+        }
+        board.microphones = heard(&board.levels);
         board
+    }
+
+    /// The pitch of each tone in hertz, and how loud it is before a place makes it uneven.
+    pub(super) fn levels(&self) -> &[[f64; 2]] {
+        &self.levels
+    }
+
+    /// The microphones in their usual place.
+    pub(super) fn microphones(&self) -> &Microphones {
+        &self.microphones
     }
 
     pub(super) fn rate(&self) -> SampleRate {
         self.rate
     }
 
-    /// What it gives in the middle and at the sides for a tone at a pitch in hertz.
+    /// What it gives at both microphones in their usual place for a tone at a pitch in hertz.
     pub(super) fn gives(&self, hertz: f64) -> [Point; 2] {
-        let back = Point::at(1.0, -TAU * hertz / f64::from(self.rate.hz()));
         let mut sum = [Point::default(); 2];
-        for tone in &self.tones {
-            // A tone that turns either way, as the part that is up is heard.
-            let one = Point::ONE.over(Point::ONE - tone.turn.by(back));
-            let other = Point::ONE.over(Point::ONE - tone.turn.mirrored().by(back));
-            let gives = (one - other).by(Point {
-                across: 0.0,
-                up: -0.5,
-            });
+        for (index, tone) in self.tones.iter().enumerate() {
+            let gives = self.gives_one(index, hertz);
             for (sum, gain) in sum.iter_mut().zip(tone.gains) {
                 *sum = *sum + gives * gain;
             }
         }
         sum
+    }
+
+    /// The power that it gives of a pitch in hertz without the pattern of a place.
+    pub(super) fn gives_even(&self, hertz: f64) -> f64 {
+        let levels = self.levels.iter().enumerate();
+        let gives = levels.map(|(tone, [_, level])| self.gives_one(tone, hertz) * (LOUD * level));
+        gives.fold(Point::ZERO, Point::add).power()
+    }
+
+    /// What one of its tones gives of a pitch in hertz, at a level of 1.
+    pub(super) fn gives_one(&self, tone: usize, hertz: f64) -> Point {
+        let turn = self.tones[tone].turn;
+        let back = Point::at(1.0, -TAU * hertz / f64::from(self.rate.hz()));
+        // A tone that turns either way, as the part that is up is heard.
+        let one = Point::ONE.over(Point::ONE - turn.by(back));
+        let other = Point::ONE.over(Point::ONE - turn.mirrored().by(back));
+        (one - other).by(Point {
+            across: 0.0,
+            up: -0.5,
+        })
     }
 
     /// What the board as a whole gives of a pitch in hertz, beside all that is uneven about it.
@@ -431,8 +480,7 @@ impl Board {
         sum
     }
 
-    /// It as a bank, for what is heard around the middle and, with a second sound, for what lies to the side
-    /// as a whole.
+    /// It as a bank.
     pub(super) fn bank<S: Sample, const INPUTS: usize>(&self) -> Bank<S, INPUTS> {
         let tones = self.tones.iter().map(|tone| Tone {
             turn: tone.turn,

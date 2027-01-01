@@ -14,10 +14,13 @@
 //! rest.
 
 use super::Kind;
+use super::microphones::{self, Case};
 
 /// The numbers of one kind of piano.
 #[derive(Debug)]
 pub(super) struct Body {
+    /// Where its bridge and its hammers are, and where microphones usually are.
+    pub(super) case: &'static Case,
     /// How far the upper partials of the wound strings of the bass are too high because they are stiff. More
     /// makes the lowest notes rougher and their pitch less clear. The shorter the strings of a piano, the
     /// thicker and stiffer they are.
@@ -79,6 +82,7 @@ impl Kind {
 
 /// Long strings over a large board: a deep bass that rings for long, and a top that is short.
 const GRAND: Body = Body {
+    case: &microphones::GRAND,
     wound_stiffness: 0.76e-5,
     wound_stiffness_falls: 1.55,
     felt: 21.6,
@@ -99,6 +103,7 @@ const GRAND: Body = Body {
 
 /// Strings nearly as long as those of a small grand, over a board that gives its bass an octave higher.
 const TALL_UPRIGHT: Body = Body {
+    case: &microphones::UPRIGHT,
     wound_stiffness: 1.2e-5,
     wound_stiffness_falls: 1.55,
     felt: 21.6,
@@ -119,6 +124,7 @@ const TALL_UPRIGHT: Body = Body {
 
 /// Short and thick strings with a rough bass, softer hammers, a knock that one hears, and slow dampers.
 const SMALL_UPRIGHT: Body = Body {
+    case: &microphones::UPRIGHT,
     wound_stiffness: 4e-5,
     wound_stiffness_falls: 1.13,
     felt: 20.7,
@@ -302,6 +308,10 @@ pub(super) const CLOSEST: f64 = 0.027;
 pub(super) const BOARD_LOSS: f64 = 6.0;
 /// How much more it is for each hertz. Less makes the knock ring.
 pub(super) const BOARD_LOSS_RISES: f64 = 0.048;
+/// So many octaves above the C in the middle, the soundboard begins to hear less of a hammer that leans on a string, and
+/// an octave further up nothing of it. Later leaves soft high notes with a thump that differs from key to key, and
+/// earlier takes weight from the attack of the middle.
+pub(super) const LEANS_TO: f64 = 0.5;
 /// Waves below this pitch in hertz take their time to cross it. Lower lets notes begin softer, with the
 /// lows after the highs. Higher is more immediate, and at last the highest notes crack.
 pub(super) const CROSSES: f64 = 500.0;
@@ -346,28 +356,11 @@ pub(super) const TOUCH: f64 = 0.03;
 
 // Where it is heard.
 
-/// How far the lowest and the highest key are apart, in decibels between left and right, at half the
-/// width. More spreads the keyboard out.
-pub(super) const SPAN: f64 = 6.0;
-/// How far the partials spread around the place of their key. More is wider, and less clear about where
-/// the piano stands.
-pub(super) const SPREAD: f64 = 0.75;
-/// The span for one who sits in front of the piano, against that of the player. More makes the place of
-/// single keys clearer.
-pub(super) const FRONT_SPAN: f64 = 0.4;
-/// The same for the spread. Less blends more.
-pub(super) const FRONT_SPREAD: f64 = 0.75;
 /// How much of the strings and hammers themselves is heard close by, beside the soundboard, in decibels.
 /// More has more edge.
 pub(super) const CLOSE: f64 = -12.0;
 /// From where on in hertz. Lower sounds thinner.
 pub(super) const CLOSE_FROM: f64 = 2_500.0;
-/// From here on in hertz, highs are weaker from far away. Lower is duller.
-pub(super) const FAR_FROM: f64 = 1_200.0;
-/// By how many decibels. More sounds like the back of a hall.
-pub(super) const FAR_DULL: f64 = -14.0;
-/// What is left of the width from far away. Less is closer to a point.
-pub(super) const FAR_WIDTH: f64 = 0.35;
 
 // How loud it is.
 

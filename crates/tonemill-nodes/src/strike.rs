@@ -128,10 +128,10 @@ pub(crate) fn spread<S: Sample>(
 }
 
 /// The sound of one strike, as [`Strikes`] sees it.
-pub(crate) trait Strike<S> {
-    /// Adds the next samples to two channels, up to a control step of them, while neither the note nor
+pub(crate) trait Strike<S, const CHANNELS: usize = 2> {
+    /// Adds the next samples to its channels, up to a control step of them, while neither the note nor
     /// a parameter moves it any more. `memory` is memory for them.
-    fn add_rest(&mut self, sum: [&mut [S]; 2], memory: [&mut [S]; 3]);
+    fn add_rest(&mut self, sum: [&mut [S]; CHANNELS], memory: [&mut [S]; 3]);
 
     /// How loud it is, to find out which one gives way.
     fn level(&self) -> f64;
@@ -148,20 +148,20 @@ enum Stage {
     Fading(Envelope),
 }
 
-/// The sounds of all strikes, each in the place of its voice, and the sum of them in two channels.
+/// The sounds of all strikes, each in the place of its voice, and the sum of them in some channels.
 #[derive(Debug)]
-pub(crate) struct Strikes<T, S> {
+pub(crate) struct Strikes<T, S, const CHANNELS: usize = 2> {
     all: Box<[(T, Stage)]>,
     fades: Fades,
     /// The ends of sounds that lost their place in a flood.
-    tails: [Tail<S>; 2],
+    tails: [Tail<S>; CHANNELS],
     /// Memory for a control step: the sum, one sound that fades, and more for what computes them.
-    sum: [Box<[S]>; 2],
-    one: [Box<[S]>; 2],
+    sum: [Box<[S]>; CHANNELS],
+    one: [Box<[S]>; CHANNELS],
     memory: [Box<[S]>; 3],
 }
 
-impl<S: Sample, T: Strike<S>> Strikes<T, S> {
+impl<S: Sample, T: Strike<S, CHANNELS>, const CHANNELS: usize> Strikes<T, S, CHANNELS> {
     pub(crate) fn new(
         voices: &Voices,
         rate: SampleRate,
@@ -173,9 +173,9 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
         Self {
             all: places.map(|_| (make(), Stage::Ringing)).collect(),
             fades: Fades::new(rate, step),
-            tails: [(); 2].map(|()| Tail::new(rate)),
-            sum: [(); 2].map(memory),
-            one: [(); 2].map(memory),
+            tails: [(); CHANNELS].map(|()| Tail::new(rate)),
+            sum: [(); CHANNELS].map(memory),
+            one: [(); CHANNELS].map(memory),
             memory: [(); 3].map(memory),
         }
     }
@@ -240,14 +240,14 @@ impl<S: Sample, T: Strike<S>> Strikes<T, S> {
         }
     }
 
-    /// Computes the sum of so many samples of all voices, for both channels, and gives it with memory
-    /// for as many. `add` adds those of one sound to two channels, with the same memory.
+    /// Computes the sum of so many samples of all voices, for each channel, and gives it with memory
+    /// for as many. `add` adds those of one sound to the channels, with the same memory.
     pub(crate) fn compute(
         &mut self,
         voices: &Voices,
         samples: usize,
-        mut add: impl FnMut(&mut T, &Voice, [&mut [S]; 2], [&mut [S]; 3]),
-    ) -> ([&mut [S]; 2], [&mut [S]; 3]) {
+        mut add: impl FnMut(&mut T, &Voice, [&mut [S]; CHANNELS], [&mut [S]; 3]),
+    ) -> ([&mut [S]; CHANNELS], [&mut [S]; 3]) {
         let mut sum = parts(&mut self.sum, samples);
         silence(&mut sum);
         for (place, voice) in voices.sounding() {
@@ -330,8 +330,13 @@ impl Fades {
         }
     }
 
-    /// Fades the next samples of both channels. `levels` is memory for them.
-    fn process<S: Sample>(&self, fade: &mut Envelope, sound: [&mut [S]; 2], levels: &mut [S]) {
+    /// Fades the next samples of all channels. `levels` is memory for them.
+    fn process<S: Sample, const CHANNELS: usize>(
+        &self,
+        fade: &mut Envelope,
+        sound: [&mut [S]; CHANNELS],
+        levels: &mut [S],
+    ) {
         let levels = &mut levels[..sound[0].len()];
         fade.process(&self.rates, Line::new(0.0, 0.0, self.step), 0, levels);
         for channel in sound {

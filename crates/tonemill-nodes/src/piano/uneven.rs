@@ -11,8 +11,6 @@ pub(super) const BOARD_PITCH: u64 = 0;
 pub(super) const BOARD_LEVEL: u64 = 1;
 /// How easily the bridge moves the tone.
 pub(super) const BOARD_STRENGTH: u64 = 2;
-/// How far it is heard to the side.
-pub(super) const BOARD_SIDE: u64 = 3;
 
 /// On which side a string is heard that rings along, and how far.
 pub(super) const ALONG_SIDE: u64 = 20;
