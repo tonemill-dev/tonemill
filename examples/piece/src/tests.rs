@@ -8,7 +8,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use piece::{Content, Message, Moved, Plan, Player, graph, sounds};
 use tonemill::audio::AudioIo;
 use tonemill::control::Core;
 use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec, Owner, Target};
@@ -17,6 +16,8 @@ use tonemill::nodes::basic::gain;
 use tonemill::nodes::{self, reverb, sink, synthesizer};
 use tonemill::unit::{Decibels, Ratio};
 use tonemill::{Amount, Audio, Flicks, NoteAction, NoteId, Pitch, SampleRate, Transport};
+
+use crate::{Content, Message, Moved, Plan, Player, graph, sounds};
 
 /// Where high tones do not matter, so that minutes of music take seconds.
 const LOW: u32 = 16_000;

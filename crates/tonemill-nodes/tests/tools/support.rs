@@ -55,31 +55,54 @@ pub(crate) fn db(gain: f64) -> f64 {
 }
 
 /// The peaks of the sines that add up to this sound, as many of them as fit into half of its
-/// length, which has to be a power of two.
+/// length, which has to be a power of two, and 2 at least.
 pub(crate) fn spectrum(sound: &[f64]) -> Vec<f64> {
-    assert!(sound.len().is_power_of_two(), "{} samples", sound.len());
-    let scale = 2.0 / number(sound.len());
-    let waves = transform(sound.iter().map(|sample| (*sample, 0.0)).collect());
-    let half = waves.into_iter().take(sound.len() / 2);
+    let samples = sound.len();
+    assert!(
+        samples > 1 && samples.is_power_of_two(),
+        "{samples} samples"
+    );
+    let scale = 2.0 / number(samples);
+    let waves = transform(sound);
+    let half = waves.into_iter().take(samples / 2);
     half.map(|(real, imaginary)| (real * real + imaginary * imaginary).sqrt() * scale)
         .collect()
 }
 
-/// A Fourier transform of a power of two.
-fn transform(sound: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+/// A complex number on the unit circle, as its real and its imaginary part.
+pub(crate) fn turn(angle: f64) -> (f64, f64) {
+    (math::cos(angle), math::sin(angle))
+}
+
+/// The product of two complex numbers. With a turn, it turns the other one.
+pub(crate) fn product(one: (f64, f64), other: (f64, f64)) -> (f64, f64) {
+    (
+        one.0 * other.0 - one.1 * other.1,
+        one.0 * other.1 + one.1 * other.0,
+    )
+}
+
+/// A Fourier transform of a power of two, and 2 at least, from transforms of two samples to those of all.
+fn transform(sound: &[f64]) -> Vec<(f64, f64)> {
     let samples = sound.len();
-    if samples == 1 {
-        return sound;
-    }
-    let half = |offset| transform(sound.iter().skip(offset).step_by(2).copied().collect());
-    let (even, odd) = (half(0), half(1));
-    let mut waves = vec![(0.0, 0.0); samples];
-    for (place, (even, odd)) in even.into_iter().zip(odd).enumerate() {
-        let angle = -TAU * number(place) / number(samples);
-        let (cos, sin) = (math::cos(angle), math::sin(angle));
-        let turned = (odd.0 * cos - odd.1 * sin, odd.0 * sin + odd.1 * cos);
-        waves[place] = (even.0 + turned.0, even.1 + turned.1);
-        waves[place + samples / 2] = (even.0 - turned.0, even.1 - turned.1);
+    // The bits of each place in reverse: first all even ones, and so on within each half.
+    let unused = usize::BITS - samples.trailing_zeros();
+    let places = (0..samples).map(|place| place.reverse_bits() >> unused);
+    let mut waves: Vec<_> = places.map(|place| (sound[place], 0.0)).collect();
+    let turns = (0..samples / 2).map(|place| turn(-TAU * number(place) / number(samples)));
+    let turns: Vec<_> = turns.collect();
+    let mut half = 1;
+    while half < samples {
+        for both in waves.chunks_exact_mut(2 * half) {
+            let (even, odd) = both.split_at_mut(half);
+            let turns = turns.iter().step_by(samples / (2 * half));
+            for ((even, odd), turn) in even.iter_mut().zip(odd).zip(turns) {
+                let turned = product(*odd, *turn);
+                *odd = (even.0 - turned.0, even.1 - turned.1);
+                *even = (even.0 + turned.0, even.1 + turned.1);
+            }
+        }
+        half *= 2;
     }
     waves
 }
