@@ -361,7 +361,7 @@ pub(super) const TOUCH: f64 = 0.03;
 pub(super) const CLOSE: f64 = -12.0;
 /// From where on in hertz. Lower sounds thinner.
 pub(super) const CLOSE_FROM: f64 = 2_500.0;
-/// How much louder highs are in front of an upright whose panels are off, in decibels.
+/// How much louder highs are in front of an upright whose panels are off, in decibels, unless somebody changes it.
 pub(super) const OPEN: f64 = 6.0;
 
 // How loud it is.

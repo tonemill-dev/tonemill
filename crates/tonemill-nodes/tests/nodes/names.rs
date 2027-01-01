@@ -26,7 +26,7 @@ use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::noise::Noise;
-use tonemill_nodes::piano::{self, Piano};
+use tonemill_nodes::piano::{self, Panels, Piano};
 use tonemill_nodes::resonators::Resonators;
 use tonemill_nodes::reverb::Reverb;
 use tonemill_nodes::saturation::Saturation;
@@ -181,6 +181,33 @@ fn show<T: NodeType + Default>(values: &Values) -> Shown {
     }
 }
 
+/// A control that does nothing would only puzzle whoever moves it.
+#[test]
+fn a_piano_has_only_the_parameters_that_do_something() {
+    let has = |key: &str, values: Values| {
+        let node = describe_node(&Piano::default(), &values);
+        node.parameters().get(key).is_some()
+    };
+    for pairs in [1, 2] {
+        let values = Values::new().with(piano::PAIRS, pairs);
+        assert_eq!(has(piano::LINED_UP.name(), values), pairs == 2);
+    }
+    for kind in [
+        piano::Kind::Grand,
+        piano::Kind::TallUpright,
+        piano::Kind::SmallUpright,
+    ] {
+        for panels in [Panels::On, Panels::Off] {
+            let values = Values::new()
+                .with(piano::KIND, kind)
+                .with(piano::PANELS, panels);
+            let is_open = kind != piano::Kind::Grand && panels == Panels::Off;
+            let key = piano::BRIGHTNESS_WITHOUT_PANELS.name();
+            assert_eq!(has(key, values), is_open, "{kind:?}, {panels:?}");
+        }
+    }
+}
+
 /// Every node type, with settings that show all that it has.
 fn every_type() -> Vec<Shown> {
     let first = Values::new();
@@ -189,6 +216,10 @@ fn every_type() -> Vec<Shown> {
     let to_semitones = Values::new()
         .with(convert::FROM, Unit::Hertz)
         .with(convert::TO, Unit::Semitones);
+    let all_of_a_piano = Values::new()
+        .with(piano::KIND, piano::Kind::SmallUpright)
+        .with(piano::PAIRS, 2)
+        .with(piano::PANELS, Panels::Off);
     vec![
         show::<Source>(&first),
         show::<Sink>(&first),
@@ -215,7 +246,7 @@ fn every_type() -> Vec<Shown> {
         show::<Resonators>(&first),
         show::<Drums>(&first),
         show::<Noise>(&first),
-        show::<Piano>(&Values::new().with(piano::PAIRS, 2)),
+        show::<Piano>(&all_of_a_piano),
         show::<Struck>(&first),
         show::<Stream>(&first),
         show::<Surf>(&first),

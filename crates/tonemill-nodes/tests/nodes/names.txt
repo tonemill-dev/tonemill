@@ -256,6 +256,7 @@ piano, late by 0
   parameter "spread", for each of "pairs": 0 to 2 plain number, by 0.01 plain number; 0
   parameter "pattern", for each of "pairs": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "angle", for each of "pairs": 0 to 180 degrees, by 1 degrees; 110
+  parameter "brightness without panels": 0 to 12 decibels, by 0.1 decibels; 6
   parameter "lined up": off | on; on
 struck, late by 0
   input "notes": notes

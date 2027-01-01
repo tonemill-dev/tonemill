@@ -1713,6 +1713,62 @@ fn an_upright_without_panels_is_brighter() {
     assert_eq!(closed, open);
 }
 
+/// How much brighter it is can be chosen, down to as dark as with panels. A note that rings goes along without a leap, until
+/// it is as if that had always been so.
+#[test]
+fn brightness_without_panels_can_move() {
+    let off = |kind, place| {
+        let rig = of(kind).set(piano::PANELS, Panels::Off);
+        rig.with(piano::MICROPHONES, place)
+    };
+    let heard = |rig: Rig<f64>, [begin, end]: [f64; 2], key| {
+        let rig = rig
+            .with(piano::BRIGHTNESS_WITHOUT_PANELS, Decibels(begin))
+            .with(piano::DECAY, Plain(4.0));
+        let heard = rig.steps(3 * SECOND).run_with(&[], |step, time, control| {
+            let sent = match step {
+                0 => control.send_note(NODE, time, start(1, key, 0.7)),
+                100 => {
+                    control.send_value(NODE, piano::BRIGHTNESS_WITHOUT_PANELS, time, Decibels(end))
+                }
+                _ => return,
+            };
+            sent.expect("room");
+        });
+        heard.sound
+    };
+    for key in [48.0, 67.0, 88.0] {
+        let player = |strengths| heard(off(Kind::SmallUpright, Microphone::Player), strengths, key);
+        let [dark, moves, bright] = [[0.0, 0.0], [0.0, 12.0], [12.0, 12.0]].map(player);
+        for side in [0, 1] {
+            let from = |other: &[Vec<f64>], begin, long| {
+                let [moves, other] = [&moves, other].map(|sound| part(&sound[side], begin, long));
+                mean(&without(moves, other)) - mean(other)
+            };
+            let begins = from(&dark, 0.067, 0.01);
+            assert!(begins < -40.0, "key {key}, it leaps: {begins}");
+            let ends = from(&bright, 2.7, 0.3);
+            assert!(ends < -40.0, "key {key}, in the end: {ends}");
+        }
+        let highs = [dark, player([6.0, 6.0]), bright].map(|sound| {
+            let mut sound = both(&sound.try_into().expect("stereo"));
+            cut(&mut sound, FilterKind::LowCut, 2_000.0);
+            mean(&sound)
+        });
+        assert!(
+            highs[0] + 1.0 < highs[1] && highs[1] + 1.0 < highs[2],
+            "key {key}: {highs:?}"
+        );
+    }
+    let with_panels = of(Kind::SmallUpright).with(piano::MICROPHONES, Microphone::Player);
+    let notes = [(0, start(1, 67.0, 0.7))];
+    let none = off(Kind::SmallUpright, Microphone::Player)
+        .with(piano::BRIGHTNESS_WITHOUT_PANELS, Decibels(0.0));
+    assert_eq!(sides(with_panels, 0.5, &notes), sides(none, 0.5, &notes));
+    let behind = |strengths| heard(off(Kind::SmallUpright, Microphone::Behind), strengths, 67.0);
+    assert_eq!(behind([0.0, 0.0]), behind([0.0, 12.0]));
+}
+
 /// Microphones that are further apart hear more of a difference, in every place.
 #[test]
 fn more_spread_is_wider() {

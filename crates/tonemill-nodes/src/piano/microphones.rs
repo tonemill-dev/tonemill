@@ -137,6 +137,8 @@ pub(super) struct Placed {
     pub(super) pattern: f64,
     /// How many degrees apart they face.
     pub(super) angle: f64,
+    /// How many times as loud highs are in front of the piano as with its panels on.
+    pub(super) open: f64,
 }
 
 impl Placed {
@@ -149,6 +151,7 @@ impl Placed {
             spread: 0.0,
             pattern: CARDIOID,
             angle: CROSSED,
+            open: 1.0,
         }
     }
 
@@ -466,8 +469,6 @@ pub(super) fn lows(hertz: f64, back: Point, rate: SampleRate) -> Point {
 #[derive(Debug)]
 pub(super) struct Microphones {
     case: &'static Case,
-    /// How many times as loud highs are in front of the piano as with its panels on.
-    open: f64,
     rate: f64,
     pub(super) pace: Pace,
     placed: Placed,
@@ -501,10 +502,9 @@ pub(super) struct Microphones {
 }
 
 impl Microphones {
-    /// `open` is how many times as loud highs are in front of the piano as with its panels on. `tones` are those of the
-    /// soundboard, each with its pitch in hertz and its level.
+    /// `tones` are those of the soundboard, each with its pitch in hertz and its level.
     pub(super) fn new(
-        (case, open): (&'static Case, f64),
+        case: &'static Case,
         rate: SampleRate,
         step: ControlStep,
         tones: &[[f64; 2]],
@@ -513,7 +513,6 @@ impl Microphones {
     ) -> Self {
         let mut all = Self {
             case,
-            open,
             rate: f64::from(rate.hz()),
             pace: Pace::new(rate, step),
             placed,
@@ -708,7 +707,7 @@ impl Microphones {
         // What panels hold back is heard in front of them, and not behind the soundboard or over the open top.
         let front = positions.map(|[_, _, z]| {
             let [from, to] = PANELS_AT;
-            1.0 + (self.open - 1.0) * math::clamp((z - from) / (to - from), 0.0, 1.0)
+            1.0 + (self.placed.open - 1.0) * math::clamp((z - from) / (to - from), 0.0, 1.0)
         });
         for (highs, front) in
             (self.highs_to.iter_mut()).flat_map(|sides| sides.iter_mut().zip(front))
@@ -827,14 +826,9 @@ mod tests {
     }
 
     fn microphones(case: &'static Case, placed: Placed) -> Microphones {
-        with_highs(1.0, case, placed)
-    }
-
-    /// With highs so many times as loud in front of the piano.
-    fn with_highs(open: f64, case: &'static Case, placed: Placed) -> Microphones {
         let rate = SampleRate::new(48_000).expect("a valid rate");
         let step = ControlStep::for_rate(rate);
-        Microphones::new((case, open), rate, step, &tones(), placed, Arc::default())
+        Microphones::new(case, rate, step, &tones(), placed, Arc::default())
     }
 
     /// If they were, that region would be gone in mono, and a listener would not know where it is. Where one of them hears
@@ -980,7 +974,13 @@ mod tests {
     /// They come from behind the panels, as the highs of the soundboard do.
     #[test]
     fn panels_hold_back_strings_and_hammers_themselves() {
-        let close = |open| with_highs(open, &UPRIGHT, Placed::at(Microphone::Player)).close_to;
+        let close = |open| {
+            let placed = Placed {
+                open,
+                ..Placed::at(Microphone::Player)
+            };
+            microphones(&UPRIGHT, placed).close_to
+        };
         assert_eq!(close(2.0), close(1.0).map(|close| 2.0 * close));
     }
 
