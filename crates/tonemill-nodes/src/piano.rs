@@ -40,6 +40,10 @@ use crate::tools::{
 pub const NAME: &str = "piano";
 /// The setting for the kind of piano. It begins with the [`Grand`](Kind::Grand).
 pub const KIND: Key<Kind> = Key::new("kind");
+/// The setting for the panels of an upright. They begin [`On`](Panels::On). A grand has none, so there it changes nothing.
+///
+/// As with every setting, changing it silences what rings.
+pub const PANELS: Key<Panels> = Key::new("panels");
 /// The setting for how many notes ring at once, from 1 to 64. It begins at 32.
 pub const VOICES: Key<u32> = Key::new("voices");
 /// The setting for the rate at which the piano is computed. It begins as the quality says.
@@ -183,6 +187,18 @@ pub enum Kind {
     SmallUpright,
 }
 
+/// The panels of an upright [`Piano`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Panels {
+    /// Both are on. Only for microphones at the strings, the lower one is off.
+    #[default]
+    On,
+    /// The panels above and below the keys are off, and the lid is up. Microphones in front of the piano hear more of the
+    /// highs, and of strings and hammers themselves. Behind it nothing changes, and hardly anything over its top.
+    Off,
+}
+
 /// The rate at which a [`Piano`] is computed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -224,6 +240,10 @@ names! {
         Grand: "grand",
         TallUpright: "tall upright",
         SmallUpright: "small upright",
+    }
+    Panels {
+        On: "on",
+        Off: "off",
     }
     ComputingRate {
         ByQuality: "by quality",
@@ -287,6 +307,7 @@ pub struct Piano {
 #[derive(Debug, Clone)]
 pub struct Settings {
     kind: Kind,
+    panels: Panels,
     voices: u32,
     pairs: u32,
     computing_rate: ComputingRate,
@@ -308,6 +329,11 @@ impl NodeType for Piano {
             KIND,
             "What kind of piano it is, from a grand to a small upright with a rough bass and slow dampers.",
             Kind::default(),
+        )?;
+        let panels = Description::choice(
+            PANELS,
+            "Whether the panels of an upright are on or off, where off is brighter, and a grand has none.",
+            Panels::default(),
         )?;
         let voices = Description::whole(
             VOICES,
@@ -333,12 +359,14 @@ impl NodeType for Piano {
             voices,
             computing_rate,
             pairs,
+            panels,
         ])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
             kind: settings.get(KIND)?,
+            panels: settings.get(PANELS)?,
             voices: settings.get(VOICES)?,
             pairs: settings.get(PAIRS)?,
             computing_rate: settings.get(COMPUTING_RATE)?,
@@ -614,6 +642,10 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
             Kind::SmallUpright => small,
         };
         let instrument = instruments.get(rate, || Instrument::<S>::new(body, rate));
+        let open = match (settings.kind, settings.panels) {
+            (Kind::Grand, _) | (_, Panels::On) => 1.0,
+            (_, Panels::Off) => math::db_to_gain(numbers::OPEN),
+        };
         let along = Along::new(body);
         let along_banks = along.banks(Tuned::USUAL, rate);
         let pairs = (0..settings.pairs).map(|pair| {
@@ -622,7 +654,7 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
                 start,
                 [half.is_some(), PAIRS > 1],
                 (rate, step),
-                &instrument,
+                (&instrument, open),
             )
         });
         let mut running = Self {
@@ -891,7 +923,7 @@ impl<S: Sample> Pair<S> {
         start: &Start<'_>,
         [is_raised, has_other]: [bool; 2],
         (rate, step): (SampleRate, ControlStep),
-        instrument: &Instrument<S>,
+        (instrument, open): (&Instrument<S>, f64),
     ) -> Result<Self, NodeError> {
         let placed = Placed::at(BEGINS_AT[pair as usize]);
         let mut all = Self {
@@ -908,7 +940,7 @@ impl<S: Sample> Pair<S> {
                 angle: start.place(ANGLE.at(pair))?,
             },
             microphones: Microphones::new(
-                instrument.body.case,
+                (instrument.body.case, open),
                 rate,
                 step,
                 &instrument.levels,

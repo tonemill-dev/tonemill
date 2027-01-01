@@ -366,7 +366,7 @@ impl Board {
         let heard = |levels: &[[f64; 2]]| {
             let usual = Placed::at(Microphone::default());
             let step = ControlStep::for_rate(rate);
-            Microphones::new(body.case, rate, step, levels, usual, Arc::default())
+            Microphones::new((body.case, 1.0), rate, step, levels, usual, Arc::default())
         };
         let microphones = heard(&all);
         for (tone, heard) in tones.iter_mut().zip(&microphones.tones) {

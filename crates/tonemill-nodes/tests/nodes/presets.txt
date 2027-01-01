@@ -88,6 +88,8 @@ piano
   out-of-tune
   shimmer
   small-and-thin
+  small-upright-open
+  small-upright-open-with-felt
   soft-and-close
   strings-and-crook
   top-and-back

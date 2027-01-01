@@ -447,6 +447,10 @@ const LEANS: f64 = 0.5;
 /// From here on in hertz, highs come from the place of a key.
 pub(super) const HIGHS_FROM: f64 = 1_500.0;
 
+/// So far from its soundboard an upright has its panels, in meters: a little of them counts from the first number on, and
+/// all from the second one on.
+const PANELS_AT: [f64; 2] = [0.1, 0.3];
+
 /// How fast a filter with one pole follows, with each sample.
 pub(super) fn follows(hertz: f64, rate: SampleRate) -> f64 {
     1.0 - math::exp(-TAU * hertz / f64::from(rate.hz()))
@@ -462,6 +466,8 @@ pub(super) fn lows(hertz: f64, back: Point, rate: SampleRate) -> Point {
 #[derive(Debug)]
 pub(super) struct Microphones {
     case: &'static Case,
+    /// How many times as loud highs are in front of the piano as with its panels on.
+    open: f64,
     rate: f64,
     pub(super) pace: Pace,
     placed: Placed,
@@ -495,9 +501,10 @@ pub(super) struct Microphones {
 }
 
 impl Microphones {
-    /// `tones` are those of the soundboard, each with its pitch in hertz and its level.
+    /// `open` is how many times as loud highs are in front of the piano as with its panels on. `tones` are those of the
+    /// soundboard, each with its pitch in hertz and its level.
     pub(super) fn new(
-        case: &'static Case,
+        (case, open): (&'static Case, f64),
         rate: SampleRate,
         step: ControlStep,
         tones: &[[f64; 2]],
@@ -506,6 +513,7 @@ impl Microphones {
     ) -> Self {
         let mut all = Self {
             case,
+            open,
             rate: f64::from(rate.hz()),
             pace: Pace::new(rate, step),
             placed,
@@ -697,11 +705,17 @@ impl Microphones {
         self.first = math::min(first, LATEST) * self.rate;
         // Highs are as loud on the average wherever the microphones are.
         let usual = loud / number(2 * KEYS);
-        for highs in self.highs_to.iter_mut().flatten() {
-            *highs = *highs / usual - 1.0;
+        // What panels hold back is heard in front of them, and not behind the soundboard or over the open top.
+        let front = positions.map(|[_, _, z]| {
+            let [from, to] = PANELS_AT;
+            1.0 + (self.open - 1.0) * math::clamp((z - from) / (to - from), 0.0, 1.0)
+        });
+        for (highs, front) in
+            (self.highs_to.iter_mut()).flat_map(|sides| sides.iter_mut().zip(front))
+        {
+            *highs = *highs / usual * front - 1.0;
         }
 
-        // What a lid or a case takes from a tone on its way to a microphone would be one more factor here.
         let mut power = 0.0;
         for (to, tone) in self.to.iter_mut().zip(&self.patterns) {
             // All sound comes from the piano, which is ahead.
@@ -730,9 +744,10 @@ impl Microphones {
             math::min(1.9 * flat * flat / (square + FAR * FAR), 1.0)
         });
         let [from, to, along, high] = self.case.hammers;
-        self.close_to = positions.map(|[x, y, z]| {
+        self.close_to = from_fn(|side| {
+            let [x, y, z] = positions[side];
             let near = length([x - math::clamp(x, from, to), y - along, z - high]) / 0.35;
-            1.0 / (1.0 + near * near)
+            front[side] / (1.0 + near * near)
         });
         let [left, right] = positions;
         let apart = length(from_fn(|axis| right[axis] - left[axis]));
@@ -812,9 +827,14 @@ mod tests {
     }
 
     fn microphones(case: &'static Case, placed: Placed) -> Microphones {
+        with_highs(1.0, case, placed)
+    }
+
+    /// With highs so many times as loud in front of the piano.
+    fn with_highs(open: f64, case: &'static Case, placed: Placed) -> Microphones {
         let rate = SampleRate::new(48_000).expect("a valid rate");
         let step = ControlStep::for_rate(rate);
-        Microphones::new(case, rate, step, &tones(), placed, Arc::default())
+        Microphones::new((case, open), rate, step, &tones(), placed, Arc::default())
     }
 
     /// If they were, that region would be gone in mono, and a listener would not know where it is. Where one of them hears
@@ -955,6 +975,13 @@ mod tests {
         for (grand, upright) in grand.iter().zip(upright) {
             assert!(grand[1] < upright[1] - 0.3 && grand[2] < upright[2]);
         }
+    }
+
+    /// They come from behind the panels, as the highs of the soundboard do.
+    #[test]
+    fn panels_hold_back_strings_and_hammers_themselves() {
+        let close = |open| with_highs(open, &UPRIGHT, Placed::at(Microphone::Player)).close_to;
+        assert_eq!(close(2.0), close(1.0).map(|close| 2.0 * close));
     }
 
     /// What gets louder or softer in a new place does so within some tenths of a second, not at once.
