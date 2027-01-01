@@ -5,7 +5,7 @@
 
 use tonemill_core::chance::Chance;
 
-use super::grand;
+use super::numbers::Body;
 
 pub(super) const BOARD_PITCH: u64 = 0;
 pub(super) const BOARD_LEVEL: u64 = 1;
@@ -28,6 +28,6 @@ pub(super) const APART: u64 = 6;
 ///
 /// It follows from no seed of the session: one gets to know a piano, and it does not change with the
 /// piece.
-pub(super) fn by_chance(name: u64, what: u64) -> f64 {
-    2.0 * Chance::new(grand::SEED).of(name).of(what).share() - 1.0
+pub(super) fn by_chance(body: &Body, name: u64, what: u64) -> f64 {
+    2.0 * Chance::new(body.seed).of(name).of(what).share() - 1.0
 }

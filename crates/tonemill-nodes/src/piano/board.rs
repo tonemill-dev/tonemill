@@ -5,7 +5,8 @@ use std::f64::consts::{PI, TAU};
 use tonemill_core::{Sample, SampleRate, math};
 
 use super::four::{BLOCK, FOURS, Four, LANES, Lanes, Points};
-use super::{grand, uneven};
+use super::numbers::Body;
+use super::{numbers, uneven};
 use crate::tools::{Memory, Point, number};
 
 /// The level at which nobody hears tones any more: -120 dB.
@@ -260,7 +261,7 @@ impl Crossing {
         /// At a sample rate without this pitch, what crosses would grow without end.
         const HIGHEST: f64 = 0.45;
 
-        let crosses = math::min(grand::CROSSES / f64::from(rate.hz()), HIGHEST);
+        let crosses = math::min(numbers::CROSSES / f64::from(rate.hz()), HIGHEST);
         let slope = math::tan(PI * crosses);
         (slope - 1.0) / (slope + 1.0)
     }
@@ -304,6 +305,7 @@ impl Crossing {
 /// knock its body.
 #[derive(Debug)]
 pub(super) struct Board {
+    pub(super) body: &'static Body,
     rate: SampleRate,
     tones: Box<[BoardTone]>,
 }
@@ -320,18 +322,18 @@ struct BoardTone {
 }
 
 impl Board {
-    pub(super) fn new(rate: SampleRate) -> Self {
+    pub(super) fn new(body: &'static Body, rate: SampleRate) -> Self {
         let highest = highest(rate);
         let mut tones = Vec::new();
-        let mut place = grand::LOWEST;
+        let mut place = numbers::LOWEST;
         for index in 0_u32.. {
-            let apart = math::max(grand::SPACING, grand::CLOSEST * place);
+            let apart = math::max(numbers::SPACING, numbers::CLOSEST * place);
             if place > highest {
                 break;
             }
-            let of = |what| uneven::by_chance(u64::from(index), what);
-            let hertz = place + 0.5 * grand::SCATTER * apart * of(uneven::BOARD_PITCH);
-            let loss = grand::BOARD_LOSS + grand::BOARD_LOSS_RISES * hertz;
+            let of = |what| uneven::by_chance(body, u64::from(index), what);
+            let hertz = place + 0.5 * numbers::SCATTER * apart * of(uneven::BOARD_PITCH);
+            let loss = numbers::BOARD_LOSS + numbers::BOARD_LOSS_RISES * hertz;
             // So that all pitches are as loud on the average. All swing the same way at first, as at the
             // bridge of a real board. If some went the other way, there would be pitches at which they
             // cancel, and a note there would fade and come back before it rings steadily.
@@ -345,12 +347,13 @@ impl Board {
                 turn: turn(hertz, loss, rate),
                 gains: [
                     level,
-                    level * side * (2.0 + of(uneven::BOARD_SIDE)) * grand::SPREAD,
+                    level * side * (2.0 + of(uneven::BOARD_SIDE)) * numbers::SPREAD,
                 ],
             });
             place += apart;
         }
         let mut board = Self {
+            body,
             rate,
             tones: tones.into(),
         };
@@ -391,6 +394,23 @@ impl Board {
             }
         }
         sum
+    }
+
+    /// What the board as a whole gives of a pitch in hertz, beside all that is uneven about it.
+    pub(super) fn colors(&self, hertz: f64) -> f64 {
+        let around = |[decibels, at]: [f64; 2]| {
+            let away = math::log2(hertz / at) / numbers::BOARD_WIDE;
+            decibels * math::exp(-away * away)
+        };
+        let below = self.body.board_from / hertz;
+        let below = below * below * below * below;
+        math::db_to_gain(around(self.body.board_bass) + around(self.body.board_dip)) / (1.0 + below)
+    }
+
+    /// How much more than usual it takes from a tone that lasts, at a pitch in hertz.
+    pub(super) fn ends(&self, hertz: f64) -> f64 {
+        let away = math::log2(hertz / self.body.board_bass[1]) / numbers::BOARD_WIDE;
+        1.0 + self.body.lasting_bell * math::exp(-away * away)
     }
 
     /// How easily the bridge moves at a pitch in hertz, against its average, and how far that is behind.

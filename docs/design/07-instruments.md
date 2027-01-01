@@ -69,7 +69,7 @@ In `crates/tonemill-nodes/src`:
 | `synthesizer.rs`, `struck.rs`, `piano.rs`, `drums.rs`, `tuned_noise.rs`, `additive.rs` | One instrument each, with a folder for its parts |
 | `noise.rs` | The node for noise |
 | `surf.rs` | The node for the surf, with a folder for its waves and its filters |
-| `struck/materials.rs`, `piano/grand.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
+| `struck/materials.rs`, `piano/numbers.rs`, `drums/kit.rs` | What the materials, the piano and the drums are, as numbers. To tune a sound, nothing else has to be read |
 | `synthesizer/breath.rs` | The noise that air adds to a tone |
 | `presets.rs` in the folder of each instrument that has presets | Its presets. Most effects have such a file as well |
 | `piano/strings.rs`, `piano/board.rs`, `piano/sound.rs` | The keys with their strings and hammers, the soundboard, and the sound of one note |
@@ -176,6 +176,8 @@ The materials follow recordings in the public domain, which the file of numbers 
 
 ### Piano
 
+A grand, a tall upright and a small upright are kinds of one node, chosen by a setting. All of them are computed in the same way from different numbers: how stiff the thick strings are, how soft the hammers, how much the soundboard takes from the strings and what it gives of low and high tones, how loud the knock is, and how fast the dampers. A grand has a deep bass that rings for long. A tall upright has less of the lowest tones. A small one has softer hammers, and a rough bass with more of their knock. The dampers of both are slower.
+
 A hammer of felt meets the strings of a key, is pressed and is thrown back. How long that takes decides which partials sound, so soft notes are dark without a filter. This is computed once for each key at some strengths, and a strike lies between two of them. Below a certain strength, strikes get darker by less and less. With softer felt still, the high keys would be a thump without a tone. What the hammer pushes also goes through key and frame into the soundboard: that is the knock. It gets weaker towards the top, as hammers and strings get lighter, so one hears it as a part of each note and not beside it.
 
 Each partial is a pair of tones that lose their sound to the bridge, fast and slowly, and a weak one that lasts. All notes go through one soundboard, a bank of tones that all start in the same direction, as otherwise soft notes would fade and come back. It makes keys and partials uneven, always in the same way: a piano belongs to no seed. On a real piano each string meets it at a place of its own. Here the partials of a key are turned by an angle that grows with the key. Without that, notes with partials in common would take them from each other, most of all octaves.
@@ -184,11 +186,13 @@ With the sustain pedal, a second bank stands for the other strings. They belong 
 
 Switches and notation programs change the pedal in a few hundredths of a second, in which dampers hardly begin. So a pedal that jumps from fully down to fully up is a change, whatever follows. What only the pedal held fades until it is silent, with all that rings along. So do notes whose keys go up before the pedal is down again, while dampers would still be at work. This belongs to each note: one whose key is held until then is caught, and rings on. Everything else is followed as it is, half a pedal too, and any way through the places between, as pianists lift the pedal a little or briefly to thin a sound. A parameter turns it off.
 
-The hardness of the felt, the noise of the hammer and the depth of velocity act at the strike. Timbre begins when the hammer has left the strings, and gets to where it is to be within some milliseconds.
+Many uprights can let a strip of felt down between hammers and strings. Here a parameter does it for every kind, from none to twice as thick as usual. It makes the hammers softer and the notes quieter, and the knock goes along. Hard strikes are brighter than soft ones, and a second parameter says how much, from none to about twice what recorded grands have. Half of its way is usual. It leaves the level alone, and a strike of middle strength keeps its color.
+
+The hardness of the felt, the noise of the hammer, the strip of felt and what velocity does act at the strike. Timbre begins when the hammer has left the strings, and gets to where it is to be within some milliseconds.
 
 The C in the middle is in the middle, in the attack and after it. Seat, distance and width say from where one hears the piano, and in mono nothing is lost.
 
-What is computed of the keys follows from the rate at which the piano is computed and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables. The first piano at a computing rate takes much longer to make than any other node, so long that the sound can stop where one thread makes nodes and computes sound, as in a browser. There an application prepares an edit with a piano before the music begins, and drops it.
+What is computed of the keys follows from the kind of piano, the rate at which it is computed and the type of the samples alone. The node type holds it, as that of the synthesizer holds its tables. The first piano of a kind at a computing rate takes much longer to make than any other node, so long that the sound can stop where one thread makes nodes and computes sound, as in a browser. There an application prepares an edit with a piano before the music begins, and drops it.
 
 A piano has nothing to give above 9.5 kHz, so it can be computed at half the rate of the session, for much less work, and a filter raises its sound to the whole rate. The setting *computing rate* follows the quality unless somebody fixes it at half or whole: *render* takes the whole rate, and *draft* takes half, as does any profile with reduced fidelity. Half of 96 kHz is 48 kHz, and half of 44.1 kHz just holds all partials. Half of 32 kHz would not, so there the piano keeps the whole rate, as it does where a rate or a control step cannot be halved. At half the rate the highs are a trace louder, and notes begin at every other sample. The filter has minimum phase, as that of the synthesizer has: at the usual rates the sound comes about a tenth of a millisecond later, and the highest partials two to four times as late. The piano gives 0 as its latency, as this is no single number of samples, and too little to be heard. All parameters act in front of the filter, so a curve still meets the notes that it is drawn for. A higher rate than that of the session would change next to nothing, so there is none.
 

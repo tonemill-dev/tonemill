@@ -7,8 +7,8 @@ use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
 use super::Now;
 use super::board::{highest, turn};
 use super::four::{BLOCK, Four, LANES, Lanes};
-use super::grand;
-use super::strings::{Grand, Key, PARTIALS, Part, QUIET, Shared, Stroke, TONES, hertz, wider};
+use super::numbers;
+use super::strings::{Instrument, Key, PARTIALS, Part, QUIET, Shared, Stroke, TONES, hertz, wider};
 use crate::strike::{Loudness, Strike, pressed};
 use crate::tools::{Point, TIMES, number, whole};
 
@@ -56,7 +56,7 @@ impl Motion {
         const GONE: f64 = 2_000.0;
         let hertz = part.ratio * self.hertz;
         let gone = if hertz > highest(rate) { GONE } else { 0.0 };
-        let damped = self.damped * (1.0 + hertz / grand::RELEASE_DARKENS);
+        let damped = self.damped * (1.0 + hertz / numbers::RELEASE_DARKENS);
         turn(hertz, part.loss / self.decay + damped + gone - grows, rate)
     }
 }
@@ -226,7 +226,7 @@ pub(super) struct Sound<S> {
     rate: SampleRate,
     /// The samples in a control step.
     step: usize,
-    grand: Shared<S>,
+    instrument: Shared<S>,
     /// Its key, and how the hammer struck it.
     key: usize,
     stroke: Option<Stroke>,
@@ -267,11 +267,11 @@ pub(super) struct Sound<S> {
 }
 
 impl<S: Sample> Sound<S> {
-    pub(super) fn new(rate: SampleRate, step: ControlStep, grand: Shared<S>) -> Self {
+    pub(super) fn new(rate: SampleRate, step: ControlStep, instrument: Shared<S>) -> Self {
         Self {
             rate,
             step: step.samples(),
-            grand,
+            instrument,
             key: 0,
             stroke: None,
             knock: 0.0,
@@ -303,7 +303,7 @@ impl<S: Sample> Sound<S> {
     }
 
     fn key(&self) -> &Key<S> {
-        self.grand.key(self.key)
+        self.instrument.key(self.key)
     }
 
     pub(super) fn release(&mut self) {
@@ -346,7 +346,7 @@ impl<S: Sample> Sound<S> {
     /// Starts a note at a sample.
     pub(super) fn strike(&mut self, note: &Note, now: &Now, sample: u64) {
         self.pitch = note.pitch(sample).semitones();
-        self.key = Grand::<S>::nearest(self.pitch + now.tuning);
+        self.key = Instrument::<S>::nearest(self.pitch + now.tuning);
         self.is_released = false;
         self.dampers = Dampers::WithPedal;
         self.touched_until = 0;
@@ -370,7 +370,7 @@ impl<S: Sample> Sound<S> {
             return;
         }
         let key = self.key();
-        let stroke = key.stroke(velocity, now.hardness);
+        let stroke = key.stroke(velocity, now.hammer);
         // What is left of the lean of the soundboard is taken away, so that each key is in its place.
         let place = math::tanh(key.place() * now.seat.span() * LN_10 / 40.0);
         let place = place / now.seat.spread();
@@ -382,7 +382,7 @@ impl<S: Sample> Sound<S> {
 
     /// Lets the tones begin, unheard until the onset is over.
     fn start_tones(&mut self, stroke: &Stroke) {
-        let key = self.grand.key(self.key);
+        let key = self.instrument.key(self.key);
         let levels = key.parts.iter().map(|part| key.start(stroke, part).level());
         let strongest = levels.fold(0.0, math::max);
         for (index, part) in (0..).zip(&key.parts) {
@@ -429,7 +429,7 @@ impl<S: Sample> Sound<S> {
             0.0
         };
         let touched = if causes.is_touched {
-            TIMES / grand::STRUCK_AGAIN
+            TIMES / numbers::STRUCK_AGAIN
         } else {
             0.0
         };
@@ -439,7 +439,7 @@ impl<S: Sample> Sound<S> {
             damped: released + touched + TIMES * pressed(now.pressure * causes.pressure),
             loudness: Loudness::new(
                 [self.struck, hertz],
-                now.timbre * grand::TIMBRE * (causes.timbre - 0.5),
+                now.timbre * numbers::TIMBRE * (causes.timbre - 0.5),
             ),
         }
     }
@@ -468,7 +468,7 @@ impl<S: Sample> Sound<S> {
         self.gains.go(to, ahead, self.step, self.rate);
         self.motion = motion;
         self.settle();
-        let parts = &self.grand.key(self.key).parts;
+        let parts = &self.instrument.key(self.key).parts;
         for (tone, part) in self.parts[..self.count].iter().enumerate() {
             let group = &mut self.groups[tone / LANES];
             if !group.is_silent {
@@ -517,7 +517,7 @@ impl<S: Sample> Strike<S> for Sound<S> {
         force.fill(S::ZERO);
         let mut rings_from = 0;
         if let Some(stroke) = &self.stroke {
-            let key = self.grand.key(self.key);
+            let key = self.instrument.key(self.key);
             let [onset, end] = key.lasts();
             key.add_onset(stroke, self.passed, self.knock, force);
             rings_from = onset.saturating_sub(self.passed).min(force.len());

@@ -123,6 +123,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("shimmer", "High bells"),
         ],
         headings: &[
+            ("kind", "Piano"),
             ("voices", "Notes and level"),
             ("sustain pedal", "Ringing"),
             ("hardness", "Hammers"),
@@ -132,6 +133,7 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("pressure", PRESSED_KEYS),
             ("seat", "Where one listens"),
             ("level", "Notes and level"),
+            ("velocity to brightness", "Hammers"),
         ],
     },
     Instrument {
