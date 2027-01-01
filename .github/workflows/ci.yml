@@ -13,6 +13,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "3"
+  # Nobody runs a debugger here, and leaving its data out makes building the tests faster. A panic
+  # still names its line.
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 permissions:
   contents: read
@@ -28,17 +31,12 @@ jobs:
       # Rust release adds a lint.
       - uses: dtolnay/rust-toolchain@1.100
         with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
       # What each part does is in `xtask/src/parts.rs`.
       - run: cargo xtask check format
       - run: cargo xtask check forbidden examples instructions
-      - run: cargo xtask check lints
       - run: cargo xtask check tests
-      - run: cargo xtask check docs
-      - run: cargo xtask check wasm-build
-      - run: cargo xtask check package
 
   wasm:
     name: Tests in WASM
@@ -67,15 +65,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask check platform-tests
 
-  reports:
-    name: Reports
+  # What is built otherwise than for the tests, so that they do not wait for it.
+  builds:
+    name: Lints, documentation and pages
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100
         with:
-          targets: wasm32-wasip1
+          components: clippy
+          targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:
@@ -84,6 +84,10 @@ jobs:
           cache-dependency-path: |
             docs/reports/package-lock.json
             examples/preset-browser/package-lock.json
+      - run: cargo xtask check lints
+      - run: cargo xtask check docs
+      - run: cargo xtask check wasm-build
+      - run: cargo xtask check package
       - run: cargo xtask check reports
       - run: cargo xtask check preset-browser
 
@@ -91,7 +95,7 @@ jobs:
   # as passed.
   ci:
     name: CI
-    needs: [check, wasm, arm, reports]
+    needs: [check, wasm, arm, builds]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
