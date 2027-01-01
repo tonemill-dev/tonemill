@@ -68,17 +68,29 @@ noise
   waves-on-a-shore
   wind-in-trees
 piano
+  after-midnight
+  at-the-bench
+  back-of-the-board
   bright-edge
   deep-and-huge
   dry-and-short
   endless
+  felt-grand
+  felt-upright
   from-the-hall
+  hammers-and-hall
+  living-room
+  lower-panel-off
   muted-strings
   narrow-and-even
+  on-the-stage
+  open-top
   out-of-tune
   shimmer
   small-and-thin
   soft-and-close
+  strings-and-crook
+  top-and-back
   under-the-lid
 reverb
   cathedral
