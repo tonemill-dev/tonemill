@@ -14,7 +14,7 @@ use tonemill_core::{
 };
 use tonemill_nodes::additive::{self, Additive};
 use tonemill_nodes::drums::{self, Drums};
-use tonemill_nodes::piano::{self, ComputingRate, Kind, Piano};
+use tonemill_nodes::piano::{self, ComputingRate, Kind, Panels, Piano};
 use tonemill_nodes::resonators::{self, Resonators};
 use tonemill_nodes::struck::{self, Material, Struck};
 use tonemill_nodes::synthesizer::{self, Synthesizer};
@@ -63,6 +63,13 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         ("piano with two pairs of microphones", |session| {
             piano(session).set(piano::PAIRS, 2)
         }),
+        (
+            "piano as an upright without panels, with two pairs of microphones",
+            |session| {
+                let upright = piano(session).set(piano::KIND, Kind::SmallUpright);
+                upright.set(piano::PANELS, Panels::Off).set(piano::PAIRS, 2)
+            },
+        ),
         ("struck", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
         }),
@@ -269,7 +276,7 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 20] = [
+const DIGESTS: [&str; 21] = [
     "piano: 8F1227F775A51304",
     "piano with two voices: BF6ED56E343C4FB1",
     "piano at half the rate: 25A22C62F4F1CEA4",
@@ -277,6 +284,7 @@ const DIGESTS: [&str; 20] = [
     "piano with loose timing: DB3DA7D6C61AB0A2",
     "piano with loose timing at half the rate: 1F02AC9CD18CC949",
     "piano with two pairs of microphones: 40A3D7E8168E51DE",
+    "piano as an upright without panels, with two pairs of microphones: C9AD8D603CF72A10",
     "struck: 0234BEEF4F2DE0AD",
     "struck with two voices: 85450C3B0E5B3056",
     "struck with partials that build up: B62531BB695BD821",

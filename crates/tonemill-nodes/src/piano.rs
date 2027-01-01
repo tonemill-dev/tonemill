@@ -42,7 +42,8 @@ pub const NAME: &str = "piano";
 pub const KIND: Key<Kind> = Key::new("kind");
 /// The setting for the panels of an upright. They begin [`On`](Panels::On). A grand has none, so there it changes nothing.
 ///
-/// As with every setting, changing it silences what rings.
+/// As with every setting, changing it silences what rings. How much brighter a piano is without them is up to
+/// [`BRIGHTNESS_WITHOUT_PANELS`].
 pub const PANELS: Key<Panels> = Key::new("panels");
 /// The setting for how many notes ring at once, from 1 to 64. It begins at 32.
 pub const VOICES: Key<u32> = Key::new("voices");
@@ -171,6 +172,14 @@ pub const PATTERN: Key<Ratio> = Key::new("pattern");
 /// The parameter for how far the microphones of a pair face away from each other, from 0 to 180 degrees. It begins at 110,
 /// which is usual for two crossed cardioids. With a [`PATTERN`] of 0 it changes nothing.
 pub const ANGLE: Key<Degrees> = Key::new("angle");
+/// The parameter for how much louder the highs of an upright are without its [`PANELS`], and its strings and hammers
+/// themselves, from 0 to 12 dB. It begins at 6, and is there only if the panels are off and the piano is no grand, which has
+/// none.
+///
+/// At 0 the piano sounds as with its panels on. More is louder in front of it as well, most of all for high keys. Only
+/// microphones in front of the soundboard hear all of it: behind it this changes nothing, and over the open top hardly
+/// anything, unless they are further away. Notes that ring follow it within some tenths of a second.
+pub const BRIGHTNESS_WITHOUT_PANELS: Key<Decibels> = Key::new("brightness without panels");
 /// The parameter for the level, from silence to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
 
@@ -195,7 +204,8 @@ pub enum Panels {
     #[default]
     On,
     /// The panels above and below the keys are off, and the lid is up. Microphones in front of the piano hear more of the
-    /// highs, and of strings and hammers themselves. Behind it nothing changes, and hardly anything over its top.
+    /// highs, and of strings and hammers themselves. So the piano is louder there, most of all its high keys. Behind it
+    /// nothing changes, and hardly anything over its top, unless they are further away.
     Off,
 }
 
@@ -313,6 +323,13 @@ pub struct Settings {
     computing_rate: ComputingRate,
 }
 
+impl Settings {
+    /// Whether it is an upright whose panels are off.
+    fn has_no_panels(&self) -> bool {
+        self.kind != Kind::Grand && self.panels == Panels::Off
+    }
+}
+
 impl NodeType for Piano {
     type Settings = Settings;
 
@@ -377,6 +394,12 @@ impl NodeType for Piano {
         let parameters = parameters()?
             .into_iter()
             .chain(of_microphones(settings.pairs)?)
+            .chain(
+                settings
+                    .has_no_panels()
+                    .then(brightness_without_panels)
+                    .transpose()?,
+            )
             .chain((settings.pairs > 1).then(|| {
                 Description::switch(
                     LINED_UP,
@@ -506,6 +529,18 @@ fn parameters() -> Result<[Description; 17], NodeError> {
             0.0,
         )?,
     ])
+}
+
+/// The description of the parameter that is there only for an upright without panels.
+fn brightness_without_panels() -> Result<Description, DescriptionError> {
+    Description::number(
+        BRIGHTNESS_WITHOUT_PANELS,
+        "How much louder the highs of an upright are in front of it than with its panels on, which changes nothing \
+         behind it.",
+        Decibels(0.0)..=Decibels(12.0),
+        Decibels(numbers::OPEN),
+    )?
+    .in_steps_of(Decibels(0.1))
 }
 
 /// Where each of so many pairs begins.
@@ -642,10 +677,6 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
             Kind::SmallUpright => small,
         };
         let instrument = instruments.get(rate, || Instrument::<S>::new(body, rate));
-        let open = match (settings.kind, settings.panels) {
-            (Kind::Grand, _) | (_, Panels::On) => 1.0,
-            (_, Panels::Off) => math::db_to_gain(numbers::OPEN),
-        };
         let along = Along::new(body);
         let along_banks = along.banks(Tuned::USUAL, rate);
         let pairs = (0..settings.pairs).map(|pair| {
@@ -654,7 +685,7 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
                 start,
                 [half.is_some(), PAIRS > 1],
                 (rate, step),
-                (&instrument, open),
+                &instrument,
             )
         });
         let mut running = Self {
@@ -697,6 +728,10 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
             step,
             is_raised: half.is_some(),
             is_lined_up: (PAIRS > 1).then(|| start.place(LINED_UP)).transpose()?,
+            brightness_without_panels: settings
+                .has_no_panels()
+                .then(|| start.place(BRIGHTNESS_WITHOUT_PANELS))
+                .transpose()?,
             touch,
             offset: 0,
             now: Now::default(),
@@ -849,7 +884,7 @@ struct OfPair {
 }
 
 impl OfPair {
-    fn read<S: Sample>(&self, controls: &Controls<'_, S>) -> Placed {
+    fn read<S: Sample>(&self, controls: &Controls<'_, S>, open: f64) -> Placed {
         let plain = |place| controls.parameter::<Plain>(place).now.0;
         Placed {
             at: controls.parameter(self.at).now,
@@ -858,6 +893,7 @@ impl OfPair {
             spread: plain(self.spread),
             pattern: controls.parameter(self.pattern).now.0,
             angle: controls.parameter(self.angle).now.0,
+            open,
         }
     }
 }
@@ -923,7 +959,7 @@ impl<S: Sample> Pair<S> {
         start: &Start<'_>,
         [is_raised, has_other]: [bool; 2],
         (rate, step): (SampleRate, ControlStep),
-        (instrument, open): (&Instrument<S>, f64),
+        instrument: &Instrument<S>,
     ) -> Result<Self, NodeError> {
         let placed = Placed::at(BEGINS_AT[pair as usize]);
         let mut all = Self {
@@ -940,7 +976,7 @@ impl<S: Sample> Pair<S> {
                 angle: start.place(ANGLE.at(pair))?,
             },
             microphones: Microphones::new(
-                (instrument.body.case, open),
+                instrument.body.case,
                 rate,
                 step,
                 &instrument.levels,
@@ -963,10 +999,13 @@ impl<S: Sample> Pair<S> {
         Ok(all)
     }
 
-    /// Goes on to where the parameters say, or is there at once.
-    fn begin_step(&mut self, controls: &Controls<'_, S>, at_once: bool) {
+    /// Goes on to where the parameters say, or is there at once. `open` is as in [`Placed`].
+    fn begin_step(&mut self, controls: &Controls<'_, S>, open: f64, at_once: bool) {
         self.before = self.now();
-        if self.microphones.go(self.places.read(controls), at_once) {
+        if self
+            .microphones
+            .go(self.places.read(controls, open), at_once)
+        {
             self.hear_from_there();
             if at_once {
                 self.before = self.now();
@@ -1155,6 +1194,8 @@ struct Running<S, const PAIRS: usize, const CHANNELS: usize> {
     is_raised: bool,
     /// Whether all pairs hear a note at the same time, if there are more than one.
     is_lined_up: Option<Place<bool>>,
+    /// How much louder highs are in front of it than with panels, if it is an upright that has none.
+    brightness_without_panels: Option<Place<Decibels>>,
     /// The sample of the session's control step at which the next stretch begins.
     offset: usize,
     /// How many samples of the session a hammer touches strings that ring.
@@ -1290,8 +1331,11 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Node<S> for Running<S
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls, self.rate);
         self.offset = 0;
+        let open = self.brightness_without_panels.map_or(1.0, |place| {
+            math::db_to_gain(controls.parameter(place).now.0)
+        });
         for pair in &mut self.pairs {
-            pair.begin_step(controls, self.is_silent);
+            pair.begin_step(controls, open, self.is_silent);
         }
         let is_lined_up = self
             .is_lined_up
