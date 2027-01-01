@@ -17,7 +17,7 @@ use tonemill_nodes::drums::Drums;
 use tonemill_nodes::equalizer::Equalizer;
 use tonemill_nodes::limiter::Limiter;
 use tonemill_nodes::noise::Noise;
-use tonemill_nodes::piano::{Piano, SUSTAIN_PEDAL};
+use tonemill_nodes::piano::{DAMPING, PAIRS, Piano, SUSTAIN_PEDAL};
 use tonemill_nodes::reverb::{self, Reverb};
 use tonemill_nodes::saturation::Saturation;
 use tonemill_nodes::stream::Stream;
@@ -363,6 +363,43 @@ fn hard_chords_of_the_piano_stay_below_full_scale() {
                 "{} has a peak of {peak} dB with notes from {first}",
                 preset.name
             );
+        }
+    }
+}
+
+/// Each pair alone hears high keys about equally loud. Two that are mixed must not take one away from each other.
+#[test]
+fn two_pairs_of_a_piano_keep_every_key() {
+    const EVERY: usize = 12_000;
+    let piano = Piano::default();
+    let has_two = |preset: &Preset| preset.settings.get(PAIRS) == Ok(2);
+    for preset in piano.presets().into_iter().filter(has_two) {
+        let notes = (0..38_usize).flat_map(|index| {
+            let id = index as u64;
+            let from = EVERY * index;
+            [
+                (from, start(id, 71.0 + number(index), 0.7)),
+                (from + 9_600, end(id)),
+            ]
+        });
+        let rig = Rig::<f32>::new::<Piano>(HZ, Layout::stereo()).sharing(&piano);
+        let rig = rig.preset(&preset).with(DAMPING, Ratio(1.0));
+        let mix = all_pairs(&rig.play(notes).steps(38 * EVERY / 32).run(&[]).sound);
+        for (side, sound) in ["left", "right"].into_iter().zip(&mix) {
+            let level = |index: usize| {
+                let samples = sound[EVERY * index..].iter().take(9_600);
+                let power = samples.map(|one| f64::from(one * one)).sum::<f64>();
+                db(power.sqrt())
+            };
+            let heard: Vec<_> = (0..38).map(level).collect();
+            for (key, near) in (72..).zip(heard.windows(3)) {
+                let sticks_out = near[1] - f64::midpoint(near[0], near[2]);
+                assert!(
+                    sticks_out.abs() < 3.2,
+                    "{}, {side}, key {key}: {sticks_out}",
+                    preset.name
+                );
+            }
         }
     }
 }
