@@ -77,7 +77,9 @@ piano
   endless
   felt-grand
   felt-upright
+  felt-upright-in-mono
   from-the-hall
+  grand-in-mono
   hammers-and-hall
   living-room
   lower-panel-off

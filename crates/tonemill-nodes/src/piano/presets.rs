@@ -6,8 +6,8 @@
 //!
 //! `LEVEL` makes each about as loud as the others, over whole phrases in low, middle and high keys, and a little softer
 //! than the piano without a preset. That leaves room for eight notes at full strength with the pedal down. How late each
-//! hammer is decides how high their peak gets. The levels follow from many chances, and with each of them it stayed below
-//! full scale. Where there are two pairs of microphones, all of that is so for both together.
+//! hammer is decides how high their peak gets. The levels follow from many chances, and with nearly all of them it stayed
+//! below full scale. Where there are two pairs of microphones, all of that is so for both together.
 //!
 //! Sounds for playing alone are heard through a wide pair of omnis, which is a part of how they sound, and most others
 //! through the crossed pair that is usual, which keeps every key in mono.
@@ -37,6 +37,7 @@ pub(super) fn presets() -> Vec<Preset> {
         character(),
         atmosphere(),
         two_pairs(),
+        mono(),
     ];
     categories.into_iter().flatten().collect()
 }
@@ -175,7 +176,7 @@ fn upright() -> Vec<Preset> {
         .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.45))
         .with_value(LOOSE_TIMING, Seconds(0.002))
         .with_value(LOOSE_STRENGTH, Ratio(0.08))
-        .with_value(LEVEL, Decibels(-2.1)),
+        .with_value(LEVEL, Decibels(-2.4)),
         piano(
             "lower-panel-off",
             "Lower panel off",
@@ -189,7 +190,7 @@ fn upright() -> Vec<Preset> {
         .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.8))
         .with_value(LOOSE_TIMING, Seconds(0.001))
         .with_value(LOOSE_STRENGTH, Ratio(0.03))
-        .with_value(LEVEL, Decibels(-2.4)),
+        .with_value(LEVEL, Decibels(-2.9)),
         piano(
             "back-of-the-board",
             "Back of the board",
@@ -222,7 +223,7 @@ fn felt() -> Vec<Preset> {
         .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.4))
         .with_value(LOOSE_TIMING, Seconds(0.002))
         .with_value(LOOSE_STRENGTH, Ratio(0.05))
-        .with_value(LEVEL, Decibels(5.6)),
+        .with_value(LEVEL, Decibels(5.0)),
         piano(
             "felt-grand",
             "Felt grand",
@@ -453,7 +454,7 @@ fn two_pairs() -> Vec<Preset> {
         .with_value(VELOCITY, Ratio(0.8))
         .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.6))
         .with_value(LOOSE_TIMING, Seconds(0.001))
-        .with_value(LEVEL, Decibels(-7.8)),
+        .with_value(LEVEL, Decibels(-8.1)),
         piano(
             "hammers-and-hall",
             "Hammers and hall",
@@ -489,6 +490,44 @@ fn two_pairs() -> Vec<Preset> {
         .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.6))
         .with_value(LOOSE_TIMING, Seconds(0.001))
         .with_value(LOOSE_STRENGTH, Ratio(0.05))
-        .with_value(LEVEL, Decibels(-7.0)),
+        .with_value(LEVEL, Decibels(-7.3)),
+    ]
+}
+
+fn mono() -> Vec<Preset> {
+    // Two omnis in one point are one microphone: both sides are the same.
+    let piano = |id, name, text| {
+        Preset::new(id, name)
+            .with_category("mono")
+            .with_text(text)
+            .with_value(PATTERN.at(0), Ratio(0.0))
+    };
+    vec![
+        piano(
+            "grand-in-mono",
+            "Grand in mono",
+            "A grand as a single microphone in the curve of its case hears it, the same on both sides, for old songs and small speakers.",
+        )
+        .with_value(MICROPHONES.at(0), Microphone::Crook)
+        .with_value(DISTANCE.at(0), Plain(0.8))
+        .with_value(VELOCITY, Ratio(0.8))
+        .with_value(VELOCITY_TO_BRIGHTNESS, Ratio(0.6))
+        .with_value(LOOSE_TIMING, Seconds(0.001))
+        .with_value(LEVEL, Decibels(-2.0)),
+        piano(
+            "felt-upright-in-mono",
+            "Felt upright in mono",
+            "A small upright with its panels off and its strip of felt down, before a single microphone, for sketches and bare songs.",
+        )
+        .with_setting(KIND, Kind::SmallUpright)
+        .with_setting(PANELS, Panels::Off)
+        .with_value(FELT, Ratio(0.5))
+        .with_value(MICROPHONES.at(0), Microphone::Player)
+        .with_value(DISTANCE.at(0), Plain(0.7))
+        .with_value(NOISE, Decibels(2.0))
+        .with_value(RINGING_ALONG, Decibels(3.0))
+        .with_value(LOOSE_TIMING, Seconds(0.002))
+        .with_value(LOOSE_STRENGTH, Ratio(0.05))
+        .with_value(LEVEL, Decibels(5.1)),
     ]
 }

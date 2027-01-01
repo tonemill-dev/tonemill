@@ -135,6 +135,8 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("strings-and-crook", "Broken chords"),
             ("hammers-and-hall", "Low note and chords"),
             ("top-and-back", "Two hands"),
+            ("grand-in-mono", "Two hands"),
+            ("felt-upright-in-mono", "Slow line"),
         ],
         headings: &[
             ("kind", "Piano"),
