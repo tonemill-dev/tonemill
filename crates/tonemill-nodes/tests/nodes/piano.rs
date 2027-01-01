@@ -1971,13 +1971,21 @@ fn two_pairs_mix_without_holes() {
     assert!(front > -1.0, "{front}");
 }
 
-/// Two omnis in one place hear the same, wherever that is.
+/// Two omnis in one place hear the same, wherever that is: every string, with those that ring along, and hammers that knock
+/// and are late.
 #[test]
 fn omnis_without_a_spread_are_mono() {
-    for place in [Microphone::Strings, Microphone::Crook] {
-        let rig = in_one_place(with_knock()).with(piano::MICROPHONES, place);
-        let [left, right] = sides(rig, 0.4, &[(0, start(1, 50.0, 0.7))]);
-        assert_eq!(left, right);
+    let keys = [(1, 33.0), (2, 50.0), (3, 76.0), (4, 98.0)];
+    let notes = keys.map(|(id, key)| (0, start(id, key, 0.7)));
+    for (kind, place) in everywhere() {
+        let rig = in_one_place(with_knock()).set(piano::KIND, kind);
+        let rig = rig
+            .with(piano::MICROPHONES, place)
+            .with(piano::SUSTAIN_PEDAL, Ratio(1.0))
+            .with(piano::LOOSE_TIMING, Seconds(0.02))
+            .with(piano::LOOSE_STRENGTH, Ratio(0.3));
+        let [left, right] = sides(rig, 0.4, &notes);
+        assert_eq!(left, right, "{kind:?}, {place:?}");
     }
 }
 
