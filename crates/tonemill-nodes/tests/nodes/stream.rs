@@ -45,8 +45,8 @@ fn middle(sound: &[f64]) -> f64 {
     let bands = (0..80).map(|band| 100.0 * math::exp2(f64::from(band) / 12.0));
     let bands = bands.map(|low| {
         let high = low * math::exp2(1.0 / 12.0);
-        let gain = math::db_to_gain(powers.density([low, high]));
-        (low, gain * gain * (high - low))
+        let (power, _) = powers.between([low, high]);
+        (low, power)
     });
     let bands: Vec<_> = bands.collect();
     let whole: f64 = bands.iter().map(|(_, power)| power).sum();
@@ -93,18 +93,39 @@ fn of_kind([flow, size, calm]: [f64; 3]) -> Rig<f64> {
         .with(CALM, Ratio(calm))
 }
 
-/// Otherwise every change of the water would be one of the volume. Where little comes, single bubbles would have to get
+/// A piece is mixed with the level that its water has. So each kind keeps its own, and all of them are about equally
+/// loud, or every change of the water would be one of the volume. Where little comes, single bubbles would have to get
 /// too loud for that, so such water is a little softer.
+///
+/// By chance, the mean of a few minutes differs by far less than the limit.
 #[test]
-fn it_is_as_loud_whatever_flows() {
+fn each_kind_of_water_keeps_its_level() {
+    // Flow, size and calm.
+    for (kind, expected) in [
+        ([0.5, 0.5, 0.5], -24.0),
+        ([0.0, 0.0, 0.0], -24.0),
+        ([0.0, 0.0, 1.0], -26.8),
+        ([0.0, 1.0, 0.0], -23.9),
+        ([0.0, 1.0, 1.0], -25.6),
+        ([1.0, 0.0, 0.0], -22.3),
+        ([1.0, 0.0, 1.0], -23.0),
+        ([1.0, 1.0, 0.0], -22.9),
+        ([1.0, 1.0, 1.0], -23.4),
+    ] {
+        let levels = [0, 1, 2].map(|seed| loud(&heard(of_kind(kind).seed(seed), 100)));
+        let level = levels.iter().sum::<f64>() / number(levels.len());
+        assert!((level - expected).abs() < 1.0, "{kind:?}: {level} dB");
+    }
+}
+
+/// Nothing but the level is a volume.
+#[test]
+fn it_is_as_loud_whatever_else_changes() {
     let expected = loud(&heard(usual(HZ), 200));
     let check = |name: &str, rig: Rig<f64>| {
         let louder = loud(&heard(rig, 200)) - expected;
         assert!((-4.0..2.0).contains(&louder), "{name}: {louder} dB");
     };
-    for kind in kinds() {
-        check(&format!("{kind:?}"), of_kind(kind));
-    }
     check("slow", usual(HZ).with(SPEED, Ratio(0.2)));
     check("fast", usual(HZ).with(SPEED, Ratio(2.0)));
     // Nothing makes up for the gulps that are missing in water that hardly moves. But it is no silence.
