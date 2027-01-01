@@ -226,9 +226,11 @@ noise, late by 0
 piano, late by 0
   input "notes": notes
   output "out": audio in stereo
+  output "second pair": audio in stereo
   setting "kind": grand | tall upright | small upright; grand
   setting "voices": 1 to 64; 32
   setting "computing rate": by quality | half | whole; by quality
+  setting "pairs": 1 to 2; 1
   parameter "sustain pedal": 0 to 1 ratio, by 0.01 ratio; 0
   parameter "whole pedal changes": off | on; on
   parameter "hardness": 0 to 1 ratio, by 0.01 ratio; 0.5
@@ -241,14 +243,19 @@ piano, late by 0
   parameter "velocity": 0 to 1 ratio, by 0.01 ratio; 1
   parameter "pressure": 0 to 1 ratio, by 0.01 ratio; 0
   parameter "timbre": 0 to 1 ratio, by 0.01 ratio; 1
-  parameter "seat": player | front; player
-  parameter "distance": 0 to 1 ratio, by 0.01 ratio; 0.25
-  parameter "width": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "level": -inf to 12 decibels, by 0.1 decibels; 0
   parameter "velocity to brightness": 0 to 1 ratio, by 0.01 ratio; 0.5
   parameter "felt": 0 to 1 ratio, by 0.01 ratio; 0
   parameter "loose timing": 0 to 0.02 seconds, by 0.0001 seconds; 0.0005
   parameter "loose strength": 0 to 0.3 ratio, by 0.01 ratio; 0
+  parameter "microphones", for each of "pairs": hammers | strings | player | crook | behind | front; strings, front
+  parameter "to the treble", for each of "pairs": -1.5 to 1.5 plain number, by 0.01 plain number; 0
+  parameter "along the strings", for each of "pairs": -1.5 to 1.5 plain number, by 0.01 plain number; 0
+  parameter "distance", for each of "pairs": 0.25 to 4 plain number, logarithmic, by 0.01 plain number; 1
+  parameter "spread", for each of "pairs": 0 to 2 plain number, by 0.01 plain number; 0
+  parameter "pattern", for each of "pairs": 0 to 1 ratio, by 0.01 ratio; 0.5
+  parameter "angle", for each of "pairs": 0 to 180 degrees, by 1 degrees; 110
+  parameter "lined up": off | on; on
 struck, late by 0
   input "notes": notes
   output "out": audio in stereo

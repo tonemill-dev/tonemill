@@ -1,17 +1,22 @@
 //! A piano: a grand or an upright.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use tonemill_core::chance::Chance;
 use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
-use tonemill_core::parameter::{Description, Descriptions, Key, Values};
+use tonemill_core::parameter::{Description, DescriptionError, Descriptions, Key, Values};
 use tonemill_core::profile::Fidelity;
-use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds, Semitones};
-use tonemill_core::{ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
+use tonemill_core::unit::{Decibels, Degrees, Plain, Ratio, Seconds, Semitones};
+use tonemill_core::{AudioMut, ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
 
 mod board;
+mod even;
 mod four;
+mod microphones;
 mod numbers;
 #[cfg(feature = "presets")]
 mod presets;
@@ -20,14 +25,15 @@ mod strings;
 mod uneven;
 
 use self::board::{Bank, Crossing, highest};
-use self::sound::Sound;
-use self::strings::{Along, Felt, Instrument, Tuned};
+use self::microphones::{Delay, HIGHS_FROM, LOWS_TO, Microphones, Past, Placed, follows};
+use self::sound::{Sound, channels};
+use self::strings::{Along, BoardTuning, Felt, Instrument, Shared, Tuned};
 use crate::choices::names;
 use crate::common::{Library, activity, level, ratio, samples, semitones};
 pub use crate::common::{NOTES, OUT};
-use crate::strike::{Strike, Strikes, spread};
+use crate::strike::{Strike, Strikes};
 use crate::tools::{
-    Factor, Memory, PhaseResponse, Playing, Point, Raiser, VoiceAction, Voices, number, whole,
+    Factor, Memory, PhaseResponse, Playing, Raiser, VoiceAction, Voices, number, whole,
 };
 
 /// The name of the type.
@@ -43,6 +49,15 @@ pub const VOICES: Key<u32> = Key::new("voices");
 /// little for a graph to delay all that plays beside it, so the latency is 0 as with a synthesizer. The highs
 /// are a trace louder.
 pub const COMPUTING_RATE: Key<ComputingRate> = Key::new("computing rate");
+/// The setting for how many pairs of microphones there are, 1 or 2. It begins at 1.
+///
+/// The second one is heard at an output of its own, [`SECOND`], and takes less time to compute than a second piano. Each
+/// has its own [`MICROPHONES`], [`TO_THE_TREBLE`], [`ALONG_THE_STRINGS`], [`DISTANCE`], [`SPREAD`], [`PATTERN`] and
+/// [`ANGLE`], the first one [at](Key::at) 0 and the second one at 1. Whether the pair that is further away hears
+/// everything later is up to [`LINED_UP`].
+pub const PAIRS: Key<u32> = Key::new("pairs");
+/// What the second of two [pairs](PAIRS) of microphones hears, in stereo.
+pub const SECOND: Key<AudioOutput> = Key::new("second pair");
 /// The parameter for the pedal that lifts all dampers, from 0 to 1. It begins at 0. In between, the
 /// dampers only touch the strings.
 pub const SUSTAIN_PEDAL: Key<Ratio> = Key::new("sustain pedal");
@@ -79,9 +94,14 @@ pub const DAMPING: Key<Ratio> = Key::new("damping");
 /// the highest ones, which have no dampers. Those that ring already follow it at once.
 pub const RINGING_ALONG: Key<Decibels> = Key::new("ringing along");
 /// The parameter for the tuning, from -24 to 24 semitones. It begins at 0.
+///
+/// The soundboard goes along with it, so keys stay as even as they are. While anything sounds, it does so from where it
+/// was, or notes that ring would change their level. So notes that are struck after a long glide are less even, until the
+/// piano has been silent.
 pub const TUNING: Key<Semitones> = Key::new("tuning");
 /// The parameter for how much wider each octave is than a tuner makes it on this piano, from -0.5 to 0.5
-/// semitones, counted from the A at 440 Hz. It begins at 0.
+/// semitones, counted from the A at 440 Hz. It begins at 0. The soundboard does not go along with it, so with much of it
+/// high keys are less even.
 pub const STRETCH: Key<Semitones> = Key::new("stretch");
 /// The parameter for how much of the velocity counts, for level and brightness, from 0 to 1, for the notes that
 /// start from then on. It begins at 1.
@@ -103,16 +123,50 @@ pub const LOOSE_STRENGTH: Key<Ratio> = Key::new("loose strength");
 pub const PRESSURE: Key<Ratio> = Key::new("pressure");
 /// The parameter for how much timbre changes the brightness, from 0 to 1. It begins at 1.
 pub const TIMBRE: Key<Ratio> = Key::new("timbre");
-/// The parameter for from where one hears the piano. It begins at the [`Player`](Seat::Player). A note
-/// keeps the place that it has at its start, and how far all of them spread around their places follows
-/// at once.
-pub const SEAT: Key<Seat> = Key::new("seat");
-/// The parameter for how far away the microphones are, from 0, right over the strings, to 1, in the room.
-/// It begins at 0.25. Closer has more hammer and edge, and further away one hears more of the soundboard,
-/// darker and narrower.
-pub const DISTANCE: Key<Ratio> = Key::new("distance");
-/// The parameter for how wide the piano is, from 0, which is mono, to 1. It begins at 0.5.
-pub const WIDTH: Key<Ratio> = Key::new("width");
+/// The parameter for whether two [pairs](PAIRS) of microphones hear a note at the same time, wherever they are. It begins
+/// on, and is there only if there are two.
+///
+/// Off, the pair that is further away hears everything as much later as it does in the air. That gives more depth. But
+/// in the mix, the two then take the same pitches from each other in all notes, the lower the further they are apart.
+/// While the piano sounds, the pair gets there slowly, within some seconds, as its pitch has to stay.
+pub const LINED_UP: Key<bool> = Key::new("lined up");
+/// The parameter for where a pair of microphones is. The first one begins over the [`Strings`](Microphone::Strings), and
+/// the second one in [`Front`](Microphone::Front) of the piano.
+///
+/// While notes ring, a pair can go elsewhere, and so with all that follows about places. Levels take some tenths of a
+/// second for that. When a note reaches each microphone changes so slowly that its pitch stays, within 3 cents, and at
+/// once for the notes that start from then on. How much later one pair hears than the other is the same for all notes,
+/// and changes slowly until the piano is silent.
+pub const MICROPHONES: Key<Microphone> = Key::new("microphones");
+/// The parameter for how far a pair of microphones is moved to the treble, from -1.5 to 1.5 meters. It begins at 0.
+///
+/// The pair does not turn towards the piano on its way. So microphones that face away from each other hear it more and more
+/// on one side.
+pub const TO_THE_TREBLE: Key<Plain> = Key::new("to the treble");
+/// The parameter for how far a pair of microphones is moved along the strings, away from the hammers, from -1.5 to 1.5
+/// meters. It begins at 0.
+pub const ALONG_THE_STRINGS: Key<Plain> = Key::new("along the strings");
+/// The parameter for how far away a pair of microphones is, from a quarter to four times as far as is usual in its place.
+/// It begins at 1.
+pub const DISTANCE: Key<Plain> = Key::new("distance");
+/// The parameter for how far the microphones of a pair are apart, from 0, where both are in one point, to twice as far as
+/// is usual for a spaced pair in their place. It begins at 0.
+///
+/// What is between them makes each key sooner at one of them. That is wide, but in mono many keys lose some of their
+/// partials, and some of them much. Two in one point lose next to nothing there.
+pub const SPREAD: Key<Plain> = Key::new("spread");
+/// The parameter for how much the microphones of a pair hear by the direction from which sound comes, from 0 to 1. It
+/// begins at 0.5.
+///
+/// 0 is an omni, which hears all directions alike, 0.5 a cardioid, which does not hear what is behind it, and 1 a figure of
+/// eight, which does not hear what is beside it. Two omnis without any [`SPREAD`] are mono.
+///
+/// A key comes from a region of the soundboard and not from a point. So where a figure of eight faces past a key, that
+/// key gets weaker on its side, the less so the closer it is, and never falls silent.
+pub const PATTERN: Key<Ratio> = Key::new("pattern");
+/// The parameter for how far the microphones of a pair face away from each other, from 0 to 180 degrees. It begins at 110,
+/// which is usual for two crossed cardioids. With a [`PATTERN`] of 0 it changes nothing.
+pub const ANGLE: Key<Degrees> = Key::new("angle");
 /// The parameter for the level, from silence to 12 dB. It begins at 0.
 pub const LEVEL: Key<Decibels> = Key::new("level");
 
@@ -146,14 +200,22 @@ pub enum ComputingRate {
     Whole,
 }
 
-/// From where one hears a [`Piano`].
+/// Where the microphones of a [`Piano`] are.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Seat {
-    /// At the keyboard: low keys are on the left and high ones on the right.
+pub enum Microphone {
+    /// Over the hammers.
+    Hammers,
+    /// Over the middle of the strings.
     #[default]
+    Strings,
+    /// At the ears of the player.
     Player,
-    /// In front of the open lid: low keys are on the right, and all of them closer together.
+    /// Where the case curves in, under the open lid.
+    Crook,
+    /// Behind the piano, past the end of the longest strings.
+    Behind,
+    /// In front of the open lid, some meters away.
     Front,
 }
 
@@ -168,8 +230,12 @@ names! {
         Half: "half",
         Whole: "whole",
     }
-    Seat {
+    Microphone {
+        Hammers: "hammers",
+        Strings: "strings",
         Player: "player",
+        Crook: "crook",
+        Behind: "behind",
         Front: "front",
     }
 }
@@ -192,25 +258,6 @@ impl ComputingRate {
     }
 }
 
-impl Seat {
-    /// How far the keyboard spreads out, against how one hears it at the keyboard.
-    fn span(self) -> f64 {
-        match self {
-            Self::Player => 1.0,
-            // The other way round.
-            Self::Front => -numbers::FRONT_SPAN,
-        }
-    }
-
-    /// How far the partials spread, likewise.
-    fn spread(self) -> f64 {
-        match self {
-            Self::Player => 1.0,
-            Self::Front => numbers::FRONT_SPREAD,
-        }
-    }
-}
-
 /// A grand piano or an upright with all its keys, computed from what is known of hammers, strings and soundboards.
 ///
 /// The hammer of each key meets its strings, is pressed and is thrown back. How long that takes makes a
@@ -221,7 +268,8 @@ impl Seat {
 /// A note rings while it is held, and with the [`SUSTAIN_PEDAL`] after its end as well. Then the other strings
 /// ring along. The highest keys have no dampers.
 ///
-/// The C in the middle is in the middle. In mono everything is there as without any [`WIDTH`].
+/// It is heard through two crossed cardioids in one point, which lose next to nothing in mono. Two omnis, with a
+/// [`PATTERN`] of 0 and a [`SPREAD`] of 1, are wider.
 ///
 /// All pianos that are made by one value of this type, or by its clones, share what is computed of
 /// their keys. It takes much longer to compute than any other node takes to be made, and stays for as long
@@ -240,6 +288,7 @@ pub struct Piano {
 pub struct Settings {
     kind: Kind,
     voices: u32,
+    pairs: u32,
     computing_rate: ComputingRate,
 }
 
@@ -272,26 +321,55 @@ impl NodeType for Piano {
              changes the sound a trace, and by quality a draft takes half and a render the whole.",
             ComputingRate::default(),
         )?;
-        Ok(Descriptions::settings([kind, voices, computing_rate])?)
+        let pairs = Description::whole(
+            PAIRS,
+            "How many pairs of microphones hear the piano, each with an output and controls of its own, so \
+             that a close and a distant sound can be mixed.",
+            1..=2,
+            1,
+        )?;
+        Ok(Descriptions::settings([
+            kind,
+            voices,
+            computing_rate,
+            pairs,
+        ])?)
     }
 
     fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
         Ok(Settings {
             kind: settings.get(KIND)?,
             voices: settings.get(VOICES)?,
+            pairs: settings.get(PAIRS)?,
             computing_rate: settings.get(COMPUTING_RATE)?,
         })
     }
 
-    fn describe(&self, _: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
-        Ok(NodeDescription::new()
+    fn describe(&self, settings: &Settings, _: &Session) -> Result<NodeDescription, NodeError> {
+        let parameters = parameters()?
+            .into_iter()
+            .chain(of_microphones(settings.pairs)?)
+            .chain((settings.pairs > 1).then(|| {
+                Description::switch(
+                    LINED_UP,
+                    "When on, both pairs of microphones hear a note at the same time, so that they mix well.",
+                    true,
+                )
+            }));
+        let stereo = Channels::Fixed(Layout::stereo());
+        let description = NodeDescription::new()
             .with_note_input(NOTES, "The notes to play.")
             .with_audio_output(
                 OUT,
                 "The sound of all notes, always in stereo.",
-                Channels::Fixed(Layout::stereo()),
+                stereo.clone(),
             )
-            .with_parameters(Descriptions::parameters(parameters()?)?))
+            .with_parameters(Descriptions::parameters(parameters)?);
+        if settings.pairs == 1 {
+            return Ok(description);
+        }
+        let text = "The same as the second pair of microphones hears it, in stereo.";
+        Ok(description.with_audio_output(SECOND, text, stereo))
     }
 
     #[cfg(feature = "presets")]
@@ -300,9 +378,8 @@ impl NodeType for Piano {
     }
 }
 
-/// The descriptions of all parameters.
-#[expect(clippy::too_many_lines, reason = "a list")]
-fn parameters() -> Result<[Description; 20], NodeError> {
+/// The descriptions of all parameters that are there once.
+fn parameters() -> Result<[Description; 17], NodeError> {
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         share(
@@ -376,21 +453,6 @@ fn parameters() -> Result<[Description; 20], NodeError> {
             "How much the timbre of each note makes it brighter or darker while it rings.",
             1.0,
         )?,
-        Description::choice(
-            SEAT,
-            "From where one hears the piano, while each note keeps the place it had at its start.",
-            Seat::default(),
-        )?,
-        share(
-            DISTANCE,
-            "Less has more hammer and edge, and more is darker, narrower and more of the soundboard.",
-            USUAL_DISTANCE,
-        )?,
-        share(
-            WIDTH,
-            "More spreads the keyboard and each note out to the sides, and 0 is mono.",
-            0.5,
-        )?,
         level(LEVEL, "How loud the instrument is.", 12.0, 0.0)?,
         share(
             VELOCITY_TO_BRIGHTNESS,
@@ -418,18 +480,134 @@ fn parameters() -> Result<[Description; 20], NodeError> {
     ])
 }
 
+/// Where each of so many pairs begins.
+const BEGINS_AT: [Microphone; 2] = [Microphone::Strings, Microphone::Front];
+
+/// The descriptions of the parameters that each of so many pairs of microphones has.
+fn of_microphones(pairs: u32) -> Result<[Description; 7], DescriptionError> {
+    let plain = |key, text, from, to, default| {
+        Description::number(key, text, Plain(from)..=Plain(to), Plain(default))
+    };
+    let step = Plain(0.01);
+    let usual = Placed::at(Microphone::default());
+    Ok([
+        Description::choice(MICROPHONES, "Where the microphones are.", Microphone::default())?
+            .repeated_with(BEGINS_AT.into_iter().take(pairs as usize))?,
+        plain(
+            TO_THE_TREBLE,
+            "How many meters the microphones are moved to the treble, or to the bass below 0.",
+            -1.5,
+            1.5,
+            0.0,
+        )?
+        .in_steps_of(step)?
+        .repeated(pairs),
+        plain(
+            ALONG_THE_STRINGS,
+            "How many meters the microphones are moved along the strings, away from the hammers, or the other \
+             way below 0.",
+            -1.5,
+            1.5,
+            0.0,
+        )?
+        .in_steps_of(step)?
+        .repeated(pairs),
+        plain(
+            DISTANCE,
+            "How far away the microphones are, as a multiple of what is usual where they are.",
+            0.25,
+            4.0,
+            1.0,
+        )?
+        .logarithmic()?
+        .in_steps_of(step)?
+        .repeated(pairs),
+        plain(
+            SPREAD,
+            "How far apart the microphones are, as a multiple of what is usual for a wide pair where they are, \
+             where 0 is one point, which is best in mono.",
+            0.0,
+            2.0,
+            usual.spread,
+        )?
+        .in_steps_of(step)?
+        .repeated(pairs),
+        Description::number(
+            PATTERN,
+            "How much the microphones hear by direction, where 0 is omni, a half is cardioid and 1 is figure of eight.",
+            Ratio(0.0)..=Ratio(1.0),
+            Ratio(usual.pattern),
+        )?
+        .in_steps_of(Ratio(0.01))?
+        .repeated(pairs),
+        Description::number(
+            ANGLE,
+            "How many degrees the microphones face away from each other, which does nothing where they are omnis.",
+            Degrees(0.0)..=Degrees(180.0),
+            Degrees(usual.angle),
+        )?
+        .in_steps_of(Degrees(1.0))?
+        .repeated(pairs),
+    ])
+}
+
 impl<S: Sample> MakeNode<S> for Piano {
     fn make(&self, settings: &Settings, start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
+        Ok(if settings.pairs == 1 {
+            Heard::ByOne(Running::new(self, settings, start)?)
+        } else {
+            Heard::ByTwo(Running::new(self, settings, start)?)
+        })
+    }
+}
+
+/// A [`Piano`] in a graph, with as many pairs of microphones as there are.
+///
+/// Each number has a type of its own, so that a second one costs nothing where there is none.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there are few pianos, and each stays where it is"
+)]
+enum Heard<S> {
+    ByOne(Running<S, 1, { channels(1) }>),
+    ByTwo(Running<S, 2, { channels(2) }>),
+}
+
+impl<S: Sample> Node<S> for Heard<S> {
+    fn begin_step(&mut self, controls: &Controls<'_, S>) {
+        match self {
+            Self::ByOne(piano) => piano.begin_step(controls),
+            Self::ByTwo(piano) => piano.begin_step(controls),
+        }
+    }
+
+    fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
+        match self {
+            Self::ByOne(piano) => piano.compute(stretch),
+            Self::ByTwo(piano) => piano.compute(stretch),
+        }
+    }
+
+    fn end_step(&mut self) -> Activity {
+        match self {
+            Self::ByOne(piano) => piano.end_step(),
+            Self::ByTwo(piano) => piano.end_step(),
+        }
+    }
+}
+
+impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHANNELS> {
+    fn new(piano: &Piano, settings: &Settings, start: &Start<'_>) -> Result<Self, NodeError> {
         let session = start.session();
         let (rate, step) = (session.rate(), session.step());
         let voices = Voices::new(settings.voices as usize, rate, step);
         let half = settings.computing_rate.half(session);
-        let raised = half.map(|_| Raised::new(session));
         let touch = whole(numbers::TOUCH * f64::from(rate.hz())) as u64;
         // From here on, all of the piano has the rate at which it is computed.
         let (rate, step) = half.unwrap_or((rate, step));
         let body = settings.kind.body();
-        let [grand, tall, small] = &self.instruments;
+        let [grand, tall, small] = &piano.instruments;
         let instruments = match settings.kind {
             Kind::Grand => grand,
             Kind::TallUpright => tall,
@@ -438,8 +616,17 @@ impl<S: Sample> MakeNode<S> for Piano {
         let instrument = instruments.get(rate, || Instrument::<S>::new(body, rate));
         let along = Along::new(body);
         let along_banks = along.banks(Tuned::USUAL, rate);
-        Ok(Running {
-            output: start.place(OUT)?,
+        let pairs = (0..settings.pairs).map(|pair| {
+            Pair::new(
+                pair,
+                start,
+                [half.is_some(), PAIRS > 1],
+                (rate, step),
+                &instrument,
+            )
+        });
+        let mut running = Self {
+            pairs: pairs.collect::<Result<_, _>>()?,
             places: Places {
                 pedal: start.place(SUSTAIN_PEDAL)?,
                 has_whole_changes: start.place(WHOLE_PEDAL_CHANGES)?,
@@ -457,34 +644,34 @@ impl<S: Sample> MakeNode<S> for Piano {
                 loose_strength: start.place(LOOSE_STRENGTH)?,
                 pressure: start.place(PRESSURE)?,
                 timbre: start.place(TIMBRE)?,
-                seat: start.place(SEAT)?,
-                distance: start.place(DISTANCE)?,
-                width: start.place(WIDTH)?,
                 level: start.place(LEVEL)?,
             },
             sounds: Strikes::new(&voices, rate, step, || {
                 Sound::new(rate, step, instrument.clone())
             }),
-            crossing: Crossing::new(rate),
-            board: instrument.bank.clone(),
             ended: along_banks[0].clone(),
             is_changing: false,
             pedal_before: 0.0,
             ending: memory(step),
             along_banks,
             along,
+            instrument,
             tuned: Tuned::USUAL,
-            air: Air::new(rate),
-            heard: [(); 2].map(|()| memory(step)),
+            board_tuning: BoardTuning::default(),
+            is_silent: true,
+            aside: [(); 2].map(|()| memory(step)),
             input: memory(step),
             rate,
             step,
-            raised,
+            is_raised: half.is_some(),
+            is_lined_up: (PAIRS > 1).then(|| start.place(LINED_UP)).transpose()?,
             touch,
             offset: 0,
             now: Now::default(),
             voices,
-        })
+        };
+        running.wait(true, true);
+        Ok(running)
     }
 }
 
@@ -507,9 +694,6 @@ struct Places {
     loose_strength: Place<Ratio>,
     pressure: Place<Ratio>,
     timbre: Place<Ratio>,
-    seat: Place<Seat>,
-    distance: Place<Ratio>,
-    width: Place<Ratio>,
     level: Place<Decibels>,
 }
 
@@ -530,7 +714,6 @@ struct Now {
     off: f64,
     pressure: f64,
     timbre: f64,
-    seat: Seat,
 }
 
 impl Places {
@@ -553,7 +736,6 @@ impl Places {
             off: share(self.loose_strength),
             pressure: share(self.pressure),
             timbre: share(self.timbre),
-            seat: controls.parameter(self.seat).now,
         }
     }
 }
@@ -599,77 +781,287 @@ const PEDAL_DOWN: f64 = 0.9;
 /// Up to here it is fully up.
 const PEDAL_UP: f64 = 0.1;
 
-/// The distance at which it begins, and for which all keys are equally loud.
-const USUAL_DISTANCE: f64 = 0.25;
-
-/// How fast a filter with one pole follows, with each sample.
-fn follows(hertz: f64, rate: SampleRate) -> f64 {
-    1.0 - math::exp(-std::f64::consts::TAU * hertz / f64::from(rate.hz()))
-}
-
-/// What is heard of the strings themselves, beside the soundboard, of a tone at a pitch in hertz: how much,
-/// and how far it is behind, from the usual distance.
-fn close_by(hertz: f64, rate: SampleRate) -> Point {
-    let back = Point::at(1.0, -std::f64::consts::TAU * hertz / f64::from(rate.hz()));
-    let follows = follows(numbers::CLOSE_FROM, rate);
-    let held = (Point::ONE * follows).over(Point::ONE - back * (1.0 - follows));
-    (Point::ONE - held) * (math::db_to_gain(numbers::CLOSE) * (1.0 - USUAL_DISTANCE))
-}
-
-/// What the air and the microphones do.
+/// A pair of microphones, with all that it hears by itself.
 #[derive(Debug)]
-struct Air<S> {
-    /// How fast each filter follows, for what is close and what is far.
-    follow: [S; 2],
-    /// Where they are: what is close, and the two sides from far away.
-    held: [S; 3],
-    /// How far the partials spread to the sides from the seat, and how fast this changes.
-    spread: S,
-    turns: S,
+struct Pair<S> {
+    output: Place<AudioOutput>,
+    places: OfPair,
+    microphones: Microphones,
+    /// The way across the soundboard, and the board itself, which both sides move.
+    crossing: Crossing,
+    board: Bank<S, 2>,
+    /// How fast each filter follows: for the strings themselves, for what comes from nearby and for the lows.
+    follow: [S; 3],
+    /// Where they are, for each microphone.
+    held: [[S; 3]; 2],
+    /// What [`now`](Self::now) gave a control step before.
+    before: [f64; 5],
+    /// If there is another pair, what comes later here than there.
+    later: Option<Later<S>>,
+    /// What there is only at half the rate.
+    raised: Option<Raised<S>>,
+    /// Memory for a control step: what moves the soundboard, and what is heard.
+    forces: [Box<[S]>; 2],
+    heard: [Box<[S]>; 2],
 }
 
-impl<S: Sample> Air<S> {
-    fn new(rate: SampleRate) -> Self {
-        /// In hertz, slow enough that nobody hears a click when the seat changes.
-        const TURNS: f64 = 5.0;
-        let follow = |hertz: f64| S::from_f64(follows(hertz, rate));
+/// The places of the parameters of a pair of microphones.
+#[derive(Debug)]
+struct OfPair {
+    at: Place<Microphone>,
+    moved: [Place<Plain>; 2],
+    distance: Place<Plain>,
+    spread: Place<Plain>,
+    pattern: Place<Ratio>,
+    angle: Place<Degrees>,
+}
+
+impl OfPair {
+    fn read<S: Sample>(&self, controls: &Controls<'_, S>) -> Placed {
+        let plain = |place| controls.parameter::<Plain>(place).now.0;
+        Placed {
+            at: controls.parameter(self.at).now,
+            moved: self.moved.map(plain),
+            distance: plain(self.distance),
+            spread: plain(self.spread),
+            pattern: controls.parameter(self.pattern).now.0,
+            angle: controls.parameter(self.angle).now.0,
+        }
+    }
+}
+
+/// How much later a pair hears everything than the one that is closer.
+#[derive(Debug)]
+struct Later<S> {
+    past: [Past<S>; 2],
+    delay: Delay,
+    /// What it was a control step before.
+    before: f64,
+    /// The samples until nothing of the past is left, and how many those are at first.
+    left: usize,
+    all: usize,
+}
+
+impl<S: Sample> Later<S> {
+    fn new(rate: SampleRate, step: ControlStep) -> Self {
+        let past = [(); 2].map(|()| Past::of_pairs(rate, step));
         Self {
-            follow: [numbers::CLOSE_FROM, numbers::FAR_FROM].map(follow),
-            held: [S::ZERO; 3],
-            spread: S::ONE,
-            turns: follow(TURNS),
+            all: past[0].count(),
+            past,
+            delay: Delay::default(),
+            before: 0.0,
+            left: 0,
         }
     }
 
-    /// Adds what is heard of the strings themselves, and takes away highs and width with the distance.
-    fn process(&mut self, seat: Seat, force: &[S], distances: &[S], [middle, side]: [&mut [S]; 2]) {
-        let spread = S::from_f64(seat.spread());
-        let close = S::from_f64(math::db_to_gain(numbers::CLOSE));
-        let dull = S::from_f64(1.0 - math::db_to_gain(numbers::FAR_DULL));
-        let narrow = S::from_f64(1.0 - numbers::FAR_WIDTH);
-        let [close_by, far] = self.follow;
-        let [held, low_middle, low_side] = &mut self.held;
-        let sound = middle.iter_mut().zip(side);
-        for (((middle, side), force), distance) in sound.zip(force).zip(distances) {
-            *held += close_by * (*force - *held);
-            let direct = close * (S::ONE - *distance) * (*force - *held);
-            self.spread += self.turns * (spread - self.spread);
-            let wide = *side * self.spread * (S::ONE - narrow * *distance);
-            let whole = *middle + direct;
-            *low_middle += far * (whole - *low_middle);
-            *low_side += far * (wide - *low_side);
-            let less = dull * *distance;
-            *middle = whole - less * (whole - *low_middle);
-            *side = wide - less * (wide - *low_side);
+    /// Holds sound back, from a sample of a control step on.
+    fn process(&mut self, [from, step]: [usize; 2], sound: [&mut [S]; 2]) {
+        let is_steady = self.delay.is_steady(self.before);
+        for (past, sound) in self.past.iter_mut().zip(sound) {
+            past.take(sound);
+            let count = sound.len();
+            if is_steady {
+                let [first, rest] = past.later(count, self.delay.now);
+                sound[..first.len()].copy_from_slice(first);
+                sound[first.len()..].copy_from_slice(rest);
+                continue;
+            }
+            for (sample, sound) in sound.iter_mut().enumerate() {
+                let share = number(from + sample + 1) / number(step);
+                let delay = self.before + share * (self.delay.now - self.before);
+                *sound = past.between([sample, count], delay);
+            }
         }
     }
 
-    /// Ends a control step in which the piano is silent or not.
-    fn end_step(&mut self, seat: Seat, is_silent: bool) {
+    /// Ends a control step in which nothing came in or something did, and tells whether nothing is left.
+    fn end_step(&mut self, is_silent: bool, step: usize) -> bool {
+        self.left = if is_silent {
+            self.left.saturating_sub(step)
+        } else {
+            self.all
+        };
+        self.left == 0
+    }
+}
+
+impl<S: Sample> Pair<S> {
+    fn new(
+        pair: u32,
+        start: &Start<'_>,
+        [is_raised, has_other]: [bool; 2],
+        (rate, step): (SampleRate, ControlStep),
+        instrument: &Instrument<S>,
+    ) -> Result<Self, NodeError> {
+        let placed = Placed::at(BEGINS_AT[pair as usize]);
+        let mut all = Self {
+            output: start.place([OUT, SECOND][pair as usize])?,
+            places: OfPair {
+                at: start.place(MICROPHONES.at(pair))?,
+                moved: [
+                    start.place(TO_THE_TREBLE.at(pair))?,
+                    start.place(ALONG_THE_STRINGS.at(pair))?,
+                ],
+                distance: start.place(DISTANCE.at(pair))?,
+                spread: start.place(SPREAD.at(pair))?,
+                pattern: start.place(PATTERN.at(pair))?,
+                angle: start.place(ANGLE.at(pair))?,
+            },
+            microphones: Microphones::new(
+                instrument.body.case,
+                rate,
+                step,
+                &instrument.levels,
+                placed,
+                Arc::clone(&instrument.evens),
+            ),
+            crossing: Crossing::new(rate),
+            board: instrument.bank.clone(),
+            follow: [numbers::CLOSE_FROM, HIGHS_FROM, LOWS_TO]
+                .map(|hertz| S::from_f64(follows(hertz, rate))),
+            held: [[S::ZERO; 3]; 2],
+            before: [0.0; 5],
+            later: has_other.then(|| Later::new(rate, step)),
+            raised: is_raised.then(|| Raised::new(start.session())),
+            forces: [(); 2].map(|()| memory(step)),
+            heard: [(); 2].map(|()| memory(step)),
+        };
+        all.hear_from_there();
+        all.before = all.now();
+        Ok(all)
+    }
+
+    /// Goes on to where the parameters say, or is there at once.
+    fn begin_step(&mut self, controls: &Controls<'_, S>, at_once: bool) {
+        self.before = self.now();
+        if self.microphones.go(self.places.read(controls), at_once) {
+            self.hear_from_there();
+            if at_once {
+                self.before = self.now();
+            }
+        }
+    }
+
+    fn hear_from_there(&mut self) {
+        let tones = self.microphones.tones.iter();
+        self.board
+            .hear_by(tones.map(|tone| tone.map(|level| level.now)));
+    }
+
+    /// How much is heard of the strings themselves and is lost of the lows, on both sides, and how far those are apart.
+    fn now(&self) -> [f64; 5] {
+        let [close, other_close] = self.microphones.close;
+        let [lost, other_lost] = self.microphones.lost;
+        let all = [close, other_close, lost, other_lost, self.microphones.apart];
+        all.map(|level| level.now)
+    }
+
+    /// Hears the next samples, from one of a control step on: the force on the soundboard with how much more there is of
+    /// the highs, and the strings that ring along, in the middle and at the sides.
+    fn hear(
+        &mut self,
+        [from, step]: [usize; 2],
+        forces: &[&mut [S]],
+        highs: &[&mut [S]],
+        [middle, side]: [&[S]; 2],
+        levels: &[S],
+    ) {
+        let frames = levels.len();
+        // Counted for each sample, as a sum would depend on where a control step is cut.
+        let now = self.now();
+        let line = |which: usize, factor: f64| {
+            let [before, now] = [self.before[which], now[which]].map(|level| factor * level);
+            let grows = (now - before) / number(step);
+            let [begins, grows] = [before + grows, grows].map(S::from_f64);
+            move |sample: usize| begins + grows * S::from_f64(number(from + sample))
+        };
+        let apart = line(4, 1.0);
+        let near = math::db_to_gain(numbers::CLOSE);
+        let close = [line(0, near), line(1, near)];
+        let lost = [line(2, 1.0), line(3, 1.0)];
+
+        let [follow_close, follow_highs, follow_lows] = self.follow;
+        let sides = self.forces.iter_mut().zip(forces.iter().zip(highs));
+        for ((all, (force, highs)), (held, sign)) in
+            sides.zip(self.held.iter_mut().zip([-S::ONE, S::ONE]))
+        {
+            let along = middle.iter().zip(side);
+            let parts = force.iter().zip(&**highs).zip(along);
+            for (sample, (all, ((force, highs), (middle, side)))) in
+                all.iter_mut().zip(parts).enumerate()
+            {
+                held[1] += follow_highs * (*highs - held[1]);
+                *all = *force + *highs - held[1] + *middle + sign * apart(sample) * *side;
+            }
+        }
+        // What is heard of the strings themselves does not cross the soundboard.
+        let [left, right] = self.heard.each_mut().map(|heard| &mut heard[..frames]);
+        let parts = self.forces.iter().zip([&mut *left, &mut *right]);
+        for (((force, direct), held), close) in parts.zip(&mut self.held).zip(&close) {
+            for (sample, (direct, force)) in direct.iter_mut().zip(&**force).enumerate() {
+                held[0] += follow_close * (*force - held[0]);
+                *direct = close(sample) * (*force - held[0]);
+            }
+        }
+        let [one, other] = self.forces.each_mut().map(|force| &mut force[..frames]);
+        self.crossing.process([&mut *one, &mut *other]);
+        self.board
+            .add([&*one, &*other], |_| S::ONE, [&mut *left, &mut *right]);
+        for ((side, held), lost) in [left, right].into_iter().zip(&mut self.held).zip(&lost) {
+            for (sample, (sound, level)) in side.iter_mut().zip(levels).enumerate() {
+                held[2] += follow_lows * (*sound - held[2]);
+                *sound = (*sound - lost(sample) * held[2]) * *level;
+            }
+        }
+        if let Some(later) = &mut self.later {
+            later.process(
+                [from, step],
+                self.heard.each_mut().map(|heard| &mut heard[..frames]),
+            );
+        }
+    }
+
+    /// Writes what it has heard to its output.
+    fn give(
+        &mut self,
+        [from, frames]: [usize; 2],
+        here: Range<usize>,
+        mut output: AudioMut<'_, S>,
+    ) {
+        let sides: [&mut [S]; 2] = output.channel_array_mut().expect("it is stereo");
+        let heard = self.heard.each_ref().map(|heard| &heard[..frames]);
+        if let Some(raised) = &mut self.raised {
+            raised.raise(from, heard);
+            for (side, raised) in sides.into_iter().zip(&raised.sound) {
+                side.copy_from_slice(&raised[here.clone()]);
+            }
+        } else {
+            for (side, heard) in sides.into_iter().zip(heard) {
+                side.copy_from_slice(heard);
+            }
+        }
+    }
+
+    /// Ends a control step in which nothing came in or something did, and tells whether nothing is left.
+    fn end_step(&mut self, is_silent: bool, step: usize) -> bool {
+        let is_silent = self.board.end_step() && is_silent;
         if is_silent {
-            self.held = [S::ZERO; 3];
-            self.spread = S::from_f64(seat.spread());
+            self.crossing.rest();
+            self.held = [[S::ZERO; 3]; 2];
         }
+        // While other strings ring on, these come to an end, and numbers next to nothing take long to compute.
+        let least = S::from_f64(f32::MIN_POSITIVE.into());
+        for held in self.held.iter_mut().flatten() {
+            if held.abs() < least {
+                *held = S::ZERO;
+            }
+        }
+        let is_later = self
+            .later
+            .as_mut()
+            .is_some_and(|later| !later.end_step(is_silent, step));
+        let is_raised = self.raised.as_mut().is_none_or(Raised::end_step);
+        is_silent && !is_later && is_raised
     }
 }
 
@@ -718,30 +1110,30 @@ fn memory<S: Sample>(step: ControlStep) -> Box<[S]> {
     vec![S::ZERO; step.samples()].into()
 }
 
-/// A [`Piano`] in a graph.
+/// A [`Piano`] in a graph, with some pairs of microphones and the [channels] for them.
 #[derive(Debug)]
-struct Running<S> {
-    output: Place<AudioOutput>,
+struct Running<S, const PAIRS: usize, const CHANNELS: usize> {
+    pairs: Box<[Pair<S>]>,
     places: Places,
     now: Now,
     /// The rate at which it is computed, and a control step at that.
     rate: SampleRate,
     step: ControlStep,
-    /// What there is only at half the rate.
-    raised: Option<Raised<S>>,
+    /// Whether that is half the rate of the session.
+    is_raised: bool,
+    /// Whether all pairs hear a note at the same time, if there are more than one.
+    is_lined_up: Option<Place<bool>>,
     /// The sample of the session's control step at which the next stretch begins.
     offset: usize,
     /// How many samples of the session a hammer touches strings that ring.
     touch: u64,
     voices: Voices,
-    /// The forces of all notes on the soundboard, and what of them belongs to the sides.
-    sounds: Strikes<Sound<S>, S>,
-    /// The way across the soundboard, and the board itself, which both of them move.
-    crossing: Crossing,
-    board: Bank<S, 2>,
+    /// The forces of all notes on the soundboard, and what the microphones hear of them.
+    sounds: Strikes<Sound<S, PAIRS>, S, CHANNELS>,
     /// The strings that ring along, with dampers and without, and how they are tuned.
     along: Along,
     along_banks: [Bank<S, 1>; 2],
+    instrument: Shared<S>,
     /// What a change of pedal ends of those with dampers.
     ended: Bank<S, 1>,
     /// The pedal has jumped up, and is not down again.
@@ -749,23 +1141,42 @@ struct Running<S> {
     /// Where the pedal was before the last control step, or 0 if that belongs to a change already.
     pedal_before: f64,
     tuned: Tuned,
-    air: Air<S>,
-    /// Memory for a control step: what is heard in the middle and at the sides, and what comes in.
-    heard: [Box<[S]>; 2],
+    board_tuning: BoardTuning,
+    is_silent: bool,
+    /// Memory for a control step: the strings that ring along, in the middle and at the sides, and what sets them in motion.
+    aside: [Box<[S]>; 2],
     input: Box<[S]>,
     /// The part of the force that is of notes which a change of pedal ends.
     ending: Box<[S]>,
 }
 
-impl<S: Sample> Running<S> {
+impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHANNELS> {
     /// How many samples of the session there are for one that is computed.
     const fn ratio(&self) -> usize {
-        if self.raised.is_some() { 2 } else { 1 }
+        if self.is_raised { 2 } else { 1 }
     }
 
     /// The first sample to compute that is not before a sample of the session, both in the control step.
     const fn place(&self, sample: usize) -> usize {
         sample.div_ceil(self.ratio())
+    }
+
+    /// Lets each pair be as much later than the closest one as it is further away, unless they are lined up.
+    fn wait(&mut self, is_lined_up: bool, at_once: bool) {
+        let firsts = self.pairs.iter().map(|pair| pair.microphones.first);
+        let first = firsts.fold(f64::MAX, math::min);
+        for pair in &mut self.pairs {
+            let further = (pair.microphones.first - first).round();
+            let to = if is_lined_up { 0.0 } else { further };
+            if let Some(later) = &mut pair.later {
+                later.before = later.delay.now;
+                later.delay.go(to, &pair.microphones.pace);
+                if at_once {
+                    later.delay = Delay::at(to);
+                    later.before = to;
+                }
+            }
+        }
     }
 
     /// Finds out whether the pedal [changes](WHOLE_PEDAL_CHANGES) in a control step.
@@ -794,6 +1205,7 @@ impl<S: Sample> Running<S> {
     /// Does what the events of a sample lead to.
     fn hear(&mut self, chance: Chance, sample: u64, events: &[NoteEvent]) {
         let (now, touch, ratio) = (&self.now, self.touch, self.ratio() as u64);
+        let (pairs, offset) = (&self.pairs, self.place(self.offset));
         self.voices.hear(
             sample,
             events,
@@ -814,7 +1226,9 @@ impl<S: Sample> Running<S> {
                         }
                     }
                     let off = now.off * (2.0 * chance.of(OFF).share() - 1.0);
-                    sounds.begin(place).strike(note, now, sample, waits, off);
+                    let sound = sounds.begin(place);
+                    sound.strike(note, now, sample, waits, off);
+                    sound.begins_at(pairs.iter().map(|pair| &pair.microphones), offset);
                 }
                 VoiceAction::Release { place, .. } => sounds.get(place).release(),
                 VoiceAction::Move { from, to } => sounds.give_way(from, to),
@@ -840,12 +1254,33 @@ impl<S: Sample> Running<S> {
     }
 }
 
-impl<S: Sample> Node<S> for Running<S> {
+impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Node<S> for Running<S, PAIRS, CHANNELS> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
         self.now = self.places.read(controls, self.rate);
         self.offset = 0;
+        for pair in &mut self.pairs {
+            pair.begin_step(controls, self.is_silent);
+        }
+        let is_lined_up = self
+            .is_lined_up
+            .is_none_or(|place| controls.parameter(place).now);
+        self.wait(is_lined_up, self.is_silent);
+        for (place, _) in self.voices.sounding() {
+            let sound = self.sounds.get(place);
+            for (index, pair) in self.pairs.iter().enumerate() {
+                sound.heard_by(index, &pair.microphones);
+            }
+        }
         self.change_pedal(controls);
         let tuned = self.now.tuned();
+        let before = self.tuned.tuning;
+        let board = &mut self.board_tuning;
+        if board.follow(before, tuned.tuning, self.is_silent) {
+            for pair in &mut self.pairs {
+                let turns = self.instrument.turns(self.board_tuning.by, self.rate);
+                pair.board.turn_by(turns);
+            }
+        }
         if tuned != self.tuned {
             self.tuned = tuned;
             for (index, bank) in self.along_banks.iter_mut().enumerate() {
@@ -875,7 +1310,7 @@ impl<S: Sample> Node<S> for Running<S> {
             let (frames, step) = (to - from, self.step);
             let ending = &mut self.ending[..frames];
             ending.fill(S::ZERO);
-            let ([force, aside], [first, second, silence]) =
+            let (mut sounds, [first, second, silence]) =
                 self.sounds
                     .compute(&self.voices, frames, |sound, _, sum, [one, more, most]| {
                         sound.add_rest(sum, [&mut *one, more, most]);
@@ -885,6 +1320,8 @@ impl<S: Sample> Node<S> for Running<S> {
                             }
                         }
                     });
+            let (force, heard) = sounds.split_at_mut(1);
+            let force = &*force[0];
             let input = &mut self.input[..frames];
             let pedal = piece.parameter(self.places.pedal).line(step);
             pedal.write(from, first);
@@ -901,40 +1338,27 @@ impl<S: Sample> Node<S> for Running<S> {
             // Behind the strings, so that those that ring already get quieter as well.
             let ringing_along = piece.parameter(self.places.ringing_along).line(step);
             ringing_along.write(from, second);
-            damped.add([&*input], |at| second[at], [&mut *force, &mut *aside]);
-            open.add([&*first], |at| second[at], [&mut *force, &mut *aside]);
-            silence.fill(S::ZERO);
-            self.ended
-                .add([&*silence], |at| second[at], [&mut *force, &mut *aside]);
-            // What is heard of the strings themselves does not cross the soundboard.
-            input.copy_from_slice(force);
-            self.crossing.process([&mut *force, &mut *aside]);
-
-            let [middle, side] = self.heard.each_mut().map(|heard| &mut heard[..frames]);
+            let [middle, side] = self.aside.each_mut().map(|aside| &mut aside[..frames]);
             middle.fill(S::ZERO);
             side.fill(S::ZERO);
-            self.board
-                .add([&*force, &*aside], |_| S::ONE, [&mut *middle, &mut *side]);
-            let distance = piece.parameter(self.places.distance).line(step);
-            distance.write(from, first);
-            self.air
-                .process(self.now.seat, input, first, [&mut *middle, &mut *side]);
-            // In front of the filter as well, so that they cost half as much.
-            let width = piece.parameter(self.places.width).line(step);
-            width.write(from, first);
+            damped.add([&*input], |at| second[at], [&mut *middle, &mut *side]);
+            open.add([&*first], |at| second[at], [&mut *middle, &mut *side]);
+            silence.fill(S::ZERO);
+            self.ended
+                .add([&*silence], |at| second[at], [&mut *middle, &mut *side]);
             let level = piece.parameter(self.places.level).line(step);
-            level.write(from, second);
-            let (sound, lines) = ([&*middle, &*side], [&*first, &*second]);
-            let mut output = piece.output(self.output);
-            let sides = output.channel_array_mut().expect("it is stereo");
-            if let Some(raised) = &mut self.raised {
-                spread([&mut *force, &mut *aside], sound, lines);
-                raised.raise(from, [&*force, &*aside]);
-                for (side, raised) in sides.into_iter().zip(&raised.sound) {
-                    side.copy_from_slice(&raised[here.clone()]);
-                }
-            } else {
-                spread(sides, sound, lines);
+            level.write(from, first);
+            let (whole, highs) = heard.split_at(2 * PAIRS);
+            let sides = whole.chunks(2).zip(highs.chunks(2));
+            for (pair, (whole, highs)) in self.pairs.iter_mut().zip(sides) {
+                pair.hear(
+                    [from, step.samples()],
+                    whole,
+                    highs,
+                    [&*middle, &*side],
+                    first,
+                );
+                pair.give([from, frames], here.clone(), piece.output(pair.output));
             }
         }
     }
@@ -942,25 +1366,32 @@ impl<S: Sample> Node<S> for Running<S> {
     fn end_step(&mut self) -> Activity {
         let sounds = self.sounds.end_step(&mut self.voices);
         let [damped, open] = &mut self.along_banks;
-        let banks: &mut [&mut dyn Memory] = &mut [damped, open, &mut self.ended, &mut self.board];
-        let is_silent = banks.end_step() && (sounds == Activity::Resting);
-        if is_silent {
-            self.crossing.rest();
+        let banks: &mut [&mut dyn Memory] = &mut [damped, open, &mut self.ended];
+        let is_still = banks.end_step() && (sounds == Activity::Resting);
+        let mut is_silent = is_still;
+        for pair in &mut self.pairs {
+            is_silent &= pair.end_step(is_still, self.step.samples());
+        }
+        if is_still {
             // There is nothing that a change could end.
             (self.is_changing, self.pedal_before) = (false, 0.0);
         }
-        self.air.end_step(self.now.seat, is_silent);
-        let is_raised = self.raised.as_mut().is_none_or(Raised::end_step);
-        activity(is_silent && is_raised)
+        self.is_silent = is_silent;
+        activity(is_silent)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tonemill_core::audio::AudioIo;
     use tonemill_core::control::Core;
-    use tonemill_core::graph::{Graph, NodeId, NodeSpec};
+    use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
+    use tonemill_core::nodes::sink;
     use tonemill_core::profile::Profile;
     use tonemill_core::registry::Registry;
+    use tonemill_core::{Amount, Audio, NoteAction, NoteId, Pitch};
 
     use super::*;
 
@@ -1016,5 +1447,135 @@ mod tests {
         }
         let step = ControlStep::new(1).expect("a power of two");
         assert_eq!(half(Half, &session(48_000).with_step(step)), None);
+    }
+
+    /// A piano that looks after each control step whether its filters hold numbers next to nothing, which take long to
+    /// compute, and counts in how many steps they hold something.
+    #[derive(Default)]
+    struct Watched {
+        piano: Piano,
+        steps: Arc<AtomicUsize>,
+    }
+
+    impl NodeType for Watched {
+        type Settings = Settings;
+
+        fn name(&self) -> &'static str {
+            NAME
+        }
+
+        fn text(&self) -> &'static str {
+            self.piano.text()
+        }
+
+        fn settings(&self) -> Result<Descriptions, NodeError> {
+            self.piano.settings()
+        }
+
+        fn read(&self, settings: &Values) -> Result<Settings, NodeError> {
+            self.piano.read(settings)
+        }
+
+        fn describe(
+            &self,
+            settings: &Settings,
+            session: &Session,
+        ) -> Result<NodeDescription, NodeError> {
+            self.piano.describe(settings, session)
+        }
+    }
+
+    impl MakeNode<f32> for Watched {
+        fn make(
+            &self,
+            settings: &Settings,
+            start: &Start<'_>,
+        ) -> Result<impl Node<f32>, NodeError> {
+            Ok(Watching {
+                piano: Running::new(&self.piano, settings, start)?,
+                steps: Arc::clone(&self.steps),
+            })
+        }
+    }
+
+    struct Watching {
+        piano: Running<f32, 1, { channels(1) }>,
+        steps: Arc<AtomicUsize>,
+    }
+
+    impl Node<f32> for Watching {
+        fn begin_step(&mut self, controls: &Controls<'_, f32>) {
+            self.piano.begin_step(controls);
+        }
+
+        fn compute(&mut self, stretch: &mut Stretch<'_, f32>) {
+            self.piano.compute(stretch);
+        }
+
+        fn end_step(&mut self) -> Activity {
+            let activity = self.piano.end_step();
+            let held = || self.piano.pairs[0].held.iter().flatten();
+            assert!(held().all(|held| *held == 0.0 || held.is_normal()));
+            let holds = held().any(|held| *held != 0.0);
+            self.steps.fetch_add(holds.into(), Ordering::Relaxed);
+            activity
+        }
+    }
+
+    /// Hears nothing and says nothing.
+    struct Nobody;
+
+    impl AudioIo<f32> for Nobody {
+        fn read(&mut self, _: NodeId, _: usize, sound: &mut AudioMut<'_, f32>) -> usize {
+            sound.frames()
+        }
+
+        fn write(&mut self, _: NodeId, _: usize, _: Audio<'_, f32>) {}
+    }
+
+    /// While other strings ring on with the pedal down, the filters behind the notes themselves fade to nothing.
+    #[test]
+    fn filters_never_hold_numbers_next_to_nothing() {
+        const PIANO: NodeId = NodeId::new(1);
+
+        let watched = Watched::default();
+        let steps = Arc::clone(&watched.steps);
+        let mut types = Registry::<f32>::new();
+        types.insert(watched).expect("a new name");
+        let mut graph = Graph::default();
+        let spec = NodeSpec::new(NAME)
+            .with_value(SUSTAIN_PEDAL, Ratio(1.0))
+            .with_value(DECAY, Plain(0.1));
+        graph.nodes.insert(PIANO, spec);
+        let sink = NodeId::new(2);
+        graph.nodes.insert(sink, NodeSpec::new(sink::NAME));
+        let edge = Edge::new((PIANO, OUT), (sink, sink::IN));
+        graph.edges.insert(EdgeId::new(3), edge);
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        let samples = session.step().samples();
+        let (mut control, mut audio) = Core::new(session, types).start(&graph).expect("a graph");
+        let id = NoteId(1);
+        for step in 0..12_000 {
+            let action = match step {
+                100 => NoteAction::Start {
+                    id,
+                    pitch: Pitch::new(72.0).expect("in range"),
+                    velocity: Amount::HALF,
+                },
+                400 => NoteAction::End {
+                    id,
+                    velocity: Amount::HALF,
+                },
+                _ => {
+                    audio.compute(samples, &mut Nobody);
+                    continue;
+                }
+            };
+            control
+                .send_note(PIANO, audio.time(), action)
+                .expect("room");
+            audio.compute(samples, &mut Nobody);
+        }
+        assert!(steps.load(Ordering::Relaxed) > 1_000, "it has played");
     }
 }

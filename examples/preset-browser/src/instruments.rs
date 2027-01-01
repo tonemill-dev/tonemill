@@ -131,11 +131,11 @@ pub(crate) const INSTRUMENTS: &[Instrument] = &[
             ("tuning", "Tuning"),
             ("velocity", "Notes and level"),
             ("pressure", PRESSED_KEYS),
-            ("seat", "Where one listens"),
             ("level", "Notes and level"),
             ("velocity to brightness", "Hammers"),
             ("loose timing", "Notes and level"),
             ("loose strength", "Notes and level"),
+            ("microphones", "Where one listens"),
         ],
     },
     Instrument {

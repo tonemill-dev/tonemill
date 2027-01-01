@@ -50,7 +50,7 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         ("piano at half the rate", |session| {
             piano(session).set(piano::COMPUTING_RATE, ComputingRate::Half)
         }),
-        ("small upright with felt", |session| {
+        ("piano as a small upright with felt", |session| {
             let upright = piano(session).set(piano::KIND, Kind::SmallUpright);
             upright.with(piano::FELT, Ratio(0.5))
         }),
@@ -59,6 +59,9 @@ fn instruments<S: Sample>() -> Vec<Case<S>> {
         }),
         ("piano with loose timing at half the rate", |session| {
             loose_piano(session, 0.02).set(piano::COMPUTING_RATE, ComputingRate::Half)
+        }),
+        ("piano with two pairs of microphones", |session| {
+            piano(session).set(piano::PAIRS, 2)
         }),
         ("struck", |session| {
             Rig::in_session::<Struck>(session, Layout::stereo())
@@ -266,13 +269,14 @@ fn the_same_holds_in_f64() {
 }
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
-const DIGESTS: [&str; 19] = [
-    "piano: 1FE9DFA97B13E501",
-    "piano with two voices: 4DCFED1A2D037ECE",
-    "piano at half the rate: A51C02D276334DDD",
-    "small upright with felt: 37ECA905D99143FF",
-    "piano with loose timing: E3D1D61E79FB6900",
-    "piano with loose timing at half the rate: AE7DEB9124E52142",
+const DIGESTS: [&str; 20] = [
+    "piano: 8F1227F775A51304",
+    "piano with two voices: BF6ED56E343C4FB1",
+    "piano at half the rate: 25A22C62F4F1CEA4",
+    "piano as a small upright with felt: B8B94895F01EC9A1",
+    "piano with loose timing: DB3DA7D6C61AB0A2",
+    "piano with loose timing at half the rate: 1F02AC9CD18CC949",
+    "piano with two pairs of microphones: 40A3D7E8168E51DE",
     "struck: 0234BEEF4F2DE0AD",
     "struck with two voices: 85450C3B0E5B3056",
     "struck with partials that build up: B62531BB695BD821",
@@ -374,14 +378,25 @@ fn a_note_begins_at_its_own_sample_and_silence_is_exact() {
                 let is_loose = name.contains("loose");
                 let late = if is_loose { rate.hz() as usize / 50 } else { 0 };
                 let what = format!("{name} at {} Hz, {sample}", rate.hz());
+                let begins = |channel: &Vec<f64>| channel.iter().position(|one| *one != 0.0);
+                let begins: Vec<_> = heard.sound.iter().map(begins).collect();
+                // A sine begins at 0, and its second sample is the first that is heard. At half the rate, a note
+                // begins at the next sample that is computed.
+                let is_there = |sounds: &Option<usize>| {
+                    sounds.is_some_and(|sounds| (first..=first + 1 + late).contains(&sounds))
+                };
+                // The other microphones of a piano hear it later, up to a few milliseconds.
+                let is_right = if name.starts_with("piano") {
+                    let most = first + late + rate.hz() as usize / 200;
+                    begins.iter().any(is_there)
+                        && begins.iter().all(|sounds| {
+                            sounds.is_some_and(|sounds| (first..=most).contains(&sounds))
+                        })
+                } else {
+                    begins.iter().all(is_there)
+                };
+                assert!(is_right, "{what}: {begins:?} instead of {first}");
                 for channel in &heard.sound {
-                    let sounds = channel.iter().position(|one| *one != 0.0);
-                    // A sine begins at 0, and its second sample is the first that is heard. At half the
-                    // rate, a note begins at the next sample that is computed.
-                    assert!(
-                        sounds.is_some_and(|sounds| (first..=first + 1 + late).contains(&sounds)),
-                        "{what}: {sounds:?} instead of {first}"
-                    );
                     if rings_out {
                         assert!(heard.awake < steps * step, "{what}: it never rests");
                         let mut after = channel[heard.awake..].iter();

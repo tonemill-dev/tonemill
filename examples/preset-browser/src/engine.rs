@@ -15,7 +15,7 @@ use tonemill::edit::{Change, Edit};
 use tonemill::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use tonemill::node::Session;
 use tonemill::nodes::basic::{Gain, Mix, gain, mix};
-use tonemill::nodes::{compressor, sink, synthesizer};
+use tonemill::nodes::{compressor, piano, sink, synthesizer};
 use tonemill::parameter::Value;
 use tonemill::preset::Preset;
 use tonemill::registry::Registry;
@@ -34,6 +34,10 @@ use crate::score::{Score, Step, Strike, What, Who};
 use crate::text::{self, At, Described, Kin, Sound};
 
 const INSTRUMENT: NodeId = NodeId::from_name("instrument");
+/// All that the instrument gives. A second pair of microphones is an output of its own, and is heard together with
+/// the first one.
+const HEARD: NodeId = NodeId::from_name("heard");
+const FROM_SECOND: EdgeId = EdgeId::from_name("second pair to heard");
 /// One effect. Where none is chosen, it is a node that changes nothing, and nobody hears it.
 const EFFECT: NodeId = NodeId::from_name("effect");
 /// The sound as it came and what the effect gives, one beside the other. Both always run, so a listener
@@ -829,7 +833,14 @@ impl Engine {
         }
         let id = INSTRUMENT;
         let node = instrument.node(&sound, is_heard);
-        let time = self.edit(vec![Change::ReplaceNode { id, node }], Flicks::ZERO)?;
+        let gone = has_second(&self.sound).then_some(Change::RemoveEdge { id: FROM_SECOND });
+        let added = has_second(&sound).then(|| Change::AddEdge {
+            id: FROM_SECOND,
+            edge: Edge::new((INSTRUMENT, piano::SECOND), (HEARD, mix::IN.at(1))),
+            group: None,
+        });
+        let changes = [gone, Some(Change::ReplaceNode { id, node }), added];
+        let time = self.edit(changes.into_iter().flatten().collect(), Flicks::ZERO)?;
         if self.effect_takes_notes() {
             // It is still there, but the notes start again or are over.
             let sent = self.control.send_note(EFFECT, time, NoteAction::AllEnd);
@@ -1637,12 +1648,17 @@ fn exchanged(present: Option<&Effect>, next: Option<&Effect>, node: NodeSpec) ->
     let gone = sidechain(present).map(|_| Change::RemoveEdge { id });
     let added = sidechain(next).map(|key| Change::AddEdge {
         id,
-        edge: Edge::new((INSTRUMENT, synthesizer::OUT), (EFFECT, key)),
+        edge: Edge::new((HEARD, mix::OUT), (EFFECT, key)),
         group: None,
     });
     let replaced = Change::ReplaceNode { id: EFFECT, node };
     let changes = [gone, Some(replaced), added];
     changes.into_iter().flatten().collect()
+}
+
+/// Whether an instrument has a second pair of microphones.
+fn has_second(sound: &Sound) -> bool {
+    sound.node == piano::NAME && matches!(sound.values.settings.get(piano::PAIRS), Ok(2))
 }
 
 /// The instrument, the way through the effect and the one past it, the guard, and the ways out.
@@ -1656,6 +1672,7 @@ fn graph(instrument: &Instrument) -> Graph {
     let mut graph = Graph::default();
     for (id, node) in [
         (INSTRUMENT, NodeSpec::new(instrument.name)),
+        (HEARD, NodeSpec::new(mix::NAME)),
         (EFFECT, NodeSpec::new(gain::NAME)),
         (BOTH, NodeSpec::new(mix::NAME)),
         (GUARD, guard),
@@ -1666,10 +1683,15 @@ fn graph(instrument: &Instrument) -> Graph {
         graph.nodes.insert(id, node);
     }
     // Every instrument and every effect of Tonemill calls its output the same, and every effect its input.
-    let [dry, wet] = [INSTRUMENT, EFFECT].map(|node| (node, synthesizer::OUT));
+    let [from_instrument, wet] = [INSTRUMENT, EFFECT].map(|node| (node, synthesizer::OUT));
+    let dry = (HEARD, mix::OUT);
     let [to_dry, to_wet] = TO_BOTH;
     let [dry_gain, wet_gain] = NO_EFFECT.map(Ratio);
     for (id, edge) in [
+        (
+            EdgeId::from_name("to heard"),
+            Edge::new(from_instrument, (HEARD, mix::IN.at(0))),
+        ),
         (
             EdgeId::from_name("to effect"),
             Edge::new(dry, (EFFECT, gain::IN)),
@@ -2070,7 +2092,27 @@ mod tests {
         let struck = peak(&run(&mut engine, 1_200).channels[0]);
         run(&mut engine, 800);
         let ringing = peak(&run(&mut engine, 100).channels[0]);
-        assert!(ringing > 0.05 * struck, "{ringing} {struck}");
+        assert!(ringing > 0.03 * struck, "{ringing} {struck}");
+    }
+
+    /// The second pair of microphones comes and goes with its setting, while the melody plays on.
+    #[test]
+    fn a_piano_is_heard_through_both_pairs() {
+        let mut engine = piano("Broken chords");
+        // So that each round is struck alike.
+        engine
+            .set(Part::Instrument, "loose timing", "0")
+            .expect("a valid value");
+        engine.play().expect("a valid melody");
+        let [one, both, again] = ["1", "2", "1"].map(|pairs| {
+            engine
+                .set(Part::Instrument, "pairs", pairs)
+                .expect("a valid value");
+            engine.seek(0.0).expect("the beginning");
+            decibels(&run(&mut engine, 2_000).channels[0])
+        });
+        assert!(both > one + 1.0, "{one} {both}");
+        assert!((again - one).abs() < 0.5, "{one} {again}");
     }
 
     /// Notes sound on under the pedal, end with it, and are not held twice, over the end of the loop too.

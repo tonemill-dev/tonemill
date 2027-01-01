@@ -6,10 +6,10 @@ use std::sync::LazyLock;
 use tonemill_core::graph::NodeSpec;
 use tonemill_core::node::Session;
 use tonemill_core::profile::{Fidelity, Profile};
-use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds, Semitones};
+use tonemill_core::unit::{Decibels, Degrees, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{Layout, NoteAction, NoteChange, Pitch, Sample, SampleRate, math};
 use tonemill_nodes::control::slow_oscillator;
-use tonemill_nodes::piano::{self, ComputingRate, Kind, Piano, Seat};
+use tonemill_nodes::piano::{self, ComputingRate, Kind, Microphone, Piano};
 use tonemill_nodes::tools::{Factor, FilterKind, PhaseResponse, Raiser};
 
 use crate::every_instrument::{amount, at, change, end, start};
@@ -52,6 +52,25 @@ const KINDS: [Kind; 3] = [Kind::Grand, Kind::TallUpright, Kind::SmallUpright];
 /// A kind of piano, without the knock.
 fn of(kind: Kind) -> Rig<f64> {
     rig().set(piano::KIND, kind)
+}
+
+/// With two omnis in one place, for tests of the strings, so that both sides are the same.
+fn in_one_place(rig: Rig<f64>) -> Rig<f64> {
+    omnis(rig, 0.0)
+}
+
+/// With two omnis that are some way apart, so that a key arrives sooner at one of them.
+fn omnis(rig: Rig<f64>, spread: f64) -> Rig<f64> {
+    rig.with(piano::PATTERN, Ratio(0.0))
+        .with(piano::SPREAD, Plain(spread))
+}
+
+/// What both microphones hear together.
+fn both([left, right]: &[Vec<f64>; 2]) -> Vec<f64> {
+    let pairs = left.iter().zip(right);
+    pairs
+        .map(|(left, right)| f64::midpoint(left * left, right * right).sqrt())
+        .collect()
 }
 
 /// A note that is held.
@@ -248,7 +267,7 @@ fn hard_strikes_are_louder_and_brighter() {
     let sounds = [0.2, 0.5, 1.0].map(sound);
     let [soft, middle, hard] = sounds.each_ref().map(|sound| brightness(sound));
     assert!(
-        1.15 * soft < middle && 1.15 * middle < hard,
+        1.2 * soft < middle && 1.2 * middle < hard,
         "{soft}, {middle}, {hard}"
     );
     // What a player gets out of a grand between a whisper and all strength.
@@ -257,7 +276,7 @@ fn hard_strikes_are_louder_and_brighter() {
 
     // With less of it, only the color differs less.
     let alike = |share: f64| {
-        let rig = || rig().with(piano::VELOCITY_TO_BRIGHTNESS, Ratio(share));
+        let rig = || in_one_place(rig()).with(piano::VELOCITY_TO_BRIGHTNESS, Ratio(share));
         let [soft, hard] = [0.2, 1.0].map(|velocity| ring(rig(), 0.3, 48.0, velocity));
         let brighter = math::log2(brightness(&hard) / brightness(&soft));
         (brighter, mean(&hard) - mean(&soft))
@@ -390,8 +409,40 @@ fn felt_makes_notes_darker_and_quieter() {
             }
             // Half is the strip of an upright, which nobody takes for a change of level alone. High notes have
             // few partials that it could take.
-            let darker = if pitch < 70.0 { 3.0 } else { 0.75 };
+            let darker = if pitch < 70.0 { 2.0 } else { 0.8 };
             assert!(steps[2].1 < steps[0].1 - darker, "{which}");
+        }
+    }
+}
+
+/// While a hammer leans on a high string, it pushes the soundboard as well as the string. If that were more under some
+/// keys than under others, soft notes there would be a thump that sticks out at one ear.
+#[test]
+fn soft_high_notes_are_even() {
+    const EVERY: usize = SECOND / 4;
+    for kind in KINDS {
+        for (velocity, strip) in [(0.05, 0.0), (0.3, 0.5)] {
+            let strikes = (0_u8..33).map(|key| {
+                let from = EVERY * usize::from(key);
+                (from, start(key.into(), f64::from(76 + key), velocity))
+            });
+            let rig = of(kind).with(piano::FELT, Ratio(strip));
+            let sound = sides(rig, 8.5, &strikes.collect::<Vec<_>>());
+            for side in &sound {
+                // What comes before is hardly there any more.
+                let level = |key: u8| mean(part(side, 0.25 * f64::from(key), 0.15));
+                let levels: Vec<_> = (0..33).map(level).collect();
+                let sticks_out = levels.windows(3);
+                let sticks_out = sticks_out.map(|near| near[1] - f64::midpoint(near[0], near[2]));
+                let most = sticks_out.fold(0.0, math::max);
+                // The highest keys of a small upright are more thump than tone, also on a real one.
+                let limit = if kind == Kind::SmallUpright {
+                    6.7
+                } else {
+                    1.35
+                };
+                assert!(most < limit, "{kind:?}, {velocity}: {most}");
+            }
         }
     }
 }
@@ -415,11 +466,16 @@ fn the_knock_stays_with_the_note() {
                 let strings = ring(rig(self::rig()), 0.1, pitch, velocity);
                 let knock = without(&ring(rig(with_knock()), 0.1, pitch, velocity), &strings);
                 let behind = mean(&strings) - mean(&knock);
-                let least = if velocity < 0.5 { 5.0 } else { 18.0 };
+                let least = if velocity < 0.5 { 5.0 } else { 16.0 };
                 let which = format!("{kind:?}, {strip}, key {key} at {velocity}: {behind}");
                 assert!(behind > least, "{which}");
-                // One would miss it.
-                assert!(behind < 36.0, "{which}");
+                // One would miss it. The strings of uprights and those behind felt are softer at first.
+                let most = if kind == Kind::Grand && strip == 0.0 {
+                    36.0
+                } else {
+                    40.0
+                };
+                assert!(behind < most, "{which}");
             }
         }
     }
@@ -459,17 +515,17 @@ fn dampers_stop_a_note_unless_the_pedal_is_down() {
 /// Dampers are of felt, which stops short waves sooner than long ones. The highest strings have none.
 #[test]
 fn dampers_take_the_highs_first_and_leave_out_the_top() {
-    let sound = play(
-        rig(),
-        0.6,
-        &[(0, start(1, 69.0, 0.8)), (SECOND / 4, end(1))],
-    );
-    let held = ring(rig(), 0.6, 69.0, 0.8);
-    let lost = |partial| {
-        let level = |sound: &[f64]| partials(part(sound, 0.33, 0.06), 69.0, partial)[partial - 1];
-        level(&held) - level(&sound)
-    };
-    assert!(lost(5) > 1.3 * lost(1), "{}, {}", lost(5), lost(1));
+    // Beside some partials a tone of the soundboard rings on, so more than one key counts.
+    const KEYS: [f64; 5] = [57.0, 64.0, 69.0, 72.0, 76.0];
+    let lost = KEYS.map(|key| {
+        let strike = start(1, key, 0.8);
+        let ended = play(rig(), 0.6, &[(0, strike), (SECOND / 4, end(1))]);
+        let held = ring(rig(), 0.6, key, 0.8);
+        let [held, ended] = [held, ended].map(|sound| partials(part(&sound, 0.33, 0.06), key, 5));
+        [0, 4].map(|partial| held[partial] - ended[partial])
+    });
+    let [first, fifth] = [0, 1].map(|which| lost.iter().map(|lost| lost[which]).sum::<f64>());
+    assert!(fifth > 1.3 * first, "{lost:?}");
 
     // On a grand they end somewhere between the F and the A of the third octave above the one in the
     // middle. How much less is left of a key soon after it was let go than of the same one held:
@@ -539,8 +595,8 @@ fn change_pedal(
 #[test]
 fn a_change_of_pedal_ends_what_only_the_pedal_held() {
     // The dampers of an upright are slower. Under a grand's, the strings above its dampers ring along, and nothing else.
-    let grand: (fn() -> Rig<f64>, f64) = (with_knock, 50.0);
-    let small = || with_knock().set(piano::KIND, Kind::SmallUpright);
+    let grand: (fn() -> Rig<f64>, f64) = (|| in_one_place(with_knock()), 48.0);
+    let small = || in_one_place(with_knock()).set(piano::KIND, Kind::SmallUpright);
     let keys = [29.0, 48.0, 72.0];
     let each = [grand, (small, 35.0)].into_iter();
     for (rig, least, key) in each.flat_map(|(rig, least)| keys.map(|key| (rig, least, key))) {
@@ -767,9 +823,8 @@ fn a_soft_strike_does_not_silence_a_loud_note() {
     assert!((many - one).abs() < 4.0, "{many}, {one}");
 }
 
-/// Hammers of a chord arrive one by one, none too early or too late, and in the same way each time, also at half the
-/// rate. At 0 they
-/// arrive with their notes.
+/// Hammers of a chord arrive one by one, none too early or too late, and in the same way each time, also at half
+/// the rate. At 0 they arrive with their notes.
 #[test]
 fn hammers_can_be_late_by_chance() {
     const LATE: f64 = 0.02;
@@ -864,8 +919,10 @@ fn notes_can_be_uneven_by_chance() {
         let is_within = |level: &f64| (weakest - 0.01..=strongest + 0.01).contains(level);
         assert!(uneven.iter().all(is_within), "{velocity}: {uneven:?}");
         let lowest = uneven.iter().copied().fold(exact, math::min);
+        let highest = uneven.iter().copied().fold(exact, math::max);
         assert!(
-            exact - lowest > 0.5 * (exact - weakest),
+            exact - lowest > 0.5 * (exact - weakest)
+                && highest - exact >= 0.5 * (strongest - exact),
             "{velocity}: {uneven:?}"
         );
     }
@@ -895,6 +952,40 @@ fn a_key_can_be_up_before_its_hammer_arrives() {
     assert!((level(&late, 0.03) - level(&exact, 0.03)).abs() < 3.0);
     assert!(level(&late, 1.0) < level(&late, 0.03) - 30.0);
     assert!(level(&late, 3.8) < -100.0);
+}
+
+/// Only the hammer is late. Dampers move as soon as a key or the pedal does.
+#[test]
+fn dampers_do_not_wait_for_a_late_hammer() {
+    const UP: usize = SECOND / 4;
+    let begins_to_fade = |late: f64, id: u64, by_pedal: bool| {
+        let sound = |is_up: bool| {
+            let rig = with_knock().with(piano::LOOSE_TIMING, Seconds(late));
+            let mut notes = vec![(0, start(id, 60.0, 0.8))];
+            let mut pedal = vec![(0, 0.0)];
+            if by_pedal {
+                notes.push((UP / 2, end(id)));
+                pedal[0].1 = 1.0;
+            }
+            match (is_up, by_pedal) {
+                (true, true) => pedal.push((UP, 0.0)),
+                (true, false) => notes.push((UP, end(id))),
+                (false, _) => {}
+            }
+            play_with_pedal(rig, 0.5, &notes, &pedal)
+        };
+        let [held, ended] = [false, true].map(sound);
+        let mut pairs = held.iter().zip(&ended);
+        let differs = pairs.position(|(one, other)| (one - other).abs() > 0.0);
+        differs.expect("a damper")
+    };
+    for by_pedal in [false, true] {
+        let exact = begins_to_fade(0.0, 1, by_pedal);
+        for id in 1..6 {
+            let late = begins_to_fade(0.02, id, by_pedal);
+            assert!(late.abs_diff(exact) <= 32, "{by_pedal}: {late}, {exact}");
+        }
+    }
 }
 
 /// The first partials of the upper note of some octaves, as powers, when the lower note of them is struck, the upper one or
@@ -1058,7 +1149,7 @@ fn the_other_strings_go_with_the_piano() {
     // How loud they are against the note itself, at first and later.
     let others = |set: fn(Rig<f64>) -> Rig<f64>| {
         let [alone, with] = [0.0, 1.0].map(|pedal| {
-            let rig = set(rig().with(piano::SUSTAIN_PEDAL, Ratio(pedal)));
+            let rig = set(in_one_place(rig()).with(piano::SUSTAIN_PEDAL, Ratio(pedal)));
             ring(rig, 1.5, 84.0, 0.8)
         });
         let others = without(&with, &alone);
@@ -1100,7 +1191,8 @@ fn the_other_strings_have_a_level() {
     });
     let left = without(&mono(&turned.sound), &none);
     let level = |from| mean(part(&left, from, 0.1));
-    assert!(level(0.8) < level(0.4) - 60.0, "what rings already");
+    let (before, after) = (level(0.4), level(0.8));
+    assert!(before > -60.0 && after < -100.0, "{before}, {after}");
 }
 
 /// When there are too many notes, one hardly hears which one is gone.
@@ -1127,7 +1219,7 @@ fn keys_are_even_and_chords_leave_room() {
     let keys = each_key(0.8, SECOND / 5);
     let levels: Vec<_> = keys
         .iter()
-        .map(|(_, [left, _])| mean(part(left, 0.0, 0.2)))
+        .map(|(_, sound)| mean(part(&both(sound), 0.0, 0.2)))
         .collect();
     for near in levels.windows(3) {
         let usual = f64::midpoint(near[0], near[2]);
@@ -1145,113 +1237,705 @@ fn keys_are_even_and_chords_leave_room() {
     within(-14.0..0.0, db(peak), "the peak of two full hands");
 }
 
-/// Each partial has another place, but in mono everything is there as without any width.
+const PLACES: [Microphone; 6] = [
+    Microphone::Hammers,
+    Microphone::Strings,
+    Microphone::Player,
+    Microphone::Crook,
+    Microphone::Behind,
+    Microphone::Front,
+];
+
+/// Each place at each kind of piano.
+fn everywhere() -> impl Iterator<Item = (Kind, Microphone)> {
+    let kinds = KINDS.into_iter();
+    kinds.flat_map(|kind| PLACES.map(|place| (kind, place)))
+}
+
+/// Keys in turn, from one on, as loud as each is at each ear against those beside it, in decibels.
+fn stick_out(rig: Rig<f64>, first: u8, count: u8, velocity: f64) -> Vec<(u8, f64)> {
+    const HELD: usize = SECOND / 5;
+    const EVERY: usize = SECOND / 4;
+    let notes = (0..count).flat_map(|index| {
+        let from = EVERY * usize::from(index);
+        let id = index.into();
+        [
+            (from, start(id, f64::from(first + index), velocity)),
+            (from + HELD, end(id)),
+        ]
+    });
+    let rig = rig.with(piano::DAMPING, Ratio(1.0));
+    let long = 0.25 * f64::from(count);
+    let sound = sides(rig, long, &notes.collect::<Vec<_>>());
+    let side = |side: &Vec<f64>| {
+        let level = |index: u8| mean(part(side, 0.25 * f64::from(index), 0.2));
+        let levels: Vec<_> = (0..count).map(level).collect();
+        let near = levels.windows(3);
+        let sticks_out = near.map(|near| near[1] - f64::midpoint(near[0], near[2]));
+        (first + 1..).zip(sticks_out).collect::<Vec<_>>()
+    };
+    sound.iter().flat_map(side).collect()
+}
+
+/// High keys have few partials. One of them that a place hears badly must not make its key much softer than those beside
+/// it, nor one that it hears well much louder. Soft notes have few partials as well, further down.
 #[test]
-fn it_is_wide_and_stays_whole_in_mono() {
-    let play = |width: f64, pitch| {
-        let rig = with_knock().with(piano::WIDTH, Ratio(width));
-        sides(rig, 0.4, &[(0, start(1, pitch, 0.7))])
-    };
-    let differs = |[left, right]: &[Vec<f64>; 2]| {
-        let differs = left.iter().zip(right).map(|(left, right)| left - right);
-        mean(&differs.collect::<Vec<_>>()) - mean(left)
-    };
-    let [left, right] = play(0.0, 60.0);
-    assert_eq!(left, right);
-    // From the front the whole piano is further away than from the keyboard.
-    let front = with_knock()
-        .with(piano::WIDTH, Ratio(1.0))
-        .with(piano::SEAT, Seat::Front);
-    let front = sides(front, 0.4, &[(0, start(1, 60.0, 0.7))]);
-    assert!(differs(&front) < differs(&play(1.0, 60.0)) - 1.5);
-    let wide = play(1.0, 60.0);
-    within(-6.0..8.0, differs(&wide), "how far apart the sides are");
-    assert!(differs(&play(0.3, 60.0)) < differs(&wide) - 5.0);
-    for (narrow, (one, other)) in left.iter().zip(wide[0].iter().zip(&wide[1])) {
-        assert!((f64::midpoint(*one, *other) - narrow).abs() < 1e-12);
+fn keys_are_even_in_every_place() {
+    for (kind, place) in everywhere() {
+        let rig = || of(kind).with(piano::MICROPHONES, place);
+        let high = |rig| stick_out(rig, 60, 48, 0.6);
+        let eights = rig()
+            .with(piano::PATTERN, Ratio(1.0))
+            .with(piano::ANGLE, Degrees(90.0));
+        let mut cases = vec![
+            ("soft", 2.6, stick_out(rig(), 48, 48, 0.05)),
+            ("figures of eight", 2.0, high(eights)),
+        ];
+        // What distance and omnis do hardly depends on the place.
+        let only = match kind {
+            Kind::Grand => Microphone::Strings,
+            Kind::TallUpright => Microphone::Crook,
+            _ => Microphone::Player,
+        };
+        if place == only {
+            let away = |distance| high(rig().with(piano::DISTANCE, Plain(distance)));
+            cases.push(("close", 2.0, away(0.8)));
+            cases.push(("far", 2.0, away(4.0)));
+            cases.push(("omnis", 2.0, high(omnis(rig(), 1.0))));
+        }
+        for (what, most, keys) in cases {
+            for (key, sticks_out) in keys {
+                assert!(
+                    sticks_out.abs() < most,
+                    "{kind:?}, {place:?}, {what}, key {key}: {sticks_out}"
+                );
+            }
+        }
     }
 }
 
-/// How much louder the left side is, in decibels.
-fn leans([left, right]: &[Vec<f64>; 2], from: f64, seconds: f64) -> f64 {
-    mean(part(left, from, seconds)) - mean(part(right, from, seconds))
-}
-
-/// The C in the middle is in the middle, and the keyboard spreads out from there.
+/// A melody that leaps by octaves over slow chords, with the pedal down all the time, so that all of it rings on. Somebody
+/// who listens with headphones hears each side alone, and none of them may swallow notes or shout them.
 #[test]
-fn keys_have_their_place() {
-    let sound = |seat, pitch| {
-        let rig = with_knock().with(piano::SEAT, seat);
-        sides(rig, 0.6, &[(0, start(1, pitch, 0.6))])
-    };
-    let middle = sound(Seat::Player, 60.0);
-    for (from, seconds) in [(0.0, 0.06), (0.1, 0.5)] {
-        let here = leans(&middle, from, seconds);
-        assert!(here.abs() < 0.5, "from {from}: {here}");
-    }
-    for (seat, way) in [(Seat::Player, 1.0), (Seat::Front, -1.0)] {
-        let low = way * leans(&sound(seat, 28.0), 0.0, 0.6);
-        let high = way * leans(&sound(seat, 96.0), 0.0, 0.6);
-        within(0.3..5.0, low, "a low key");
-        within(-5.0..-0.3, high, "a high key");
+fn a_melody_with_pedal_is_even_at_each_ear() {
+    const LOWER: [u8; 14] = [62, 65, 69, 67, 65, 64, 62, 69, 70, 67, 64, 65, 61, 62];
+    const CHORDS: [[u8; 3]; 4] = [[38, 45, 50], [43, 50, 55], [45, 49, 52], [38, 45, 53]];
+    const EVERY: usize = SECOND / 4;
+    let melody: Vec<u8> = LOWER.into_iter().flat_map(|key| [key, key + 12]).collect();
+    let chords = (0..).zip(CHORDS).flat_map(|(place, chord)| {
+        chord.map(|key| {
+            (
+                8 * EVERY * place,
+                start(u64::from(key) + 1_000, key.into(), 0.4),
+            )
+        })
+    });
+    let notes = (0..).zip(&melody).flat_map(|(place, key)| {
+        let (from, id) = (EVERY * place, place as u64);
+        [
+            (from, start(id, f64::from(*key), 0.6)),
+            (from + EVERY * 9 / 10, end(id)),
+        ]
+    });
+    let notes: Vec<_> = chords.chain(notes).collect();
+    for kind in KINDS {
+        for (pair, rig) in [("crossed", of(kind)), ("wide", omnis(of(kind), 1.0))] {
+            let rig = rig.with(piano::SUSTAIN_PEDAL, Ratio(1.0));
+            let sound = sides(rig, number(melody.len()) / 4.0, &notes);
+            for (side, sound) in ["left", "right"].into_iter().zip(&sound) {
+                let level = |(place, key): (usize, &u8)| {
+                    let note = part(sound, number(place) / 4.0 + 0.01, 0.18);
+                    let partials = partials(note, f64::from(*key), 6);
+                    let power = partials.iter().map(|level| math::db_to_gain(2.0 * level));
+                    (*key, 10.0 * math::log10(power.sum::<f64>()))
+                };
+                let levels: Vec<_> = melody.iter().enumerate().map(level).collect();
+                let uneven = from_a_line(&levels);
+                assert!(
+                    uneven < 1.5,
+                    "{kind:?}, {pair}, {side}: {uneven} dB, {levels:?}"
+                );
+            }
+        }
     }
 }
 
-/// All keys together are balanced, and so is a piece for both hands.
+/// How far levels of keys lie from a straight line over the keyboard, as a standard deviation.
+fn from_a_line(levels: &[(u8, f64)]) -> f64 {
+    let count = number(levels.len());
+    let points = || levels.iter().map(|(key, level)| (f64::from(*key), *level));
+    let middle = points().map(|(key, _)| key).sum::<f64>() / count;
+    let mean = points().map(|(_, level)| level).sum::<f64>() / count;
+    let rises = points()
+        .map(|(key, level)| (key - middle) * (level - mean))
+        .sum::<f64>()
+        / points()
+            .map(|(key, _)| (key - middle) * (key - middle))
+            .sum::<f64>();
+    let off = points().map(|(key, level)| level - mean - rises * (key - middle));
+    (off.map(|off| off * off).sum::<f64>() / count).sqrt()
+}
+
+/// How much each key, or each second one, loses in mono against the power of both sides, in decibels, the most first.
+fn lost_in_mono(rig: Rig<f64>, step: usize) -> Vec<f64> {
+    const EVERY: usize = SECOND / 4;
+    let keys = 76 / step;
+    let notes = (0..keys).flat_map(|index| {
+        let (from, id) = (EVERY * index, index as u64);
+        [
+            (from, start(id, 28.0 + number(step * index), 0.6)),
+            (from + EVERY * 4 / 5, end(id)),
+        ]
+    });
+    let rig = rig.with(piano::DAMPING, Ratio(1.0));
+    let sound = sides(rig, number(keys) / 4.0, &notes.collect::<Vec<_>>());
+    let lost = (0..keys).map(|index| {
+        let note = sound
+            .each_ref()
+            .map(|side| part(side, number(index) / 4.0, 0.2).to_vec());
+        mean(&both(&note)) - mean(&mono(&note))
+    });
+    let mut lost: Vec<_> = lost.collect();
+    lost.sort_by(|one, other| other.total_cmp(one));
+    lost
+}
+
+/// Two crossed microphones are in one point, so nothing of a key cancels where both sides are added up.
+#[test]
+fn a_crossed_pair_keeps_every_key_in_mono() {
+    for (kind, place) in everywhere() {
+        let lost = lost_in_mono(of(kind).with(piano::MICROPHONES, place), 2);
+        let (most, one_in_ten) = (lost[0], lost[lost.len() / 10]);
+        assert!(
+            most < 3.0 && one_in_ten < 1.0,
+            "{kind:?}, {place:?}: {most}, {one_in_ten}"
+        );
+    }
+}
+
+/// Between two microphones that are apart, sound takes time, so a wide pair loses something in mono, as real ones do. But
+/// few keys lose much of it, and none is gone.
+#[test]
+fn a_wide_pair_loses_little_of_most_keys_in_mono() {
+    for kind in KINDS {
+        let lost = lost_in_mono(omnis(of(kind), 1.0), 1);
+        let (most, typical) = (lost[0], lost[lost.len() / 2]);
+        let one_in_ten = lost[lost.len() / 10];
+        assert!(
+            most < 15.0 && one_in_ten < 9.0 && typical < 2.5,
+            "{kind:?}: {most}, {one_in_ten}, {typical}"
+        );
+    }
+}
+
+/// A piano that is tuned to another pitch is still an even one. Its soundboard goes along.
+#[test]
+fn keys_stay_even_in_another_tuning() {
+    for kind in KINDS {
+        for tuning in [-0.49, -0.32, 0.2] {
+            let rig = of(kind).with(piano::TUNING, Semitones(tuning));
+            for (key, sticks_out) in stick_out(rig, 60, 48, 0.6) {
+                assert!(
+                    sticks_out.abs() < 5.0,
+                    "{kind:?}, {tuning}, key {key}: {sticks_out}"
+                );
+            }
+        }
+    }
+}
+
+/// A held note in a piano whose tuning moves at some steps.
+fn while_tuning(kind: Kind, key: f64, from: f64, moves: &[(usize, f64)]) -> Vec<f64> {
+    let rig = of(kind).with(piano::TUNING, Semitones(from));
+    let rig = rig.with(piano::DECAY, Plain(4.0));
+    let heard = rig.steps(3 * SECOND).run_with(&[], |step, time, control| {
+        if step == 0 {
+            let sent = control.send_note(NODE, time, start(1, key, 0.8));
+            sent.expect("room");
+        }
+        for (_, to) in moves.iter().filter(|(at, _)| *at == step) {
+            let sent = control.send_value(NODE, piano::TUNING, time, Semitones(*to));
+            sent.expect("room");
+        }
+    });
+    both(&heard.sound.try_into().expect("stereo"))
+}
+
+/// Notes that ring keep their level while the tuning moves, also where it gets closer to the next key than to theirs.
+#[test]
+fn ringing_notes_go_along_with_the_tuning() {
+    let step = [(SECOND / 2, 0.51)];
+    let glide: Vec<_> = (0..=2 * SECOND)
+        .map(|at| (SECOND / 2 + at, number(at) / number(SECOND)))
+        .collect();
+    // High notes swell and fade, and on a long way the pace of that goes along with their pitch.
+    let cases = [
+        (0.49, &step[..], &[54.0, 69.0, 84.0, 96.0, 102.0][..], 1.0),
+        (0.0, &glide[..], &[54.0, 69.0][..], 3.0),
+    ];
+    for (kind, (from, moves, keys, most)) in KINDS
+        .into_iter()
+        .flat_map(|kind| cases.map(|case| (kind, case)))
+    {
+        for key in keys {
+            let [stays, goes] = [&[][..], moves].map(|moves| while_tuning(kind, *key, from, moves));
+            for from in (5..28).map(|tenth| 0.1 * f64::from(tenth)) {
+                let [stays, goes] = [&stays, &goes].map(|sound| mean(part(sound, from, 0.1)));
+                assert!(
+                    (goes - stays).abs() < most,
+                    "{kind:?}, key {key} from {from}: {stays}, {goes}"
+                );
+            }
+        }
+    }
+}
+
+/// A note is struck after the tuning has gone far away. If the piano has been silent, or if the tuning has jumped there by
+/// whole keys, it sounds as if it had always been tuned like that. If notes ring all the way, nothing runs away.
+#[test]
+fn a_piano_can_be_tuned_far_away() {
+    const ARRIVES: usize = 2 * SECOND;
+    const AGAIN: usize = 4 * SECOND;
+    let play = |from: f64, to: f64, glides: bool, rings_on: bool| {
+        let rig = rig().with(piano::TUNING, Semitones(from));
+        let rig = rig.with(piano::DAMPING, Ratio(1.0));
+        let heard = rig.steps(5 * SECOND).run_with(&[], |step, time, control| {
+            let notes = [
+                (0, start(1, 60.0, 0.8)),
+                (if rings_on { AGAIN } else { ARRIVES }, end(1)),
+                (AGAIN, start(2, 67.0, 0.8)),
+            ];
+            for (_, action) in notes.into_iter().filter(|(at, _)| *at == step) {
+                control.send_note(NODE, time, action).expect("room");
+            }
+            if step == ARRIVES || (glides && step < ARRIVES) {
+                let tuning = from + (to - from) * number(step) / number(ARRIVES);
+                let sent = control.send_value(NODE, piano::TUNING, time, Semitones(tuning));
+                sent.expect("room");
+            }
+        });
+        both(&heard.sound.try_into().expect("stereo"))
+    };
+    let again = |sound: &[f64]| mean(part(sound, 4.0, 0.5));
+    for to in [12.0, 24.0] {
+        let there = again(&play(to, to, false, false));
+        for (glides, rings_on) in [(true, false), (false, false), (false, true)] {
+            let differs = again(&play(0.0, to, glides, rings_on)) - there;
+            assert!(differs.abs() < 0.1, "{to}, {glides}, {rings_on}: {differs}");
+        }
+    }
+    let loudest = |sound: &[f64]| sound.iter().copied().fold(0.0, math::max);
+    let usual = loudest(&play(0.0, 0.0, false, true));
+    for to in [-24.0, 24.0] {
+        let glides = loudest(&play(0.0, to, true, true));
+        assert!(glides < 1.5 * usual, "{to}: {glides}, {usual}");
+    }
+}
+
+/// A note that begins right after microphones have jumped is as loud as the soundboard is heard by then, which is still
+/// much as it was before.
+#[test]
+fn a_note_after_a_jump_of_the_microphones_is_as_loud_as_before() {
+    let level = |key: f64, jumps: bool| {
+        let rig = of(Kind::SmallUpright).with(piano::MICROPHONES, Microphone::Front);
+        let heard = rig.steps(SECOND / 3).run_with(&[], |step, time, control| {
+            // Another note keeps the piano awake. If it rests, microphones are there at once.
+            let sent = match step {
+                0 => control.send_note(NODE, time, start(1, 21.0, 0.05)),
+                100 if jumps => {
+                    control.send_value(NODE, piano::MICROPHONES, time, Microphone::Hammers)
+                }
+                115 => control.send_note(NODE, time, start(2, key, 0.7)),
+                _ => return,
+            };
+            sent.expect("room");
+        });
+        let sound = both(&heard.sound.try_into().expect("stereo"));
+        mean(part(&sound, 0.077, 0.05))
+    };
+    for key in [60.0, 72.0, 84.0, 91.0, 94.0, 98.0, 102.0] {
+        let [stays, jumps] = [false, true].map(|jumps| level(key, jumps));
+        assert!((stays - jumps).abs() < 2.0, "key {key}: {stays}, {jumps}");
+    }
+}
+
+/// What is heard of a note goes along with the microphones, without a leap, until it is as if they had always been there.
+#[test]
+fn a_held_note_follows_the_microphones() {
+    for key in [48.0, 67.0, 88.0] {
+        let [stays, moves, there] = [
+            [Microphone::Strings, Microphone::Strings],
+            [Microphone::Strings, Microphone::Crook],
+            [Microphone::Crook, Microphone::Crook],
+        ]
+        .map(|[begin, end]| {
+            let rig = omnis(of(Kind::Grand), 1.0).with(piano::MICROPHONES, begin);
+            let rig = rig.with(piano::DECAY, Plain(4.0));
+            let heard = rig.steps(4 * SECOND).run_with(&[], |step, time, control| {
+                let sent = match step {
+                    0 => control.send_note(NODE, time, start(1, key, 0.7)),
+                    100 => control.send_value(NODE, piano::MICROPHONES, time, end),
+                    _ => return,
+                };
+                sent.expect("room");
+            });
+            heard.sound
+        });
+        for side in [0, 1] {
+            // How far it is from another sound, which includes how late it is.
+            let from = |other: &[Vec<f64>], begin, long| {
+                let [moves, other] = [&moves, other].map(|sound| part(&sound[side], begin, long));
+                mean(&without(moves, other)) - mean(other)
+            };
+            let begins = from(&stays, 0.067, 0.01);
+            assert!(begins < -40.0, "key {key}, it leaps: {begins}");
+            let ends = from(&there, 3.7, 0.3);
+            assert!(ends < -40.0, "key {key}, in the end: {ends}");
+        }
+    }
+}
+
+/// Every third key at once, as a pair of microphones hears it somewhere.
+fn many_keys(rig: Rig<f64>, place: Microphone) -> [Vec<f64>; 2] {
+    let keys = (0_u8..29).map(|place| (0, start(place.into(), f64::from(24 + 3 * place), 0.6)));
+    let rig = rig.with(piano::MICROPHONES, place);
+    sides(rig, 0.6, &keys.collect::<Vec<_>>())
+}
+
+/// Two sounds that have nothing to do with each other lose 3 dB in mono. Microphones that stand apart lose more in some
+/// regions, but none is gone, as it would be if both heard all tones of it against each other.
+#[test]
+fn no_region_is_lost_in_mono() {
+    for (kind, place) in everywhere() {
+        let sound = many_keys(omnis(with_knock(), 1.0).set(piano::KIND, kind), place);
+        for hertz in (0..26).map(|third| 90.0 * math::exp2(f64::from(third) / 4.0)) {
+            let band = |mut sound: Vec<f64>| {
+                for _ in 0..3 {
+                    cut(&mut sound, FilterKind::LowCut, hertz / math::exp2(0.125));
+                    cut(&mut sound, FilterKind::HighCut, hertz * math::exp2(0.125));
+                }
+                sound
+            };
+            let sides = sound.clone().map(band);
+            let lost = mean(&both(&sides)) - mean(&mono(&sides));
+            assert!(lost < 8.5, "{kind:?}, {place:?} around {hertz} Hz: {lost}");
+        }
+    }
+}
+
+/// As a whole the piano leans to no side, wherever the microphones are, and nor does the octave in its middle.
 #[test]
 fn the_piano_stands_in_the_middle() {
-    let keys = each_key(0.6, SECOND / 3);
-    let all: Vec<_> = keys
-        .iter()
-        .map(|(_, sound)| leans(sound, 0.0, 0.3))
-        .collect();
-    let lean = all.iter().sum::<f64>() / number(all.len());
-    assert!(lean.abs() < 0.7, "{lean}");
-
-    let hands = [
-        43.0, 74.0, 50.0, 58.0, 72.0, 62.0, 39.0, 70.0, 46.0, 55.0, 67.0, 75.0,
-    ];
-    let piece: Vec<_> = (0..)
-        .zip(hands)
-        .map(|(id, pitch)| (id * SECOND / 4, start(id as u64, pitch, 0.6)))
-        .collect();
-    let lean = leans(&sides(with_knock(), 3.5, &piece), 0.0, 3.5);
-    assert!(lean.abs() < 1.0, "{lean}");
+    let keys = (54_u8..66).map(|key| (0, start(key.into(), key.into(), 0.6)));
+    let sound = sides(with_knock(), 0.6, &keys.collect::<Vec<_>>());
+    let [left, right] = sound.map(|side| mean(&side));
+    // So few keys lean a little more than all of them, by which tones of the soundboard are beside their partials.
+    assert!(
+        (left - right).abs() < 1.5,
+        "around middle C: {left}, {right}"
+    );
+    for (kind, place) in everywhere() {
+        let [left, right] =
+            many_keys(with_knock().set(piano::KIND, kind), place).map(|side| mean(&side));
+        let is_usual = kind == Kind::Grand && place == Microphone::Strings;
+        let most = if is_usual { 1.5 } else { 2.0 };
+        assert!(
+            (left - right).abs() < most,
+            "{kind:?}, {place:?}: {left}, {right}"
+        );
+    }
 }
 
-/// From further away it is narrower and darker, and one hears less of the hammer.
-#[test]
-fn the_piano_can_be_heard_from_far_away() {
-    let sound = |distance| {
-        let rig = with_knock().with(piano::DISTANCE, Ratio(distance));
-        sides(rig, 0.5, &[(0, start(1, 64.0, 0.8))])
-    };
-    let [near, far] = [0.0, 1.0].map(sound);
-    let width = |[left, right]: &[Vec<f64>; 2]| {
-        let differs = left.iter().zip(right).map(|(left, right)| left - right);
-        mean(&differs.collect::<Vec<_>>()) - mean(left)
-    };
-    assert!(width(&far) < width(&near) - 4.0);
-    let highs = |[left, _]: &[Vec<f64>; 2]| {
-        let highs = (7..=12).map(|partial| level_at(left, HZ, 1.01 * hertz(64.0, partial)));
-        highs.sum::<f64>() / 6.0 - level_at(left, HZ, hertz(64.0, 1))
-    };
-    let darker = highs(&near) - highs(&far);
-    within(4.0..12.0, darker, "how much darker it is");
-    let louder = mean(&near[0]) - mean(&far[0]);
-    assert!((0.0..6.0).contains(&louder), "{louder}");
-}
-
-/// What comes from the strings themselves is there before the soundboard answers, and gives the attack its
-/// edge from close by.
+/// What comes from the strings themselves is there before the soundboard answers, and gives the attack its edge from
+/// close by.
 #[test]
 fn the_strings_are_heard_beside_the_soundboard() {
-    let first = |distance| {
-        let rig = with_knock().with(piano::DISTANCE, Ratio(distance));
-        mean(part(&ring(rig, 0.01, 84.0, 0.6), 0.0, 0.000_15))
+    let first = |place, distance| {
+        let rig = in_one_place(with_knock()).with(piano::MICROPHONES, place);
+        let sound = ring(rig.with(piano::DISTANCE, Plain(distance)), 0.3, 84.0, 0.6);
+        mean(part(&sound, 0.0, 0.000_15)) - mean(&sound)
     };
-    let closer = first(0.0) - first(1.0);
-    assert!(closer > 16.0, "{closer}");
+    let near = first(Microphone::Hammers, 0.5);
+    let usual = first(Microphone::Hammers, 2.0);
+    let far = first(Microphone::Front, 1.0);
+    assert!(
+        near > usual + 5.0 && usual > far + 4.0,
+        "{near}, {usual}, {far}"
+    );
+}
+
+/// Microphones that are further apart hear more of a difference, in every place.
+#[test]
+fn more_spread_is_wider() {
+    let chord = [40.0, 52.0, 59.0, 64.0, 67.0, 76.0].into_iter().zip(1..);
+    let notes: Vec<_> = chord.map(|(key, id)| (0, start(id, key, 0.8))).collect();
+    let wide = |place, spread| {
+        let rig = with_knock().with(piano::MICROPHONES, place);
+        let [left, right] = sides(omnis(rig, spread), 0.6, &notes);
+        let differs = left.iter().zip(&right).map(|(left, right)| left - right);
+        mean(&differs.collect::<Vec<_>>()) - mean(&both(&[left, right]))
+    };
+    for place in PLACES {
+        let [close, usual, far] = [0.1, 0.5, 2.0].map(|spread| wide(place, spread));
+        assert!(
+            usual > close + 4.0 && far > usual,
+            "{place:?}: {close}, {usual}, {far}"
+        );
+    }
+}
+
+/// Highs come from the place of a key, so they are louder where the microphones are closer to it.
+#[test]
+fn microphones_favor_the_keys_that_they_are_moved_to() {
+    let highs = |key: f64, moved: [f64; 2]| {
+        let [across, along] = moved.map(Plain);
+        let rig = with_knock()
+            .with(piano::TO_THE_TREBLE, across)
+            .with(piano::ALONG_THE_STRINGS, along);
+        let mut sound = both(&sides(rig, 0.3, &[(0, start(1, key, 0.7))]));
+        for _ in 0..2 {
+            cut(&mut sound, FilterKind::LowCut, 2_000.0);
+        }
+        mean(&sound)
+    };
+    // How much more there is of a key against another one.
+    let favors = |[one, other]: [f64; 2], moved| highs(one, moved) - highs(other, moved);
+    let treble = [96.0, 41.0];
+    let [left, right] = [-0.9, 0.9].map(|across| favors(treble, [across, 0.0]));
+    assert!(right > left + 2.0, "to the treble: {left}, {right}");
+    // The long strings of low keys pull at the bridge far from the hammers.
+    let bass = [24.0, 84.0];
+    let [here, there] = [-0.4, 0.8].map(|along| favors(bass, [0.0, along]));
+    assert!(there > here + 3.0, "along the strings: {here}, {there}");
+}
+
+/// A second pair hears the piano as it would alone, only later than the closer one. The first one stays as it is.
+#[test]
+fn a_second_pair_has_its_own_place_and_output() {
+    let run = |rig: Rig<f64>| {
+        rig.steps(SECOND / 2)
+            .play([(0, start(1, 57.0, 0.7))])
+            .run(&[])
+            .sound
+    };
+    let both = run(with_knock()
+        .set(piano::PAIRS, 2)
+        .with(piano::LINED_UP, false)
+        .with(piano::TO_THE_TREBLE.at(1), Plain(0.2))
+        .with(piano::ALONG_THE_STRINGS.at(1), Plain(-0.3))
+        .with(piano::DISTANCE.at(1), Plain(0.8))
+        .with(piano::SPREAD.at(1), Plain(1.4)));
+    let near = run(with_knock());
+    let far = run(with_knock()
+        .with(piano::MICROPHONES, Microphone::Front)
+        .with(piano::TO_THE_TREBLE, Plain(0.2))
+        .with(piano::ALONG_THE_STRINGS, Plain(-0.3))
+        .with(piano::DISTANCE, Plain(0.8))
+        .with(piano::SPREAD, Plain(1.4)));
+    assert_eq!(both[..2], near[..]);
+    let begins = |sound: &[f64]| sound.iter().position(|one| *one != 0.0).expect("a sound");
+    let later = begins(&both[2]) - begins(&far[0]);
+    // It is about three meters further away.
+    within(
+        0.005..0.011,
+        number(later) / f64::from(HZ),
+        "how much later",
+    );
+    for (both, far) in both[2..].iter().zip(&far) {
+        assert_eq!(both[later..], far[..far.len() - later]);
+    }
+}
+
+/// A delay that turns back on its way stands still for a moment, between two samples. A leap to the next one is a crack.
+#[test]
+fn a_pair_that_turns_back_does_not_crack() {
+    let highs = |back: usize| {
+        let rig = with_knock().set(piano::PAIRS, 2).steps(SECOND);
+        let heard = rig.run_with(&[], |step, time, control| {
+            if step == 0 {
+                let note = start(1, 72.0, 0.7);
+                control.send_note(NODE, time, note).expect("room");
+            }
+            for (at, is_lined_up) in [(SECOND / 2, false), (SECOND / 2 + back, true)] {
+                if step == at {
+                    let sent = control.send_value(NODE, piano::LINED_UP, time, is_lined_up);
+                    sent.expect("room");
+                }
+            }
+        });
+        let mut late = part(&heard.sound[2], 0.4, 0.6).to_vec();
+        for _ in 0..4 {
+            cut(&mut late, FilterKind::LowCut, 12_000.0);
+        }
+        let late = &late[4_800..];
+        db(late
+            .iter()
+            .fold(0.0, |peak, one| math::max(peak, one.abs())))
+    };
+    for back in [20, 60, 317] {
+        let highs = highs(back);
+        assert!(highs < -110.0, "{back}: {highs}");
+    }
+}
+
+/// Of two sounds of which one is a little later, the sum has holes at the same pitches in all notes. Lined up, the second
+/// pair takes nothing from the first one, wherever it is, in stereo or in mono.
+#[test]
+fn two_pairs_mix_without_holes() {
+    /// Some keys are enough to fill each band.
+    const NOTES: usize = 16;
+    /// The samples of each.
+    const LONG: usize = 24_000;
+    // Above these, a band is a partial or two of a single key.
+    let bands = (0..10).map(|third| 100.0 * math::exp2(f64::from(third) / 3.0));
+    let bands: Vec<_> = bands.collect();
+    // Of each note in each band.
+    let powers = |sound: &[f64]| -> Vec<Vec<f64>> {
+        let band = |from: &f64| {
+            let mut band = sound.to_vec();
+            for _ in 0..4 {
+                cut(&mut band, FilterKind::LowCut, *from);
+                cut(&mut band, FilterKind::HighCut, from * math::exp2(1.0 / 3.0));
+            }
+            let notes = band.chunks(LONG);
+            notes
+                .map(|note| note.iter().map(|one| one * one).sum())
+                .collect()
+        };
+        bands.iter().map(band).collect()
+    };
+    let deepest = |kind, place, is_lined_up| {
+        let notes = (0..NOTES).flat_map(|note| {
+            let (from, id) = (note * LONG, note as u64);
+            let key = 24.0 + 5.0 * number(note);
+            [(from, start(id, key, 0.6)), (from + LONG * 4 / 5, end(id))]
+        });
+        let rig = with_knock()
+            .set(piano::KIND, kind)
+            .set(piano::PAIRS, 2)
+            .with(piano::LINED_UP, is_lined_up)
+            .with(piano::DAMPING, Ratio(1.0))
+            .with(piano::MICROPHONES.at(1), place);
+        let sound = rig.steps(NOTES * SECOND / 2).play(notes).run(&[]).sound;
+        let near = mono(&sound[..2]);
+        let far = mono(&sound[2..]);
+        // As loud as each other, where they can take most.
+        let gain = math::db_to_gain(mean(&near) - mean(&far));
+        let far: Vec<_> = far.iter().map(|one| gain * one).collect();
+        let sum: Vec<_> = near
+            .iter()
+            .zip(&far)
+            .map(|(one, other)| one + other)
+            .collect();
+        let [near, far, sum] = [near, far, sum].map(|sound| powers(&sound));
+        // Each note counts as much as the others.
+        let whole = |note: usize| -> f64 {
+            let bands = near.iter().zip(&far);
+            bands.map(|(near, far)| near[note] + far[note]).sum()
+        };
+        let whole: Vec<_> = (0..NOTES).map(whole).collect();
+        let all = |band: &[f64]| -> f64 {
+            band.iter()
+                .zip(&whole)
+                .map(|(note, whole)| note / whole)
+                .sum()
+        };
+        let left = near.iter().zip(&far).zip(&sum);
+        let left = left.map(|((near, far), sum)| all(sum) / (all(near) + all(far)));
+        10.0 * math::log10(left.fold(1.0, math::min))
+    };
+    // Over the hammers of an upright, notes are heard as soon as over its strings.
+    for (kind, places) in [
+        (
+            Kind::Grand,
+            &[Microphone::Hammers, Microphone::Player, Microphone::Crook][..],
+        ),
+        (
+            Kind::SmallUpright,
+            &[Microphone::Player, Microphone::Crook][..],
+        ),
+    ] {
+        for &place in places {
+            let [lined_up, later] = [true, false].map(|is| deepest(kind, place, is));
+            let which = format!("{kind:?}, {place:?}: {lined_up}, {later}");
+            assert!(lined_up > -1.0 && later < -1.5, "{which}");
+        }
+    }
+    // The usual place of a second pair is so far away that its holes are narrow.
+    let front = deepest(Kind::Grand, Microphone::Front, true);
+    assert!(front > -1.0, "{front}");
+}
+
+/// Two omnis in one place hear the same, wherever that is.
+#[test]
+fn omnis_without_a_spread_are_mono() {
+    for place in [Microphone::Strings, Microphone::Crook] {
+        let rig = in_one_place(with_knock()).with(piano::MICROPHONES, place);
+        let [left, right] = sides(rig, 0.4, &[(0, start(1, 50.0, 0.7))]);
+        assert_eq!(left, right);
+    }
+}
+
+/// The usual pair hears low keys on the left and high ones on the right. The further its microphones face away from each
+/// other, the wider, and where they face the same way, it is mono.
+#[test]
+fn a_crossed_pair_hears_low_keys_on_the_left() {
+    for kind in KINDS {
+        let heard = |rig: Rig<f64>| {
+            // A single key can lean by which tones of the soundboard are beside its partials.
+            let low = [31.0, 34.0, 38.0].map(|key| (0, key));
+            let high = [90.0, 94.0, 99.0].map(|key| (SECOND / 2, key));
+            let notes = low.into_iter().chain(high).zip(0..);
+            let notes = notes.map(|((from, key), id)| (from, start(id, key, 0.7)));
+            let rig = rig.with(piano::DECAY, Plain(0.2));
+            sides(rig, 0.8, &notes.collect::<Vec<_>>())
+        };
+        let leans = |sound: &[Vec<f64>; 2], from| {
+            let [left, right] = sound.each_ref().map(|side| mean(part(side, from, 0.25)));
+            left - right
+        };
+        let usual = heard(of(kind));
+        let [low, high] = [0.0, 0.5].map(|from| leans(&usual, from));
+        assert!(low > 1.0 && high < -0.5, "{kind:?}: {low}, {high}");
+        let facing = |angle| heard(of(kind).with(piano::ANGLE, Degrees(angle)));
+        let width = |[left, right]: &[Vec<f64>; 2]| {
+            let differs = left.iter().zip(right).map(|(left, right)| left - right);
+            mean(&differs.collect::<Vec<_>>()) - mean(&mono(&[left.clone(), right.clone()]))
+        };
+        let [narrow, wide] = [90.0, 180.0].map(|angle| width(&facing(angle)));
+        assert!(wide > narrow + 2.0, "{kind:?}: {narrow}, {wide}");
+        let [left, right] = facing(0.0);
+        assert_eq!(left, right);
+    }
+}
+
+/// Low keys are heard first at the left microphone, and high ones at the right one.
+#[test]
+fn a_key_is_heard_first_where_it_is() {
+    let first = |sound: &[f64]| {
+        let highest = sound
+            .iter()
+            .fold(0.0, |most, one| math::max(most, one.abs()));
+        sound
+            .iter()
+            .position(|one| one.abs() > 0.02 * highest)
+            .expect("a sound")
+    };
+    // The lowest keys of an upright have a bridge of their own, further to the right.
+    for (kind, low) in [
+        (Kind::Grand, 45.0),
+        (Kind::TallUpright, 52.0),
+        (Kind::SmallUpright, 52.0),
+    ] {
+        for (pitch, is_left) in [(low, true), (100.0, false)] {
+            let rig = omnis(with_knock(), 1.0)
+                .set(piano::KIND, kind)
+                .with(piano::MICROPHONES, Microphone::Hammers);
+            let sound = sides(rig, 0.3, &[(0, start(1, pitch, 0.7))]);
+            let [left, right] = sound.map(|side| first(&side));
+            assert_eq!(left < right, is_left, "{kind:?}, {pitch}: {left}, {right}");
+        }
+    }
 }
 
 /// How far the level comes back after it has fallen, at most, in the first seconds of a note.
@@ -1285,11 +1969,11 @@ fn comes_back(sound: &[f64], pitch: f64, seconds: f64) -> f64 {
 #[test]
 fn soft_notes_do_not_come_back() {
     for velocity in [0.15, 0.3] {
-        for (key, [sound, _]) in each_key(velocity, 3 * SECOND / 5) {
+        for (key, sound) in each_key(velocity, 3 * SECOND / 5) {
             // The strings of a high key swing against each other so soon that this belongs to its
             // sound.
             let (seconds, allowed) = if key <= 72 { (0.5, 3.0) } else { (0.15, 3.5) };
-            let most = comes_back(&sound, key.into(), seconds);
+            let most = comes_back(&both(&sound), key.into(), seconds);
             assert!(most < allowed, "key {key} at {velocity}: {most}");
         }
     }
@@ -1343,13 +2027,9 @@ fn the_growl_of_the_lowest_notes_fades_first() {
         .into_iter()
         .flat_map(|kind| pitches.map(|pitch| (kind, pitch)));
     for (kind, pitch) in each {
-        // The softer hammers of a small upright bring them out with the hardest strikes, and leave some out even then.
-        let (velocity, least) = if kind == Kind::SmallUpright {
-            (1.0, -50.0)
-        } else {
-            (0.8, -44.0)
-        };
-        let sound = ring(of(kind), 1.5, pitch, velocity);
+        // The softer hammers of a small upright bring them out with the hardest strikes.
+        let velocity = if kind == Kind::SmallUpright { 1.0 } else { 0.8 };
+        let sound = ring(in_one_place(of(kind)), 1.5, pitch, velocity);
         let mut highs = sound.clone();
         for _ in 0..8 {
             cut(&mut highs, FilterKind::LowCut, 2_500.0);
@@ -1357,8 +2037,8 @@ fn the_growl_of_the_lowest_notes_fades_first() {
         let level = |sound: &[f64], from| mean(part(sound, from, 0.5));
         let growl = level(&highs, 0.0) - level(&sound, 0.0);
         let falls = level(&highs, 0.0) - level(&highs, 1.0);
-        within(least..-28.0, growl, "how loud the growl is");
-        // The lowest key of a real tall upright loses this much as well.
+        within(-46.0..-28.0, growl, "how loud the growl is");
+        // That of a tall upright does so a little faster, also on a real one.
         let most = if kind == Kind::TallUpright {
             48.0
         } else {
@@ -1475,7 +2155,7 @@ fn timbre_never_cracks() {
 fn a_note_is_the_same_at_every_rate() {
     for (pitch, velocity) in [(28.0, 0.7), (60.0, 0.7), (96.0, 0.5), (108.0, 0.3)] {
         let sound = |hz: u32, pedal: f64, noise: f64| {
-            let rig = at_rate(hz)
+            let rig = in_one_place(at_rate(hz))
                 .with(piano::SUSTAIN_PEDAL, Ratio(pedal))
                 .with(piano::TUNING, Semitones(0.1))
                 .with(piano::NOISE, Decibels(noise));
@@ -1489,7 +2169,8 @@ fn a_note_is_the_same_at_every_rate() {
             let damped = without(&sound(hz, 0.5, f64::NEG_INFINITY), &strings);
             let level = |sound: &[f64], from: f64, to: f64| {
                 let place = |seconds: f64| whole(seconds * f64::from(hz));
-                mean(&sound[place(from)..place(to)])
+                // Of what nobody hears, only little may be there.
+                math::max(mean(&sound[place(from)..place(to)]), -110.0)
             };
             [
                 ("the strings", level(&strings, 0.05, 0.4)),
@@ -1503,7 +2184,9 @@ fn a_note_is_the_same_at_every_rate() {
         let known = levels(HZ);
         for hz in [44_100, 96_000, 192_000] {
             for ((what, level), (_, known)) in levels(hz).into_iter().zip(known) {
-                let same = (level - known).abs() < 0.5;
+                // The knock has the most highs, which the filters of the microphones hold back a little differently.
+                let most = if what == "the knock" { 0.6 } else { 0.5 };
+                let same = (level - known).abs() < most;
                 assert!(same, "{what} of {pitch} at {hz}: {level}, {known}");
             }
         }
@@ -1520,32 +2203,45 @@ fn notes_bend_and_pressure_and_timbre_change_them() {
     };
     let level = |sound: &[f64], pitch| level_at(part(sound, 0.2, 0.4), HZ, hertz(pitch, 1));
     let bent = later(
-        rig(),
+        in_one_place(rig()),
         Some(NoteChange::Pitch(Pitch::new(62.0).expect("in range"))),
     );
     assert!(level(&bent, 62.0) > level(&bent, 60.0) + 30.0);
-    let struck = ring(rig(), 0.6, 62.0, 0.7);
+    let struck = ring(in_one_place(rig()), 0.6, 62.0, 0.7);
     let cents = |sound: &[f64]| cents(part(sound, 0.2, 0.4), 62.0, 1);
     assert!((cents(&bent) - cents(&struck)).abs() <= 2);
     // The tuning chooses the strings, so it does not turn one key into another one.
-    let up = later(rig().with(piano::TUNING, Semitones(12.0)), None);
-    let above = ring(rig(), 0.6, 72.0, 0.7);
-    for (up, above) in partials(&up, 72.0, 6).iter().zip(partials(&above, 72.0, 6)) {
+    let up = later(
+        in_one_place(rig()).with(piano::TUNING, Semitones(12.0)),
+        None,
+    );
+    let above = ring(in_one_place(rig()), 0.6, 72.0, 0.7);
+    // There is next to nothing of the sixth partial.
+    for (up, above) in partials(&up, 72.0, 5).iter().zip(partials(&above, 72.0, 5)) {
         assert!((up - above).abs() < 0.5, "{up}, {above}");
     }
 
     let end = |sound: &[f64]| part(sound, 0.4, 0.2).to_vec();
-    let usual = end(&later(rig(), None));
-    let bright = end(&later(rig(), Some(NoteChange::Timbre(amount(1.0)))));
+    let usual = end(&later(in_one_place(rig()), None));
+    let bright = end(&later(
+        in_one_place(rig()),
+        Some(NoteChange::Timbre(amount(1.0))),
+    ));
     assert!(brightness(&bright) > 1.2 * brightness(&usual));
     let press = || Some(NoteChange::Pressure(amount(1.0)));
-    assert_eq!(end(&later(rig(), press())), usual);
+    assert_eq!(end(&later(in_one_place(rig()), press())), usual);
     let pressed = |share| {
         let press = Some(NoteChange::Pressure(amount(share)));
-        mean(&end(&later(rig().with(piano::PRESSURE, Ratio(1.0)), press)))
+        mean(&end(&later(
+            in_one_place(rig()).with(piano::PRESSURE, Ratio(1.0)),
+            press,
+        )))
     };
     assert!(pressed(0.4) < pressed(0.2) - 5.0 && pressed(0.2) < mean(&usual) - 5.0);
-    let long = end(&later(rig().with(piano::DECAY, Plain(4.0)), None));
+    let long = end(&later(
+        in_one_place(rig()).with(piano::DECAY, Plain(4.0)),
+        None,
+    ));
     assert!(mean(&long) > mean(&usual) + 2.0);
 }
 
@@ -1608,7 +2304,7 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
         let heard = |rig: &Rig<f64>| {
             let rate = session(rig.hz()).rate();
             let samples = rig.step();
-            let mut heard = rig.run_with(&[], |step, time, control| {
+            let heard = rig.run_with(&[], |step, time, control| {
                 let mut play = |sample, action| {
                     let sent = control.send_note(NODE, at(time, sample, rate), action);
                     sent.expect("room");
@@ -1627,8 +2323,8 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
                 }
                 let sent = match step {
                     600 => control.send_value(NODE, piano::SUSTAIN_PEDAL, time, Ratio(1.0)),
-                    800 => control.send_value(NODE, piano::DISTANCE, time, Ratio(0.9)),
-                    900 => control.send_value(NODE, piano::WIDTH, time, Ratio(0.4)),
+                    800 => control.send_value(NODE, piano::DISTANCE, time, Plain(2.0)),
+                    900 => control.send_value(NODE, piano::SPREAD, time, Plain(0.4)),
                     1_000 => control.send_value(NODE, piano::LEVEL, time, Decibels(-9.0)),
                     1_100 => control.send_value(NODE, piano::RINGING_ALONG, time, Decibels(12.0)),
                     1_200 => control.send_value(NODE, piano::STRETCH, time, Semitones(0.3)),
@@ -1637,19 +2333,26 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
                 };
                 sent.expect("room");
             });
-            heard.sound.swap_remove(0)
+            heard.sound
         };
         let half = heard(&rig(hz, ComputingRate::Half));
         let lower = heard(&rig(hz / 2, ComputingRate::Whole));
         let usual = heard(&rig(hz, ComputingRate::Whole));
-
-        let mut raised = vec![0.0; half.len()];
-        Raiser::new(Factor::X2, fidelity, PhaseResponse::Minimum).process(&lower, &mut raised);
-        let differs = mean(&without(&half, &raised)) - mean(&half);
+        let partials_of = |sound: &[Vec<f64>], pitch| -> Vec<f64> {
+            // One microphone alone can be where a partial is hardly heard, and there a little changes it much.
+            let sides = [0, 1].map(|side| stiff_partials(hz, &sound[side], pitch, 7));
+            let power = |level: &f64| math::db_to_gain(2.0 * level);
+            let both = sides[0].iter().zip(&sides[1]);
+            both.map(|(left, right)| 10.0 * math::log10(f64::midpoint(power(left), power(right))))
+                .collect()
+        };
+        let mut raised = vec![0.0; half[0].len()];
+        Raiser::new(Factor::X2, fidelity, PhaseResponse::Minimum).process(&lower[0], &mut raised);
+        let differs = mean(&without(&half[0], &raised)) - mean(&half[0]);
         assert!(differs < -200.0, "{what}: {differs}");
 
         let alike = |late: usize| -> f64 {
-            let pairs = half[late..].iter().zip(&usual);
+            let pairs = half[0][late..].iter().zip(&usual[0]);
             pairs.map(|(half, usual)| half * usual).sum()
         };
         let late = (0..50).max_by(|one, other| alike(*one).total_cmp(&alike(*other)));
@@ -1657,11 +2360,12 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
         assert!((3..=6).contains(&late), "{what}: {late} samples later");
 
         for pitch in CHORD {
-            let levels = [&half, &usual].map(|sound| stiff_partials(hz, sound, pitch, 7));
+            let levels = [&half, &usual].map(|sound| partials_of(sound, pitch));
             for (number, (half, usual)) in (1..).zip(levels[0].iter().zip(&levels[1])) {
                 let differs = half - usual;
+                // The chord moves the whole time, and its notes share partials that take from each other.
                 assert!(
-                    differs.abs() < 1.5,
+                    differs.abs() < 2.0,
                     "{what}, key {pitch}, partial {number}: {differs}"
                 );
             }

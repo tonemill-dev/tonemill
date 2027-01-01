@@ -7,9 +7,10 @@ use std::sync::Arc;
 use tonemill_core::{Sample, SampleRate, math};
 
 use super::board::{Bank, Board, Crossing, Tone, highest, turn};
+use super::even::{ALWAYS, Evens};
 use super::four::{Four, Points};
 use super::numbers::Body;
-use super::{close_by, numbers, uneven};
+use super::{board, numbers, uneven};
 use crate::tools::{Point, TIMES, number, whole};
 
 /// Cents in a factor of e.
@@ -28,6 +29,8 @@ const STROKES: [f64; 2] = [-7.0, 2.6];
 const ROWS: usize = 9;
 /// The row of a stroke of middle strength.
 const MIDDLE: usize = ROWS / 2 + 1;
+/// That of a soft one.
+const SOFT: usize = 2;
 
 /// How stiff the strings of a key are, so many octaves above the C in the middle: the plain part and the
 /// wound one.
@@ -100,8 +103,6 @@ struct Row<S> {
     partials: Box<[[S; 2]]>,
     /// How loud it is as a power, and with the next row.
     power: [f64; 2],
-    /// How far it leans to the right by itself, at first and when the attack is over.
-    leans: [f64; 2],
 }
 
 /// A key, with all that does not depend on how it is struck, and strokes of some strengths.
@@ -124,29 +125,37 @@ pub(super) struct Stroke {
     row: usize,
     /// The shares of the row and the next one, with the level of the note in them.
     shares: [f64; 2],
-    /// How far the note leans to the right by itself, at first and when the attack is over.
-    pub(super) leans: [f64; 2],
+    /// How soft it is, from 0 in the middle to 1.
+    pub(super) soft: f64,
 }
+
+/// What an ear judges a key by, in a middle stroke and in a soft one: the pitches of its partials in hertz, and their
+/// levels.
+pub(super) type Judged = [Vec<[f64; 2]>; 2];
 
 /// All keys of the piano and its soundboard, for a sample rate.
 #[derive(Debug)]
 pub(super) struct Instrument<S> {
-    keys: Box<[Key<S>]>,
+    pub(super) body: &'static Body,
+    keys: Vec<Key<S>>,
+    /// The pitch of each tone of the soundboard in hertz, and how loud it is before a place makes it uneven.
+    pub(super) levels: Box<[[f64; 2]]>,
     pub(super) bank: Bank<S, 2>,
+    pub(super) evens: Arc<Evens>,
 }
 
 impl<S: Sample> Instrument<S> {
     pub(super) fn new(body: &'static Body, rate: SampleRate) -> Self {
         let board = Board::new(body, rate);
-        let bank = board.bank();
-        let key = |key| {
-            let mut key = Key::new(key, &board, rate);
-            key.lean_at_first(&bank, rate);
-            key
-        };
+        let keys = 0..=Self::nearest(KEYS[1]);
+        let (keys, judged): (Vec<_>, Vec<_>) = keys.map(|key| Key::new(key, &board, rate)).unzip();
+        let evens = Evens::new(&board, &judged);
         Self {
-            keys: (0..=Self::nearest(KEYS[1])).map(key).collect(),
+            body,
+            evens: evens.into(),
+            keys,
             bank: board.bank(),
+            levels: board.levels().into(),
         }
     }
 
@@ -154,6 +163,13 @@ impl<S: Sample> Instrument<S> {
     pub(super) fn nearest(pitch: f64) -> usize {
         let [lowest, highest] = KEYS;
         whole((math::clamp(pitch, lowest, highest) - lowest).round())
+    }
+
+    /// The turns with each sample of the tones of the soundboard, where it [goes along](BoardTuning) by so many semitones.
+    pub(super) fn turns(&self, semitones: f64, rate: SampleRate) -> impl Iterator<Item = Point> {
+        let ratio = math::semitones_to_ratio(semitones);
+        let tones = self.levels.iter();
+        tones.map(move |[hertz, _]| turn(ratio * hertz, ratio * board::loss(*hertz), rate))
     }
 
     pub(super) fn key(&self, place: usize) -> &Key<S> {
@@ -175,6 +191,37 @@ impl Tuned {
         stretch: 0.0,
         decay: 1.0,
     };
+}
+
+/// How far the soundboard goes along with the tuning.
+///
+/// Each key is as loud as it is by where its partials are between the tones of the soundboard, so these move with the
+/// strings. Whole semitones only take a note to another key, for which the soundboard is right as it is. But a note that
+/// rings stays with its key. So how many of them are left out is chosen in silence, and kept while anything sounds.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct BoardTuning {
+    left_out: f64,
+    /// In semitones.
+    pub(super) by: f64,
+}
+
+impl BoardTuning {
+    /// Further than this it stays where it is, as its highest tones have to fit into the usual sample rates.
+    const FURTHEST: f64 = 2.0;
+
+    /// Follows the tuning from where it was, and says whether the soundboard moves.
+    pub(super) fn follow(&mut self, before: f64, tuning: f64, is_silent: bool) -> bool {
+        if is_silent {
+            self.left_out = (tuning + 0.5).floor();
+        } else {
+            // A jump from key to key is none of the glides that notes go along with.
+            self.left_out += (tuning - before).trunc();
+        }
+        let by = math::clamp(tuning - self.left_out, -Self::FURTHEST, Self::FURTHEST);
+        let moves = by.to_bits() != self.by.to_bits();
+        self.by = by;
+        moves
+    }
 }
 
 /// The strings that ring along, those with dampers and those without.
@@ -303,16 +350,15 @@ struct Strings<'a> {
 struct Partial {
     /// The force with which it pulls at the bridge, and by what angle that is ahead of the string.
     force: Point,
-    /// Its level in the middle against that force, at first and when the attack is over, and for an ear
-    /// while it judges how loud a note is.
-    levels: [f64; 2],
+    /// Its level at the microphones against that force, for an ear while it judges how loud a note is.
     heard: f64,
-    /// How far it leans to the right.
-    lean: f64,
+    /// Its level beside others as an ear judges it, wherever it is heard.
+    judged: f64,
 }
 
 impl<S: Sample> Key<S> {
-    fn new(key: usize, board: &Board, rate: SampleRate) -> Self {
+    /// With what an ear judges it by.
+    fn new(key: usize, board: &Board, rate: SampleRate) -> (Self, Judged) {
         let octaves = (KEYS[0] + number(key) - 60.0) / 12.0;
         let body = board.body;
         let stretch = stretch(body, octaves);
@@ -333,92 +379,36 @@ impl<S: Sample> Key<S> {
         let mut all = Vec::new();
         for (index, partial) in partials.iter_mut().enumerate() {
             let parts = strings.parts(index);
-            partial.heard *= kept(&parts, strings.first, [0.0, JUDGED]);
-            partial.levels[1] *= kept(&parts, strings.first, [0.1, 0.8]);
+            let kept = kept(&parts, strings.first, [0.0, JUDGED]);
+            partial.heard *= kept;
+            partial.judged *= kept;
             all.extend(parts);
         }
         let rows = strings.strike::<S>(&partials, rate);
         // Those that are computed side by side should be over at about the same time.
-        let level = |part: &Part| {
-            let [across, up]: [f64; 2] = rows[MIDDLE].partials[part.partial].map(S::into);
-            part.share.level() * (Point { across, up }).level()
+        let of_partial = |row: usize, partial: usize| {
+            let [across, up]: [f64; 2] = rows[row].partials[partial].map(S::into);
+            (Point { across, up }).level()
         };
+        let level = |part: &Part| part.share.level() * of_partial(MIDDLE, part.partial);
         let strongest = all.iter().map(level).fold(0.0, math::max);
         let lasts = |part: &Part| math::ln(level(part) / (QUIET * strongest)) / part.loss;
         all.sort_by(|one, other| lasts(other).total_cmp(&lasts(one)));
-        Self {
+        let judged = [MIDDLE, SOFT].map(|row| {
+            let partials = (0..).zip(&partials);
+            let level = |index, partial: &Partial| partial.judged * of_partial(row, index);
+            let judged =
+                partials.map(|(index, partial)| [strings.hertz(index), level(index, partial)]);
+            judged.collect()
+        });
+        let key = Self {
             body,
             octaves,
             stretch,
             parts: all.into(),
             rows,
-        }
-    }
-
-    /// Finds out how far its attack leans. The soundboard has to build up first, and until then a note
-    /// is somewhere else than where it rings, by another way for each key. So this listens to it.
-    fn lean_at_first(&mut self, bank: &Bank<S, 1>, rate: SampleRate) {
-        // Soft strikes have few partials, so they lean in their own way, and the softest all alike. From
-        // the middle on, more partials change little.
-        const SOFT: usize = MIDDLE - 3;
-        let [soft, usual] = [SOFT, MIDDLE].map(|row| {
-            let row = &self.rows[row];
-            self.leans_at_first(row, bank, rate) - row.leans[0]
-        });
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            let share = number(index.saturating_sub(SOFT)) / number(MIDDLE - SOFT);
-            row.leans[0] += soft + math::min(share, 1.0) * (usual - soft);
-        }
-    }
-
-    /// How far the attack of a stroke leans.
-    fn leans_at_first(&self, row: &Row<S>, bank: &Bank<S, 1>, rate: SampleRate) -> f64 {
-        /// The seconds that count as the attack.
-        const ATTACK: f64 = 0.06;
-        /// Higher partials do not move a note.
-        const COUNT: usize = 16;
-
-        let samples = samples(ATTACK, rate);
-        let mut force = vec![S::ZERO; samples];
-        for wave in [&row.onset, &row.knock] {
-            for (sample, wave) in force.iter_mut().zip(wave) {
-                *sample += *wave;
-            }
-        }
-        let parts = self.parts.iter().filter(|part| part.partial < COUNT);
-        let first = hertz(self.pitch());
-        for parts in parts.collect::<Vec<_>>().chunks(4) {
-            let [mut places, mut turns] = [Points::ZERO; 2];
-            for (lane, part) in parts.iter().enumerate() {
-                let [across, up]: [f64; 2] = row.partials[part.partial].map(S::into);
-                places.set(lane, Point { across, up }.by(part.share));
-                turns.set(lane, turn(part.ratio * first, part.loss, rate));
-            }
-            for sample in force.iter_mut().skip(row.onset.len()) {
-                for up in places.up.0 {
-                    *sample += S::from_f64(up);
-                }
-                places = places.by(turns);
-            }
-        }
-        let mut aside = vec![S::ZERO; samples];
-        Crossing::new(rate).process([&mut force, &mut aside]);
-        let [mut middle, mut side] = [(); 2].map(|()| vec![S::ZERO; samples]);
-        // Without what lies to the side as a whole, as there is nothing of it.
-        let mut bank = bank.clone();
-        bank.add([&force], |_| S::ONE, [&mut middle, &mut side]);
-        let product = |one: &[S], other: &[S]| -> f64 {
-            let products = one.iter().zip(other);
-            products
-                .map(|(one, other)| -> f64 { (*one * *other).into() })
-                .sum()
         };
-        product(&middle, &side) / product(&middle, &middle)
-    }
-
-    /// Its pitch in semitones.
-    fn pitch(&self) -> f64 {
-        60.0 + 12.0 * self.octaves + self.stretch
+        (key, judged)
     }
 
     /// How a stroke comes out, for a velocity from 0 to 1.
@@ -443,7 +433,7 @@ impl<S: Sample> Key<S> {
             knock: math::db_to_gain(knock),
             row,
             shares: [gain * one, gain * next],
-            leans: [0, 1].map(|when| one * this.leans[when] + next * other.leans[when]),
+            soft: math::clamp((number(MIDDLE) - place) / number(MIDDLE - SOFT), 0.0, 1.0),
         }
     }
 
@@ -487,11 +477,6 @@ impl<S: Sample> Key<S> {
             TIMES / (self.body.release * math::exp2(-numbers::RELEASE_FALLS * self.octaves))
         }
     }
-
-    /// Where it is, in decibels between left and right at the full width.
-    pub(super) fn place(&self) -> f64 {
-        2.0 * numbers::SPAN * self.octaves / ((KEYS[1] - KEYS[0]) / 12.0)
-    }
 }
 
 impl Strings<'_> {
@@ -516,23 +501,31 @@ impl Strings<'_> {
 
     fn partial(&self, partial: usize) -> Partial {
         let hertz = self.hertz(partial);
-        let [middle, side] = self.board.gives(hertz);
+        let rate = self.board.rate();
+        // The strings themselves are heard as well, and swing with the soundboard or against it.
+        let sides = self.board.microphones().hear(self.key, hertz, rate);
+        let sides = sides.into_iter().zip(self.board.gives(hertz));
+        let (mut board, mut heard) = (0.0, 0.0);
+        for ([through, close], gives) in sides {
+            let gives = gives.by(through);
+            board += gives.power() / 2.0;
+            heard += (gives.by(Crossing::gives(hertz, rate)) + close).power() / 2.0;
+        }
         let dull = hertz / numbers::DULL_FROM;
         let level = math::powf(hertz / self.first, -numbers::TILT)
             / math::powf(1.0 + dull * dull, numbers::DULL / 2.0)
             * math::powf(self.board.yields(hertz).across, numbers::UNEVEN)
             * self.board.colors(hertz);
-        let force = level / math::max(middle.level(), numbers::LEFT);
-        let crossed = middle.by(Crossing::gives(hertz, self.board.rate()));
-        let close = close_by(hertz, self.board.rate());
+        let force = level / math::max(board.sqrt(), numbers::LEFT);
+        // Where the tones cancel, a note is still heard by how it begins and ends.
+        heard += ALWAYS * self.board.gives_even(hertz);
+        let ear = crate::strike::heard(hertz);
         // The wave comes from the other end of the string, where each second partial is upside down.
         let way = if partial % 2 == 0 { -1.0 } else { 1.0 };
         Partial {
+            judged: ear,
             force: Point::at(way * force, TAU * numbers::TURNED * self.octaves),
-            levels: [force * middle.level(); 2],
-            // The strings themselves are heard as well, and swing with the soundboard or against it.
-            heard: force * (crossed + close).level() * crate::strike::heard(hertz),
-            lean: side.over(middle).across,
+            heard: force * heard.sqrt() * ear,
         }
     }
 
@@ -641,6 +634,8 @@ impl Strings<'_> {
             self.board.body.felt + rises * self.octaves + (bends - 1.0) * math::ln(numbers::SPEED);
 
         let still = Ways::new(self, partials, string, steps);
+        // A lower string has hardly swung once when the hammer leaves.
+        let leans = math::clamp(self.octaves - numbers::LEANS_TO, 0.0, 1.0) * still.leans();
         let mut blows: Vec<_> = (0..ROWS)
             .map(|row| {
                 let [least, most] = STROKES;
@@ -649,6 +644,7 @@ impl Strings<'_> {
                     mass,
                     felt: math::exp(felt + hard) / strings,
                     bends,
+                    leans,
                 };
                 hammer.hit(still.clone(), each, rate)
             })
@@ -685,7 +681,6 @@ impl Strings<'_> {
             knock: knocks[row].iter().copied().map(S::from_f64).collect(),
             partials: blow.ways.ends().map(|end| end.map(S::from_f64)).collect(),
             power: [row, (row + 1).min(ROWS - 1)].map(|next| power(row, next)),
-            leans: [0, 1].map(|when| blow.ways.lean(partials, when)),
         };
         blows.iter().enumerate().map(row).collect()
     }
@@ -732,6 +727,10 @@ struct Hammer {
     /// How hard the felt is, and how much harder it gets the more it is pressed.
     felt: f64,
     bends: f64,
+    /// How much of its force is left out of what the string does to the bridge. While it leans on a high string that
+    /// swings many times meanwhile, it only moves it aside. Each partial has an angle and a level of its own at the
+    /// bridge, and with those this would be a thump that is louder than a soft note under some keys and not under others.
+    leans: f64,
 }
 
 impl Hammer {
@@ -744,13 +743,13 @@ impl Hammer {
         let steps = f64::from(rate.hz()) * number(each);
         let (mut place, mut speed) = (0.0, 1.0);
         let (mut away, mut pushes, mut onset) = (0.0, Vec::new(), Vec::new());
-        let mut under_hammer = 0.0;
+        let (mut under_hammer, mut force) = (0.0, 0.0);
         while away < AWAY && pushes.len() < samples(LONGEST, rate) {
-            onset.push(string.at_bridge());
+            onset.push(string.at_bridge() - self.leans * force);
             let mut push = 0.0;
             for _ in 0..each {
                 let pressed = place - under_hammer;
-                let force = if pressed > 0.0 {
+                force = if pressed > 0.0 {
                     away = 0.0;
                     self.felt * math::powf(pressed, self.bends)
                 } else {
@@ -853,6 +852,17 @@ impl Ways {
         (one + other).sum()
     }
 
+    /// What there is at the bridge if a hammer leans on the string with a force of 1 for long.
+    fn leans(&self) -> f64 {
+        let ways = self.fours().flat_map(|ways| {
+            let struck = ways.struck.0;
+            let ways = ways.turns.each().into_iter().zip(ways.force.each());
+            ways.zip(struck)
+        });
+        ways.map(|((turn, force), struck)| (turn * struck).over(Point::ONE - turn).by(force).up)
+            .sum()
+    }
+
     /// Goes on by a step in which the hammer pushes, and gives the place of the string under it.
     #[inline]
     fn go_on(&mut self, push: f64) -> f64 {
@@ -903,17 +913,6 @@ impl Ways {
         };
         both.zip(partials).map(common).sum()
     }
-
-    /// How far all partials together lean to the right, at first or when the attack is over.
-    fn lean(&self, partials: &[Partial], when: usize) -> f64 {
-        let (mut power, mut sum) = (0.0, 0.0);
-        for (place, partial) in self.places().zip(partials) {
-            let here = place.power() * partial.levels[when] * partial.levels[when];
-            power += here;
-            sum += here * partial.lean;
-        }
-        if power > 0.0 { sum / power } else { 0.0 }
-    }
 }
 
 /// It is shared by all pianos of one [`Piano`](super::Piano) and its clones.
@@ -929,7 +928,10 @@ mod tests {
     #[test]
     fn every_stroke_of_every_key_comes_to_an_end() {
         let kinds = [Kind::Grand, Kind::TallUpright, Kind::SmallUpright];
-        for (hz, kind) in [8_000, 44_100, 48_000].into_iter().zip(kinds) {
+        let each = kinds
+            .into_iter()
+            .flat_map(|kind| [8_000, 44_100, 48_000].map(|hz| (hz, kind)));
+        for (hz, kind) in each {
             let piano =
                 Instrument::<f64>::new(kind.body(), SampleRate::new(hz).expect("a valid rate"));
             for (key, strings) in piano.keys.iter().enumerate() {
