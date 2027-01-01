@@ -1344,6 +1344,20 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
     }
 }
 
+/// Nobody listens at such sample rates, but nothing may explode or break there. At the lowest ones there is no tone of the
+/// soundboard, or only a few.
+#[test]
+fn the_lowest_sample_rates_do_no_harm() {
+    for hz in [100, 800, 900, 1_000, 2_000] {
+        let sound = ring(at_rate(hz), 1.0, 33.0, 0.8);
+        let peak = sound
+            .iter()
+            .fold(0.0, |peak, one| math::max(peak, one.abs()));
+        let is_finite = sound.iter().all(|sample| sample.is_finite());
+        assert!(is_finite && peak < 1.0, "{hz} Hz: {peak}");
+    }
+}
+
 /// At half the rate, a piano that has come to rest can wake between two samples that it computes. Nothing
 /// of what it played before is left then.
 #[test]
