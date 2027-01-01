@@ -114,12 +114,21 @@ impl Powers {
         }
     }
 
-    /// The mean power of a hertz between two pitches, in decibels.
-    pub(crate) fn density(&self, [low, high]: [f64; 2]) -> f64 {
+    /// The power between two pitches in hertz, and the width in hertz of the lines that hold it.
+    pub(crate) fn between(&self, [low, high]: [f64; 2]) -> (f64, f64) {
         let lines = self.lines.iter().enumerate();
         let lines = lines.filter(|(line, _)| (low..high).contains(&(number(*line) * self.apart)));
-        let power: f64 = lines.map(|(_, power)| power).sum();
-        0.5 * db(power / (high - low))
+        let powers: Vec<_> = lines.map(|(_, power)| power).collect();
+        assert!(!powers.is_empty(), "no line from {low} to {high} Hz");
+        // Each stands for the hertz around it, and a narrow band has one more or one less than fit into it.
+        let hertz = number(powers.len()) * self.apart;
+        (powers.into_iter().sum(), hertz)
+    }
+
+    /// The mean power of a hertz between two pitches, in decibels.
+    pub(crate) fn density(&self, ends: [f64; 2]) -> f64 {
+        let (power, hertz) = self.between(ends);
+        0.5 * db(power / hertz)
     }
 }
 

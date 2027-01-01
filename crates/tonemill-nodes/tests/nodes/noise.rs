@@ -48,17 +48,26 @@ fn octaves(hz: u32) -> impl Iterator<Item = [f64; 2]> {
 #[test]
 fn each_octave_is_weaker_as_the_colour_says_at_every_rate() {
     for hz in [8_000, 44_100, 48_000, 192_000] {
+        // At a high rate, as many samples last for less time, in which the lows differ more by chance.
+        let seeds = 0..u64::from(hz / 48_000).max(1);
         for colour in [0.0, -1.5, -3.0, -4.5, -6.0] {
-            let [sound, _] = heard(plain(hz).with(COLOUR, Decibels(colour)), 1 << 20);
-            let powers = Powers::new(&sound, hz);
-            let middle = powers.density([1_000.0, 1_250.0]);
+            let sounds = seeds.clone().flat_map(|seed| {
+                let rig = plain(hz).with(COLOUR, Decibels(colour)).seed(seed);
+                heard(rig, 1 << 20)
+            });
+            let powers: Vec<_> = sounds.map(|sound| Powers::new(&sound, hz)).collect();
+            let density = |part| {
+                let densities = powers.iter().map(|powers| powers.density(part));
+                densities.sum::<f64>() / number(powers.len())
+            };
+            let middle = density([1_000.0, 1_250.0]);
             for part in octaves(hz) {
                 let octaves = math::log2(part[0] / 1_000.0);
                 // What the cuts take away.
                 let (low, high) = (20.0 / (1.118 * part[0]), 1.118 * part[0] / 40_000.0);
                 let cuts = -0.5 * db((1.0 + low * low) * (1.0 + high * high));
                 let expected = colour * octaves + cuts;
-                let away = powers.density(part) - middle - expected;
+                let away = density(part) - middle - expected;
                 // Near half of a low rate, there is no room for all of the slope.
                 let most = if hz == 8_000 { 2.0 } else { 1.0 };
                 assert!(away.abs() < most, "{colour} at {hz}, {part:?}: {away} dB");

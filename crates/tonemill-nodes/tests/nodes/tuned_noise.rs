@@ -341,22 +341,32 @@ fn a_note_does_not_give_way_to_one_that_has_ended() {
     assert!((after - alone).abs() < 2.0, "{after} dB, alone {alone}");
 }
 
-/// Otherwise both would tremble at the end after all.
+/// Otherwise both would tremble at the end after all. What is heard is the stronger note and nothing else, although the
+/// other one alone would still sound.
 #[test]
 fn a_band_that_has_given_way_stays_away_while_its_note_fades() {
-    let ringing = || {
-        plain(HZ)
-            .with(RINGING, Ratio(1.0))
-            .with(RELEASE, Seconds(60.0))
-    };
     let notes = [
         (0, start(1, 57.0, 1.0)),
         (0, start(2, 58.0, 0.8)),
         (HZ as usize, end(2)),
     ];
-    let [_, late] = both(ringing, &notes, [57.0, 58.0], [36, 40]);
-    let [_, alone] = both(ringing, &notes[1..], [57.0, 58.0], [36, 40]);
-    assert!(late < alone - 20.0, "{late} dB, alone {alone}");
+    for seed in 0..3 {
+        let late = |notes: &[(usize, NoteAction)]| {
+            let rig = plain(HZ)
+                .with(RINGING, Ratio(1.0))
+                .with(RELEASE, Seconds(60.0))
+                .seed(seed);
+            left(rig.play(notes.to_vec()), 40).split_off(36 * HZ as usize)
+        };
+        let [both, stronger, weaker] = [&notes[..], &notes[..1], &notes[1..]].map(late);
+        let added: Vec<_> = both.iter().zip(&stronger).map(|(a, b)| a - b).collect();
+        let (added, alone) = (mean(&added), mean(&weaker));
+        assert!(alone > -80.0, "seed {seed}: {alone} dB alone");
+        assert!(
+            added < alone - 60.0,
+            "seed {seed}: {added} dB, alone {alone}"
+        );
+    }
 }
 
 /// The high cut makes the upper note the weaker one, though its band has the higher level.
