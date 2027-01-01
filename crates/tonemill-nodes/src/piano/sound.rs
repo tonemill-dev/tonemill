@@ -1,6 +1,7 @@
 //! The sound of one note of a piano, as the force with which its strings move the soundboard.
 
 use std::f64::consts::LN_10;
+use std::ops::Range;
 
 use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
 
@@ -232,7 +233,9 @@ pub(super) struct Sound<S> {
     stroke: Option<Stroke>,
     /// How loud its knock is.
     knock: f64,
-    /// How many samples have passed, up to the end of the onset.
+    /// How many samples it takes until the hammer arrives.
+    waits: usize,
+    /// How many samples have passed since then, up to the end of the onset.
     passed: usize,
     /// The tones, each with the number of its part.
     groups: [Group<S>; TONES / LANES],
@@ -262,8 +265,8 @@ pub(super) struct Sound<S> {
     struck: f64,
     is_released: bool,
     dampers: Dampers,
-    /// The sample until which the hammer touches the strings again.
-    touched_until: u64,
+    /// When the hammer touches the strings again, in samples.
+    touched: Range<u64>,
 }
 
 impl<S: Sample> Sound<S> {
@@ -275,6 +278,7 @@ impl<S: Sample> Sound<S> {
             key: 0,
             stroke: None,
             knock: 0.0,
+            waits: 0,
             passed: 0,
             groups: [Group::SILENT; TONES / LANES],
             parts: [0; TONES],
@@ -298,7 +302,7 @@ impl<S: Sample> Sound<S> {
             struck: 0.0,
             is_released: false,
             dampers: Dampers::WithPedal,
-            touched_until: 0,
+            touched: 0..0,
         }
     }
 
@@ -337,19 +341,21 @@ impl<S: Sample> Sound<S> {
         }
     }
 
-    /// The hammer strikes its strings for another note, and touches them until a sample.
-    pub(super) fn strike_again(&mut self, until: u64) {
-        self.touched_until = until;
+    /// The hammer strikes its strings for another note that begins at a sample, and touches them during these ones.
+    pub(super) fn strike_again(&mut self, sample: u64, touches: &Range<u64>) {
+        self.touched = joined(&self.touched, sample, touches);
         self.is_stale = true;
     }
 
-    /// Starts a note at a sample.
-    pub(super) fn strike(&mut self, note: &Note, now: &Now, sample: u64) {
+    /// Starts a note at a sample. Its hammer waits first for so many samples that are computed, and is stronger or
+    /// weaker by a share.
+    pub(super) fn strike(&mut self, note: &Note, now: &Now, sample: u64, waits: usize, off: f64) {
         self.pitch = note.pitch(sample).semitones();
         self.key = Instrument::<S>::nearest(self.pitch + now.tuning);
         self.is_released = false;
         self.dampers = Dampers::WithPedal;
-        self.touched_until = 0;
+        self.touched = 0..0;
+        self.waits = waits;
         self.passed = 0;
         self.knock = now.noise;
         self.struck = math::clamp(self.hertz(self.pitch, now), 16.0, 16_000.0);
@@ -363,6 +369,7 @@ impl<S: Sample> Sound<S> {
         self.is_stale = true;
 
         let velocity = 1.0 - now.velocity * (1.0 - note.velocity().get());
+        let velocity = math::min(velocity * (1.0 + off), 1.0);
         self.groups[..self.used].fill(Group::SILENT);
         (self.count, self.used, self.behind, self.steps) = (0, 0, 0, 0);
         if velocity <= 0.0 {
@@ -415,7 +422,7 @@ impl<S: Sample> Sound<S> {
             pressure: note.pressure(sample).get(),
             timbre: note.timbre(sample).get(),
             is_released: self.is_released,
-            is_touched: sample < self.touched_until,
+            is_touched: self.touched.contains(&sample),
         }
     }
 
@@ -508,6 +515,18 @@ impl<S: Sample> Sound<S> {
     }
 }
 
+/// When a hammer touches strings that it strikes again, for a note that begins at a sample.
+///
+/// If it still touches them for a note before that one, it does not let go of them in between. By chance the later note
+/// can arrive first, and then it touches them until the earlier one is done.
+fn joined(before: &Range<u64>, sample: u64, touches: &Range<u64>) -> Range<u64> {
+    if sample < before.end {
+        before.start.min(touches.start)..before.end.max(touches.end)
+    } else {
+        touches.clone()
+    }
+}
+
 impl<S: Sample> Strike<S> for Sound<S> {
     /// Adds the next samples of the force to the first channel, and what of it belongs to the sides to
     /// the second one.
@@ -515,18 +534,21 @@ impl<S: Sample> Strike<S> for Sound<S> {
     fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], [force, ..]: [&mut [S]; 3]) {
         let force = &mut force[..middle.len()];
         force.fill(S::ZERO);
+        let waits = self.waits.min(force.len());
+        self.waits -= waits;
+        let struck = &mut force[waits..];
         let mut rings_from = 0;
         if let Some(stroke) = &self.stroke {
             let key = self.instrument.key(self.key);
             let [onset, end] = key.lasts();
-            key.add_onset(stroke, self.passed, self.knock, force);
-            rings_from = onset.saturating_sub(self.passed).min(force.len());
-            self.passed += force.len();
+            key.add_onset(stroke, self.passed, self.knock, struck);
+            rings_from = onset.saturating_sub(self.passed).min(struck.len());
+            self.passed += struck.len();
             if self.passed >= end {
                 self.stroke = None;
             }
         }
-        let ringing = &mut force[rings_from..];
+        let ringing = &mut struck[rings_from..];
         self.gains.pass(ringing.len());
         for force in ringing.chunks_mut(BLOCK) {
             let mut sums = [Four::ZERO; BLOCK];
@@ -587,5 +609,17 @@ impl<S: Sample> Strike<S> for Sound<S> {
         let groups = self.groups[..self.used].iter();
         let power: f64 = groups.map(|group| group.places.power()).sum();
         power.sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::joined;
+
+    #[test]
+    fn a_hammer_touches_strings_for_all_strikes_that_overlap() {
+        assert_eq!(joined(&(100..200), 150, &(180..280)), 100..280);
+        assert_eq!(joined(&(300..400), 150, &(200..300)), 200..400);
+        assert_eq!(joined(&(100..200), 250, &(260..360)), 260..360);
     }
 }

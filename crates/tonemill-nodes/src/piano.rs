@@ -1,12 +1,13 @@
 //! A piano: a grand or an upright.
 
+use tonemill_core::chance::Chance;
 use tonemill_core::node::{
     Activity, AudioOutput, Channels, Controls, MakeNode, Node, NodeDescription, NodeError,
     NodeType, Place, Session, Start, Stretch,
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::profile::Fidelity;
-use tonemill_core::unit::{Decibels, Plain, Ratio, Semitones};
+use tonemill_core::unit::{Decibels, Plain, Ratio, Seconds, Semitones};
 use tonemill_core::{ControlStep, Layout, NoteEvent, Sample, SampleRate, math};
 
 mod board;
@@ -22,11 +23,11 @@ use self::board::{Bank, Crossing, highest};
 use self::sound::Sound;
 use self::strings::{Along, Felt, Instrument, Tuned};
 use crate::choices::names;
-use crate::common::{Library, activity, level, ratio, semitones};
+use crate::common::{Library, activity, level, ratio, samples, semitones};
 pub use crate::common::{NOTES, OUT};
 use crate::strike::{Strike, Strikes, spread};
 use crate::tools::{
-    Factor, Memory, PhaseResponse, Playing, Point, Raiser, VoiceAction, Voices, whole,
+    Factor, Memory, PhaseResponse, Playing, Point, Raiser, VoiceAction, Voices, number, whole,
 };
 
 /// The name of the type.
@@ -89,6 +90,14 @@ pub const VELOCITY: Key<Ratio> = Key::new("velocity");
 /// start from then on. It begins at 0.5, as on real pianos. At 0 all of them have the color of a strike of
 /// middle strength. It leaves the level alone.
 pub const VELOCITY_TO_BRIGHTNESS: Key<Ratio> = Key::new("velocity to brightness");
+/// The parameter for how late a hammer can arrive, by chance, from 0 to 20 ms, for the notes that start from then
+/// on. It begins at 0.5 ms. At 0 each one arrives at the sample of its note. The key, its damper and the pedal
+/// never wait, so there is no latency.
+pub const LOOSE_TIMING: Key<Seconds> = Key::new("loose timing");
+/// The parameter for how much stronger or weaker each note can be than it was played, by chance, from 0 to 0.3
+/// of its strength, for the notes that start from then on. It begins at 0. No note gets stronger than the
+/// strongest one. It comes after what [`VELOCITY`] leaves of the differences.
+pub const LOOSE_STRENGTH: Key<Ratio> = Key::new("loose strength");
 /// The parameter for how much pressure damps a note, from 0 to 1. It begins at 0, as a key of a
 /// piano does nothing more once it is down.
 pub const PRESSURE: Key<Ratio> = Key::new("pressure");
@@ -292,7 +301,8 @@ impl NodeType for Piano {
 }
 
 /// The descriptions of all parameters.
-fn parameters() -> Result<[Description; 18], NodeError> {
+#[expect(clippy::too_many_lines, reason = "a list")]
+fn parameters() -> Result<[Description; 20], NodeError> {
     let share = |key, text, default| ratio(key, text, [0.0, 1.0], default);
     Ok([
         share(
@@ -392,6 +402,19 @@ fn parameters() -> Result<[Description; 18], NodeError> {
             "How thick a strip of felt mutes the hammers, for notes that start from then on.",
             0.0,
         )?,
+        Description::number(
+            LOOSE_TIMING,
+            "How late each hammer can arrive, by chance, for notes that start from then on, where 0 is exact.",
+            Seconds(0.0)..=Seconds(0.02),
+            Seconds(0.000_5),
+        )?
+        .in_steps_of(Seconds(0.000_1))?,
+        ratio(
+            LOOSE_STRENGTH,
+            "By which part of its strength each note can be stronger or weaker, by chance, for notes that start from then on.",
+            [0.0, 0.3],
+            0.0,
+        )?,
     ])
 }
 
@@ -430,6 +453,8 @@ impl<S: Sample> MakeNode<S> for Piano {
                 stretch: start.place(STRETCH)?,
                 velocity: start.place(VELOCITY)?,
                 velocity_to_brightness: start.place(VELOCITY_TO_BRIGHTNESS)?,
+                loose_timing: start.place(LOOSE_TIMING)?,
+                loose_strength: start.place(LOOSE_STRENGTH)?,
                 pressure: start.place(PRESSURE)?,
                 timbre: start.place(TIMBRE)?,
                 seat: start.place(SEAT)?,
@@ -478,6 +503,8 @@ struct Places {
     stretch: Place<Semitones>,
     velocity: Place<Ratio>,
     velocity_to_brightness: Place<Ratio>,
+    loose_timing: Place<Seconds>,
+    loose_strength: Place<Ratio>,
     pressure: Place<Ratio>,
     timbre: Place<Ratio>,
     seat: Place<Seat>,
@@ -497,13 +524,17 @@ struct Now {
     tuning: f64,
     stretch: f64,
     velocity: f64,
+    /// How many samples late a hammer can arrive.
+    late: usize,
+    /// By which part of its strength a note can be off.
+    off: f64,
     pressure: f64,
     timbre: f64,
     seat: Seat,
 }
 
 impl Places {
-    fn read<S: Sample>(&self, controls: &Controls<'_, S>) -> Now {
+    fn read<S: Sample>(&self, controls: &Controls<'_, S>, rate: SampleRate) -> Now {
         let share = |place| controls.parameter::<Ratio>(place).now.0;
         Now {
             pedal: share(self.pedal),
@@ -518,6 +549,8 @@ impl Places {
             tuning: controls.parameter(self.tuning).now.0,
             stretch: controls.parameter(self.stretch).now.0,
             velocity: share(self.velocity),
+            late: samples(controls.parameter(self.loose_timing).now, rate),
+            off: share(self.loose_strength),
             pressure: share(self.pressure),
             timbre: share(self.timbre),
             seat: controls.parameter(self.seat).now,
@@ -556,6 +589,10 @@ impl Now {
         firm * lifted * lifted
     }
 }
+
+/// What chance decides of a note: how late its hammer is, and how strong.
+const LATE: u64 = 0;
+const OFF: u64 = 1;
 
 /// From here on the pedal is fully down, as the dampers do next to nothing.
 const PEDAL_DOWN: f64 = 0.9;
@@ -755,8 +792,8 @@ impl<S: Sample> Running<S> {
     }
 
     /// Does what the events of a sample lead to.
-    fn hear(&mut self, sample: u64, events: &[NoteEvent]) {
-        let (now, until) = (&self.now, sample + self.touch);
+    fn hear(&mut self, chance: Chance, sample: u64, events: &[NoteEvent]) {
+        let (now, touch, ratio) = (&self.now, self.touch, self.ratio() as u64);
         self.voices.hear(
             sample,
             events,
@@ -767,12 +804,17 @@ impl<S: Sample> Running<S> {
                 VoiceAction::Start { place, voice } => {
                     let note = voice.note();
                     let pitch = note.pitch(sample).semitones();
+                    let chance = chance.of_note(note);
+                    let waits = whole(number(now.late) * chance.of(LATE).share());
+                    let arrives = sample + ratio * waits as u64;
+                    let touches = arrives..arrives + touch;
                     for sound in sounds.iter_mut() {
                         if (sound.pitch - pitch).abs() < 0.5 {
-                            sound.strike_again(until);
+                            sound.strike_again(sample, &touches);
                         }
                     }
-                    sounds.begin(place).strike(note, now, sample);
+                    let off = now.off * (2.0 * chance.of(OFF).share() - 1.0);
+                    sounds.begin(place).strike(note, now, sample, waits, off);
                 }
                 VoiceAction::Release { place, .. } => sounds.get(place).release(),
                 VoiceAction::Move { from, to } => sounds.give_way(from, to),
@@ -800,7 +842,7 @@ impl<S: Sample> Running<S> {
 
 impl<S: Sample> Node<S> for Running<S> {
     fn begin_step(&mut self, controls: &Controls<'_, S>) {
-        self.now = self.places.read(controls);
+        self.now = self.places.read(controls, self.rate);
         self.offset = 0;
         self.change_pedal(controls);
         let tuned = self.now.tuned();
@@ -826,7 +868,7 @@ impl<S: Sample> Node<S> for Running<S> {
         while let Some(mut piece) = pieces.next_piece() {
             self.offset = piece.offset();
             if !piece.notes().is_empty() {
-                self.hear(piece.sample(), piece.notes());
+                self.hear(piece.chance(), piece.sample(), piece.notes());
             }
             let here = self.offset..self.offset + piece.frames();
             let [from, to] = [here.start, here.end].map(|sample| self.place(sample));
