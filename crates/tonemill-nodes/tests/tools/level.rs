@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 
 use tonemill_core::math;
 use tonemill_core::profile::Fidelity;
-use tonemill_nodes::tools::{MeanLevel, PeakLevel, TruePeak};
+use tonemill_nodes::tools::{MeanLevel, Memory, PeakLevel, TruePeak};
 
 use crate::support::{STEP, db, noise, number, rate};
 
@@ -305,4 +305,26 @@ fn the_loudest_sound_that_they_promise_to_measure_has_a_level() {
     let loud = 0.1 * f32::MAX;
     PeakLevel::new(1, rate, Fidelity::Full).process([&[loud; 960][..]], &mut levels);
     assert!((f64::from(levels[1_919] / loud) - peak(1.0)).abs() < 1e-5);
+}
+
+/// It forgets what lies below -300 dB, and nothing above it. A bass shows that, as its level comes from
+/// other states at first than later.
+#[test]
+fn a_faint_sound_is_measured_as_a_loud_one_is() {
+    let levels = |loud: f64| {
+        let mut mean = MeanLevel::new(1, rate(48_000), 0.005, 30.0);
+        let steps = (0..60).flat_map(|step| {
+            let sound: [f64; STEP] = std::array::from_fn(|place| {
+                loud * math::sin(TAU * 60.0 * number(step * STEP + place) / 48_000.0)
+            });
+            let mut levels = [0.0; STEP];
+            mean.process([&sound[..]], &mut levels);
+            mean.end_step();
+            levels.map(|level| level / (loud * loud))
+        });
+        steps.collect::<Vec<_>>()
+    };
+    for (place, (loud, faint)) in levels(1.0).into_iter().zip(levels(1e-9)).enumerate() {
+        assert!((loud - faint).abs() < 1e-5, "{place}: {loud}, {faint}");
+    }
 }
