@@ -256,6 +256,41 @@ fn legato_attacks_only_after_a_pause() {
     );
 }
 
+/// A voice goes on once for each sample, with the note as it is when all events of that sample are heard.
+#[test]
+fn a_voice_goes_on_when_all_of_a_sample_is_heard() {
+    let press = |id: u32| NoteAction::Change {
+        id: NoteId(id.into()),
+        to: NoteChange::Pressure(Amount::ONE),
+        over: Flicks::ZERO,
+    };
+    for (events, told) in [
+        (vec![start(64), press(64)], "60 becomes 64"),
+        (vec![start(64), start(67), press(67)], "60 becomes 67"),
+        (vec![start(64), end(64)], "60 becomes 60"),
+        (
+            vec![start(64), end(60), end(64)],
+            "60 becomes 64; release 64",
+        ),
+        // Nothing overlaps the last one, so it has an attack.
+        (
+            vec![start(64), end(60), end(64), start(67)],
+            "60 becomes 64; fade 64; start 67",
+        ),
+    ] {
+        let mut instrument = Instrument::new(1, VoiceMode::Legato);
+        instrument.hear(0, start(60));
+        instrument.told.clear();
+        instrument.hear_all(100, &events);
+        assert_eq!(instrument.told.join("; "), told);
+        for (place, voice) in instrument.voices.sounding() {
+            let sounding = instrument.places[place].expect("a voice");
+            let pressure = |note: &Note| note.pressure(100);
+            assert_eq!(pressure(&sounding.note), pressure(voice.note()), "{told}");
+        }
+    }
+}
+
 #[test]
 fn the_right_voice_gives_way() {
     // Of those that were released, the quietest, and of equally quiet ones the oldest.

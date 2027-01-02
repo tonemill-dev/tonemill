@@ -79,8 +79,8 @@ pub struct Playing {
 
 /// What an instrument has to do, at once and in the order in which it is told.
 ///
-/// Voices start last, when all events of the sample are heard. So one that has to give way at the very
-/// sample at which it would begin is never mentioned, and costs nothing.
+/// Voices start or go on last, when all events of the sample are heard. So one that has to give way at the
+/// very sample at which it would begin is never mentioned, and costs nothing.
 ///
 /// Each one has to be done, or a note hangs, clicks or is missing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,7 +117,8 @@ pub enum VoiceAction {
         /// What it plays.
         voice: Voice,
     },
-    /// Let the voice in this place go on with another note, without a new attack.
+    /// Let the voice in this place go on with another note, without a new attack. The note is as it is once
+    /// everything of this sample is heard, and can be the one that the voice has played before.
     Continue {
         /// The place of the voice.
         place: usize,
@@ -257,16 +258,31 @@ pub struct Voice {
     /// The sample at which it began to sound.
     start: u64,
     slide: Option<Slide>,
-    untold: Untold,
+    untold: Option<Untold>,
 }
 
 /// What the instrument still has to be told of a voice, once all events of the sample are heard.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Untold {
-    Nothing,
-    Start,
-    /// It has ended at the sample at which it starts.
-    StartAndRelease(Amount),
+struct Untold {
+    /// Whether it goes on with its note, and does not start.
+    goes_on: bool,
+    /// How fast it is released, if the note has ended at the same sample.
+    release: Option<Amount>,
+}
+
+impl Untold {
+    fn action(self, place: usize, voice: Voice) -> VoiceAction {
+        // If the note has ended, the release follows.
+        let voice = Voice {
+            is_held: true,
+            ..voice
+        };
+        if self.goes_on {
+            VoiceAction::Continue { place, voice }
+        } else {
+            VoiceAction::Start { place, voice }
+        }
+    }
 }
 
 /// The way from an earlier pitch, in semitones, to that of a note.
@@ -480,16 +496,11 @@ impl Voices {
         }
         for (place, voice) in self.places.iter_mut().enumerate() {
             let Some(voice) = voice else { continue };
-            let untold = std::mem::replace(&mut voice.untold, Untold::Nothing);
-            if untold != Untold::Nothing {
-                // If the note ends at this sample too, the release follows.
-                let voice = Voice {
-                    is_held: true,
-                    ..*voice
-                };
-                instrument.act(VoiceAction::Start { place, voice });
-            }
-            if let Untold::StartAndRelease(velocity) = untold {
+            let Some(untold) = voice.untold.take() else {
+                continue;
+            };
+            instrument.act(untold.action(place, *voice));
+            if let Some(velocity) = untold.release {
                 instrument.act(VoiceAction::Release { place, velocity });
             }
         }
@@ -538,7 +549,10 @@ impl Voices {
             is_held: true,
             start: sample,
             slide,
-            untold: Untold::Start,
+            untold: Some(Untold {
+                goes_on: false,
+                release: None,
+            }),
         };
         self.latest = Some(voice);
         voice
@@ -559,7 +573,7 @@ impl Voices {
                         is_held: true,
                         start: latest.start,
                         slide: None,
-                        untold: Untold::Nothing,
+                        untold: None,
                     })
                 })
             }
@@ -600,13 +614,14 @@ impl Voices {
                 self.wait(other.held);
             }
             if goes_on == Some(place) {
-                let voice = Voice {
+                self.places[place] = Some(Voice {
                     start: other.start,
-                    untold: Untold::Nothing,
+                    untold: Some(Untold {
+                        goes_on: true,
+                        release: None,
+                    }),
                     ..voice
-                };
-                self.places[place] = Some(voice);
-                instrument.act(VoiceAction::Continue { place, voice });
+                });
             } else {
                 self.give_way(place, instrument);
             }
@@ -619,9 +634,12 @@ impl Voices {
     /// Frees the place of a voice.
     fn give_way(&mut self, place: usize, instrument: &mut impl Sounds) {
         let voice = self.places[place].take();
-        let Some(voice) = voice.filter(Voice::has_started) else {
+        let Some(mut voice) = voice.filter(Voice::has_started) else {
             return;
         };
+        if let Some(untold) = voice.untold.take() {
+            instrument.act(untold.action(place, voice));
+        }
         let spare = self.first_spare..self.places.len();
         let free = spare.clone().find(|place| self.places[*place].is_none());
         let to = free
@@ -726,17 +744,17 @@ impl Voice {
         ended
     }
 
-    /// Whether the instrument knows of it.
+    /// Whether the instrument knows of it, though maybe not yet with which note it goes on.
     fn has_started(&self) -> bool {
-        self.untold == Untold::Nothing
+        self.untold.is_none_or(|untold| untold.goes_on)
     }
 
-    /// Lets the instrument release it, once it has started.
+    /// Lets the instrument release it, once it knows with which note.
     fn release(&mut self, place: usize, velocity: Amount, instrument: &mut impl Sounds) {
-        if self.has_started() {
-            instrument.act(VoiceAction::Release { place, velocity });
+        if let Some(untold) = &mut self.untold {
+            untold.release = Some(velocity);
         } else {
-            self.untold = Untold::StartAndRelease(velocity);
+            instrument.act(VoiceAction::Release { place, velocity });
         }
     }
 }

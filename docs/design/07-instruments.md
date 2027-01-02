@@ -79,7 +79,7 @@ In `crates/tonemill-nodes/src`:
 
 ### Voices
 
-**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held. All events of one sample are heard together, so a chord can end at once in any order, and a voice starts only after all of them.
+**Modes.** *Poly* plays every note. *Mono* plays one: a new note takes over with a new attack. *Legato* is mono without a new attack while notes overlap. In the last two, the note before returns when the newer one ends and it is still held. All events of one sample are heard together, so a chord can end at once in any order, and a voice starts, or goes on in legato, only after all of them.
 
 **Giving way.** The number of voices is a setting. When all are busy, the note that gives way is, in this order: the quietest of those that were released, then the oldest that is held, but never the lowest one that is held as long as another can go. It fades within 5 ms on a spare voice while the new one starts at its exact sample. An instrument can choose that loudness alone decides, as drums need it.
 

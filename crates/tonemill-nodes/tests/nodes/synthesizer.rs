@@ -678,6 +678,34 @@ fn pressure_does_not_leap_in_legato() {
     assert!(tick < -65.0, "{tick}");
 }
 
+/// That holds as well if the next note comes with a pressure of its own, as keyboards send it that have one for
+/// each key, or if it is not the only one at its sample.
+#[test]
+fn what_comes_at_one_sample_counts_once_in_legato() {
+    let hz = 48_000;
+    let at = 24_020;
+    let pressed = |id| change(id, NoteChange::Pressure(Amount::ONE));
+    let loudest = |sound: &[f64]| sound.iter().map(|one| one.abs()).fold(0.0, math::max);
+    for (what, events) in [
+        ("its own pressure", vec![start(2, 33.0, 1.0), pressed(2)]),
+        ("two", vec![start(2, 33.0, 1.0), start(3, 33.0, 1.0)]),
+        ("one that ends at once", vec![start(2, 33.0, 1.0), end(2)]),
+    ] {
+        let before = [(0, start(1, 33.0, 1.0)), (100, pressed(1))];
+        let events = events.into_iter().map(|event| (at, event));
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::MODE, VoiceMode::Legato)
+            .with(synth::PRESSURE_TO_LEVEL, Decibels(12.0))
+            .play(before.into_iter().chain(events));
+        let sound = listen(&rig, 48_000).swap_remove(0);
+        let louder = db(loudest(&sound[at..]) / loudest(&sound[12_000..at]));
+        assert!(louder < 0.1, "{what}: {louder} dB");
+        let tick = tick(&sound, hz, 12_000);
+        assert!(tick < -65.0, "{what}: {tick}");
+    }
+}
+
 /// A thousand notes at once sound as those that are left of them, and end with them.
 #[test]
 fn a_thousand_notes_at_once_are_no_more_than_the_voices() {
