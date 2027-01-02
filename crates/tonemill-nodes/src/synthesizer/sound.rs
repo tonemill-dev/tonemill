@@ -277,17 +277,21 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Whether nothing that is left of the past differs between left and right. A difference below
-    /// -120 dB does not count, as it would take long to fade.
-    fn is_same_on_both_sides(&self) -> bool {
+    /// -120 dB does not count, as it would take long to fade. What breath remembers counts only if there is any.
+    fn is_same_on_both_sides(&self, has_breath: bool) -> bool {
         const CLOSE: f64 = 1e-6;
 
         let [left, right] = &self.filters;
         let filters = left.is_close_to(right, CLOSE);
         let [left, right] = &self.saturations;
-        let [one, other] = self.offsets.map(Into::into);
+        let are_close = |sides: [S; 2]| {
+            let [one, other] = sides.map(Into::into);
+            (one - other).abs() <= CLOSE
+        };
         filters
             && left.is_close_to(right, CLOSE)
-            && (one - other).abs() <= CLOSE
+            && are_close(self.offsets)
+            && (!has_breath || are_close(self.slow))
             && self
                 .raisers
                 .is_none_or(|[left, right]| left.is_close_to(&right, CLOSE))
@@ -652,8 +656,9 @@ impl<S: Sample> Stage<S> {
         let is_held_silent = sustain.is_still() && sustain.end() == 0.0;
         let moments = &task.shared.moments;
         let of = |of: fn(&Moment) -> f64| is_used(moments.each_ref().map(of));
+        let has_breath = of(|moment| moment.common.breath);
         let is_wide = of(|moment| moment.common.noise_width)
-            && (of(|moment| moment.common.noise) || of(|moment| moment.common.breath));
+            && (of(|moment| moment.common.noise) || has_breath);
         let mut batch: Batch<'v, S> = [const { None }; LANES];
         let (mut count, mut lanes) = (0, 0);
         for (motion, sound) in voices {
@@ -661,7 +666,7 @@ impl<S: Sample> Stage<S> {
                 continue;
             }
             let is_mono = motion.unison.iter().flatten().all(Unison::is_mono);
-            let needs = if is_mono && !is_wide && sound.is_same_on_both_sides() {
+            let needs = if is_mono && !is_wide && sound.is_same_on_both_sides(has_breath) {
                 1
             } else {
                 2

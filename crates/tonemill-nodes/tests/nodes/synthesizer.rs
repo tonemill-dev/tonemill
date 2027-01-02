@@ -1921,6 +1921,39 @@ fn a_spread_that_closes_does_not_click() {
     assert!(level(&away.collect::<Vec<_>>()) < -90.0);
 }
 
+/// Breath remembers what each side was a moment ago, and so it also keeps both sides until they are the same.
+#[test]
+fn a_spread_that_closes_does_not_click_under_breath() {
+    let hz = 48_000;
+    let rig = plain(hz)
+        .with(synth::WAVE, Waveform::Sine)
+        .with(synth::UNISON_COUNT.at(0), 7_u32)
+        .with(synth::UNISON_DETUNE.at(0), Semitones(0.5))
+        .with(synth::UNISON_SPREAD.at(0), Ratio(1.0))
+        .with(synth::BREATH_LEVEL, Decibels(-10.0))
+        .play([(0, start(1, 24.0, 1.0))]);
+    let input = [vec![0.0; 48_000]];
+    let close = |to: f64| {
+        let heard = rig.run_with(&[&input], |step, time, control| {
+            if step == 750 {
+                control
+                    .send_value(NODE, synth::UNISON_SPREAD.at(0), time, Ratio(to))
+                    .expect("room");
+            }
+        });
+        heard.sound
+    };
+    // One that is as good as closed never leaves out a side.
+    for (closed, nearly) in close(0.0).iter().zip(&close(1e-9)) {
+        let away = closed
+            .iter()
+            .zip(nearly)
+            .map(|(one, other)| (one - other).abs());
+        let away = db(away.fold(0.0, math::max));
+        assert!(away < -90.0, "{away}");
+    }
+}
+
 /// The lowest tone of a bass is about as strong with each note, though both oscillators beat, and
 /// begin anywhere.
 #[test]
