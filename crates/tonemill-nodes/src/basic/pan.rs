@@ -15,8 +15,9 @@ use crate::common::{Latest, count, hold, scale};
 
 /// The name of the type.
 pub const NAME: &str = "pan";
-/// The setting for how loud mono sound is on its way from side to side. It means nothing for stereo
-/// sound, which gets a balance.
+/// The setting for how loud mono sound is on its way from side to side. Stereo sound gets a balance.
+/// There it says how soon the far side gets quieter, so that the middle of the sound moves as mono
+/// sound does, and nothing changes in the centre and at the sides.
 pub const LAW: Key<Law> = Key::new("law");
 /// The parameter for the place, from -1 at the left to 1 at the right. It begins in the centre, where
 /// it is neutral with the usual law.
