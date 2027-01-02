@@ -1,9 +1,9 @@
 # `cargo xtask check coverage` runs the tests with this. Everything else runs them with `cargo test`.
 
 [profile.coverage]
-# Counting lines makes the code that computes sound about ten times slower. These measure long stretches
-# of it, and run hardly a line that the others do not. A file that falls below its limit without one of
-# them needs it here.
+# Counting lines makes the code that computes sound about ten times slower, as each counter has to be safe
+# for several threads, and on some machines of CI several times more than that. These take long, and run
+# hardly a line that the others do not. A file that falls below its limit without one of them needs it here.
 default-filter = """
 not (
   package(tonemill-nodes) & binary(nodes) & test(/^(presets|piano|noise|stream|surf|tuned_noise|going_on)::/)
@@ -11,7 +11,23 @@ not (
   | package(tonemill-nodes) & test(/^piano::strings::tests::every_stroke/)
   | package(tonemill-nodes) & test(/^(additive|synthesizer|resonators|drums|delay|reverb)::.*(level|loud|rate|pitch|clean|repeats|room|mixture|leap|quieter|driven|modulate)/)
   | package(tonemill-reports) & test(/^page::equalizer::has_the_stored/)
-  | package(piece) & test(/^tests::(how_far_ahead|the_whole_piece)/)
+  | package(tonemill-core) & test(/^latency::a_long_session_of_edits_takes_no_more_and_more_memory$/)
+  | package(tonemill-core) & test(/^random::a_graph_sounds_the_same_however_the_device_asks_for_it$/)
+  | package(tonemill-nodes) & kind(lib) & test(/^piano::tests::pianos_share_what_is_computed_of_their_keys$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^additive::a_partial_leans_as_often_as_the_detune_says$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^delay::(a_feedback_above_one_stays_bounded_whatever_comes_in|the_longest_time_there_is_lasts_ten_minutes)$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^drums::(a_cymbal_that_rings_answers_to_the_next_strike|a_dense_beat_stays_below_full_scale|an_attack_is_the_same_at_every_sample|hi_hats_and_cymbals_neither_buzz_nor_hiss)$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^every_instrument::a_thousand_notes_at_once_stay_in_bounds$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^every_node::(a_far_too_loud_sample_is_forgotten|nothing_rests_before_all_is_forgotten|the_largest_samples_leave_numbers|the_largest_samples_leave_numbers_in_f64|the_same_holds_in_f64)$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^resonators::a_tone_at_a_resonance_stays_in_bounds$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^reverb::(a_note_stays_a_note_until_the_end_of_a_long_decay|a_size_or_pre_delay_that_swings_is_not_rough|echoes_soon_are_as_dense_and_even_as_noise|the_longest_decay_is_true_too)$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^struck::no_part_leans_to_one_side$/)
+  | package(tonemill-nodes) & binary(nodes) & test(/^synthesizer::(breath_surrounds_the_tone|knobs_move_without_a_zipper|the_filter_envelope_moves_modulation_and_oscillators)$/)
+  | package(tonemill-nodes) & binary(tools) & test(/^burst::it_is_as_loud_as_told_and_falls_in_its_time_at_every_rate$/)
+  | package(tonemill-nodes) & binary(tools) & test(/^voice_filter::curves_are_those_of_analog_filters_up_to_20_khz$/)
+  | package(tonemill-reports) & test(/^page::equalizer::says_what_is_measured$/)
+  | package(tonemill-reports) & test(/^tests::(a_node_with_latency_is_lined_up|a_reverb_can_be_measured)$/)
+  | package(piece) & test(/^tests::(every_sound|how_far_ahead|the_kick_moves|the_whole_piece)/)
   | package(preset-browser) & test(/^engine::tests::(a_change_of_pedal_that_takes_no_time_is_heard|a_damaged_file_plays|a_file_that_wants_too_much_gets_what_there_is|a_jump_goes_on_as_the_melody_does_there|a_pedal_that_trembles_ends_where_the_file_has_it|a_piano_has_the_pedal_where_the_melody_has_it|a_piano_is_heard_through_both_pairs|another_preset_goes_on_at_the_same_place|every_preset_is_heard_and_stays_below_the_guard|no_note_goes_on_after_changes_under_the_pedal|no_preset_without_notes_begins_in_a_lull|nothing_hangs_after_changes_under_the_pedal|the_page_hears_where_the_pedal_arrives|the_pedal_of_a_melody_is_no_value_of_the_sound|the_pedal_of_the_listener_stays_down_without_that_of_the_melody|what_begins_has_nothing_of_what_played_before)$/)
   | package(preset-browser) & test(/^engine::with_effect::(an_effect_that_rings_hears_the_notes|both_can_be_equally_loud|every_effect_is_heard_and_stays_below_the_guard|no_note_of_a_piano_hangs_in_an_effect)$/)
 )
@@ -19,5 +35,5 @@ not (
 
 # The longest one begins first, so that nothing waits for it alone.
 [[profile.coverage.overrides]]
-filter = "package(tonemill-reports) & test(/^page::equalizer::says_what/)"
+filter = "package(tonemill-nodes) & test(/^every_instrument::the_same_holds_in_f64/)"
 priority = 100
