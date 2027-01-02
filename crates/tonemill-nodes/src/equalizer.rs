@@ -150,9 +150,10 @@ impl Choice for Kind {
 ///
 /// Bands move without clicks. One that is switched, or gets another kind, fades for 10 ms, while the
 /// old and the new one run side by side. One whose
-/// values leap goes there as fast as sound can follow. For ten octaves it takes about 50 ms, and up to
-/// 0.2 seconds with the highest `q`. In a session with longer control steps than
-/// [usual](ControlStep::for_rate) it takes longer by as much.
+/// values leap goes there as fast as sound can follow. For ten octaves it takes about 50 ms at 48 kHz,
+/// and about 0.2 seconds with the highest `q`. It goes so far in each control step, so it takes longer
+/// where the [usual](ControlStep::for_rate) one is longer, as at 32 kHz by half, and in a session with
+/// longer ones than usual. Shorter ones change nothing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Equalizer;
 
