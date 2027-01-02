@@ -2,7 +2,7 @@
 
 `cargo xtask check` runs all checks of a pull request, several side by side, and says at the end which failed. What is not committed is checked too. With names after it, it runs only these parts. A wrong name shows them all.
 
-`cargo xtask may-release` asks GitHub with `gh`, and crates.io, whether a release may go out. With `--report` it opens an issue for each weekly check that has not succeeded lately, or adds to the one that is open.
+`cargo xtask may-release` asks GitHub with `gh`, and crates.io, whether a release may go out. With `--report` it opens an issue for each weekly check that has not succeeded lately, or adds to the one that is open, and waits for CI when a release has just been merged. In a workflow it also gives the version and the commit that still have to be published.
 
 | File | What it holds |
 |---|---|

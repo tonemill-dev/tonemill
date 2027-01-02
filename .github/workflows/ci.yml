@@ -5,8 +5,10 @@ on:
   push:
     branches: [main]
 
+# A change to a pull request ends the run before it. On `main` every commit keeps its run, as a release
+# is published only after a success on its own commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:

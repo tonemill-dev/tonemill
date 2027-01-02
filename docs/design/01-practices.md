@@ -33,7 +33,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 
 **Logging.** The control side writes to `tracing`. The audio side hands over small records that need no memory, and the control side writes them out.
 
-**Releases.** All crates share one version. Once a week, and whenever somebody starts it, `release-plz` looks whether the crates have changed. If so, it opens a pull request with the next version and the notes, which merges itself when all checks pass. Then the crates are published. crates.io accepts them from this workflow only.
+**Releases.** All crates share one version. Once a week, and whenever somebody starts it, `release-plz` looks whether the crates have changed. If so, a pull request opens with the next version and the notes, which merges itself when all checks pass. Then the crates are published. crates.io accepts them from this workflow only.
 
 ## Structure
 
@@ -121,7 +121,7 @@ Before a release, the sanitizer and the random tests must have succeeded on `mai
 
 ### Versions and releases
 
-- Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. `release-plz` takes this from the titles of the merged pull requests, and compares the public interface with the last release as well. The manifest on `main` holds the version that was released last.
+- Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. `release-plz` takes this from the titles of the merged pull requests. It does not compare the public interface itself: that would build the crates and run the build scripts of their dependencies in the release workflow, and CI has compared it before. The manifest on `main` holds the version that was released last.
 - From 0.1.0 on, a change that breaks something has a `!` in its title. CI refuses it otherwise, with one gap: `cargo-semver-checks` does not notice an argument whose type has changed. Whoever changes one has to think of the `!`.
 - A graph that sounds different counts as broken, unless the change corrects something that a promise forbade. CI compares digests of samples with the last release. If they differ, it asks for a `!` or for the word "correction" in the description, which then appears in the notes.
 - Enums that may grow, such as units, shapes, note events, conditions and refusals, are `non_exhaustive`. What users build themselves has public fields that are final, or a constructor.
@@ -150,14 +150,16 @@ No message appears for each block. A condition that lasts is logged when it begi
 
 **A release** (protects against half a release, and against publishing what was not checked).
 
-1. The workflow opens the issues for the weekly checks. Its own right allows it to write issues and nothing else. Then `cargo xtask may-release` decides. If the sanitizer or the random tests have not succeeded as they must, or crates.io does not know one of the crates, it ends here and says so in an issue. A pull request of a release that is still open no longer merges itself then.
+1. The workflow opens the issues for the weekly checks. This job can write issues and nothing else. Then `cargo xtask may-release` decides. If the sanitizer or the random tests have not succeeded as they must, crates.io does not know one of the crates, or a published crate needs one that is not, it ends here and says so in an issue, also when a release is half published and what is missing. A pull request of a release that is still open is closed then, and the next run opens another.
 2. If nothing in the crates has changed since the last release, it ends here.
-3. The pull request of the release opens, or is brought up to date. It holds the next version, the notes and, from 0.1.0 on, the [saved graph](05-state-and-files.md#snapshots) of that version, and nothing else. `release-plz` writes only the first two and starts afresh each time, so the graph is added after it, by the code of that branch. Then the pull request may merge itself.
+3. The pull request of the release opens, or is brought up to date. It holds the next version, the notes and, from 0.1.0 on, the [saved graph](05-state-and-files.md#snapshots) of that version, and nothing else. `release-plz` writes only the first two and starts afresh each time, so the graph is added after it, by the code of that branch. The workflow pushes this to a branch of its own, and lets the pull request merge itself only with the commit that it has pushed.
 4. All checks of a pull request run on it, and with them the packages are built from what was packed. If one fails, it stays open and nothing is released.
-5. When it is merged, crates.io gives the workflow a right that lasts for minutes. The crates whose version is missing there are uploaded, in the order of their dependencies. If this is interrupted, running the workflow again uploads the rest.
+5. When it is merged, the workflow waits for CI on that commit of `main`, as the checks of the pull request may have seen an older `main`. If CI does not succeed, nothing is published and an issue says so. It also makes sure that the commit is from its own pull request. Then crates.io gives the workflow a right that lasts for minutes. The crates whose version is missing there are uploaded, in the order of their dependencies. If this is interrupted, running the workflow again uploads the rest.
 6. The commit gets its tag, and the release appears on GitHub.
 
 A pull request that the workflow opens with its own right would start no checks. So a GitHub App that belongs to the organization opens it. It may write to this repository's contents and pull requests, and nothing else.
+
+Anybody can open a pull request from a copy of this repository, with any title, from a branch of any name, and with changed workflows. So no step goes by such a name alone: a pull request counts as a release only if its branch is in this repository and the App opened it, and a weekly run only if the schedule or somebody with a right to write started it, on a commit of `main`. No step that builds crates has a token that can write. The key of the App and the right to publish belong to the environment `release`, which only `main` can use.
 
 ## Decisions
 
@@ -165,7 +167,7 @@ A pull request that the workflow opens with its own right would start no checks.
 |---|---|---|
 | Our own module for mathematics, on the crate `libm` | Functions of the platform | "One result" fails without it. `sin` takes 3.3 ns instead of 1.8, and inner loops use polynomials anyway |
 | One version for all crates | One for each | Users never have to find versions that fit. This changes once crates of others depend on the core |
-| `release-plz`, with a pull request that merges itself | A workflow of our own; pull requests that wait for somebody | It is what many Rust projects use, and `main` shows the version. The cost: a GitHub App, whose key is a secret of the repository |
+| `release-plz`, with a pull request that merges itself | A workflow of our own; pull requests that wait for somebody | It is what many Rust projects use, and `main` shows the version. The cost: a GitHub App, whose key is a secret of the environment `release` |
 | Six narrow reviewers | One general one | A narrow question gets a deeper answer, and can be tried on planted faults |
 | A forbidden list for nodes | Lints against every index and every sum | 822 hits in an engine of this kind, and no fault among them. Random input tests the same promise |
 | Coverage for each file | One number for all | A total hides the file without tests |
