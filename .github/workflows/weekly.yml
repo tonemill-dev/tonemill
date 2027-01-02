@@ -1,0 +1,91 @@
+name: Weekly
+
+# Checks that take long, on the day before the release. Nothing here tells anybody of a failure: the
+# release workflow looks at the latest run of each job and opens issues, also for one that never ran.
+# It knows the jobs by their names, which are in `xtask/src/may_release.rs` too.
+on:
+  schedule:
+    - cron: "37 2 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizer:
+    name: Real-time sanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      # Brings the compiler of the night that it needs.
+      - run: cargo xtask check sanitizer
+
+  random-tests:
+    name: Random tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - run: cargo xtask check random-tests
+
+  faults-on-purpose:
+    name: Faults on purpose
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: cargo-mutants,cargo-nextest
+      - run: cargo xtask check faults-on-purpose
+
+  lowest-versions:
+    name: Lowest versions of dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # Only a compiler of the night looks for the lowest versions.
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: cargo-minimal-versions,cargo-hack
+      - run: cargo xtask check lowest-versions
+
+  advisories:
+    name: Known weaknesses
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: cargo-deny
+      - run: cargo xtask check advisories
+
+  speed:
+    name: Speed
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # All commits and tags, to find the last release.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.100
+      - run: cargo xtask check speed

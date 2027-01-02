@@ -96,7 +96,7 @@ fn faults(
 }
 
 /// The tag with the highest version.
-fn latest(tags: &str) -> Option<&str> {
+pub(crate) fn latest(tags: &str) -> Option<&str> {
     let version = |tag: &str| -> Option<Vec<u64>> {
         let numbers = tag.strip_prefix('v')?.split('.');
         numbers.map(|number| number.parse().ok()).collect()

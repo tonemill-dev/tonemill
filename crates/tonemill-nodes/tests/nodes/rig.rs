@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use allocation_counter::AllocationInfo;
 use tonemill_core::audio::{AudioIo, AudioSide};
 use tonemill_core::condition::Condition;
 use tonemill_core::control::{ControlSide, Core};
@@ -592,6 +593,17 @@ impl<S: Sample> Rig<S> {
             awake: awake.saturating_sub(lead * step),
         }
     }
+}
+
+/// Counts the memory that this takes and gives back. The real-time sanitizer, where it is built in, ends
+/// the program when anything in it could wait.
+pub(crate) fn measure_memory(compute: &mut dyn FnMut()) -> AllocationInfo {
+    allocation_counter::measure(|| in_real_time(compute))
+}
+
+#[cfg_attr(tonemill_sanitizer, sanitize(realtime = "nonblocking"))]
+fn in_real_time(compute: &mut dyn FnMut()) {
+    compute();
 }
 
 /// The application around the graph.

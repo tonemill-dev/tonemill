@@ -104,6 +104,7 @@ xtask/src/lists.rs 50
 xtask/src/main.rs 75
 xtask/src/names.rs 85
 xtask/src/sizes.rs 60
+xtask/src/weekly.rs 35
 
 # No line of these runs: they name modules, and what of them is public.
 crates/tonemill/src/lib.rs left out

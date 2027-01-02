@@ -26,7 +26,7 @@ use tonemill_nodes::synthesizer::{self as synth, Filtering, StartPhase, Synthesi
 use tonemill_nodes::tools;
 
 use crate::every_node::{bits, differs, digest, sessions, slices, sounds};
-use crate::rig::{Heard, NODE, Rig, SOURCE, Way};
+use crate::rig::{Heard, NODE, Rig, SOURCE, Way, measure_memory};
 use crate::support::{db, noise, number, rate, step};
 
 const RATES: [u32; 3] = [44_100, 96_000, 192_000];
@@ -199,7 +199,7 @@ fn nothing_takes_memory() {
         let mut taken = (0, 0);
         let rig = make(session.clone(), layout.clone()).moved().steps(192);
         play(&rig, |compute| {
-            let info = allocation_counter::measure(compute);
+            let info = measure_memory(compute);
             taken = (taken.0 + info.count_total, taken.1 + info.count_current);
         });
         assert_eq!(taken, (0, 0), "{name}");

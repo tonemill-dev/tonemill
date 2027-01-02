@@ -23,7 +23,7 @@ use tonemill_nodes::stream::Stream;
 use tonemill_nodes::surf::Surf;
 
 use crate::every_instrument::start;
-use crate::rig::{Heard, Rig, Way};
+use crate::rig::{Heard, Rig, Way, measure_memory};
 use crate::support::{noise, sine};
 
 type Case<S> = (&'static str, fn(Session, Layout) -> Rig<S>);
@@ -550,7 +550,7 @@ fn nothing_takes_memory() {
         let sounds = sounds(&rig, steps);
         let mut taken = (0, 0);
         let measure = |compute: &mut dyn FnMut()| {
-            let info = allocation_counter::measure(compute);
+            let info = measure_memory(compute);
             taken = (taken.0 + info.count_total, taken.1 + info.count_current);
         };
         rig.run_measured(&slices(&sounds), |_, _, _| {}, measure);
