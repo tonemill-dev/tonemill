@@ -283,6 +283,9 @@ pub(super) struct Sound<S, const PAIRS: usize> {
     past: Past<S>,
     heard: [[Heard; 2]; PAIRS],
     offset: usize,
+    /// How many samples it takes until the last of them has heard all that has come, from the beginning of the control step
+    /// on.
+    lasts: usize,
     /// The note as it was when the tones last followed it, and whether more than that has changed.
     note: Option<Note>,
     is_stale: bool,
@@ -319,6 +322,7 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
             past: Past::of_pair(rate, step),
             heard: [[Heard::default(); 2]; PAIRS],
             offset: 0,
+            lasts: 0,
             note: None,
             is_stale: false,
             causes: None,
@@ -564,6 +568,7 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
             let delays = microphones.delays[self.key];
             *heard = [0, 1].map(|side| Heard::at(delays[side], levels[side]));
         }
+        self.lasts = self.latest();
     }
 
     /// Adds what each microphone hears of its force: all of it, and how much more or less there is of its highs.
@@ -601,6 +606,24 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
             }
         }
         self.offset += force.len();
+    }
+
+    /// How many samples it takes until all microphones have heard what comes in a control step.
+    fn latest(&self) -> usize {
+        let delays = self.heard.iter().flatten();
+        let latest = delays.fold(0.0, |latest, heard| math::max(latest, heard.delay.now));
+        // Between two samples, those around them count as well.
+        self.step + if latest > 0.0 { whole(latest) + 3 } else { 0 }
+    }
+
+    /// Ends a control step, and tells whether nothing is left, neither here nor on the way to a microphone.
+    fn is_over(&mut self) -> bool {
+        if self.used > 0 || self.stroke.is_some() {
+            self.lasts = self.latest();
+            return false;
+        }
+        self.lasts = self.lasts.saturating_sub(self.step);
+        self.lasts == 0
     }
 
     /// All numbers that its tones hold.
@@ -744,7 +767,7 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> f
         }
         self.steps = self.steps.wrapping_add(1);
         if self.steps % CHECKS != 0 {
-            return self.used == 0 && self.stroke.is_none();
+            return self.is_over();
         }
         let mut used = 0;
         for (group, number) in self.groups[..self.used].iter_mut().zip(1..) {
@@ -756,7 +779,7 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> f
             }
         }
         self.used = used;
-        used == 0 && self.stroke.is_none()
+        self.is_over()
     }
 
     fn level(&self) -> f64 {
@@ -768,7 +791,70 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> f
 
 #[cfg(test)]
 mod tests {
-    use super::joined;
+    use std::array::from_fn;
+
+    use tonemill_core::{Amount, NoteAction, NoteEvent, NoteId, Pitch};
+
+    use super::super::microphones::Placed;
+    use super::super::{Kind, Microphone};
+    use super::*;
+
+    /// The end of a short note is on its way to the microphone that is further away when the strings are still.
+    #[test]
+    fn a_later_microphone_hears_a_note_to_its_end() {
+        const FRAMES: usize = 32;
+
+        let rate = SampleRate::new(48_000).expect("a valid rate");
+        let step = ControlStep::new(FRAMES).expect("a power of two");
+        let body = Kind::Grand.body();
+        let instrument = Shared::new(Instrument::<f64>::new(body, rate));
+        let placed = Placed {
+            spread: 2.0,
+            pattern: 0.0,
+            ..Placed::at(Microphone::Hammers)
+        };
+        let evens = instrument.evens.clone();
+        let microphones =
+            Microphones::new(body.case, rate, step, &instrument.levels, placed, evens);
+        let now = Now {
+            decay: 0.01,
+            ..Now::default()
+        };
+        let start = NoteAction::Start {
+            id: NoteId(1),
+            pitch: Pitch::new(108.0).expect("in range"),
+            velocity: Amount::ONE,
+        };
+        let note = Note::start(&NoteEvent::new(0, start)).expect("a note");
+
+        let mut sound = Sound::<f64, 1>::new(rate, step, instrument);
+        sound.strike(&note, &now, 0, 0, 0.0);
+        sound.begins_at(std::iter::once(&microphones), 0);
+        let mut powers = [0.0; channels(1)];
+        loop {
+            let mut heard = [[0.0; FRAMES]; channels(1)];
+            let mut memory = [[0.0; FRAMES]; 3];
+            sound.add_rest(
+                heard.each_mut().map(|one| &mut one[..]),
+                memory.each_mut().map(|one| &mut one[..]),
+            );
+            for (power, heard) in powers.iter_mut().zip(&heard) {
+                *power += heard.iter().map(|one| one * one).sum::<f64>();
+            }
+            if Strike::<f64, { channels(1) }>::end_step(&mut sound) {
+                break;
+            }
+        }
+        let [came, _, sides @ ..] = powers;
+        let parts: [f64; 2] = from_fn(|side| {
+            let [_, gain] = sound.heard[0][side].levels;
+            sides[side] / (came * gain * gain)
+        });
+        assert!(
+            parts.iter().all(|part| (part - 1.0).abs() < 1e-12),
+            "{parts:?}"
+        );
+    }
 
     #[test]
     fn a_hammer_touches_strings_for_all_strikes_that_overlap() {
