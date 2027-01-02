@@ -21,7 +21,8 @@ pub const NAME: &str = "limiter";
 /// The gain that the reduction takes, in decibels: 0 without any, and below it otherwise.
 pub const REDUCTION: Key<CvOutput<Decibels>> = Key::new("reduction");
 /// The setting for how long before a peak the gain begins to fall, from 0.5 to 20 ms. It begins at
-/// 5 ms. The sound is late by as much, and by the time that finding the peaks takes.
+/// 5 ms. The sound is late by as much, and by the time that finding the peaks takes. At low rates it
+/// is at least 16 samples.
 pub const LOOK_AHEAD: Key<Seconds> = Key::new("look ahead");
 /// The parameter for the highest level that comes out, from -24 to 0 dB. It begins at -1.
 pub const CEILING: Key<Decibels> = Key::new("ceiling");
@@ -81,8 +82,12 @@ pub struct Settings {
 
 impl Settings {
     /// The samples in which the gain falls.
+    ///
+    /// Where a few samples take it down, it moves so much from one to the next that what lies between two of them
+    /// passes the ceiling.
     fn ahead(&self, session: &Session) -> usize {
-        samples(self.look_ahead, session.rate()).max(1)
+        const LEAST: usize = 16;
+        samples(self.look_ahead, session.rate()).max(LEAST)
     }
 
     /// By how many samples the sound is late.

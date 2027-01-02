@@ -342,3 +342,30 @@ fn it_leaves_few_false_tones_and_none_in_bass() {
         }
     }
 }
+
+/// A stroke as steep as a rate allows, on top of a high tone.
+#[test]
+fn the_shortest_look_ahead_holds_a_sudden_peak_at_every_rate() {
+    const PERIOD: usize = 2_048;
+    for (profile, most) in [(Profile::render(), 0.05), (Profile::draft(), 0.1)] {
+        for hz in [8_000, 22_050, 44_100] {
+            let session = Session::new(SampleRate::new(hz).expect("a valid rate"));
+            let sound = (0..3 * PERIOD).map(|place| {
+                let angle = TAU * (number(place % PERIOD) - 1_024.5) / number(PERIOD);
+                let pulse = math::sin(225.0 * angle) / (450.0 * math::sin(0.5 * angle));
+                0.75 * math::sin(910.0 * angle) + 10.0 * pulse * pulse
+            });
+            let rig = Rig::<f64>::in_session::<Limiter>(
+                session.with_profile(profile.clone()),
+                Layout::mono(),
+            );
+            let rig = rig
+                .set(limiter::LOOK_AHEAD, Seconds(0.000_5))
+                .with(limiter::CEILING, Decibels(0.0))
+                .with(limiter::RELEASE, Seconds(0.01));
+            let heard = rig.run(&[&[sound.collect()]]);
+            let top = db(highest_point(&heard.sound[0][2_000..4_200]));
+            assert!(top < most, "{hz} Hz: {top} dB");
+        }
+    }
+}
