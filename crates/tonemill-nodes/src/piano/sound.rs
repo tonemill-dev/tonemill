@@ -712,7 +712,8 @@ impl Heard {
     }
 }
 
-/// The channels of a [`Sound`]: its force, the same again if a change of pedal [ends](Sound::is_ending) it, what each microphone hears of that, and how much more there is of the highs.
+/// The channels of a [`Sound`]: its force, the same again if a change of pedal [ends](Sound::is_ending) it, what each
+/// microphone hears of that, and how much more there is of the highs.
 pub(super) const fn channels(pairs: usize) -> usize {
     2 + 4 * pairs
 }
@@ -799,11 +800,10 @@ mod tests {
     use super::super::{Kind, Microphone};
     use super::*;
 
-    /// The end of a short note is on its way to the microphone that is further away when the strings are still.
-    #[test]
-    fn a_later_microphone_hears_a_note_to_its_end() {
-        const FRAMES: usize = 32;
+    const FRAMES: usize = 32;
 
+    /// A short note that begins, and the microphones that hear it, which stand far apart.
+    fn short_note() -> (Sound<f64, 1>, Microphones) {
         let rate = SampleRate::new(48_000).expect("a valid rate");
         let step = ControlStep::new(FRAMES).expect("a power of two");
         let body = Kind::Grand.body();
@@ -827,17 +827,30 @@ mod tests {
         };
         let note = Note::start(&NoteEvent::new(0, start)).expect("a note");
 
-        let mut sound = Sound::<f64, 1>::new(rate, step, instrument);
+        let mut sound = Sound::new(rate, step, instrument);
         sound.strike(&note, &now, 0, 0, 0.0);
         sound.begins_at(std::iter::once(&microphones), 0);
+        (sound, microphones)
+    }
+
+    /// The next samples of each channel.
+    fn play<const COUNT: usize>(sound: &mut Sound<f64, 1>) -> [[f64; COUNT]; channels(1)] {
+        let mut heard = [[0.0; COUNT]; channels(1)];
+        let mut memory = [[0.0; COUNT]; 3];
+        sound.add_rest(
+            heard.each_mut().map(|one| &mut one[..]),
+            memory.each_mut().map(|one| &mut one[..]),
+        );
+        heard
+    }
+
+    /// The end of a short note is on its way to the microphone that is further away when the strings are still.
+    #[test]
+    fn a_later_microphone_hears_a_note_to_its_end() {
+        let (mut sound, _) = short_note();
         let mut powers = [0.0; channels(1)];
         loop {
-            let mut heard = [[0.0; FRAMES]; channels(1)];
-            let mut memory = [[0.0; FRAMES]; 3];
-            sound.add_rest(
-                heard.each_mut().map(|one| &mut one[..]),
-                memory.each_mut().map(|one| &mut one[..]),
-            );
+            let heard = play::<FRAMES>(&mut sound);
             for (power, heard) in powers.iter_mut().zip(&heard) {
                 *power += heard.iter().map(|one| one * one).sum::<f64>();
             }
@@ -854,6 +867,36 @@ mod tests {
             parts.iter().all(|part| (part - 1.0).abs() < 1e-12),
             "{parts:?}"
         );
+    }
+
+    /// The rest of a note that is cut short is computed at once, for longer than a control step. Microphones that move
+    /// meanwhile do not run on, but hear it from where they are when it is cut.
+    #[test]
+    fn microphones_on_their_way_stay_where_they_are_for_a_rest() {
+        let [moving, standing] = [true, false].map(|is_moving| {
+            let (mut sound, microphones) = short_note();
+            for heard in &mut sound.heard[0] {
+                for _ in 0..8 {
+                    let levels = heard.levels.map(|level| level + 0.1);
+                    heard.go(heard.delay.now + 20.0, levels, &microphones.pace);
+                }
+                if !is_moving {
+                    let (delay, levels) = heard.at_share(0.5);
+                    *heard = Heard::at(delay, levels);
+                }
+            }
+            sound.offset = FRAMES / 2;
+            if is_moving {
+                sound.hold();
+            }
+            play::<{ 10 * FRAMES }>(&mut sound)
+        });
+        let pairs = moving.iter().flatten().zip(standing.iter().flatten());
+        let furthest = pairs.fold(0.0, |most, (one, other)| {
+            math::max(most, (one - other).abs())
+        });
+        assert!(furthest < 1e-12, "{furthest}");
+        assert!(moving[4].iter().any(|one| one.abs() > 1e-6), "it is heard");
     }
 
     #[test]
