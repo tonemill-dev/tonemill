@@ -11,7 +11,7 @@ use super::microphones::{Delay, Microphones, Pace, Past};
 use super::numbers;
 use super::strings::{Instrument, Key, PARTIALS, Part, QUIET, Shared, Stroke, TONES, hertz, wider};
 use crate::common::is;
-use crate::strike::{Loudness, Strike, pressed};
+use crate::strike::{Loudness, Strike, heard, pressed};
 use crate::tools::{Point, TIMES, number, whole};
 
 /// Samples that are computed from one place of a tone on its circle.
@@ -378,7 +378,7 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
         // The onset knows of no timbre, so the tones begin without it and go there from its end on.
         self.causes = None;
         self.motion = Motion {
-            loudness: Loudness::new([self.struck; 2], 0.0),
+            loudness: Loudness::new([1.0; 2], 0.0),
             ..self.motion_of(&self.causes(note, now, sample))
         };
         self.gains = Gains::USUAL;
@@ -457,7 +457,7 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
             decay: now.decay,
             damped: released + touched + TIMES * pressed(now.pressure * causes.pressure),
             loudness: Loudness::new(
-                [self.struck, hertz],
+                [self.struck, hertz].map(heard),
                 now.timbre * numbers::TIMBRE * (causes.timbre - 0.5),
             ),
         }

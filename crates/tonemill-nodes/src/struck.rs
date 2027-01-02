@@ -38,7 +38,7 @@ use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
 use crate::strike::{
-    Loudness, Strike, Strikes, USUAL, audible, heard, phase, pressed, seconds, spread, strength,
+    Loudness, Strike, Strikes, USUAL, audible, counted, phase, pressed, seconds, spread, strength,
 };
 use crate::tools::{
     Blow, Burst, Memory, Partial, Partials, Playing, Strokes, TIMES, Tone, VoiceAction, Voices,
@@ -951,7 +951,7 @@ impl<S: Sample> Sound<S> {
                 mode.level = 0.0;
                 continue;
             }
-            let heard = audible * heard(hertz);
+            let heard = audible * counted(hertz);
             mode.level *= excited(hertz, contact);
             if now.material == Material::Own {
                 // Its levels already are those of the usual mallet.
@@ -1091,7 +1091,7 @@ impl<S: Sample> Sound<S> {
             decay: now.decay,
             damped: released + pressed(pressure),
             loudness: Loudness::new(
-                [self.struck, hertz],
+                [self.struck, hertz].map(counted),
                 now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
             ),
             high_cut: now.high_cut,

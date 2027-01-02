@@ -882,6 +882,34 @@ fn what_is_too_high_to_be_heard_makes_no_note_louder() {
     }
 }
 
+/// What lies too low for the ear counts as if a little of it were heard, so it does not fill all that there is
+/// up to full scale.
+#[test]
+fn a_tone_that_is_too_low_to_be_heard_stays_in_bounds() {
+    for pitch in [0.0, 12.0, 24.0, 36.0] {
+        let low = one_by_one(&[tone(0.25, 1.0, 10.0)]);
+        let sides = sides(low, 0.5, &[(0, start(1, pitch, 1.0))]);
+        let samples = sides.iter().flatten();
+        let peak = db(samples.fold(0.0, |peak, one| math::max(peak, one.abs())));
+        assert!(peak < -4.0, "{pitch}: {peak}");
+    }
+}
+
+/// A note that is struck down there is as loud as any other once it has bent up to where it is heard.
+#[test]
+fn a_note_that_bends_up_from_too_low_is_as_loud_as_others() {
+    let to = NoteChange::Pitch(Pitch::new(60.0).expect("in range"));
+    let level = |events: &[(usize, NoteAction)]| {
+        let sound = play(one_by_one(&[tone(1.0, 1.0, 10.0)]), 0.5, events);
+        mean(part(&sound, 0.1, 0.3))
+    };
+    let usual = level(&[(0, start(1, 60.0, 1.0))]);
+    for pitch in [0.0, 4.0, 12.0, 21.0, 40.0] {
+        let bent = level(&[(0, start(1, pitch, 1.0)), (20, change(1, to))]);
+        assert!((bent - usual).abs() < 0.5, "{pitch}: {bent} dB, {usual} dB");
+    }
+}
+
 /// A strong partial that fades up there takes nothing from one below that is heard well. That one makes up for it
 /// bit by bit.
 #[test]
