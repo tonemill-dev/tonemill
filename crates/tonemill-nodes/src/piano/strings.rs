@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tonemill_core::{Sample, SampleRate, math};
 
-use super::board::{Bank, Board, Crossing, Tone, highest, turn};
+use super::board::{Bank, Board, Crossing, GONE, Tone, highest, turn};
 use super::even::{ALWAYS, Evens};
 use super::four::{Four, Points};
 use super::numbers::Body;
@@ -270,7 +270,13 @@ impl Along {
         let (damped, open) = self.strings.split_at(self.damped);
         [damped, open][which].iter().map(move |(pitch, loss)| {
             let here = pitch + tuned.tuning + wider(*pitch, tuned.stretch);
-            turn(hertz(here), loss / tuned.decay, rate)
+            let (hertz, highest) = (hertz(here), highest(rate));
+            if hertz > highest {
+                // Half the sample rate can be just above, and beyond that it would sound at another pitch.
+                turn(highest, GONE, rate)
+            } else {
+                turn(hertz, loss / tuned.decay, rate)
+            }
         })
     }
 
@@ -427,7 +433,12 @@ impl<S: Sample> Key<S> {
         let falls = self.body.treble_falls * up * up * up + numbers::STRIP_LEVEL * hammer.strip;
         let loud =
             self.body.loud * math::db_to_gain(-falls) * math::powf(velocity, numbers::DYNAMICS);
-        let gain = loud * (2.0 / power).sqrt();
+        // Where the soundboard has no tones, there is nothing to hear.
+        let gain = if power > 0.0 {
+            loud * (2.0 / power).sqrt()
+        } else {
+            0.0
+        };
         let knock = -numbers::STRIP_KNOCK_FALLS * hammer.strip * up;
         Stroke {
             knock: math::db_to_gain(knock),
@@ -442,8 +453,14 @@ impl<S: Sample> Key<S> {
         [self.rows[0].onset.len(), self.rows[0].knock.len()]
     }
 
-    /// Adds samples of the onset of a stroke from the one with this number on.
-    pub(super) fn add_onset(&self, stroke: &Stroke, from: usize, knock: f64, sound: &mut [S]) {
+    /// Adds samples of the onset of a stroke from the one with this number on, with gains for the strings and the knock.
+    pub(super) fn add_onset(
+        &self,
+        stroke: &Stroke,
+        from: usize,
+        [strings, knock]: [f64; 2],
+        sound: &mut [S],
+    ) {
         for (row, share) in self.rows[stroke.row..].iter().zip(stroke.shares) {
             let add = |sound: &mut [S], wave: &[S], gain: f64| {
                 let gain = S::from_f64(gain);
@@ -452,7 +469,7 @@ impl<S: Sample> Key<S> {
                     *sample += gain * *wave;
                 }
             };
-            add(sound, &row.onset, share);
+            add(sound, &row.onset, share * strings);
             add(sound, &row.knock, share * stroke.knock * knock);
         }
     }
@@ -536,9 +553,15 @@ impl Strings<'_> {
             + numbers::PULL_PARTIALS * math::log2(number(partial + 1));
         let size =
             self.board.body.pull * math::exp2(rises) * math::powf(yields.across, numbers::UNEVEN);
+        // At the lowest sample rates the soundboard has no tones, and the bridge stands still.
+        let behind = if yields.across > 0.0 {
+            math::clamp(yields.up / yields.across, -1.0, 1.0)
+        } else {
+            0.0
+        };
         Point {
             across: size,
-            up: size * numbers::SHIFT * math::clamp(yields.up / yields.across, -1.0, 1.0),
+            up: size * numbers::SHIFT * behind,
         }
     }
 
@@ -578,8 +601,8 @@ impl Strings<'_> {
             },
         );
         let rest = 1.0 - lasting;
-        if self.count() == 1 {
-            // One string cannot drift apart from another one.
+        if self.count() == 1 || pull.across <= 0.0 {
+            // One string cannot drift apart from another one, and nor do two at a bridge that stands still.
             return vec![part(Point::ONE * rest, pull * -2.0), along];
         }
         // Two strings that pull at one bridge. The sum of their swings falls with the pull, and turns

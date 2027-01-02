@@ -481,6 +481,21 @@ fn the_knock_stays_with_the_note() {
     }
 }
 
+/// A key has no strings above the highest pitch of the piano. Then nothing is heard but the knock, and not how the strings
+/// of another pitch would begin.
+#[test]
+fn a_note_that_is_too_high_has_no_tone() {
+    let loudest = |rig: Rig<f64>| {
+        let rig = rig.with(piano::TUNING, Semitones(24.0));
+        let sound = ring(rig, 0.2, 108.0, 1.0);
+        sound
+            .iter()
+            .fold(0.0, |most, one| math::max(most, one.abs()))
+    };
+    assert_eq!(loudest(rig()), 0.0);
+    assert!(loudest(with_knock()) > 0.0);
+}
+
 /// What is left after a key is let go, against the same note held.
 #[test]
 fn dampers_stop_a_note_unless_the_pedal_is_down() {
@@ -746,6 +761,25 @@ fn after_a_change_of_pedal_the_old_harmony_is_gone() {
         assert!(differs < -120.0, "{differs}");
         let [whole, followed] = [whole, followed].map(|sound| mean(part(&sound, 2.4, 0.6)));
         assert!(whole < followed - 40.0, "{whole}, {followed}");
+    }
+}
+
+/// A note that a change ends can have to give way meanwhile. Neither its fade nor an end that is computed at once sets
+/// the strings in motion that ring for the new harmony.
+#[test]
+fn old_notes_that_give_way_do_not_ring_with_the_new_harmony() {
+    // With more notes than voices and places to fade in, some of the old ones end at once.
+    for more in [1, 7] {
+        let sound = |pedal: &[(usize, f64)]| {
+            let old = [(1, 45.0), (2, 52.0)];
+            let old = old.map(|(id, key)| [(0, start(id, key, 1.0)), (SECOND / 5, end(id))]);
+            let silent = (10..10 + more).map(|id| (SECOND + 30, start(id, 72.0, 0.0)));
+            let notes: Vec<_> = old.into_iter().flatten().chain(silent).collect();
+            play_with_pedal(rig().set(piano::VOICES, 2), 2.5, &notes, pedal)
+        };
+        let change = [(0, 1.0), (SECOND, 0.0), (SECOND + 15, 1.0)];
+        let differs = mean(&without(&sound(&change), &sound(&change[..2])));
+        assert!(differs < -200.0, "{more}: {differs}");
     }
 }
 
@@ -1165,6 +1199,25 @@ fn the_other_strings_go_with_the_piano() {
     assert!(later < -10.0, "{later}");
 }
 
+/// Strings that ring along have no place above half the sample rate. There they would sound at another pitch.
+#[test]
+fn strings_beyond_the_sample_rate_do_not_ring_along() {
+    let left = |hz: u32, key| {
+        let rig = at_rate::<f64>(hz)
+            .with(piano::TUNING, Semitones(24.0))
+            .with(piano::DAMPING, Ratio(1.0));
+        let at = |seconds: f64| whole(seconds * f64::from(hz));
+        let steps = at(1.0) / rig.step();
+        let notes = [(0, start(1, key, 0.8)), (at(0.1), end(1))];
+        let heard = rig.steps(steps).play(notes).run(&[]);
+        mean(&heard.sound[0][at(0.6)..at(0.9)])
+    };
+    for key in [43.5, 44.33, 45.5] {
+        let [low, usual] = [8_000, HZ].map(|hz| left(hz, key));
+        assert!(low < usual + 6.0, "{key}: {low}, {usual}");
+    }
+}
+
 /// One can turn them up and down alone, also while they ring, and down to nothing.
 #[test]
 fn the_other_strings_have_a_level() {
@@ -1211,6 +1264,39 @@ fn the_quietest_note_gives_way() {
     let sound = play(rig, 1.5, &events);
     let level = |pitch| level_at(part(&sound, 0.9, 0.5), HZ, hertz(pitch, 1));
     assert!(level(60.0) > level(67.0) + 25.0);
+}
+
+/// When there are too many notes, the end of the quietest one that fades is computed at once. Its timbre may be on its way
+/// then, and its partials must not grow beyond where that leads.
+#[test]
+fn a_note_that_is_cut_short_does_not_grow() {
+    // The timbre moves for some milliseconds from here on.
+    const MOVES: usize = 1_280;
+    const FLOOD: usize = MOVES + 160;
+    let loudest = |silent: usize| {
+        let timbre = |id, to| change(id, NoteChange::Timbre(amount(to)));
+        let low = (1..=5).flat_map(|id| {
+            [
+                (0, start(id, 21.0, 1.0)),
+                (0, timbre(id, 0.0)),
+                (MOVES, timbre(id, 1.0)),
+            ]
+        });
+        // They cannot be heard themselves. Five of them leave the others time to fade.
+        let silent =
+            (0..silent).map(|place| (FLOOD + place / 5, start(10 + place as u64, 12.0, 0.0)));
+        let mut notes: Vec<_> = low.chain(silent).collect();
+        notes.sort_by_key(|(sample, _)| *sample);
+        let rig = with_knock().set(piano::VOICES, 5).steps(60);
+        let heard = rig.play(notes).run(&[]);
+        let after = heard.sound[0][FLOOD..].iter();
+        after.fold(0.0, |most, one| math::max(most, one.abs()))
+    };
+    let [fading, flooded] = [5, 10].map(loudest);
+    assert!(
+        fading > 0.0 && flooded < 1.01 * fading,
+        "{fading}, {flooded}"
+    );
 }
 
 /// No key sticks out, and two full hands do not clip.
@@ -2490,13 +2576,17 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
 /// soundboard, or only a few.
 #[test]
 fn the_lowest_sample_rates_do_no_harm() {
-    for hz in [100, 800, 900, 1_000, 2_000] {
-        let sound = ring(at_rate(hz), 1.0, 33.0, 0.8);
+    let rates = [62, 100, 150, 800, 900, 1_000, 2_000];
+    for (hz, key) in rates
+        .into_iter()
+        .flat_map(|hz| [21.0, 33.0].map(|key| (hz, key)))
+    {
+        let sound = ring(at_rate(hz), 1.0, key, 0.8);
         let peak = sound
             .iter()
             .fold(0.0, |peak, one| math::max(peak, one.abs()));
         let is_finite = sound.iter().all(|sample| sample.is_finite());
-        assert!(is_finite && peak < 1.0, "{hz} Hz: {peak}");
+        assert!(is_finite && peak < 1.0, "{hz} Hz, {key}: {peak}");
     }
 }
 

@@ -715,7 +715,6 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
             ended: along_banks[0].clone(),
             is_changing: false,
             pedal_before: 0.0,
-            ending: memory(step),
             along_banks,
             along,
             instrument,
@@ -1121,6 +1120,7 @@ impl<S: Sample> Pair<S> {
             self.held = [[S::ZERO; 3]; 2];
         }
         // While other strings ring on, these come to an end, and numbers next to nothing take long to compute.
+        self.crossing.end_step();
         let least = S::from_f64(f32::MIN_POSITIVE.into());
         for held in self.held.iter_mut().flatten() {
             if held.abs() < least {
@@ -1219,8 +1219,6 @@ struct Running<S, const PAIRS: usize, const CHANNELS: usize> {
     /// Memory for a control step: the strings that ring along, in the middle and at the sides, and what sets them in motion.
     aside: [Box<[S]>; 2],
     input: Box<[S]>,
-    /// The part of the force that is of notes which a change of pedal ends.
-    ending: Box<[S]>,
 }
 
 impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHANNELS> {
@@ -1305,7 +1303,10 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
                 }
                 VoiceAction::Release { place, .. } => sounds.get(place).release(),
                 VoiceAction::Move { from, to } => sounds.give_way(from, to),
-                VoiceAction::Finish { place, .. } => sounds.finish(place),
+                VoiceAction::Finish { place, .. } => {
+                    sounds.get(place).hold();
+                    sounds.finish(place);
+                }
                 // There is no legato.
                 VoiceAction::Continue { .. } => {}
             },
@@ -1384,27 +1385,22 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Node<S> for Running<S
             let here = self.offset..self.offset + piece.frames();
             let [from, to] = [here.start, here.end].map(|sample| self.place(sample));
             let (frames, step) = (to - from, self.step);
-            let ending = &mut self.ending[..frames];
-            ending.fill(S::ZERO);
             let (mut sounds, [first, second, silence]) =
                 self.sounds
-                    .compute(&self.voices, frames, |sound, _, sum, [one, more, most]| {
-                        sound.add_rest(sum, [&mut *one, more, most]);
-                        if sound.is_ending() {
-                            for (ending, one) in ending.iter_mut().zip(&*one) {
-                                *ending += *one;
-                            }
-                        }
+                    .compute(&self.voices, frames, |sound, _, sum, memory| {
+                        sound.add_rest(sum, memory);
                     });
-            let (force, heard) = sounds.split_at_mut(1);
-            let force = &*force[0];
+            let ([force, ending], heard) = sounds
+                .split_first_chunk_mut()
+                .expect("there are more channels");
+            let force = &**force;
             let input = &mut self.input[..frames];
             let pedal = piece.parameter(self.places.pedal).line(step);
             pedal.write(from, first);
             // What a change ends would otherwise set the strings in motion that ring for the new harmony.
             let lasting = force
                 .iter()
-                .zip(&*ending)
+                .zip(&**ending)
                 .map(|(force, ending)| *force - *ending);
             for ((input, force), pedal) in input.iter_mut().zip(lasting).zip(&*first) {
                 *input = force * *pedal;
@@ -1467,7 +1463,7 @@ mod tests {
     use tonemill_core::nodes::sink;
     use tonemill_core::profile::Profile;
     use tonemill_core::registry::Registry;
-    use tonemill_core::{Amount, Audio, NoteAction, NoteId, Pitch};
+    use tonemill_core::{Amount, Audio, Flicks, NoteAction, NoteChange, NoteId, Pitch};
 
     use super::*;
 
@@ -1525,8 +1521,8 @@ mod tests {
         assert_eq!(half(Half, &session(48_000).with_step(step)), None);
     }
 
-    /// A piano that looks after each control step whether its filters hold numbers next to nothing, which take long to
-    /// compute, and counts in how many steps they hold something.
+    /// A piano that looks after each control step whether its filters, its banks or its notes hold numbers next to nothing,
+    /// which take long to compute, and counts in how many steps the filters hold something.
     #[derive(Default)]
     struct Watched {
         piano: Piano,
@@ -1592,6 +1588,16 @@ mod tests {
             let activity = self.piano.end_step();
             let held = || self.piano.pairs[0].held.iter().flatten();
             assert!(held().all(|held| *held == 0.0 || held.is_normal()));
+            let pair = &self.piano.pairs[0];
+            let [damped, open] = &self.piano.along_banks;
+            let banks = [damped, open, &self.piano.ended].map(Bank::held);
+            let banks = banks.into_iter().flatten().chain(pair.board.held());
+            let notes = self.piano.sounds.iter_mut().flat_map(|sound| sound.held());
+            // In `f64` a number that `f32` cannot hold well is still an ordinary one.
+            let least = f64::from(f32::MIN_POSITIVE);
+            for held in pair.crossing.held().chain(banks).chain(notes) {
+                assert!(held == 0.0 || held.abs() >= least, "{held}");
+            }
             let holds = held().any(|held| *held != 0.0);
             self.steps.fetch_add(holds.into(), Ordering::Relaxed);
             activity
@@ -1609,9 +1615,15 @@ mod tests {
         fn write(&mut self, _: NodeId, _: usize, _: Audio<'_, f32>) {}
     }
 
-    /// While other strings ring on with the pedal down, the filters behind the notes themselves fade to nothing.
+    /// While other strings ring on with the pedal down, the notes themselves and the filters behind them fade to nothing.
     #[test]
-    fn filters_never_hold_numbers_next_to_nothing() {
+    fn nothing_holds_numbers_next_to_nothing() {
+        // Either a note is over soon, or its low partials ring for long beside what is gone.
+        hold_no_small_numbers(0.1);
+        hold_no_small_numbers(1.0);
+    }
+
+    fn hold_no_small_numbers(decay: f64) {
         const PIANO: NodeId = NodeId::new(1);
 
         let watched = Watched::default();
@@ -1621,7 +1633,7 @@ mod tests {
         let mut graph = Graph::default();
         let spec = NodeSpec::new(NAME)
             .with_value(SUSTAIN_PEDAL, Ratio(1.0))
-            .with_value(DECAY, Plain(0.1));
+            .with_value(DECAY, Plain(decay));
         graph.nodes.insert(PIANO, spec);
         let sink = NodeId::new(2);
         graph.nodes.insert(sink, NodeSpec::new(sink::NAME));
@@ -1631,12 +1643,19 @@ mod tests {
         let samples = session.step().samples();
         let (mut control, mut audio) = Core::new(session, types).start(&graph).expect("a graph");
         let id = NoteId(1);
+        let pitch = |pitch| Pitch::new(pitch).expect("in range");
         for step in 0..12_000 {
             let action = match step {
                 100 => NoteAction::Start {
                     id,
-                    pitch: Pitch::new(72.0).expect("in range"),
+                    pitch: pitch(48.0),
                     velocity: Amount::HALF,
+                },
+                // Its highest partials are beyond what the piano has, and gone before the others.
+                200 => NoteAction::Change {
+                    id,
+                    to: NoteChange::Pitch(pitch(65.0)),
+                    over: Flicks::ZERO,
                 },
                 400 => NoteAction::End {
                     id,
