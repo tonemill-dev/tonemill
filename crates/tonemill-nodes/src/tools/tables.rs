@@ -208,6 +208,18 @@ impl<S: Sample> Wave<S> {
         }
     }
 
+    /// How many harmonics it can have, from the first one on. Any beyond were left out.
+    pub(crate) fn most(&self) -> usize {
+        1 << (self.tables.len() - 1)
+    }
+
+    /// Its highest point with all of its harmonics.
+    pub(crate) fn peak(&self) -> f64 {
+        let points = self.tables.iter().next_back();
+        let points = points.into_iter().flat_map(|table| &table.points);
+        points.fold(0.0, |peak, point| math::max(peak, (*point).into().abs()))
+    }
+
     /// Reads the wave at these phases, for the stretch that begins at sample `first` of the control
     /// step, counted at the raised rate.
     ///
@@ -568,7 +580,8 @@ impl TableChoice {
     /// tables for what is left of the step from the line that holds from there on.
     #[must_use]
     pub fn follow(&self, cycles: Line<f64>) -> TableLine {
-        self.line(limited(cycles.start()), limited(cycles.end()))
+        // Not limited, as such a line can come from far above where the pitch ever is.
+        self.line(either_way(cycles.start()), either_way(cycles.end()))
     }
 
     /// The tables for a control step in which sound modulates the pitch, with the pitch at each
@@ -690,12 +703,13 @@ impl Memory for Held {
 
 /// A pitch in cycles for each sample, forwards and up to half a cycle.
 fn limited(cycles: f64) -> f64 {
+    math::min(either_way(cycles), 0.5)
+}
+
+/// A pitch in cycles for each sample, forwards. What is not finite counts for nothing.
+fn either_way(cycles: f64) -> f64 {
     let cycles = cycles.abs();
-    if cycles.is_finite() {
-        math::min(cycles, 0.5)
-    } else {
-        0.0
-    }
+    if cycles.is_finite() { cycles } else { 0.0 }
 }
 
 /// The tables that an oscillator reads in one control step, from [`TableChoice`].

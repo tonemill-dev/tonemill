@@ -149,8 +149,10 @@ pub(super) struct Motion {
     started: u64,
     /// Where each slow oscillator was when the voice started, if it starts with the note.
     began: [Option<f64>; 2],
-    /// What pressure and timbre still have of the note from which this one has taken over.
+    /// What pressure and timbre still had of the note from which this one has taken over, at a sample since
+    /// then.
     left: [f64; 2],
+    left_at: u64,
     /// The envelope for all but the level of the note, before sample `since` of the control step.
     envelope: Envelope,
     since: usize,
@@ -196,6 +198,7 @@ impl Motion {
             started: shared.time + sample as u64,
             began,
             left: [0.0; 2],
+            left_at: 0,
             envelope,
             since: sample,
             later: envelope,
@@ -222,23 +225,32 @@ impl Motion {
         let time = shared.time + sample as u64;
         let of = |voice: &Voice| [voice.note().pressure(time), voice.note().timbre(time)];
         let (before, now) = (of(&self.voice), of(voice));
+        self.left = self.left(shared, time);
+        self.left_at = time;
         for (left, (before, now)) in self.left.iter_mut().zip(before.into_iter().zip(now)) {
             *left += before.get() - now.get();
         }
     }
 
-    /// Begins a control step.
-    pub(super) fn begin_step(&mut self, shared: &Shared) {
-        /// The seconds in which what is left of another note falls by a factor of *e*.
+    /// What is left of the note before at a time. It fades with each sample, so that it does not leap where a
+    /// control step is cut into parts.
+    fn left(&self, shared: &Shared, time: u64) -> [f64; 2] {
+        /// The seconds in which it falls by a factor of *e*.
         const LEAVES: f64 = 0.01;
 
-        let seconds = number(shared.step.samples()) / f64::from(shared.rate.hz());
-        for left in &mut self.left {
-            if *left != 0.0 {
-                *left *= math::exp(-seconds / LEAVES);
-                *left = if left.abs() < 1e-4 { 0.0 } else { *left };
-            }
+        if self.left.iter().all(|left| *left == 0.0) {
+            return self.left;
         }
+        let passed = seconds(shared, self.left_at, time);
+        let stays = math::exp(-passed / LEAVES);
+        self.left.map(|left| left * stays)
+    }
+
+    /// Begins a control step.
+    pub(super) fn begin_step(&mut self, shared: &Shared) {
+        let left = self.left(shared, shared.time);
+        self.left = left.map(|left| if left.abs() < 1e-4 { 0.0 } else { left });
+        self.left_at = shared.time;
         self.later.end_step();
         self.arrive();
         self.is_in_parts = false;
@@ -358,12 +370,8 @@ impl Motion {
     }
 
     /// The seconds since the voice started, or 0 before that.
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "exact for longer than any session"
-    )]
     fn age(&self, shared: &Shared, time: u64) -> f64 {
-        time.saturating_sub(self.started) as f64 / f64::from(shared.rate.hz())
+        seconds(shared, self.started, time)
     }
 
     /// By how much a width changes in each second at most.
@@ -499,8 +507,9 @@ impl Motion {
         let time = shared.time + sample as u64;
 
         let mut pitch = self.voice.pitch(time).semitones() + envelope * common.envelope_to_pitch;
-        let pressure = note.pressure(time).get() + self.left[0];
-        let timbre = 2.0 * (note.timbre(time).get() + self.left[1]) - 1.0;
+        let left = self.left(shared, time);
+        let pressure = note.pressure(time).get() + left[0];
+        let timbre = 2.0 * (note.timbre(time).get() + left[1]) - 1.0;
         let softer = 1.0 - self.velocity;
         let mut octaves = envelope * common.envelope_to_cutoff - softer * common.velocity_to_cutoff
             + pressure * common.pressure_to_cutoff
@@ -560,6 +569,15 @@ impl Motion {
             cutoff: math::clamp(math::exp2(common.cutoff + octaves), 5.0, 100_000.0),
         }
     }
+}
+
+/// The seconds from one sample to another, or 0 if that comes first.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "exact for longer than any session"
+)]
+fn seconds(shared: &Shared, from: u64, to: u64) -> f64 {
+    to.saturating_sub(from) as f64 / f64::from(shared.rate.hz())
 }
 
 /// Lets the copies in unison lie as they do at a moment.

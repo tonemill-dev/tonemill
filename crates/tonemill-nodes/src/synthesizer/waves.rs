@@ -3,10 +3,10 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use tonemill_core::{ControlStep, Line, Sample, SampleRate, math};
+use tonemill_core::{Sample, SampleRate, math};
 
 use super::Waveform;
-use crate::tools::{Factor, Harmonic, TableChoice, Wave, number};
+use crate::tools::{Harmonic, Wave, number};
 
 /// The harmonics that are known of each wave, from the first one on.
 const KNOWN: usize = 32;
@@ -186,8 +186,6 @@ impl Library {
 ///
 /// What is wrong with the levels.
 pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Result<Cycle<S>, String> {
-    const POINTS: u16 = 4_096;
-
     if let Some(index) = levels.iter().position(|level| !level.is_finite()) {
         let level = levels[index];
         return Err(format!("harmonic {} has the level {level}", index + 1));
@@ -210,24 +208,16 @@ pub(super) fn own<S: Sample>(levels: &[f64], rate: SampleRate) -> Result<Cycle<S
             .ok_or("the levels are too small to be scaled up")
     };
     let scale = 1.0 / largest / number(levels.len());
-    let first = wave(scale)?;
-    // With all of its harmonics.
-    let step = ControlStep::for_rate(rate);
-    let lowest = 1.0 / f64::from(rate.hz());
-    let line = TableChoice::new(Factor::X2, rate, step).follow(Line::new(lowest, lowest, step));
-    let phases: Vec<u32> = (0..POINTS).map(|point| u32::from(point) << 20).collect();
-    let mut points = vec![S::ZERO; phases.len()];
-    first.read(line, 0, &phases, &mut points);
-    let peak = points
-        .iter()
-        .fold(0.0, |peak, point| math::max(peak, (*point).into().abs()));
+    let peak = wave(scale)?.peak();
     if peak == 0.0 {
         return Err("no harmonic is low enough to be heard".to_owned());
     }
     let scale = scale / peak;
+    let tables = wave(scale)?;
+    let heard = harmonics(scale).into_iter().take(tables.most());
     Ok(Cycle {
-        tables: wave(scale)?,
-        harmonics: Harmonics::new(harmonics(scale).into_iter()),
+        harmonics: Harmonics::new(heard),
+        tables,
     })
 }
 

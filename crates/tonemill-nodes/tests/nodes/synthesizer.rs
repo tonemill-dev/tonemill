@@ -314,6 +314,30 @@ fn a_sound_from_outside_modulates_all_voices() {
     assert!(false_tones(&draft, tone) < -70.0);
 }
 
+/// It does so from the first sample of a note on, though nothing was there before that could hear it. One that
+/// stands still at full level makes the note an octave higher.
+#[test]
+fn a_sound_from_outside_modulates_a_note_from_its_start() {
+    let hz = 48_000;
+    for (samples, late) in [(32, 0), (32, 17), (256, 0), (256, 100)] {
+        let at = 1_024 + late;
+        let run = |pitch: f64, input: f64| {
+            let step = ControlStep::new(samples).expect("a power of two");
+            let session = Session::new(rate(hz)).with_step(step);
+            let rig = bare(Rig::in_session::<Synthesizer>(session, Layout::mono()))
+                .with(synth::INPUT_MODULATION, Ratio(1.0))
+                .with(synth::WAVE, Waveform::Sine)
+                .play([(at, start(1, pitch, 1.0))]);
+            hear(&rig, 2_048, |_| input).swap_remove(0)
+        };
+        let (raised, higher) = (run(69.0, 1.0), run(81.0, 0.0));
+        let away = raised.iter().zip(&higher).map(|(one, other)| one - other);
+        // The filter that brings the modulating sound in takes some samples to rise.
+        let away = level(&away.collect::<Vec<_>>()[at..]) - level(&higher[at..]);
+        assert!(away < -15.0, "{late} samples late in {samples}: {away}");
+    }
+}
+
 /// Drive in every combination that the design wants measured.
 #[test]
 fn driven_voices_are_clean() {
@@ -658,6 +682,40 @@ fn a_bend_begins_at_its_sample() {
     assert!(away(24_028) > 0.1, "{}", away(24_028));
 }
 
+/// A pitch that falls fast folds nothing back, wherever in a control step it begins to fall.
+#[test]
+fn a_fall_is_clean_from_any_sample_on() {
+    const LONG: usize = 256;
+
+    let hz = 48_000;
+    let step = ControlStep::new(LONG).expect("a power of two");
+    let session = Session::new(rate(hz)).with_step(step);
+    for late in [0, 1, 30] {
+        let at = 20 * LONG + late;
+        // Within the rest of the step it falls by two octaves, so nothing of it is below 2 kHz.
+        let rig = bare(Rig::in_session::<Synthesizer>(
+            session.clone(),
+            Layout::mono(),
+        ))
+        .with(synth::MODE, VoiceMode::Legato)
+        .with(synth::GLIDE, Seconds(0.02))
+        .play([(0, start(1, 123.0, 1.0)), (at, start(2, 33.0, 1.0))]);
+        let sound = listen(&rig, 30 * LONG).swap_remove(0);
+        let fall = &sound[at..21 * LONG];
+        let samples = number(fall.len());
+        let windowed = fall.iter().enumerate().map(|(place, sample)| {
+            let turn = |times: f64| math::cos(times * TAU * (number(place) + 0.5) / samples);
+            sample * (0.42 - 0.5 * turn(1.0) + 0.08 * turn(2.0))
+        });
+        let mut windowed: Vec<_> = windowed.collect();
+        windowed.resize(4_096, 0.0);
+        let spectrum = spectrum(&windowed);
+        let loudest = |lines: &[f64]| lines.iter().copied().fold(0.0, math::max);
+        let wrong = db(loudest(&spectrum[..128]) / loudest(&spectrum));
+        assert!(wrong < -50.0, "{late} samples late: {wrong}");
+    }
+}
+
 /// What pressure did to a note does not leap back when another one takes over from it.
 #[test]
 fn pressure_does_not_leap_in_legato() {
@@ -676,6 +734,64 @@ fn pressure_does_not_leap_in_legato() {
     assert!((softer + 12.0).abs() < 0.2, "{softer}");
     let tick = tick(&sound, hz, 12_000);
     assert!(tick < -65.0, "{tick}");
+}
+
+/// That holds as well if the next note comes with a pressure of its own, as keyboards send it that have one for
+/// each key, or if it is not the only one at its sample.
+#[test]
+fn what_comes_at_one_sample_counts_once_in_legato() {
+    let hz = 48_000;
+    let at = 24_020;
+    let pressed = |id| change(id, NoteChange::Pressure(Amount::ONE));
+    let loudest = |sound: &[f64]| sound.iter().map(|one| one.abs()).fold(0.0, math::max);
+    for (what, events) in [
+        ("its own pressure", vec![start(2, 33.0, 1.0), pressed(2)]),
+        ("two", vec![start(2, 33.0, 1.0), start(3, 33.0, 1.0)]),
+        ("one that ends at once", vec![start(2, 33.0, 1.0), end(2)]),
+    ] {
+        let before = [(0, start(1, 33.0, 1.0)), (100, pressed(1))];
+        let events = events.into_iter().map(|event| (at, event));
+        let rig = plain(hz)
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::MODE, VoiceMode::Legato)
+            .with(synth::PRESSURE_TO_LEVEL, Decibels(12.0))
+            .play(before.into_iter().chain(events));
+        let sound = listen(&rig, 48_000).swap_remove(0);
+        let louder = db(loudest(&sound[at..]) / loudest(&sound[12_000..at]));
+        assert!(louder < 0.1, "{what}: {louder} dB");
+        let tick = tick(&sound, hz, 12_000);
+        assert!(tick < -65.0, "{what}: {tick}");
+    }
+}
+
+/// What pressure did to the note before fades as smoothly when a fast filter envelope cuts the control step
+/// into parts.
+#[test]
+fn what_a_note_leaves_fades_smoothly_under_a_fast_envelope() {
+    let hz = 48_000;
+    for samples in [32, 256] {
+        let step = ControlStep::new(samples).expect("a power of two");
+        let session = Session::new(rate(hz)).with_step(step);
+        let rig = bare(Rig::in_session::<Synthesizer>(session, Layout::mono()))
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::MODE, VoiceMode::Legato)
+            .with(synth::PRESSURE_TO_LEVEL, Decibels(24.0))
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::CUTOFF, Hertz(20_000.0))
+            .with(synth::RESONANCE, Ratio(0.0))
+            .with(synth::FILTER_ATTACK, Seconds(0.02))
+            .with(synth::FILTER_DECAY, Seconds(0.001))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+            .play([
+                (0, start(1, 57.0, 1.0)),
+                (0, change(1, NoteChange::Pressure(Amount::ONE))),
+                (768, start(2, 57.0, 1.0)),
+            ]);
+        let sound = listen(&rig, 9_600).swap_remove(0);
+        let tick = tick(&sound, hz, 480);
+        // The fade begins with a corner, which is all that is left.
+        assert!(tick < -55.0, "{samples}: {tick}");
+    }
 }
 
 /// A thousand notes at once sound as those that are left of them, and end with them.
@@ -1575,6 +1691,43 @@ fn a_wave_can_be_given() {
     assert!(db(spectrum[2 * tone] / spectrum[tone]) < -120.0);
 }
 
+/// A wave is as loud as the others whichever of its harmonics is the strongest, and those that no note can have
+/// count for nothing.
+#[test]
+fn any_harmonic_of_an_own_wave_can_be_the_strongest() {
+    let id = DataId::new(7);
+    let given = |hz: u32, levels: Vec<f64>, position: f64| {
+        let rig = plain(hz)
+            .with(synth::WAVE.at(0), Waveform::Own)
+            .with(synth::WAVE.at(1), Waveform::Sine)
+            .with(synth::WAVE_POSITION.at(0), Ratio(position))
+            .set(synth::OWN_WAVE, id)
+            .data(id, Data::Numbers(levels.into()));
+        // So low that even the last harmonics are there.
+        let sound = listen(&rig.play([(0, start(1, 9.0, 1.0))]), 48_000);
+        let peak = sound[0].iter().map(|one| one.abs()).fold(0.0, math::max);
+        (peak, level(&sound[0][24_000..]))
+    };
+    for (hz, count) in [
+        (48_000, 2_048),
+        (96_000, 2_047),
+        (96_000, 2_048),
+        (96_000, 4_096),
+    ] {
+        let mut levels = vec![0.0; count];
+        levels[0] = 1e-6;
+        levels[count - 1] = 1.0;
+        let (peak, _) = given(hz, levels, 0.0);
+        assert!(peak < 0.2, "{count} at {hz} Hz: {peak}");
+    }
+    let mut levels = vec![0.0; 5_000];
+    levels[0] = 1.0;
+    let (_, alone) = given(48_000, levels.clone(), 0.5);
+    levels[4_999] = 100.0;
+    let (_, beside) = given(48_000, levels, 0.5);
+    assert!((beside - alone).abs() < 0.1, "{beside}, {alone}");
+}
+
 /// Who gives a wave that cannot be played hears why.
 #[test]
 fn a_wave_that_makes_no_sound_is_refused() {
@@ -1832,6 +1985,39 @@ fn a_spread_that_closes_does_not_click() {
     assert!(level(&away.collect::<Vec<_>>()) < -90.0);
 }
 
+/// Breath remembers what each side was a moment ago, and so it also keeps both sides until they are the same.
+#[test]
+fn a_spread_that_closes_does_not_click_under_breath() {
+    let hz = 48_000;
+    let rig = plain(hz)
+        .with(synth::WAVE, Waveform::Sine)
+        .with(synth::UNISON_COUNT.at(0), 7_u32)
+        .with(synth::UNISON_DETUNE.at(0), Semitones(0.5))
+        .with(synth::UNISON_SPREAD.at(0), Ratio(1.0))
+        .with(synth::BREATH_LEVEL, Decibels(-10.0))
+        .play([(0, start(1, 24.0, 1.0))]);
+    let input = [vec![0.0; 48_000]];
+    let close = |to: f64| {
+        let heard = rig.run_with(&[&input], |step, time, control| {
+            if step == 750 {
+                control
+                    .send_value(NODE, synth::UNISON_SPREAD.at(0), time, Ratio(to))
+                    .expect("room");
+            }
+        });
+        heard.sound
+    };
+    // One that is as good as closed never leaves out a side.
+    for (closed, nearly) in close(0.0).iter().zip(&close(1e-9)) {
+        let away = closed
+            .iter()
+            .zip(nearly)
+            .map(|(one, other)| (one - other).abs());
+        let away = db(away.fold(0.0, math::max));
+        assert!(away < -90.0, "{away}");
+    }
+}
+
 /// The lowest tone of a bass is about as strong with each note, though both oscillators beat, and
 /// begin anywhere.
 #[test]
@@ -1922,6 +2108,41 @@ fn a_slow_oscillator_follows_a_jump_gently() {
     let away = (end..usual.len() - 20).map(|place| (jumped[place] - usual[place + 20]).abs());
     assert!(away.fold(0.0, math::max) < 0.3);
     assert_eq!(play(true, true), play(false, true));
+}
+
+/// A filter on its way to a cutoff far away stays on it when something happens to the note that does not
+/// concern the filter.
+#[test]
+fn a_change_of_the_note_leaves_the_filter_on_its_way() {
+    let hz = 48_000;
+    let input = [vec![0.0; 9_600]];
+    for (from, to) in [(20_000.0, 20.0), (20.0, 20_000.0)] {
+        let play = |is_pressed: bool| {
+            let press = (4_816, change(1, NoteChange::Pressure(Amount::ONE)));
+            let events = [(0, start(1, 60.0, 1.0))];
+            let rig = plain(hz)
+                .with(synth::FILTER, Filtering::Low)
+                .with(synth::RESONANCE, Ratio(1.0))
+                .with(synth::CUTOFF, Hertz(from))
+                .with(synth::KEY_TO_CUTOFF, Ratio(0.0))
+                .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0))
+                .with(synth::PRESSURE_TO_LEVEL, Decibels(0.0))
+                .with(synth::PRESSURE_TO_CUTOFF, Octaves(0.0))
+                .play(events.into_iter().chain(is_pressed.then_some(press)));
+            let heard = rig.run_with(&[&input], |step, time, control| {
+                if step == 150 {
+                    control
+                        .send_value(NODE, synth::CUTOFF, time, Hertz(to))
+                        .expect("room");
+                }
+            });
+            heard.sound[0][4_800..].to_vec()
+        };
+        let (alone, pressed) = (play(false), play(true));
+        let away = alone.iter().zip(&pressed).map(|(one, other)| one - other);
+        let away = level(&away.collect::<Vec<_>>()) - level(&alone);
+        assert!(away < -40.0, "{from} to {to} Hz: {away}");
+    }
 }
 
 /// A filter that sounds by itself does so however fast it moves.

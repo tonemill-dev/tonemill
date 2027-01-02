@@ -96,6 +96,16 @@ enum Way {
 }
 
 impl Response {
+    /// The band that it has before a sample of the control step, at the rate of a stage. None on a straight
+    /// way, whose filters in between belong to no band.
+    fn band(&self, sample: usize) -> Option<VoiceBand> {
+        match &self.way {
+            _ if self.has_arrived => Some(self.band),
+            Way::Straight(_) => None,
+            Way::Leap(leap) => Some(leap.band(sample)),
+        }
+    }
+
     /// Where it is before a sample of the control step, at the rate of a stage.
     fn at(&self, sample: usize) -> VoiceResponse {
         let sample = if self.has_arrived {
@@ -162,16 +172,22 @@ impl Leap {
     /// Where it is between two lines, or where it leaves.
     fn between(&self, sample: usize) -> VoiceResponse {
         if sample <= self.first {
-            return self.from;
+            self.from
+        } else {
+            self.band(sample).response(self.rate)
         }
+    }
+
+    /// The band on the way from the first one to the second one.
+    fn band(&self, sample: usize) -> VoiceBand {
         let [start, end] = self.bands;
-        let share = number(sample - self.first) / number(self.step.samples() - self.first);
-        let band = VoiceBand {
+        let passed = sample.saturating_sub(self.first);
+        let share = number(passed) / number(self.step.samples() - self.first);
+        VoiceBand {
             hertz: start.hertz * math::powf(end.hertz / start.hertz, share),
             resonance: start.resonance + (end.resonance - start.resonance) * share,
             ..end
-        };
-        band.response(self.rate)
+        }
     }
 
     /// The line that begins at a sample.
@@ -277,17 +293,21 @@ impl<S: Sample> Sound<S> {
     }
 
     /// Whether nothing that is left of the past differs between left and right. A difference below
-    /// -120 dB does not count, as it would take long to fade.
-    fn is_same_on_both_sides(&self) -> bool {
+    /// -120 dB does not count, as it would take long to fade. What breath remembers counts only if there is any.
+    fn is_same_on_both_sides(&self, has_breath: bool) -> bool {
         const CLOSE: f64 = 1e-6;
 
         let [left, right] = &self.filters;
         let filters = left.is_close_to(right, CLOSE);
         let [left, right] = &self.saturations;
-        let [one, other] = self.offsets.map(Into::into);
+        let are_close = |sides: [S; 2]| {
+            let [one, other] = sides.map(Into::into);
+            (one - other).abs() <= CLOSE
+        };
         filters
             && left.is_close_to(right, CLOSE)
-            && (one - other).abs() <= CLOSE
+            && are_close(self.offsets)
+            && (!has_breath || are_close(self.slow))
             && self
                 .raisers
                 .is_none_or(|[left, right]| left.is_close_to(&right, CLOSE))
@@ -308,10 +328,24 @@ impl<S: Sample> Sound<S> {
         }
     }
 
+    /// The band of the filter before a sample of the control step, on the way that it takes.
+    fn band(
+        &self,
+        motion: &Motion,
+        shared: &Shared,
+        stage: &Rates,
+        sample: usize,
+    ) -> Option<VoiceBand> {
+        let response = self.response.as_ref();
+        let band = response.and_then(|response| response.band(sample * stage.factor.get()));
+        band.or_else(|| motion.band(shared, sample))
+    }
+
     /// Stands before a sample, where another part begins.
     pub(super) fn cut(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, sample: usize) {
+        let band = self.band(motion, shared, stage, sample);
         self.hold(stage, sample);
-        if let (Some(response), Some(band)) = (&mut self.response, motion.band(shared, sample)) {
+        if let (Some(response), Some(band)) = (&mut self.response, band) {
             response.band = band;
         }
         self.arrive();
@@ -364,10 +398,7 @@ impl<S: Sample> Sound<S> {
             return;
         };
         let first = sample * stage.factor.get();
-        let start = match &self.response {
-            Some(response) if response.has_arrived => response.band,
-            _ => motion.band(shared, sample).unwrap_or(band),
-        };
+        let start = self.band(motion, shared, stage, sample).unwrap_or(band);
         let from = match &self.response {
             Some(response) => response.at(first),
             None => start.response(stage.rate),
@@ -652,8 +683,9 @@ impl<S: Sample> Stage<S> {
         let is_held_silent = sustain.is_still() && sustain.end() == 0.0;
         let moments = &task.shared.moments;
         let of = |of: fn(&Moment) -> f64| is_used(moments.each_ref().map(of));
+        let has_breath = of(|moment| moment.common.breath);
         let is_wide = of(|moment| moment.common.noise_width)
-            && (of(|moment| moment.common.noise) || of(|moment| moment.common.breath));
+            && (of(|moment| moment.common.noise) || has_breath);
         let mut batch: Batch<'v, S> = [const { None }; LANES];
         let (mut count, mut lanes) = (0, 0);
         for (motion, sound) in voices {
@@ -661,7 +693,7 @@ impl<S: Sample> Stage<S> {
                 continue;
             }
             let is_mono = motion.unison.iter().flatten().all(Unison::is_mono);
-            let needs = if is_mono && !is_wide && sound.is_same_on_both_sides() {
+            let needs = if is_mono && !is_wide && sound.is_same_on_both_sides(has_breath) {
                 1
             } else {
                 2
@@ -780,8 +812,9 @@ impl<S: Sample> Stage<S> {
             if !is_used(depths) {
                 return;
             }
-            if !swing.is_used() {
+            if !swing.is_used {
                 factors.fill(S::ONE);
+                swing.is_used = true;
             }
             add(factors, sound, line(depths, step), first, &mut scratch.line);
             for end in 0..2 {
@@ -848,8 +881,9 @@ impl<S: Sample> Stage<S> {
             }
         };
         let [from, to] = [pitch(0), pitch(1)];
-        // Such a line comes from anywhere, before the voice begins with it.
-        let from = if is_bent { to } else { from };
+        // Such a line comes from anywhere, before the voice begins with it. From above, it is right from there
+        // on. From below, it can come from no pitch at all, and the end has room for all that is before it.
+        let from = if is_bent { math::max(from, to) } else { from };
         self.choices[usize::from(is_ended)].follow(Line::new(from, to, self.rates.step))
     }
 
@@ -910,7 +944,7 @@ impl<S: Sample> Stage<S> {
                 hertz * motion.unison[end][which].ratios[copy] / f64::from(self.rates.rate.hz())
             });
             let phase = &mut sound.phases[which][copy];
-            if swing.is_used() {
+            if swing.is_used {
                 let pitch = &mut scratch.line[..samples];
                 line(pitches, step).write(first, pitch);
                 for (pitch, factor) in pitch.iter_mut().zip(&scratch.factors) {
@@ -921,7 +955,7 @@ impl<S: Sample> Stage<S> {
                 phase.advance(line(pitches, step), first, phases);
             }
             let room = |of_width: f64| {
-                let pitches = pitches.map(|pitch| pitch.abs() + of_width);
+                let pitches = pitches.map(|pitch| math::max(pitch, 0.0) + of_width);
                 self.tables(pitches, swing, is_ended, motion.is_bent())
             };
             if let Some(shares) = shares {
@@ -1342,16 +1376,13 @@ fn trim(waveform: Waveform) -> f64 {
 /// What sound does to the frequency of an oscillator, at both ends of a control step.
 #[derive(Debug, Default, Clone, Copy)]
 struct Swing {
+    /// Whether there is anything that swings it. What comes from outside can begin to do so before anything is
+    /// known of its level.
+    is_used: bool,
     /// By which share of itself the frequency goes up at most.
     depths: [f64; 2],
     /// How fast it swings, in cycles for each sample.
     pitches: [f64; 2],
-}
-
-impl Swing {
-    fn is_used(&self) -> bool {
-        is_used(self.depths)
-    }
 }
 
 /// Whether anything is left of a gain in a control step.
