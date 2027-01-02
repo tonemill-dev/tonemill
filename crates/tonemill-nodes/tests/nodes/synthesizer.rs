@@ -1603,6 +1603,43 @@ fn a_wave_can_be_given() {
     assert!(db(spectrum[2 * tone] / spectrum[tone]) < -120.0);
 }
 
+/// A wave is as loud as the others whichever of its harmonics is the strongest, and those that no note can have
+/// count for nothing.
+#[test]
+fn any_harmonic_of_an_own_wave_can_be_the_strongest() {
+    let id = DataId::new(7);
+    let given = |hz: u32, levels: Vec<f64>, position: f64| {
+        let rig = plain(hz)
+            .with(synth::WAVE.at(0), Waveform::Own)
+            .with(synth::WAVE.at(1), Waveform::Sine)
+            .with(synth::WAVE_POSITION.at(0), Ratio(position))
+            .set(synth::OWN_WAVE, id)
+            .data(id, Data::Numbers(levels.into()));
+        // So low that even the last harmonics are there.
+        let sound = listen(&rig.play([(0, start(1, 9.0, 1.0))]), 48_000);
+        let peak = sound[0].iter().map(|one| one.abs()).fold(0.0, math::max);
+        (peak, level(&sound[0][24_000..]))
+    };
+    for (hz, count) in [
+        (48_000, 2_048),
+        (96_000, 2_047),
+        (96_000, 2_048),
+        (96_000, 4_096),
+    ] {
+        let mut levels = vec![0.0; count];
+        levels[0] = 1e-6;
+        levels[count - 1] = 1.0;
+        let (peak, _) = given(hz, levels, 0.0);
+        assert!(peak < 0.2, "{count} at {hz} Hz: {peak}");
+    }
+    let mut levels = vec![0.0; 5_000];
+    levels[0] = 1.0;
+    let (_, alone) = given(48_000, levels.clone(), 0.5);
+    levels[4_999] = 100.0;
+    let (_, beside) = given(48_000, levels, 0.5);
+    assert!((beside - alone).abs() < 0.1, "{beside}, {alone}");
+}
+
 /// Who gives a wave that cannot be played hears why.
 #[test]
 fn a_wave_that_makes_no_sound_is_refused() {

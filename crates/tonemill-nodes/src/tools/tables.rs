@@ -208,6 +208,18 @@ impl<S: Sample> Wave<S> {
         }
     }
 
+    /// How many harmonics it can have, from the first one on. Any beyond were left out.
+    pub(crate) fn most(&self) -> usize {
+        1 << (self.tables.len() - 1)
+    }
+
+    /// Its highest point with all of its harmonics.
+    pub(crate) fn peak(&self) -> f64 {
+        let points = self.tables.iter().next_back();
+        let points = points.into_iter().flat_map(|table| &table.points);
+        points.fold(0.0, |peak, point| math::max(peak, (*point).into().abs()))
+    }
+
     /// Reads the wave at these phases, for the stretch that begins at sample `first` of the control
     /// step, counted at the raised rate.
     ///
