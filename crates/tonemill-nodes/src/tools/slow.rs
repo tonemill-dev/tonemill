@@ -61,7 +61,8 @@ impl SlowPhase {
             let away = away - away.round();
             // It keeps its own count of the cycles. A random wave would leap with another one.
             end += if away.abs() < THERE {
-                away
+                // For slow cycles that can be many times the way.
+                math::clamp(away, -self.way, self.way)
             } else {
                 // It is half a cycle at most, and this no more than twice the way.
                 away * (1.0 - math::exp(-2.0 * self.way))
@@ -248,6 +249,7 @@ fn level(chance: Chance, cycle: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::whole;
 
     #[test]
     fn a_cycle_is_nearly_a_sine() {
@@ -255,6 +257,35 @@ mod tests {
             let phase = f64::from(step) / 100.0;
             let wrong = cycle(phase) - math::sin(TAU * phase);
             assert!(wrong.abs() < 0.0012, "{wrong} at {phase}");
+        }
+    }
+
+    /// Also where it has nearly arrived, and for cycles of which a control step is a tiny part.
+    #[test]
+    fn the_way_back_to_the_bars_is_never_backwards_nor_too_fast() {
+        let seconds = 32.0 / 48_000.0;
+        for hertz in [0.01, 0.03, 0.2, 5.0] {
+            let rate = Reading {
+                before: hertz,
+                now: hertz,
+            };
+            let way = hertz * seconds;
+            for away in [-0.3, -9e-5, -3e-5, -1e-9, 1e-9, 3e-5, 9e-5, 0.3] {
+                let mut slow = SlowPhase::default();
+                let mut bars = away;
+                for _ in 0..whole(8.0 / way) {
+                    bars += way;
+                    let before = slow.at(1.0);
+                    slow.begin(rate, seconds, Some(bars));
+                    let went = slow.at(1.0) - before;
+                    assert!(
+                        (-1e-12..2.0 * way + 1e-12).contains(&went),
+                        "{went} instead of {way}, {away} away"
+                    );
+                }
+                let left = bars - slow.at(1.0);
+                assert!((left - left.round()).abs() < 1e-9, "{left} of {away}");
+            }
         }
     }
 
