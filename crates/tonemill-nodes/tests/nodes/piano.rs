@@ -2576,13 +2576,17 @@ fn half_the_rate_sounds_alike_and_hardly_later() {
 /// soundboard, or only a few.
 #[test]
 fn the_lowest_sample_rates_do_no_harm() {
-    for hz in [100, 800, 900, 1_000, 2_000] {
-        let sound = ring(at_rate(hz), 1.0, 33.0, 0.8);
+    let rates = [62, 100, 150, 800, 900, 1_000, 2_000];
+    for (hz, key) in rates
+        .into_iter()
+        .flat_map(|hz| [21.0, 33.0].map(|key| (hz, key)))
+    {
+        let sound = ring(at_rate(hz), 1.0, key, 0.8);
         let peak = sound
             .iter()
             .fold(0.0, |peak, one| math::max(peak, one.abs()));
         let is_finite = sound.iter().all(|sample| sample.is_finite());
-        assert!(is_finite && peak < 1.0, "{hz} Hz: {peak}");
+        assert!(is_finite && peak < 1.0, "{hz} Hz, {key}: {peak}");
     }
 }
 

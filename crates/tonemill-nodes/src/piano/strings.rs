@@ -433,7 +433,12 @@ impl<S: Sample> Key<S> {
         let falls = self.body.treble_falls * up * up * up + numbers::STRIP_LEVEL * hammer.strip;
         let loud =
             self.body.loud * math::db_to_gain(-falls) * math::powf(velocity, numbers::DYNAMICS);
-        let gain = loud * (2.0 / power).sqrt();
+        // Where the soundboard has no tones, there is nothing to hear.
+        let gain = if power > 0.0 {
+            loud * (2.0 / power).sqrt()
+        } else {
+            0.0
+        };
         let knock = -numbers::STRIP_KNOCK_FALLS * hammer.strip * up;
         Stroke {
             knock: math::db_to_gain(knock),
@@ -548,9 +553,15 @@ impl Strings<'_> {
             + numbers::PULL_PARTIALS * math::log2(number(partial + 1));
         let size =
             self.board.body.pull * math::exp2(rises) * math::powf(yields.across, numbers::UNEVEN);
+        // At the lowest sample rates the soundboard has no tones, and the bridge stands still.
+        let behind = if yields.across > 0.0 {
+            math::clamp(yields.up / yields.across, -1.0, 1.0)
+        } else {
+            0.0
+        };
         Point {
             across: size,
-            up: size * numbers::SHIFT * math::clamp(yields.up / yields.across, -1.0, 1.0),
+            up: size * numbers::SHIFT * behind,
         }
     }
 
@@ -590,8 +601,8 @@ impl Strings<'_> {
             },
         );
         let rest = 1.0 - lasting;
-        if self.count() == 1 {
-            // One string cannot drift apart from another one.
+        if self.count() == 1 || pull.across <= 0.0 {
+            // One string cannot drift apart from another one, and nor do two at a bridge that stands still.
             return vec![part(Point::ONE * rest, pull * -2.0), along];
         }
         // Two strings that pull at one bridge. The sum of their swings falls with the pull, and turns
