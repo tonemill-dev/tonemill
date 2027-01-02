@@ -29,6 +29,9 @@ pub(super) struct Mode {
     pub(super) leans: f64,
     /// Which partial it belongs to, as the parts of one begin together.
     pub(super) partial: usize,
+    /// The share of it that is played at the most. If it was nearly too high to be heard at the strike, that
+    /// is what was played of it there, against the partial of which most was.
+    pub(super) most: f64,
 }
 
 impl Mode {
@@ -43,6 +46,7 @@ impl Mode {
             comes: 0.0,
             leans: 0.0,
             partial,
+            most: 1.0,
         }
     }
 

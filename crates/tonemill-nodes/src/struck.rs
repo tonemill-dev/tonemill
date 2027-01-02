@@ -786,8 +786,10 @@ impl Motion {
         if part.falls_faster {
             damped += 1.0 / (TIMES * mode.rise);
         }
+        // What others made up for at the strike does not come back in a bend, or the note would leap up.
+        let audible = math::min(audible(hertz), mode.most);
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
-            .with_gain(self.loudness.of(mode.octaves) * audible(hertz) * self.uncut(hertz))
+            .with_gain(self.loudness.of(mode.octaves) * audible * self.uncut(hertz))
     }
 
     /// What the high cut leaves of a frequency, against the pitch of the note. So a high note stays as
@@ -935,6 +937,8 @@ impl<S: Sample> Sound<S> {
         };
         // The parts of a partial add up at the strike.
         let mut partials = [0.0; ROOM];
+        // The most that is played of any partial.
+        let mut most = 0.0;
         let mut swell = Swell::default();
         for mode in self.modes.get_mut() {
             // A step is heard the more the nearer it is to 0, so the square makes those smaller.
@@ -954,17 +958,27 @@ impl<S: Sample> Sound<S> {
                 mode.level /= excited(hertz, usual);
             }
             let loud = mode.middle() * heard;
+            mode.most = audible;
+            if loud != 0.0 {
+                most = math::max(most, audible);
+            }
             // With what this mallet excites. A soft one leaves out the highs, so what builds up slowly is
             // little of the note, and there is little to make up for.
             swell.add(loud, mode, now.decay);
             partials[mode.partial] += loud;
         }
+        if most > 0.0 {
+            for mode in self.modes.get_mut() {
+                mode.most /= most;
+            }
+        }
         let power: f64 = partials.iter().map(|loud| loud * loud).sum();
-        // Whatever is struck, and wherever, a note is about as loud. What the high cut takes away is not made
+        // Whatever is struck, and wherever, a note is about as loud. The others make up for a partial that is
+        // too high to be heard, but a note fades if all of them are. What the high cut takes away is not made
         // up for, or the note would leap up when that opens.
         let level = LOUD * math::db_to_gain(recipe.level) * strength(velocity, now.velocity);
         let gain = if power > 0.0 {
-            level * swell.gain() * (2.0 / power).sqrt()
+            level * swell.gain() * most * (2.0 / power).sqrt()
         } else {
             0.0
         };

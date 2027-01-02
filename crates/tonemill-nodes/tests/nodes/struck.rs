@@ -849,6 +849,77 @@ fn no_bend_makes_a_note_louder() {
     }
 }
 
+/// A tone fades towards the end of what can be heard, and that is not made up for. So a note from up there is
+/// as loud as others when it bends down.
+#[test]
+fn what_is_too_high_to_be_heard_makes_no_note_louder() {
+    let peak = |sound: &[f64]| sound.iter().map(|one| one.abs()).fold(0.0, math::max);
+    for (material, pitch) in [
+        (Material::Vibraphone, 133.0),
+        (Material::Marimba, 133.0),
+        (Material::Glockenspiel, 133.0),
+        (Material::PluckedString, 133.0),
+    ] {
+        let to = NoteChange::Pitch(Pitch::new(pitch).expect("in range"));
+        let usual = play(rig(material), 0.1, &[(0, start(1, pitch, 1.0))]);
+        let edge = pitch + 2.0;
+        let high = play(rig(material), 0.1, &[(0, start(1, edge, 1.0))]);
+        assert!(
+            peak(&high) < 0.1 * peak(&usual),
+            "{material:?}: it does not fade"
+        );
+        let bent = play(
+            rig(material),
+            0.1,
+            &[(0, start(1, edge, 1.0)), (20, change(1, to))],
+        );
+        assert!(peak(&bent) < 1.4 * peak(&usual), "{material:?}: it leaps");
+        let [bent, usual] = [bent, usual].map(|sound| mean(part(&sound, 0.02, 0.05)));
+        assert!(
+            (bent - usual).abs() < 1.0,
+            "{material:?}: {bent} dB, {usual} dB"
+        );
+    }
+}
+
+/// A strong partial that fades up there takes nothing from one below that is heard well. That one makes up for it
+/// bit by bit.
+#[test]
+fn a_partial_that_is_too_high_to_be_heard_pulls_no_other_one_down() {
+    for strong in [1.0, 2.0, 10.0] {
+        let new = || one_by_one(&[tone(1.0, 0.1 * strong, 1.0), tone(2.0, 1.0, 1.0)]);
+        let level = |pitch| {
+            let sound = play(new(), 0.05, &[(0, start(1, pitch, 1.0))]);
+            [mean(&sound), level_at(&sound, HZ, hertz(pitch))]
+        };
+        // The second partial passes all of the range in which it fades.
+        let levels: Vec<_> = (0..=60)
+            .map(|tenth| level(119.0 + 0.1 * f64::from(tenth)))
+            .collect();
+        for (place, pair) in levels.windows(2).enumerate() {
+            let [whole, fundamental] = [0, 1].map(|which: usize| pair[1][which] - pair[0][which]);
+            assert!(whole.abs() < 2.0, "{strong}, {place}: {whole} dB");
+            assert!(
+                (-0.5..3.0).contains(&fundamental),
+                "{strong}, {place}: {fundamental} dB"
+            );
+        }
+        // In a bend it comes back no louder than it was meant.
+        let to = NoteChange::Pitch(Pitch::new(110.0).expect("in range"));
+        let bent = play(
+            new(),
+            0.05,
+            &[(0, start(1, 122.9, 1.0)), (20, change(1, to))],
+        );
+        let [usual, _] = level(110.0);
+        assert!(
+            mean(&bent) < usual + 3.0,
+            "{strong}: {} dB, {usual} dB",
+            mean(&bent)
+        );
+    }
+}
+
 /// What nobody hears is left out also where the rate would have room for it, and after a bend.
 #[test]
 fn nothing_sounds_above_what_can_be_heard() {
