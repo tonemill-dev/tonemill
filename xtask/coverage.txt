@@ -101,7 +101,7 @@ examples/preset-browser/src/state.rs 0
 # What only reads files or calls other programs may stay below in the commands for this repository
 # (docs/design/01-practices.md). In `main.rs` it is `main` itself.
 xtask/src/lists.rs 50
-xtask/src/main.rs 75
+xtask/src/main.rs 65
 xtask/src/names.rs 85
 xtask/src/sizes.rs 60
 xtask/src/weekly.rs 35
