@@ -17,8 +17,8 @@ const WAITING: usize = 16;
 
 /// Below this level a bubble is let go, and none begins that is softer.
 pub(super) const FAINT: f64 = 1e-3;
-/// By how much the exponent of its level falls with each control step from there on, and the level at which it is
-/// over.
+/// By how much the exponent of its level falls from there on, in the time of the control step that is usual at the
+/// rate, and the level at which it is over.
 const GOES: f64 = 3.5;
 const OVER: f64 = 0.000_03;
 /// Above so many hertz nothing rings, at any rate.
@@ -283,7 +283,7 @@ impl Bubbles {
     pub(super) fn new(rate: SampleRate, step: ControlStep) -> Self {
         Self {
             hz: f64::from(rate.hz()),
-            goes: math::exp(-GOES / number(step.samples())),
+            goes: math::exp(-GOES / number(ControlStep::for_rate(rate).samples())),
             samples: number(step.samples()),
             groups: [Group::default(); GROUPS],
             waiting: [(0, Ring::default()); WAITING],
