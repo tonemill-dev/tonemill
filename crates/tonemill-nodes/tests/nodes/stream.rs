@@ -416,6 +416,21 @@ fn in_steps(hz: u32, step: usize) -> Rig<f64> {
     Rig::in_session::<Stream>(Session::new(rate(hz)).with_step(step), Layout::stereo())
 }
 
+/// So no bubble gets lost where many begin in one step.
+#[test]
+fn a_long_control_step_leaves_the_same_water() {
+    let busy = |step| {
+        let rig = in_steps(HZ, step).with(SPEED, Ratio(2.0));
+        let rig = rig.with(CALM, Ratio(0.0)).with(SIZE, Ratio(0.0));
+        heard(rig, 4)
+    };
+    // Each begins after as many control steps, so the same sound comes at another place.
+    let [[long, _], [usual, _]] = [busy(2_048), busy(32)];
+    let long = &long[48_000..96_000];
+    let mut places = (48_000 - 8_192..48_000 + 8_192).step_by(32);
+    assert!(places.any(|place| usual[place..].starts_with(long)));
+}
+
 /// The softest one goes when there is little room, and a tone that broke off would be heard far above all
 /// bubbles.
 #[test]

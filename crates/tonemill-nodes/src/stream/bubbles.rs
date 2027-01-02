@@ -280,6 +280,8 @@ impl Group {
 }
 
 impl Bubbles {
+    /// None yet, for control steps of this length or parts of them. There is room for what begins in one that is
+    /// not longer than usual at the rate.
     pub(super) fn new(rate: SampleRate, step: ControlStep) -> Self {
         Self {
             hz: f64::from(rate.hz()),

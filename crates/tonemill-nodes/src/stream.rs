@@ -32,7 +32,7 @@ use tonemill_core::node::{
 };
 use tonemill_core::parameter::{Description, Descriptions, Key, Values};
 use tonemill_core::unit::{Decibels, Ratio};
-use tonemill_core::{Layout, Line, Sample, math};
+use tonemill_core::{ControlStep, Layout, Line, Sample, math};
 
 use self::bubbles::Bubbles;
 use self::kind::{Kind, Wishes};
@@ -182,6 +182,7 @@ fn parameters() -> Result<[Description; 8], NodeError> {
 impl<S: Sample> MakeNode<S> for Stream {
     fn make(&self, (): &(), start: &Start<'_>) -> Result<impl Node<S>, NodeError> {
         let (rate, step) = (start.session().rate(), start.session().step());
+        let part = step.min(ControlStep::for_rate(rate));
         Ok(Running {
             output: start.place(OUT)?,
             flow: start.place(FLOW)?,
@@ -194,7 +195,8 @@ impl<S: Sample> MakeNode<S> for Stream {
             level: start.place(LEVEL)?,
             kind: None,
             places: Places::new(),
-            bubbles: Bubbles::new(rate, step),
+            bubbles: Bubbles::new(rate, part),
+            part: part.samples(),
             gains: Line::new(S::ZERO, S::ZERO, step),
             line: vec![S::ZERO; step.samples()].into(),
         })
@@ -217,6 +219,9 @@ struct Running<S> {
     kind: Option<Kind>,
     places: Places,
     bubbles: Bubbles,
+    /// Samples for which bubbles begin at once. In a control step that is longer than usual there are several such
+    /// parts, as there is only so much room for what begins in one, and bubbles bend and go from one to the next.
+    part: usize,
     /// The gain of all through the control step, and memory for it.
     gains: Line<S>,
     line: Box<[S]>,
@@ -259,13 +264,9 @@ impl<S: Sample> Node<S> for Running<S> {
             return;
         }
 
-        let kind = self.kind.unwrap_or_else(|| self.kind(controls));
-        self.kind = Some(kind);
-        let hz = f64::from(session.rate().hz());
-        let moment = Moment::new(controls.sample(), session.step().samples(), hz);
-        let chance = controls.chance().of(BUBBLES);
-        self.bubbles.begin_step();
-        self.places.begin(chance, &moment, &kind, &mut self.bubbles);
+        if self.kind.is_none() {
+            self.kind = Some(self.kind(controls));
+        }
     }
 
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
@@ -273,7 +274,12 @@ impl<S: Sample> Node<S> for Running<S> {
         if self.is_silent() {
             return;
         }
-        let first = stretch.offset();
+        let Some(kind) = self.kind else {
+            return;
+        };
+        let (first, start) = (stretch.offset(), stretch.sample());
+        let hz = f64::from(stretch.session().rate().hz());
+        let chance = stretch.chance().of(BUBBLES);
         let mut output = stretch.output(self.output);
         let Some([left, right]) = output.channel_array_mut() else {
             return;
@@ -281,7 +287,19 @@ impl<S: Sample> Node<S> for Running<S> {
         // It still holds an earlier sound, and bubbles only add to it.
         left.fill(S::ZERO);
         right.fill(S::ZERO);
-        self.bubbles.add_to(first, [&mut *left, &mut *right]);
+        let mut done = 0;
+        while done < left.len() {
+            let place = (first + done) % self.part;
+            if place == 0 {
+                let moment = Moment::new(start + done as u64, self.part, hz);
+                self.bubbles.begin_step();
+                self.places.begin(chance, &moment, &kind, &mut self.bubbles);
+            }
+            let end = left.len().min(done + self.part - place);
+            let sides = [&mut left[done..end], &mut right[done..end]];
+            self.bubbles.add_to(place, sides);
+            done = end;
+        }
         let line = &mut self.line[..left.len()];
         self.gains.write(first, line);
         for sound in [left, right] {
