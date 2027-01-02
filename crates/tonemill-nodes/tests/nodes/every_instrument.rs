@@ -277,14 +277,14 @@ fn the_same_holds_in_f64() {
 
 /// The same as for all other nodes: a change that is meant to change the sound changes them too.
 const DIGESTS: [&str; 21] = [
-    "piano: 0CA8DFB6B99DC731",
-    "piano with two voices: 536E1A9586CBB26A",
-    "piano at half the rate: DE03DE27E1A672FE",
-    "piano as a small upright with felt: 998FAC50633D5D87",
-    "piano with loose timing: D1952E1197B28095",
-    "piano with loose timing at half the rate: D5D3F288ECA4CEB0",
-    "piano with two pairs of microphones: E6E5B1B8BBB1BA43",
-    "piano as an upright without panels, with two pairs of microphones: 592E337C9FDA0456",
+    "piano: 18D53C2AF8083CB0",
+    "piano with two voices: BF62633E94848E8F",
+    "piano at half the rate: C43E98546779995B",
+    "piano as a small upright with felt: 30174CD5C0DE9DD7",
+    "piano with loose timing: FEB188D0D674BB3D",
+    "piano with loose timing at half the rate: 98361541719E4745",
+    "piano with two pairs of microphones: 9372F31C493A0C9D",
+    "piano as an upright without panels, with two pairs of microphones: 5EB0B0239C9B6660",
     "struck: DF65080D3855E851",
     "struck with two voices: 5EE6D32B3E100CE4",
     "struck with partials that build up: 6CEA71B85EC83AF5",

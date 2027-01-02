@@ -715,7 +715,6 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
             ended: along_banks[0].clone(),
             is_changing: false,
             pedal_before: 0.0,
-            ending: memory(step),
             along_banks,
             along,
             instrument,
@@ -1220,8 +1219,6 @@ struct Running<S, const PAIRS: usize, const CHANNELS: usize> {
     /// Memory for a control step: the strings that ring along, in the middle and at the sides, and what sets them in motion.
     aside: [Box<[S]>; 2],
     input: Box<[S]>,
-    /// The part of the force that is of notes which a change of pedal ends.
-    ending: Box<[S]>,
 }
 
 impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHANNELS> {
@@ -1388,27 +1385,22 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Node<S> for Running<S
             let here = self.offset..self.offset + piece.frames();
             let [from, to] = [here.start, here.end].map(|sample| self.place(sample));
             let (frames, step) = (to - from, self.step);
-            let ending = &mut self.ending[..frames];
-            ending.fill(S::ZERO);
             let (mut sounds, [first, second, silence]) =
                 self.sounds
-                    .compute(&self.voices, frames, |sound, _, sum, [one, more, most]| {
-                        sound.add_rest(sum, [&mut *one, more, most]);
-                        if sound.is_ending() {
-                            for (ending, one) in ending.iter_mut().zip(&*one) {
-                                *ending += *one;
-                            }
-                        }
+                    .compute(&self.voices, frames, |sound, _, sum, memory| {
+                        sound.add_rest(sum, memory);
                     });
-            let (force, heard) = sounds.split_at_mut(1);
-            let force = &*force[0];
+            let ([force, ending], heard) = sounds
+                .split_first_chunk_mut()
+                .expect("there are more channels");
+            let force = &**force;
             let input = &mut self.input[..frames];
             let pedal = piece.parameter(self.places.pedal).line(step);
             pedal.write(from, first);
             // What a change ends would otherwise set the strings in motion that ring for the new harmony.
             let lasting = force
                 .iter()
-                .zip(&*ending)
+                .zip(&**ending)
                 .map(|(force, ending)| *force - *ending);
             for ((input, force), pedal) in input.iter_mut().zip(lasting).zip(&*first) {
                 *input = force * *pedal;

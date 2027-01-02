@@ -344,7 +344,7 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
     }
 
     /// Whether a change of pedal ends the note.
-    pub(super) fn is_ending(&self) -> bool {
+    fn is_ending(&self) -> bool {
         self.dampers == Dampers::Ending
     }
 
@@ -689,17 +689,15 @@ impl Heard {
     }
 }
 
-/// The channels of a [`Sound`]: its force, what each microphone hears of that, and how much more there is of the highs.
+/// The channels of a [`Sound`]: its force, the same again if a change of pedal [ends](Sound::is_ending) it, what each microphone hears of that, and how much more there is of the highs.
 pub(super) const fn channels(pairs: usize) -> usize {
-    1 + 4 * pairs
+    2 + 4 * pairs
 }
 
 impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> for Sound<S, PAIRS> {
-    /// Leaves its force alone in the first memory.
     fn add_rest(&mut self, mut sum: [&mut [S]; CHANNELS], [force, ..]: [&mut [S]; 3]) {
         const { assert!(CHANNELS == channels(PAIRS)) };
-        let (middle, heard) = sum.split_at_mut(1);
-        let middle = &mut *middle[0];
+        let ([middle, ending], heard) = sum.split_first_chunk_mut().expect("there are more");
         let force = &mut force[..middle.len()];
         force.fill(S::ZERO);
         let waits = self.waits.min(force.len());
@@ -721,6 +719,11 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> f
         self.behind = ring(&mut self.groups[..self.used], self.behind, ringing);
         for (middle, force) in middle.iter_mut().zip(&*force) {
             *middle += *force;
+        }
+        if self.is_ending() {
+            for (ending, force) in ending.iter_mut().zip(&*force) {
+                *ending += *force;
+            }
         }
         self.reach(force, heard.split_at_mut(2 * PAIRS));
     }

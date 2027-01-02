@@ -749,6 +749,25 @@ fn after_a_change_of_pedal_the_old_harmony_is_gone() {
     }
 }
 
+/// A note that a change ends can have to give way meanwhile. Neither its fade nor an end that is computed at once sets
+/// the strings in motion that ring for the new harmony.
+#[test]
+fn old_notes_that_give_way_do_not_ring_with_the_new_harmony() {
+    // With more notes than voices and places to fade in, some of the old ones end at once.
+    for more in [1, 7] {
+        let sound = |pedal: &[(usize, f64)]| {
+            let old = [(1, 45.0), (2, 52.0)];
+            let old = old.map(|(id, key)| [(0, start(id, key, 1.0)), (SECOND / 5, end(id))]);
+            let silent = (10..10 + more).map(|id| (SECOND + 30, start(id, 72.0, 0.0)));
+            let notes: Vec<_> = old.into_iter().flatten().chain(silent).collect();
+            play_with_pedal(rig().set(piano::VOICES, 2), 2.5, &notes, pedal)
+        };
+        let change = [(0, 1.0), (SECOND, 0.0), (SECOND + 15, 1.0)];
+        let differs = mean(&without(&sound(&change), &sound(&change[..2])));
+        assert!(differs < -200.0, "{more}: {differs}");
+    }
+}
+
 /// Pianists lift the pedal a little or slowly to thin a sound, and that is followed as it is.
 #[test]
 fn only_a_jump_from_down_to_up_changes_the_pedal() {
