@@ -24,7 +24,8 @@ use tonemill_core::{AudioBuffer, AudioMut, ControlStep, Line, Sample, math};
 
 pub use crate::common::{IN, OUT};
 use crate::common::{
-    Steering, activity, count, hold, is_zero, samples, steps_per_second, toward_hertz,
+    Steering, activity, count, hold, is_zero, samples, share_of_step, steps_per_second,
+    toward_hertz,
 };
 use crate::dynamics::{Follower, MEAN_TIME, Pace, Threshold, kept};
 use crate::tools::{
@@ -150,7 +151,8 @@ impl Choice for Kind {
 /// Bands move without clicks. One that is switched, or gets another kind, fades for 10 ms, while the
 /// old and the new one run side by side. One whose
 /// values leap goes there as fast as sound can follow. For ten octaves it takes about 50 ms, and up to
-/// 0.2 seconds with the highest `q`.
+/// 0.2 seconds with the highest `q`. In a session with longer control steps than
+/// [usual](ControlStep::for_rate) it takes longer by as much.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Equalizer;
 
@@ -360,6 +362,7 @@ impl<S: Sample> MakeNode<S> for Equalizer {
             steering,
             output: start.place(OUT)?,
             bands: (0..settings.bands).map(band).collect::<Result<_, _>>()?,
+            most: Most::new(session),
             is_settled: false,
             is_sound_silent: true,
             is_input_zero: true,
@@ -377,6 +380,7 @@ struct Running<S> {
     steering: Steering,
     output: Place<AudioOutput>,
     bands: Box<[Band]>,
+    most: Most,
     /// Whether all bands stay as they are until something moves them.
     is_settled: bool,
     /// Whether nothing of the sound is left: silence came in for a whole control step, and no filter
@@ -397,7 +401,7 @@ impl<S: Sample> Node<S> for Running<S> {
         }
         self.is_settled = true;
         for band in &mut self.bands {
-            self.is_settled &= band.begin(controls, self.is_sound_silent);
+            self.is_settled &= band.begin(controls, &self.most, self.is_sound_silent);
         }
     }
 
@@ -512,17 +516,36 @@ struct Shape {
     gain: f64,
 }
 
+/// How far a band goes in a control step.
+#[derive(Debug, Clone, Copy)]
+struct Most {
+    share_of_step: f64,
+    /// A factor, and decibels.
+    q: f64,
+    gain: f64,
+}
+
+impl Most {
+    fn new(session: &Session) -> Self {
+        let share_of_step = share_of_step(session.rate(), session.step());
+        Self {
+            share_of_step,
+            q: math::powf(1.06, share_of_step),
+            gain: 3.0 * share_of_step,
+        }
+    }
+}
+
 impl Shape {
     /// Goes toward another one as far as sound can follow within a control step.
     ///
     /// All limits hold ticks as low as that of [`toward_hertz`] does. A gain moves by up to 3 dB, as
     /// one of a [`gain`](crate::basic::gain) does that is sent there quickly.
-    fn toward(self, other: Self) -> Self {
-        const OF_Q: f64 = 1.06;
+    fn toward(self, other: Self, most: &Most) -> Self {
         Self {
-            hertz: toward_hertz(self.hertz, other.hertz, self.q),
-            q: math::clamp(other.q, self.q / OF_Q, self.q * OF_Q),
-            gain: math::clamp(other.gain, self.gain - 3.0, self.gain + 3.0),
+            hertz: toward_hertz(self.hertz, other.hertz, self.q, most.share_of_step),
+            q: math::clamp(other.q, self.q / most.q, self.q * most.q),
+            gain: math::clamp(other.gain, self.gain - most.gain, self.gain + most.gain),
         }
     }
 
@@ -610,7 +633,12 @@ impl Band {
     /// core left the node out while it was silent and a parameter moved.
     ///
     /// Tells whether it has arrived where its parameters lead, and stays there while they do not move.
-    fn begin<S: Sample>(&mut self, controls: &Controls<'_, S>, is_sound_silent: bool) -> bool {
+    fn begin<S: Sample>(
+        &mut self,
+        controls: &Controls<'_, S>,
+        most: &Most,
+        is_sound_silent: bool,
+    ) -> bool {
         let parameters = &self.parameters;
         let is_on = controls.parameter(parameters.on).now;
         let wanted = is_on.then(|| controls.parameter(parameters.kind).now);
@@ -664,7 +692,7 @@ impl Band {
         } else {
             self.shape
         };
-        self.shape = before.toward(wanted);
+        self.shape = before.toward(wanted, most);
         for (index, stages) in self.stages.iter_mut().enumerate() {
             let kind = if index == self.fade.to { new } else { old };
             let ways = |shape: Shape| kind.map_or([None; 2], |kind| shape.stages(kind));

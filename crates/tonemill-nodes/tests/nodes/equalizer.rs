@@ -10,7 +10,7 @@ use tonemill_core::nodes::{self, loop_delay};
 use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
-use tonemill_core::{Audio, AudioMut, Flicks, Layout, Sample, SampleRate, math};
+use tonemill_core::{Audio, AudioMut, ControlStep, Flicks, Layout, Sample, SampleRate, math};
 use tonemill_nodes::equalizer::{self, Equalizer, Kind};
 use tonemill_nodes::tools::{Band, FilterKind};
 use tonemill_nodes::{basic, compressor};
@@ -699,6 +699,52 @@ fn a_band_that_leaps_soon_arrives() {
     for (from, to, expected) in [(0.5, 4.0, narrow), (4.0, 0.5, wide)] {
         let level = level(2_000, (1_000.0, from), (1_000.0, to));
         assert!((level - expected).abs() < 0.2, "{from} to {to}: {level} dB");
+    }
+}
+
+/// A short control step brings a leap no sooner, as it would tick then.
+#[test]
+fn a_band_that_leaps_takes_as_long_in_a_short_control_step() {
+    const LENGTH: usize = 512;
+    for (hz, step) in [
+        (48_000, 1),
+        (48_000, 8),
+        (48_000, 32),
+        (44_100, 32),
+        (192_000, 4),
+        (192_000, 128),
+        (8_000, 8),
+    ] {
+        let session = Session::new(rate(hz));
+        let session = session.with_step(ControlStep::new(step).expect("a power of two"));
+        let band = Rig::<f64>::in_session::<Equalizer>(session, Layout::mono())
+            .set(equalizer::BANDS, 1)
+            .with(equalizer::GAIN, Decibels(12.0))
+            .with(equalizer::FREQUENCY, Hertz(50.0));
+        // Five octaves, which end at the pitch that sounds.
+        let samples = (hz as usize).next_multiple_of(LENGTH);
+        let sound = [(0..samples)
+            .map(|place| 0.1 * math::sin(TAU * 1_600.0 * number(place) / f64::from(hz)))
+            .collect::<Vec<_>>()];
+        let at = (samples / 2).next_multiple_of(LENGTH);
+        let heard = band.run_with(&[&sound, &sound], |number, time, control| {
+            if number * band.step() == at {
+                let sent = control.send_value(NODE, equalizer::FREQUENCY, time, Hertz(1_600.0));
+                sent.expect("it fits");
+            }
+        });
+        let level = |ms: usize| {
+            let from = at + ms * hz as usize / 1_000;
+            let sound = &heard.sound[0][from..from + hz as usize / 200];
+            let power = sound.iter().map(|one| one * one).sum::<f64>() / number(sound.len());
+            db((2.0 * power).sqrt() / 0.1)
+        };
+        let (soon, late) = (level(5), level(50));
+        assert!(soon < 8.0, "{hz} Hz, steps of {step}: {soon} dB");
+        assert!(
+            (late - 12.0).abs() < 0.2,
+            "{hz} Hz, steps of {step}: {late} dB"
+        );
     }
 }
 

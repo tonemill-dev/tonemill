@@ -27,7 +27,7 @@ use tonemill_core::{Layout, Sample, math};
 
 use self::gusts::{Gusts, Kind, Strength};
 pub use crate::common::OUT;
-use crate::common::{level, ratio, steps_per_second, toward_hertz};
+use crate::common::{level, ratio, share_of_step, steps_per_second, toward_hertz};
 use crate::tools::{MovingNoise, Swings, Tint};
 
 /// The name of the type.
@@ -255,6 +255,7 @@ impl<S: Sample> MakeNode<S> for Noise {
             strength: Strength::default(),
             gains: [0.0; 2],
             step_seconds: 1.0 / steps_per_second(session),
+            share_of_step: share_of_step(session.rate(), session.step()),
             swings: Swings::default(),
             noise: MovingNoise::<S>::new(session.rate(), session.step()),
         })
@@ -286,6 +287,7 @@ struct Running<S> {
     gains: [f64; 2],
     /// The length of a control step.
     step_seconds: f64,
+    share_of_step: f64,
     swings: Swings,
     noise: MovingNoise<S>,
 }
@@ -374,7 +376,7 @@ impl<S: Sample> Node<S> for Running<S> {
             *cut = if is_silent {
                 wanted
             } else {
-                toward_hertz(*cut, wanted, SOFT)
+                toward_hertz(*cut, wanted, SOFT, self.share_of_step)
             };
         }
         let tint = Tint {

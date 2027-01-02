@@ -355,14 +355,25 @@ pub(crate) fn line<S: Sample>(ends: [f64; 2], step: ControlStep) -> Line<S> {
     Line::new(before, now, step)
 }
 
+/// How much of the way that a leap may go in a control step is left for one of this length: all in one that is as
+/// long as usual or longer, and less in a shorter one, so that the leap takes the same time.
+///
+/// In a longer one it goes no further, as a filter would tick on so long a way in one line.
+pub(crate) fn share_of_step(rate: SampleRate, step: ControlStep) -> f64 {
+    math::min(
+        number(step.samples()) / number(ControlStep::for_rate(rate).samples()),
+        1.0,
+    )
+}
+
 /// Goes from one frequency of a filter toward another one, as far as sound can follow within a
-/// control step.
+/// control step that has this share of it, as [`share_of_step`] says.
 ///
 /// A filter that leaps further reaches its end almost within a sample, and what it raises or takes
 /// away ticks. This limit holds that below -50 dB for low sound at -4.5 dB, measured above 4 kHz.
 /// The narrower a filter is, the sooner it has passed a tone, so it has to move slower.
-pub(crate) fn toward_hertz(from: f64, wanted: f64, q: f64) -> f64 {
-    let most = math::exp(math::min(0.08 / q.sqrt(), 0.16));
+pub(crate) fn toward_hertz(from: f64, wanted: f64, q: f64, share_of_step: f64) -> f64 {
+    let most = math::exp(math::min(0.08 / q.sqrt(), 0.16) * share_of_step);
     math::clamp(wanted, from / most, from * most)
 }
 
@@ -376,6 +387,7 @@ pub(crate) struct Cut {
     kind: FilterKind,
     /// Where it is at the end of the control step.
     hertz: f64,
+    share_of_step: f64,
     band: MovingBand,
     filter: Filter,
     share: Gliding,
@@ -388,6 +400,7 @@ impl Cut {
         Self {
             kind,
             hertz: band.hertz,
+            share_of_step: share_of_step(session.rate(), session.step()),
             band: MovingBand::new(band, session.rate(), session.step()),
             filter: Filter::new(channels),
             share: Gliding::default(),
@@ -403,7 +416,7 @@ impl Cut {
         }
         self.share.begin(share, most);
         let before = Band::cut(self.kind, self.hertz);
-        self.hertz = toward_hertz(before.hertz, wanted, before.q);
+        self.hertz = toward_hertz(before.hertz, wanted, before.q, self.share_of_step);
         if !self.share.stands_at(0.0) {
             self.band.begin(before, Band::cut(self.kind, self.hertz));
         }
