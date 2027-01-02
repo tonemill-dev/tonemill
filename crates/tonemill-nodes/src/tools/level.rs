@@ -519,7 +519,8 @@ fn crest_near<S: Sample>(points: &[S]) -> S {
     let bend = before - point - point + after;
     let slope = after - before;
     if farthest & (bend != S::ZERO) {
-        (point - slope * slope / (S::from_f64(8.0) * bend)).abs()
+        // The square of a slope has no number where sound is close to the largest one.
+        (point - slope * (slope / (S::from_f64(8.0) * bend))).abs()
     } else {
         point.abs()
     }

@@ -2,11 +2,11 @@
 
 use std::f64::consts::TAU;
 
-use tonemill_core::math;
 use tonemill_core::profile::Fidelity;
+use tonemill_core::{Sample, math};
 use tonemill_nodes::tools::{MeanLevel, Memory, PeakLevel, TruePeak};
 
-use crate::support::{STEP, db, noise, number, rate};
+use crate::support::{STEP, db, noise, number, rate, sine};
 
 const RATES: [u32; 4] = [8_000, 44_100, 48_000, 192_000];
 
@@ -227,7 +227,7 @@ fn true_peaks_between_samples_are_found() {
                 let phase = TAU * number(phase) / 160.0;
                 let sound: Vec<f32> = (0..400)
                     .map(|place| math::sin(TAU * tone / 2.0 * number(place) + phase))
-                    .map(tonemill_core::Sample::from_f64)
+                    .map(Sample::from_f64)
                     .collect();
                 let mut meter = TruePeak::new(1, fidelity);
                 let mut peaks = vec![0.0; 400];
@@ -326,5 +326,20 @@ fn a_faint_sound_is_measured_as_a_loud_one_is() {
     };
     for (place, (loud, faint)) in levels(1.0).into_iter().zip(levels(1e-9)).enumerate() {
         assert!((loud - faint).abs() < 1e-5, "{place}: {loud}, {faint}");
+    }
+}
+
+#[test]
+fn the_crest_of_the_loudest_sound_has_a_level() {
+    let peak = |loud: f32| {
+        let sound: [f32; 256] =
+            std::array::from_fn(|place| loud * f32::from_f64(sine(21, 256, place)));
+        let mut levels = [0.0; 256];
+        TruePeak::new(1, Fidelity::Full).process([&sound[..]], &mut levels);
+        f64::from(levels.into_iter().fold(0.0, math::max) / loud)
+    };
+    let usual = peak(1.0);
+    for loud in [1e19, 1e30, 0.1 * f32::MAX] {
+        assert!((peak(loud) - usual).abs() < 1e-5, "{loud}: {}", peak(loud));
     }
 }
