@@ -69,9 +69,10 @@ pub const LEVEL: Key<Decibels> = Key::new("level");
 /// sound keeps the places that it has.
 ///
 /// On the way to a side, what is on the other one comes along. Sound from the centre keeps its power,
-/// as in a [`pan`](crate::basic::pan) with its usual law. Sound that is on one side only gets up to
-/// 3 dB quieter, and what differs between the sides gets lost: at a side, both are added up, and sound
-/// that is opposite on them is gone.
+/// as in a [`pan`](crate::basic::pan) with its usual law. Sound that is on one side only is 3 dB
+/// quieter when the tap is at a side, whichever it is. On the way to the other side it gets quieter than
+/// that, by up to 4.2 dB. What differs between the sides gets lost: at a side, both are added up, and
+/// sound that is opposite on them is gone.
 ///
 /// In mono it does nothing.
 pub const PAN: Key<Plain> = Key::new("pan");
