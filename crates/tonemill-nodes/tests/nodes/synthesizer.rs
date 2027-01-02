@@ -730,6 +730,36 @@ fn what_comes_at_one_sample_counts_once_in_legato() {
     }
 }
 
+/// What pressure did to the note before fades as smoothly when a fast filter envelope cuts the control step
+/// into parts.
+#[test]
+fn what_a_note_leaves_fades_smoothly_under_a_fast_envelope() {
+    let hz = 48_000;
+    for samples in [32, 256] {
+        let step = ControlStep::new(samples).expect("a power of two");
+        let session = Session::new(rate(hz)).with_step(step);
+        let rig = bare(Rig::in_session::<Synthesizer>(session, Layout::mono()))
+            .with(synth::WAVE, Waveform::Sine)
+            .with(synth::MODE, VoiceMode::Legato)
+            .with(synth::PRESSURE_TO_LEVEL, Decibels(24.0))
+            .with(synth::FILTER, Filtering::Low)
+            .with(synth::CUTOFF, Hertz(20_000.0))
+            .with(synth::RESONANCE, Ratio(0.0))
+            .with(synth::FILTER_ATTACK, Seconds(0.02))
+            .with(synth::FILTER_DECAY, Seconds(0.001))
+            .with(synth::FILTER_SUSTAIN, Ratio(0.0))
+            .play([
+                (0, start(1, 57.0, 1.0)),
+                (0, change(1, NoteChange::Pressure(Amount::ONE))),
+                (768, start(2, 57.0, 1.0)),
+            ]);
+        let sound = listen(&rig, 9_600).swap_remove(0);
+        let tick = tick(&sound, hz, 480);
+        // The fade begins with a corner, which is all that is left.
+        assert!(tick < -55.0, "{samples}: {tick}");
+    }
+}
+
 /// A thousand notes at once sound as those that are left of them, and end with them.
 #[test]
 fn a_thousand_notes_at_once_are_no_more_than_the_voices() {
