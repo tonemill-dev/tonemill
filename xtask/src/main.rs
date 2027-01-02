@@ -11,13 +11,14 @@ mod run;
 mod sizes;
 #[cfg(test)]
 mod trial;
+mod weekly;
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread::available_parallelism;
 
-use parts::{OTHERS, PARTS, Part, find};
+use parts::{OTHERS, PARTS, Part, WEEKLY, find};
 
 const USAGE: &str = "\
 cargo xtask check                    all checks of a pull request
@@ -90,7 +91,7 @@ fn main() -> ExitCode {
                 eprintln!("  {:16} {}", part.name, part.about);
             }
             eprintln!("\nOnly by name:");
-            for part in &OTHERS {
+            for part in OTHERS.iter().chain(&WEEKLY) {
                 eprintln!("  {:16} {}", part.name, part.about);
             }
             ExitCode::FAILURE

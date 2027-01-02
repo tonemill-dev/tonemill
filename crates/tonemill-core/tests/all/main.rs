@@ -1,5 +1,8 @@
 //! What the core promises, tested from outside.
 
+// For the part `sanitizer` of the checks, which a compiler of the night builds.
+#![cfg_attr(tonemill_sanitizer, feature(sanitize))]
+
 mod allocations;
 mod chance;
 mod control;

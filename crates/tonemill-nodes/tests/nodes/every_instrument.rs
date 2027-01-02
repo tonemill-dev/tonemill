@@ -21,7 +21,7 @@ use tonemill_nodes::synthesizer::{self, Synthesizer};
 use tonemill_nodes::tuned_noise::{self, TunedNoise};
 
 use crate::every_node::{bits, differs, digest, sessions, slices, sounds};
-use crate::rig::{NODE, Rig, Way, chance};
+use crate::rig::{NODE, Rig, Way, chance, measure_memory};
 use crate::support::noise;
 
 type Case<S> = (&'static str, fn(Session) -> Rig<S>);
@@ -319,7 +319,7 @@ fn nothing_takes_memory() {
     for (name, make) in instruments::<f32>() {
         let mut taken = (0, 0);
         let measure = |compute: &mut dyn FnMut()| {
-            let info = allocation_counter::measure(compute);
+            let info = measure_memory(compute);
             taken = (taken.0 + info.count_total, taken.1 + info.count_current);
         };
         let rig = make(session.clone()).moved().steps(192);

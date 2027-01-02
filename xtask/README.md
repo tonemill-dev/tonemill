@@ -10,11 +10,12 @@
 | `src/coverage.rs`, `coverage.txt` | The part `coverage`: how many lines of each file the tests have to run. `.config/nextest.toml` has the tests that it leaves out |
 | `src/breaks.rs` | The part `breaks`: whether a pull request breaks something for users although its title has no `!`. `.github/workflows/title.yml` runs it, also when only the title or the description changes |
 | `src/trial.rs` | For tests only: a folder that goes away, in which Git can commit |
+| `src/weekly.rs` | The parts `faults-on-purpose` and `speed` of `.github/workflows/weekly.yml` |
 | `src/lists.rs` | The parts `forbidden` and `examples` |
 | `src/sizes.rs`, `sizes.txt` | How large the WASM programs of the pages may be, and what to do when one is larger |
 
 What needs care here:
 
-- A check that is added needs an entry in `PARTS` and a step in `.github/workflows/ci.yml`. In `OTHERS` is what runs only when it is named, as `.github/workflows/daily.yml` does.
+- A check that is added needs an entry in `PARTS` and a step in `.github/workflows/ci.yml`. In `OTHERS` is what runs only when it is named, as `.github/workflows/daily.yml` does, and in `WEEKLY` what takes hours or needs a compiler of the night.
 - Everything depends on the standard library alone, so that each job of CI builds it within moments.
 - The part `instructions` looks at paths in backticks, links, skills, names of crates, tests and examples after `cargo`, and scripts after `npm run`. A path counts as found when it is there from any folder on, so `src/lib.rs` always is. Whether a sentence is true, nothing checks. Each fact therefore belongs in one place, to which the others point.

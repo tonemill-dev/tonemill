@@ -815,7 +815,10 @@ impl Case {
             if frames == 0 {
                 return player;
             }
-            compute(&mut audio, frames, &mut player);
+            player.device.make_room(frames);
+            // Sending takes memory, so this is not a call that the real-time sanitizer could watch.
+            compute(|| audio.compute(frames, &mut player));
+            player.device.keep_what_came();
             player.device.first += frames;
         }
         panic!("there are no calls")
@@ -951,7 +954,9 @@ struct Known {
 
 impl<S: Sample> Player<'_, S> {
     fn compute(&mut self, frames: usize) {
-        compute(&mut self.audio, frames, &mut self.device);
+        self.device.make_room(frames);
+        compute(|| compute_in_real_time(&mut self.audio, frames, &mut self.device));
+        self.device.keep_what_came();
         self.device.first += frames;
     }
 
@@ -1188,14 +1193,24 @@ fn send_message<S: Sample>(
     }
 }
 
-/// Computes so many samples in one call, which must not allocate or free anything.
-fn compute<S: Sample>(audio: &mut AudioSide<S>, frames: usize, device: &mut impl AudioIo<S>) {
+/// The call that an application makes from its audio thread. The real-time sanitizer, where it is built
+/// in, ends the program when anything in here could wait.
+#[cfg_attr(tonemill_sanitizer, sanitize(realtime = "nonblocking"))]
+fn compute_in_real_time<S: Sample>(
+    audio: &mut AudioSide<S>,
+    frames: usize,
+    device: &mut impl AudioIo<S>,
+) {
+    audio.compute(frames, device);
+}
+
+/// Makes one call of the audio side, which must not allocate or free anything.
+fn compute(call: impl FnOnce()) {
     // The counter has to come to its end after a panic too, of which there are many while a failure
     // is made smaller.
     let mut done = Ok(());
     let used = allocation_counter::measure(|| {
-        let compute = AssertUnwindSafe(|| audio.compute(frames, device));
-        done = catch_unwind(compute);
+        done = catch_unwind(AssertUnwindSafe(call));
     });
     done.unwrap_or_else(|panic| resume_unwind(panic));
     // `free` is counted by neither of the others if as much was taken.
@@ -1304,11 +1319,22 @@ fn renewed(edit: &Edit, before: &Graph, after: &Graph) -> Vec<NodeId> {
     changed.map(|(id, _)| id).collect()
 }
 
+/// A stretch of sound that came for a sink.
+struct Part {
+    sink: NodeId,
+    first: usize,
+    frames: usize,
+    channels: usize,
+}
+
 /// What an application with a sound card does, which here has all of its sound in memory.
 struct Device<S> {
     /// The first sample of the present call.
     first: usize,
     sinks: Sounds<S>,
+    /// What the present call has given to sinks, and its samples, one channel after the other.
+    came: Vec<Part>,
+    came_samples: Vec<S>,
     conditions: Vec<Condition>,
     /// How many there are.
     samples: usize,
@@ -1321,10 +1347,35 @@ impl<S: Sample> Device<S> {
         Self {
             first: 0,
             sinks: BTreeMap::new(),
+            came: Vec::new(),
+            came_samples: Vec::new(),
             conditions: Vec::new(),
             samples,
             is_quiet,
         }
+    }
+
+    /// Takes the memory for what comes in the next call, where taking any would be a fault.
+    fn make_room(&mut self, frames: usize) {
+        // More than a few sinks can give, of eight channels at most, even sample by sample.
+        self.came.reserve(16 * frames);
+        self.came_samples.reserve(128 * frames);
+    }
+
+    fn keep_what_came(&mut self) {
+        let mut samples = self.came_samples.iter();
+        for part in &self.came {
+            let channels = self.sinks.entry((part.sink, part.channels)).or_default();
+            channels.resize_with(part.channels, || vec![S::ZERO; self.samples]);
+            for all in channels {
+                let sums = &mut all[part.first..][..part.frames];
+                for (sum, sample) in sums.iter_mut().zip(&mut samples) {
+                    *sum += *sample;
+                }
+            }
+        }
+        self.came.clear();
+        self.came_samples.clear();
     }
 }
 
@@ -1363,18 +1414,14 @@ impl<S: Sample> AudioIo<S> for Device<S> {
     }
 
     fn write(&mut self, sink: NodeId, first: usize, sound: Audio<'_, S>) {
-        let first = self.first + first;
-        let count = sound.channels().len();
-        // The counter of allocations is not to see what only the test needs.
-        allocation_counter::opt_out(|| {
-            let channels = self.sinks.entry((sink, count)).or_default();
-            channels.resize(count, vec![S::ZERO; self.samples]);
+        self.came.push(Part {
+            sink,
+            first: self.first + first,
+            frames: sound.frames(),
+            channels: sound.channels().len(),
         });
-        let channels = self.sinks.get_mut(&(sink, count)).expect("it was added");
-        for (all, samples) in channels.iter_mut().zip(sound.channels()) {
-            for (sum, sample) in all[first..].iter_mut().zip(samples) {
-                *sum += *sample;
-            }
+        for samples in sound.channels() {
+            self.came_samples.extend_from_slice(samples);
         }
     }
 }

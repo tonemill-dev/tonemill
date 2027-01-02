@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::{breaks, coverage, lists, names, sizes};
+use crate::{breaks, coverage, lists, names, sizes, weekly};
 
 /// One check. It can run alone, and beside all others.
 #[derive(Debug)]
@@ -213,8 +213,83 @@ pub(crate) static OTHERS: [Part; 4] = [
     },
 ];
 
+/// The sanitizer of the compiler only comes with the compiler of a certain night, which has to be one
+/// that is known to work: no release goes out without this check.
+const SANITIZER: &[(&str, &str)] = &[
+    ("RUSTFLAGS", "-Zsanitizer=realtime --cfg tonemill_sanitizer"),
+    ("PROPTEST_CASES", "2000"),
+];
+
+const RANDOM: &[(&str, &str)] = &[
+    ("PROPTEST_CASES", "40000"),
+    ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true"),
+];
+const RANDOM_EDITS: &[(&str, &str)] = &[
+    ("TONEMILL_RANDOM", "edits"),
+    ("PROPTEST_CASES", "40000"),
+    ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true"),
+];
+
+/// What `.github/workflows/weekly.yml` runs.
+pub(crate) static WEEKLY: [Part; 6] = [
+    Part {
+        name: "sanitizer",
+        about: "nothing on the audio side waits or asks the system for something",
+        steps: &[
+            run_with(
+                SANITIZER,
+                "rustup run --install nightly-2026-12-28 cargo test -p tonemill-core --test all --locked --target host-tuple -- random::",
+            ),
+            run_with(
+                SANITIZER,
+                "rustup run --install nightly-2026-12-28 cargo test -p tonemill-nodes --test nodes --locked --target host-tuple -- control::nothing_takes_memory every_instrument::nothing_takes_memory every_node::nothing_takes_memory",
+            ),
+        ],
+    },
+    // `crates/tonemill-core/tests/README.md` says what the two kinds of weights are for.
+    Part {
+        name: "random-tests",
+        about: "random graphs, edits and loops, 40,000 of each",
+        steps: &[
+            run_with(
+                RANDOM,
+                "cargo test --release -p tonemill-core --test all --locked -- random:: loops::",
+            ),
+            run_with(
+                RANDOM_EDITS,
+                "cargo test --release -p tonemill-core --test all --locked -- random::",
+            ),
+        ],
+    },
+    Part {
+        name: "faults-on-purpose",
+        about: "a test notices when the code is changed, for a share of all changes",
+        steps: &[Step::Look(weekly::faults_on_purpose)],
+    },
+    Part {
+        name: "lowest-versions",
+        about: "the crates build with the lowest versions of dependencies that they ask for",
+        steps: &[run(
+            "cargo minimal-versions check --workspace --direct --all-features",
+        )],
+    },
+    Part {
+        name: "advisories",
+        about: "known weaknesses of dependencies",
+        steps: &[run(
+            "cargo deny --workspace --all-features --locked check advisories",
+        )],
+    },
+    Part {
+        name: "speed",
+        about: "no node takes a tenth longer than in the last release",
+        steps: &[Step::Look(weekly::speed)],
+    },
+];
+
 pub(crate) fn find(name: &str) -> Option<&'static Part> {
-    PARTS.iter().chain(&OTHERS).find(|part| part.name == name)
+    let mut parts = PARTS.iter().chain(&OTHERS).chain(&WEEKLY);
+    parts.find(|part| part.name == name)
 }
 
 #[cfg(test)]
@@ -254,6 +329,14 @@ mod tests {
         let workflow = include_str!("../../.github/workflows/daily.yml");
         assert_eq!(in_workflow(workflow), ["all-wasm-tests", "tests"]);
         assert!(workflow.contains("runner: [ubuntu-latest, ubuntu-24.04-arm]"));
+    }
+
+    #[test]
+    fn what_takes_long_runs_once_a_week() {
+        let workflow = include_str!("../../.github/workflows/weekly.yml");
+        let mut expected: Vec<_> = WEEKLY.iter().map(|part| part.name).collect();
+        expected.sort_unstable();
+        assert_eq!(in_workflow(workflow), expected);
     }
 
     #[test]

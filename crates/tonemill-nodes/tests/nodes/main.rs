@@ -1,5 +1,8 @@
 //! What the nodes promise, measured through a graph.
 
+// For the part `sanitizer` of the checks, which a compiler of the night builds.
+#![cfg_attr(tonemill_sanitizer, feature(sanitize))]
+
 mod additive;
 mod basic;
 mod chance;
