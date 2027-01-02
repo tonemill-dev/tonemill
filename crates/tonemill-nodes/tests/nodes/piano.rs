@@ -1165,6 +1165,25 @@ fn the_other_strings_go_with_the_piano() {
     assert!(later < -10.0, "{later}");
 }
 
+/// Strings that ring along have no place above half the sample rate. There they would sound at another pitch.
+#[test]
+fn strings_beyond_the_sample_rate_do_not_ring_along() {
+    let left = |hz: u32, key| {
+        let rig = at_rate::<f64>(hz)
+            .with(piano::TUNING, Semitones(24.0))
+            .with(piano::DAMPING, Ratio(1.0));
+        let at = |seconds: f64| whole(seconds * f64::from(hz));
+        let steps = at(1.0) / rig.step();
+        let notes = [(0, start(1, key, 0.8)), (at(0.1), end(1))];
+        let heard = rig.steps(steps).play(notes).run(&[]);
+        mean(&heard.sound[0][at(0.6)..at(0.9)])
+    };
+    for key in [43.5, 44.33, 45.5] {
+        let [low, usual] = [8_000, HZ].map(|hz| left(hz, key));
+        assert!(low < usual + 6.0, "{key}: {low}, {usual}");
+    }
+}
+
 /// One can turn them up and down alone, also while they ring, and down to nothing.
 #[test]
 fn the_other_strings_have_a_level() {

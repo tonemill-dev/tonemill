@@ -5,7 +5,7 @@ use std::ops::Range;
 use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
 
 use super::Now;
-use super::board::{highest, turn};
+use super::board::{GONE, highest, turn};
 use super::four::{BLOCK, Four, LANES, Lanes, Points};
 use super::microphones::{Delay, Microphones, Pace, Past};
 use super::numbers;
@@ -51,8 +51,6 @@ impl Motion {
     /// How a tone turns with each sample, if its level grows by so many times *e* in a second beside
     /// its loss.
     fn turn(&self, part: &Part, grows: f64, rate: SampleRate) -> Point {
-        /// How fast something ends that is bent beyond what the piano has.
-        const GONE: f64 = 2_000.0;
         let hertz = part.ratio * self.hertz;
         let gone = if hertz > highest(rate) { GONE } else { 0.0 };
         let damped = self.damped * (1.0 + hertz / numbers::RELEASE_DARKENS);

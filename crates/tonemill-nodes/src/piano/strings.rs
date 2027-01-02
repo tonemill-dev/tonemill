@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tonemill_core::{Sample, SampleRate, math};
 
-use super::board::{Bank, Board, Crossing, Tone, highest, turn};
+use super::board::{Bank, Board, Crossing, GONE, Tone, highest, turn};
 use super::even::{ALWAYS, Evens};
 use super::four::{Four, Points};
 use super::numbers::Body;
@@ -270,7 +270,13 @@ impl Along {
         let (damped, open) = self.strings.split_at(self.damped);
         [damped, open][which].iter().map(move |(pitch, loss)| {
             let here = pitch + tuned.tuning + wider(*pitch, tuned.stretch);
-            turn(hertz(here), loss / tuned.decay, rate)
+            let (hertz, highest) = (hertz(here), highest(rate));
+            if hertz > highest {
+                // Half the sample rate can be just above, and beyond that it would sound at another pitch.
+                turn(highest, GONE, rate)
+            } else {
+                turn(hertz, loss / tuned.decay, rate)
+            }
         })
     }
 

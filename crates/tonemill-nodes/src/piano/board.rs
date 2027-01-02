@@ -21,6 +21,9 @@ pub(super) fn highest(rate: SampleRate) -> f64 {
     math::min(9_500.0, 0.45 * f64::from(rate.hz()))
 }
 
+/// How often in a second a tone falls to 37% that is tuned or bent beyond that.
+pub(super) const GONE: f64 = 2_000.0;
+
 /// Many tones that sounds set in motion, and that fade by themselves.
 ///
 /// They are heard at two microphones. If there is a second sound, each microphone hears what one of them gives.
