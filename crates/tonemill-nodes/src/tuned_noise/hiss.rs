@@ -3,7 +3,7 @@
 use tonemill_core::chance::Chance;
 use tonemill_core::{ControlStep, Line, Sample, SampleRate};
 
-use crate::common::{Following, toward_hertz};
+use crate::common::{Following, share_of_step, toward_hertz};
 use crate::tools::{Band, Filter, FilterKind, Memory, MovingBand, level_in, white};
 
 /// How narrow the cut is.
@@ -18,6 +18,7 @@ pub(super) struct Hiss {
     even: f64,
     /// Where the cut is at the end of the control step, in hertz.
     hertz: f64,
+    share_of_step: f64,
     cut: MovingBand,
     filter: Filter,
     /// At both ends of the control step: the level, and how much of its own noise each side has and of that
@@ -33,6 +34,7 @@ impl Hiss {
             following: Following::new(rate, step),
             even: (f64::from(rate.hz()) / 48_000.0).sqrt(),
             hertz: 0.0,
+            share_of_step: share_of_step(rate, step),
             cut: MovingBand::new(cut(1_000.0), rate, step),
             filter: Filter::new(2),
             levels: [0.0; 2],
@@ -61,7 +63,7 @@ impl Hiss {
         let next = |side: usize| self.following.go(last[side], shares[side], false);
         self.shares = [last, std::array::from_fn(next)];
         let before = self.hertz;
-        self.hertz = toward_hertz(before, hertz, FLAT);
+        self.hertz = toward_hertz(before, hertz, FLAT, self.share_of_step);
         if level > 0.0 {
             // The cut may still be on its way, and lets as much through as fits where it is.
             self.levels[1] = self.even * level_in([0.0, self.hertz], level);

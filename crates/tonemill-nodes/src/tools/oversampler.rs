@@ -86,6 +86,9 @@ pub enum PhaseResponse {
     ///
     /// This is for effects. A sound that did not go through the filters, within the effect or on
     /// another way through the graph, can wait for as long, and both then line up.
+    ///
+    /// Its filters add samples up before they weigh them. So sound above a tenth of the largest
+    /// number of its type can come out as something that is no number.
     Linear,
     /// Each frequency as little as such a filter can, highs more than lows, with a latency of 0. At
     /// 48 kHz the way down takes 0.04 to 0.07 ms up to 10 kHz and 0.16 ms at 20 kHz, and the way up

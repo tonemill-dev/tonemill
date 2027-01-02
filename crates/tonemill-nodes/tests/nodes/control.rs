@@ -706,6 +706,13 @@ fn the_largest_values_leave_numbers() {
         let sum = rig.steps(4).run(&[]).cv[0][3];
         assert_eq!(sum, math::clamp(2.0 * value, -most, most));
     }
+    // Silence wins over any level, also where the sum of the others has no number.
+    let rig = Rig::<f64>::in_session::<MixCv>(session.clone(), layout.clone())
+        .set(mix::UNIT, Unit::Decibels)
+        .give(mix::IN.at(0), f64::MAX)
+        .give(mix::IN.at(1), f64::MAX)
+        .give(mix::IN.at(2), f64::NEG_INFINITY);
+    assert_eq!(rig.steps(4).run(&[]).cv[0][3], f64::NEG_INFINITY);
     for value in extremes {
         let rig = Rig::<f32>::in_session::<CvToAudio>(session.clone(), layout.clone());
         rig.give(cv_to_audio::IN, value).steps(4).run(&[]);

@@ -365,7 +365,7 @@ impl<S: Sample> MakeNode<S> for Reverb {
                 width: start.place(WIDTH)?,
                 mix: start.place(MIX)?,
             },
-            pace: Pace::new(session),
+            pace: Pace::new(1.0 / steps_per_second(session)),
             cuts: [FilterKind::LowCut, FilterKind::HighCut]
                 .map(|kind| Cut::new(kind, channels, session)),
             room: settings.echo_lines.room(layout, session),
@@ -425,7 +425,7 @@ const START: Character = Character {
     high_crossover: 4_000.0,
 };
 
-/// How far the parameters go in a control step.
+/// How far the parameters go in a control step, or in a part of it.
 ///
 /// Sound that is under way in the room gets louder or quieter at once when one of them leaps, which
 /// ticks. So a share takes 20 ms from one end to the other, and all others 10 ms for each octave.
@@ -436,8 +436,7 @@ struct Pace {
 }
 
 impl Pace {
-    fn new(session: &Session) -> Self {
-        let seconds = 1.0 / steps_per_second(session);
+    fn new(seconds: f64) -> Self {
         Self {
             share: seconds / 0.02,
             factor: math::exp2(seconds / 0.01),
@@ -460,7 +459,24 @@ impl Character {
         math::min((6.0 / scale(START.size) / rounds).sqrt(), 1.0)
     }
 
-    /// Goes toward another one for a control step.
+    /// The first stop on a way to another one that takes so many equal steps.
+    fn on_way(self, to: Self, steps: usize) -> Self {
+        if steps < 2 || self == to {
+            return to;
+        }
+        let share = 1.0 / number(steps);
+        let octaves = |from: f64, to: f64| from * math::powf(to / from, share);
+        Self {
+            size: self.size + (to.size - self.size) * share,
+            decay: octaves(self.decay, to.decay),
+            low_decay: octaves(self.low_decay, to.low_decay),
+            high_decay: octaves(self.high_decay, to.high_decay),
+            low_crossover: octaves(self.low_crossover, to.low_crossover),
+            high_crossover: octaves(self.high_crossover, to.high_crossover),
+        }
+    }
+
+    /// Goes toward another one for as long as the pace is for.
     fn toward(self, to: Self, pace: Pace) -> Self {
         Self {
             size: math::clamp(to.size, self.size - pace.share, self.size + pace.share),
@@ -847,10 +863,18 @@ struct Room<S, const LINES: usize> {
     /// How much of the other length is heard in each sample of this stretch, while a line fades.
     shares_of_fade: [S; CHUNK],
 
-    /// At the end of this step.
+    /// Samples in which the character goes evenly from one to another: a control step, or a part of one that is
+    /// longer than usual. A shelf that went through octaves in one line would be louder than both ends on the
+    /// way, and sound that goes round would grow.
+    part: ControlStep,
+    pace: Pace,
+    /// Where the character goes by the end of this step, and how much of the movement it has there.
+    goal: Character,
+    wanted_movement: f64,
+    /// At the end of this part.
     character: Character,
     latest: Latest<Character, Gains<S, LINES>>,
-    /// At the end of the step before, and of this one.
+    /// At the end of the part before, and of this one.
     gains: [Gains<S, LINES>; 2],
     is_moving: bool,
     /// Of the low shelf, and of both ways through the high one.
@@ -911,6 +935,7 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         let shortest = samples(Seconds(shortest), rate).clamp(1, STRETCH.min(step.samples()));
         let stretch = 1 << shortest.ilog2();
         let chunk = stretch.min(CHUNK);
+        let part = step.min(ControlStep::for_rate(rate));
 
         let line = |time: f64| DelayLine::new(samples(Seconds(time), rate).max(stretch), stretch);
         let longest = times[ENTRY].iter().copied().fold(0.0, math::max) + LONGEST_PRE_DELAY.0;
@@ -940,6 +965,10 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
             faded: 0,
             fade: samples(FADE, rate).div_ceil(chunk),
             shares_of_fade: [S::ZERO; CHUNK],
+            part,
+            pace: Pace::new(number(part.samples()) / f64::from(rate.hz())),
+            goal: START,
+            wanted_movement: 0.0,
             character: START,
             latest,
             gains: [latest.value(); 2],
@@ -964,6 +993,40 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
                 across: vec![[S::ZERO; LINES]; STRETCH].into(),
             },
         }
+    }
+
+    /// Begins a part of the control step, where so many are left with this one.
+    fn begin_part(&mut self, left: usize) {
+        let before = self.character;
+        let next = before.on_way(self.goal, left);
+        self.character = before.toward(next, self.pace);
+        self.follow(before);
+    }
+
+    /// Whether the next part of the control step differs from this one.
+    fn goes_on(&self) -> bool {
+        self.is_moving || self.character != self.goal
+    }
+
+    /// Sets everything that depends on the character, which has come from another one.
+    fn follow(&mut self, before: Character) {
+        self.is_moving = before != self.character;
+        let movement = self.wanted_movement * self.character.calm();
+        if movement.to_bits() != self.movement.to_bits() {
+            self.movement = movement;
+            let time = number(self.chunk) / f64::from(self.rate.hz());
+            for (index, pair) in self.pairs.iter_mut().enumerate() {
+                // No two of them are alike, and all are far slower than what is heard as a beat.
+                let speed = 0.25 + 0.4 * ((number(index) + 0.5) * 0.618_034).fract();
+                let speed = if index % 2 == 0 { speed } else { -speed };
+                pair.speed = direction(movement * speed * time);
+            }
+        }
+        let (channels, rate) = (self.entry.len(), self.rate);
+        self.gains = [before, self.character].map(|character| {
+            let gains = |character| Gains::new(character, channels, rate);
+            self.latest.get(character, gains)
+        });
     }
 
     /// Goes on with the fade by a chunk. After the last one, the next group of lines that has to go
@@ -1167,8 +1230,8 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
         }
     }
 
-    /// Reads a line, with a gain that goes from one to another in this control step. While the line
-    /// fades, it is read by a chunk at most.
+    /// Reads a line, with a gain that goes from one to another in this part of the control
+    /// step. While the line fades, it is read by a chunk at most.
     fn read(
         &self,
         line: &DelayLine<S>,
@@ -1191,7 +1254,8 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
                 *sound += (*other - *sound) * *share;
             }
         }
-        let line = Line::new(from, to, self.step);
+        let line = Line::new(from, to, self.part);
+        let first = first % self.part.samples();
         // In parts, so that a short stretch has little memory to clear.
         for (sound, first) in sound.chunks_mut(CHUNK).zip((first..).step_by(CHUNK)) {
             let mut gains = [S::ZERO; CHUNK];
@@ -1211,8 +1275,9 @@ impl<S: Sample, const LINES: usize> Room<S, LINES> {
             go_through_shelves(&steps, &mut self.states, frames);
             return;
         }
-        for (sound, place) in frames.iter_mut().zip(first..) {
-            let share = S::from_f64(number(place + 1) / number(self.step.samples()));
+        let part = self.part.samples();
+        for (sound, place) in frames.iter_mut().zip(first % part..) {
+            let share = S::from_f64(number(place + 1) / number(part));
             for ((steps, from), to) in steps.iter_mut().zip(from).zip(to) {
                 steps.go_between(from, to, share);
             }
@@ -1285,31 +1350,20 @@ impl<S: Sample, const LINES: usize> AnyRoom<S> for Room<S, LINES> {
         }
 
         self.turned = 0;
-        let before = pace.map_or(to.character, |_| self.character);
-        self.character = pace.map_or(before, |pace| before.toward(to.character, pace));
-        self.is_moving = before != self.character;
-        let movement = to.movement * self.character.calm();
-        if movement.to_bits() != self.movement.to_bits() {
-            self.movement = movement;
-            let time = number(self.chunk) / f64::from(self.rate.hz());
-            for (index, pair) in self.pairs.iter_mut().enumerate() {
-                // No two of them are alike, and all are far slower than what is heard as a beat.
-                let speed = 0.25 + 0.4 * ((number(index) + 0.5) * 0.618_034).fract();
-                let speed = if index % 2 == 0 { speed } else { -speed };
-                pair.speed = direction(movement * speed * time);
-            }
+        self.goal = to.character;
+        self.wanted_movement = to.movement;
+        if pace.is_some() {
+            self.begin_part(self.step.samples() / self.part.samples());
+        } else {
+            self.character = self.goal;
+            self.follow(self.goal);
         }
-        let (channels, rate) = (self.entry.len(), self.rate);
-        self.gains = [before, self.character].map(|character| {
-            let gains = |character| Gains::new(character, channels, rate);
-            self.latest.get(character, gains)
-        });
 
         let lengths = Lengths {
             size: to.character.size,
             pre_delay: to.pre_delay,
         };
-        let stretch = self.stretch;
+        let (stretch, rate) = (self.stretch, self.rate);
         let wanted = self
             .wanted
             .get(lengths, |lengths| places(lengths, rate, stretch));
@@ -1336,11 +1390,20 @@ impl<S: Sample, const LINES: usize> AnyRoom<S> for Room<S, LINES> {
             if place % self.chunk == 0 {
                 self.go_on();
             }
-            // Without a fade nothing begins until the next control step.
+            let part = self.part.samples();
+            if place > 0 && place % part == 0 && self.goes_on() {
+                self.begin_part((self.step.samples() - place) / part);
+            }
+            // Without a fade nothing else begins until the next control step.
             let length = if self.is_fading {
                 self.chunk
             } else {
                 self.stretch
+            };
+            let length = if self.goes_on() {
+                length.min(part)
+            } else {
+                length
             };
             // The last one is shorter if the sound ends before it.
             let frames = length - place % length;

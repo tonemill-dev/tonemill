@@ -578,3 +578,34 @@ fn a_share_of_the_sound_is_bent_and_the_rest_stays_one_sample_late() {
     SoftSaturation::default().bend(&mut constant, bending(2.0, 1.0), 0);
     assert!((constant[7] - 3.0 / 3.25_f64.sqrt()).abs() < 1e-12);
 }
+
+#[test]
+fn sound_up_to_a_tenth_of_the_largest_number_stays_finite_with_linear_phase() {
+    for (factor, fidelity, _) in ALL {
+        let sign = |sample: f32| if sample < 0.0 { -1.0 } else { 1.0 };
+        let sound = noise::<f32>(512).into_iter();
+        let sound: Vec<_> = sound.map(|sample| 0.1 * f32::MAX * sign(sample)).collect();
+        let mut raised = vec![0.0; 512 * factor.get()];
+        Raiser::new(factor, fidelity, PhaseResponse::Linear).process(&sound, &mut raised);
+        assert!(raised.iter().all(|one| one.is_finite()), "{factor:?}");
+        let mut lowered = [0.0; 512];
+        for raised in &mut raised {
+            *raised = 0.1 * f32::MAX * sign(*raised);
+        }
+        Lowerer::new(factor, fidelity, PhaseResponse::Linear).process(&raised, &mut lowered);
+        assert!(lowered.iter().all(|one| one.is_finite()), "{factor:?}");
+    }
+}
+
+#[test]
+fn sound_that_is_driven_as_far_as_the_type_allows_comes_to_rest_at_full_scale() {
+    let still = |value: f32| Line::new(value, value, step());
+    let bending = Bending {
+        drive: still(1e19),
+        level: still(1.0),
+        share: still(1.0),
+    };
+    let mut sound = [1.0_f32; STEP];
+    SoftSaturation::default().bend(&mut sound, bending, 0);
+    assert!((sound[STEP - 1] - 1.0).abs() < 1e-6, "{sound:?}");
+}

@@ -1269,3 +1269,34 @@ fn a_loud_tone_leaves_no_false_tones() {
         assert!(level < -110.0, "{hertz} Hz at {hz} Hz: {level} dB");
     }
 }
+
+/// Highs that stop lasting short at once: on the way there, nothing that goes round grows.
+#[test]
+fn a_room_grows_in_no_control_step_when_its_highs_leap() {
+    const LEAP: usize = 8_192;
+    let sound = (0..32_768).map(|place| 0.1 * sine(1_485, 4_096, place));
+    let sound = [sound.collect::<Vec<f64>>()];
+    let peak = |step: usize| {
+        let session = Session::new(rate(8_000));
+        let step = ControlStep::new(step).expect("a power of two");
+        let rig = Rig::<f64>::in_session::<Reverb>(session.with_step(step), Layout::mono());
+        let rig = plain(rig, 0.0, 0.5)
+            .with(reverb::HIGH_CROSSOVER, Hertz(2_200.0))
+            .with(reverb::HIGH_DECAY_RATIO, Ratio(0.1));
+        let heard = rig.run_with(&[&sound], |number, time, control| {
+            if number * rig.step() == LEAP {
+                let sent = control.send_value(NODE, reverb::HIGH_CROSSOVER, time, Hertz(16_000.0));
+                sent.expect("it fits");
+                let sent = control.send_value(NODE, reverb::HIGH_DECAY_RATIO, time, Ratio(1.0));
+                sent.expect("it fits");
+            }
+        });
+        let sound = heard.sound[0][LEAP..].iter();
+        sound.fold(0.0, |peak, one| math::max(peak, one.abs()))
+    };
+    let usual = peak(8);
+    for step in [1, 64, 1_024, 8_192] {
+        let peak = peak(step);
+        assert!(peak < 1.1 * usual, "steps of {step}: {peak}, not {usual}");
+    }
+}

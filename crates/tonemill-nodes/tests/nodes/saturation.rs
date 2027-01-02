@@ -209,7 +209,8 @@ fn false_tones_of_the_default_curve_stay_below_100_db() {
             .with(saturation::DRIVE, Decibels(24.0))
             .with(saturation::BIAS, Plain(bias));
         let wait = if bias == 0.0 { 1_024 } else { 28_000 };
-        for tone in [11_025.0, 20_000.0] {
+        // The third harmonic of the second one folds back to the lowest lows.
+        for tone in [11_025.0, 14_696.0, 20_000.0] {
             let tone = bin(tone / f64::from(hz), SAMPLES);
             let heard = settled(&rig, |place| sine(tone, SAMPLES, place), wait);
             let level = false_tones_beside(&heard, tone, tone);

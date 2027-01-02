@@ -31,12 +31,13 @@ const LONGEST: usize = 32;
 /// The copies are made by filters that let every frequency pass at the same level and only turn it.
 /// Together they are the two halves of an elliptic filter that takes one half of all frequencies
 /// away. Moved by a quarter of the rate, it takes away all that turn backwards (R. Ansari,
-/// 1987). At worst, at the ends of the range, -67 dB of those is left at 48 kHz and -55 dB at
-/// 192 kHz, and so much the sum still moves.
+/// 1987). At worst, at the ends of the range, -67 dB of those is left at 48 kHz, and so much the sum
+/// still moves. At higher rates the lowest frequency is a smaller part of the rate. One more pair of
+/// filters makes up for that, and a sound that begins takes as long to be noticed as at 48 kHz.
 #[derive(Debug, Clone, PartialEq)]
 struct QuarterTurn {
     /// The filters come in pairs, one for each copy.
-    points: [[f64; 2]; Self::PAIRS],
+    points: Box<[[f64; 2]]>,
     /// Two channels are computed side by side.
     channels: Box<[TwoChannels]>,
 }
@@ -45,19 +46,27 @@ struct QuarterTurn {
 /// copy of both channels, and then the second one.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct TwoChannels {
-    states: [[[f64; 4]; 2]; QuarterTurn::PAIRS],
+    states: [[[f64; 4]; 2]; QuarterTurn::MOST_PAIRS],
     /// The second copy is late by one sample.
     late: [f64; 2],
 }
 
 impl QuarterTurn {
+    /// At rates up to 48 kHz, and at higher ones.
     const PAIRS: usize = 6;
+    const MOST_PAIRS: usize = 7;
     /// The lowest frequency, in hertz.
     const LOWEST: f64 = 20.0;
 
-    fn new(channels: usize, hertz: f64) -> Self {
-        let mut points = [[0.0; 2]; Self::PAIRS];
-        let turned = turning_points(2 * Self::PAIRS, Self::LOWEST / hertz);
+    /// One for sound that comes at so many times the rate of the session.
+    fn new(channels: usize, rate: SampleRate, times: f64) -> Self {
+        let pairs = if rate.hz() > 48_000 {
+            Self::MOST_PAIRS
+        } else {
+            Self::PAIRS
+        };
+        let mut points = vec![[0.0; 2]; pairs].into_boxed_slice();
+        let turned = turning_points(2 * pairs, Self::LOWEST / (times * f64::from(rate.hz())));
         for (point, turned) in points.as_flattened_mut().iter_mut().zip(turned) {
             *point = turned;
         }
@@ -89,7 +98,7 @@ impl TwoChannels {
         reason = "for both levels, which take half as long again if it stays a call"
     )]
     #[inline(always)]
-    fn next(&mut self, points: &[[f64; 2]; QuarterTurn::PAIRS], sound: [f64; 2]) -> [f64; 2] {
+    fn next(&mut self, points: &[[f64; 2]], sound: [f64; 2]) -> [f64; 2] {
         let mut copies = [sound[0], sound[1], sound[0], sound[1]];
         for (state, points) in self.states.iter_mut().zip(points) {
             let points = [points[0], points[0], points[1], points[1]];
@@ -166,6 +175,9 @@ fn turning_points(count: usize, edge: f64) -> impl Iterator<Item = f64> {
 /// | 8.4 | 6.5 | 9.1 | 5.4 |
 ///
 /// The last 1.9 dB of a bass come later: 60 Hz has 80% after 15 ms.
+///
+/// The squares are computed in `f64`. They have room for every `f32`, and for an `f64` up to 1e153.
+/// The level of louder sound means nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeanLevel {
     channels: usize,
@@ -208,7 +220,7 @@ impl MeanLevel {
         let swing = 1.0 / (1.0 + angle * angle);
         Self {
             channels,
-            turn: QuarterTurn::new(channels, hertz),
+            turn: QuarterTurn::new(channels, rate, 1.0),
             share: share(seconds),
             share_of_stage: share(seconds / 2.0),
             early: 1.0 / (1.0 + swing),
@@ -307,6 +319,9 @@ impl Memory for MeanLevel {
 ///
 /// Whatever follows the peaks makes sharp corners, as they rise and fall at once. So the
 /// levels come at twice the rate, and what turns them into a gain should compute there as well.
+///
+/// As with a [`MeanLevel`], sound in `f64` has a level up to 1e153, and sound in `f32` up to a tenth of
+/// the largest number. That of louder sound means nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeakLevel<S> {
     raisers: Vec<Raiser<S>>,
@@ -319,7 +334,7 @@ impl<S: Sample> PeakLevel<S> {
     pub fn new(channels: usize, rate: SampleRate, fidelity: Fidelity) -> Self {
         Self {
             raisers: vec![Raiser::new(Factor::X2, fidelity, PhaseResponse::Linear); channels],
-            turn: QuarterTurn::new(channels, 2.0 * f64::from(rate.hz())),
+            turn: QuarterTurn::new(channels, rate, 2.0),
         }
     }
 
@@ -513,7 +528,8 @@ fn crest_near<S: Sample>(points: &[S]) -> S {
     let bend = before - point - point + after;
     let slope = after - before;
     if farthest & (bend != S::ZERO) {
-        (point - slope * slope / (S::from_f64(8.0) * bend)).abs()
+        // The square of a slope has no number where sound is close to the largest one.
+        (point - slope * (slope / (S::from_f64(8.0) * bend))).abs()
     } else {
         point.abs()
     }

@@ -197,6 +197,26 @@ fn a_tap_moves_sound_from_one_side_toward_the_other() {
     }
 }
 
+/// As the documentation of the place says.
+#[test]
+fn sound_on_one_side_gets_a_little_quieter_still_on_its_way_to_the_other_one() {
+    let level = |place: f64| {
+        let tap = wet::<f64>(48_000, Layout::stereo())
+            .with(delay::TIME, Seconds(0.01))
+            .with(delay::PAN, Plain(place));
+        let heard = tap.run(&[&[click(960), vec![0.0; 960]]]).sound;
+        let [left, right] = [0, 1].map(|side| heard[side][480]);
+        db((left * left + right * right).sqrt())
+    };
+    let levels = [-1.0, 0.0, 1.0].map(level);
+    for (level, wanted) in levels.into_iter().zip([-3.01, 0.0, -3.01]) {
+        assert!((level - wanted).abs() < 0.01, "{levels:?}");
+    }
+    let quietest = (1..20).map(|place| level(0.05 * f64::from(place)));
+    let quietest = quietest.fold(0.0, math::min);
+    assert!((-4.2..-4.1).contains(&quietest), "{quietest} dB");
+}
+
 /// With one tap and the loop alone, evenly, and to the bit.
 #[test]
 fn a_ping_pong_goes_from_side_to_side() {

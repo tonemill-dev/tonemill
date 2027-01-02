@@ -7,6 +7,7 @@ use tonemill_core::graph::{Edge, EdgeId, End, Graph, NodeId, NodeSpec};
 use tonemill_core::math;
 use tonemill_core::node::{Channels, EndDescription, Session};
 use tonemill_core::nodes::{sink, source};
+use tonemill_core::parameter::Choice;
 use tonemill_core::registry::Registry;
 use tonemill_core::unit::{Decibels, Plain, QuarterNotes, Ratio, Seconds};
 use tonemill_core::{
@@ -165,11 +166,13 @@ fn mono_sound_is_panned_along_each_law() {
 
 #[test]
 fn a_balance_makes_nothing_louder_and_places_sound_as_a_pan_does() {
-    for place in [-1.0, -0.4, 0.1, 0.8] {
-        let [left, right] = panned(Layout::stereo(), pan::Law::Minus3Compensated, place);
+    let places = [-1.0, -0.4, 0.1, 0.8].into_iter();
+    for (place, law) in places.flat_map(|place| pan::Law::ALL.iter().map(move |law| (place, *law)))
+    {
+        let [left, right] = panned(Layout::stereo(), law, place);
         assert_eq!(math::max(left, right), 1.0);
-        let mono = panned(Layout::mono(), pan::Law::Minus3Compensated, place);
-        assert!((left * mono[1] - right * mono[0]).abs() < 1e-12);
+        let mono = panned(Layout::mono(), law, place);
+        assert!((left * mono[1] - right * mono[0]).abs() < 1e-12, "{law:?}");
     }
 }
 

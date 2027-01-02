@@ -2,14 +2,18 @@
 
 use std::f64::consts::TAU;
 
-use tonemill_core::control::ControlSide;
+use tonemill_core::audio::AudioIo;
+use tonemill_core::control::{ControlSide, Core};
+use tonemill_core::graph::{Edge, EdgeId, Graph, NodeId, NodeSpec};
 use tonemill_core::node::Session;
+use tonemill_core::nodes::{self, loop_delay};
 use tonemill_core::parameter::{Key, ParameterType};
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Seconds};
-use tonemill_core::{Flicks, Layout, Sample, math};
+use tonemill_core::{Audio, AudioMut, ControlStep, Flicks, Layout, Sample, SampleRate, math};
 use tonemill_nodes::equalizer::{self, Equalizer, Kind};
 use tonemill_nodes::tools::{Band, FilterKind};
+use tonemill_nodes::{basic, compressor};
 
 use crate::measure::{far_tones, pad, tick};
 use crate::rig::{NODE, Rig};
@@ -698,6 +702,52 @@ fn a_band_that_leaps_soon_arrives() {
     }
 }
 
+/// A short control step brings a leap no sooner, as it would tick then.
+#[test]
+fn a_band_that_leaps_takes_as_long_in_a_short_control_step() {
+    const LENGTH: usize = 512;
+    for (hz, step) in [
+        (48_000, 1),
+        (48_000, 8),
+        (48_000, 32),
+        (44_100, 32),
+        (192_000, 4),
+        (192_000, 128),
+        (8_000, 8),
+    ] {
+        let session = Session::new(rate(hz));
+        let session = session.with_step(ControlStep::new(step).expect("a power of two"));
+        let band = Rig::<f64>::in_session::<Equalizer>(session, Layout::mono())
+            .set(equalizer::BANDS, 1)
+            .with(equalizer::GAIN, Decibels(12.0))
+            .with(equalizer::FREQUENCY, Hertz(50.0));
+        // Five octaves, which end at the pitch that sounds.
+        let samples = (hz as usize).next_multiple_of(LENGTH);
+        let sound = [(0..samples)
+            .map(|place| 0.1 * math::sin(TAU * 1_600.0 * number(place) / f64::from(hz)))
+            .collect::<Vec<_>>()];
+        let at = (samples / 2).next_multiple_of(LENGTH);
+        let heard = band.run_with(&[&sound, &sound], |number, time, control| {
+            if number * band.step() == at {
+                let sent = control.send_value(NODE, equalizer::FREQUENCY, time, Hertz(1_600.0));
+                sent.expect("it fits");
+            }
+        });
+        let level = |ms: usize| {
+            let from = at + ms * hz as usize / 1_000;
+            let sound = &heard.sound[0][from..from + hz as usize / 200];
+            let power = sound.iter().map(|one| one * one).sum::<f64>() / number(sound.len());
+            db((2.0 * power).sqrt() / 0.1)
+        };
+        let (soon, late) = (level(5), level(50));
+        assert!(soon < 8.0, "{hz} Hz, steps of {step}: {soon} dB");
+        assert!(
+            (late - 12.0).abs() < 0.2,
+            "{hz} Hz, steps of {step}: {late} dB"
+        );
+    }
+}
+
 #[test]
 fn a_change_of_kind_lets_nothing_else_through() {
     // Noise loses its highs before, after, and also while one high cut fades into the other.
@@ -914,4 +964,80 @@ fn a_bell_that_swings_leaves_few_false_tones() {
             );
         }
     }
+}
+
+/// Plays what comes in once, and nothing after it.
+struct Once(Vec<f64>, Vec<f64>);
+
+impl AudioIo<f64> for Once {
+    fn read(&mut self, _: NodeId, _: usize, sound: &mut AudioMut<'_, f64>) -> usize {
+        let count = sound.frames().min(self.0.len());
+        for sound in sound.channels_mut() {
+            sound[..count].copy_from_slice(&self.0[..count]);
+        }
+        self.0.drain(..count);
+        count
+    }
+
+    fn write(&mut self, _: NodeId, _: usize, sound: Audio<'_, f64>) {
+        self.1.extend(sound.channel(0).unwrap_or_default());
+    }
+}
+
+/// In a short loop it computes parts of a control step, and its input can fall silent between two of
+/// them. Then the filters ring on in the second one.
+#[test]
+fn its_input_can_fall_silent_within_a_control_step() {
+    const STEP: usize = 32;
+    let [source, late, mix, node, back, sink] = [1, 2, 3, 4, 5, 6].map(NodeId::new);
+    let heard = |length: usize| {
+        // It makes what leads to the equalizer late, by one and a half control steps.
+        let compressor =
+            NodeSpec::new(compressor::NAME).with_setting(compressor::LOOK_AHEAD, Seconds(0.001));
+        let bell = NodeSpec::new(equalizer::NAME)
+            .with_setting(equalizer::BANDS, 1)
+            .with_value(equalizer::GAIN, Decibels(12.0));
+        let length = u32::try_from(length).expect("a small number");
+        let loop_delay = NodeSpec::new(loop_delay::NAME).with_setting(loop_delay::LENGTH, length);
+        let mut graph = Graph::default();
+        graph.nodes.extend([
+            (source, NodeSpec::new(nodes::source::NAME)),
+            (late, compressor),
+            (mix, NodeSpec::new(basic::mix::NAME)),
+            (node, bell),
+            (back, loop_delay),
+            (sink, NodeSpec::new(nodes::sink::NAME)),
+        ]);
+        let inputs = basic::mix::IN;
+        let edges = [
+            Edge::new((source, equalizer::OUT), (node, equalizer::IN)),
+            Edge::new((source, equalizer::OUT), (late, equalizer::IN)),
+            Edge::new((late, equalizer::OUT), (mix, inputs.at(0))),
+            // No band listens there, but it makes a loop.
+            Edge::new((mix, equalizer::OUT), (node, equalizer::SIDECHAIN)),
+            Edge::new((node, equalizer::OUT), (back, loop_delay::IN)),
+            Edge::new((back, loop_delay::OUT), (mix, inputs.at(1))),
+            Edge::new((node, equalizer::OUT), (sink, equalizer::IN)),
+        ];
+        graph.edges = (100..).map(EdgeId::new).zip(edges).collect();
+        let session = Session::new(SampleRate::new(48_000).expect("a valid rate"));
+        let core = Core::new(session, tonemill_nodes::registry::<f64>());
+        let (_control, mut audio) = core.start(&graph).expect("a graph that can be");
+        // After the fades at the start, and up to the end of a control step.
+        let mut sound = vec![0.0; 80 * STEP];
+        sound[80 * STEP - 16..].fill(1.0);
+        let mut device = Once(sound, Vec::new());
+        for _ in 0..120 {
+            audio.compute(STEP, &mut device);
+        }
+        device.1
+    };
+    let [whole, cut] = [STEP, STEP / 2].map(heard);
+    let loudest = whole.iter().copied().fold(0.0, math::max);
+    assert!(loudest > 1.0, "{loudest}");
+    let mut pairs = whole.iter().zip(&cut);
+    assert_eq!(
+        pairs.position(|(one, other)| one.to_bits() != other.to_bits()),
+        None
+    );
 }

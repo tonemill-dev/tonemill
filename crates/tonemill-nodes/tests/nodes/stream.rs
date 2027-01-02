@@ -2,13 +2,14 @@
 //! nor rumbles.
 
 use tonemill_core::control::{ControlSide, SendError};
+use tonemill_core::node::Session;
 use tonemill_core::unit::{Decibels, Ratio};
-use tonemill_core::{Flicks, Layout, math};
+use tonemill_core::{ControlStep, Flicks, Layout, math};
 use tonemill_nodes::stream::{CALM, FLOW, LEVEL, SIZE, SPARKLE, SPEED, Stream, TRICKLE, WIDTH};
 
-use crate::measure::{Powers, likeness, loudness};
+use crate::measure::{Powers, likeness, lines, loudness};
 use crate::rig::{NODE, Rig};
-use crate::support::{db, number};
+use crate::support::{db, number, rate};
 
 const HZ: u32 = 48_000;
 const SILENCE: Decibels = Decibels(f64::NEG_INFINITY);
@@ -408,4 +409,39 @@ fn after_silence_it_goes_on_as_if_it_had_been_heard_all_the_time() {
             assert!(apart < -40.0, "{flow}, {speed}, {from}: {apart} dB");
         }
     }
+}
+
+fn in_steps(hz: u32, step: usize) -> Rig<f64> {
+    let step = ControlStep::new(step).expect("a power of two");
+    Rig::in_session::<Stream>(Session::new(rate(hz)).with_step(step), Layout::stereo())
+}
+
+/// So no bubble gets lost where many begin in one step.
+#[test]
+fn a_long_control_step_leaves_the_same_water() {
+    let busy = |step| {
+        let rig = in_steps(HZ, step).with(SPEED, Ratio(2.0));
+        let rig = rig.with(CALM, Ratio(0.0)).with(SIZE, Ratio(0.0));
+        heard(rig, 4)
+    };
+    // Each begins after as many control steps, so the same sound comes at another place.
+    let [[long, _], [usual, _]] = [busy(2_048), busy(32)];
+    let long = &long[48_000..96_000];
+    let mut places = (48_000 - 8_192..48_000 + 8_192).step_by(32);
+    assert!(places.any(|place| usual[place..].starts_with(long)));
+}
+
+/// The softest one goes when there is little room, and a tone that broke off would be heard far above all
+/// bubbles.
+#[test]
+fn bubbles_go_as_softly_in_a_short_control_step() {
+    let highs = |step| {
+        let rig = in_steps(96_000, step).with(SPEED, Ratio(2.0));
+        let rig = rig.with(FLOW, Ratio(1.0)).with(CALM, Ratio(0.0));
+        let [left, _] = heard(rig.with(SIZE, Ratio(1.0)), 2);
+        let all: f64 = lines(&left, 96_000, [34_000.0, 44_000.0]).iter().sum();
+        10.0 * math::log10(all)
+    };
+    let [usual, short] = [64, 4].map(highs);
+    assert!((short - usual).abs() < 3.0, "{usual} and {short} dB");
 }

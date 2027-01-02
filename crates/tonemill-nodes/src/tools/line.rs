@@ -52,7 +52,7 @@ impl<S: Sample> DelayLine<S> {
     /// `stretch` samples.
     #[must_use]
     pub fn new(longest: usize, stretch: usize) -> Self {
-        let samples = (longest + stretch + MOST_POINTS / 2).next_power_of_two();
+        let samples = (Self::reach(longest) + stretch).next_power_of_two();
         Self {
             samples: vec![S::ZERO; samples].into(),
             now: 0,
@@ -61,6 +61,13 @@ impl<S: Sample> DelayLine<S> {
             unsettled: 0,
             silent: samples,
         }
+    }
+
+    /// How many samples ago the oldest one was that can be read. The widest filter of an
+    /// [`Interpolator`] needs samples on both sides of a delay, and holds a shorter one where it has
+    /// them.
+    fn reach(longest: usize) -> usize {
+        longest.max(whole(HALF * WIDEST)) + MOST_POINTS / 2
     }
 
     /// Writes the sound of this stretch.
@@ -213,7 +220,7 @@ impl<S: Sample> Memory for DelayLine<S> {
         } else {
             0
         };
-        self.silent >= self.longest + MOST_POINTS / 2
+        self.silent >= Self::reach(self.longest)
     }
 }
 

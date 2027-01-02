@@ -81,8 +81,9 @@ pub const SLOW_STAGE_RELEASE: Key<Seconds> = Key::new("slow stage release");
 ///
 /// The gain bends sound as little as it can: with an attack of 1 ms and a ratio of 4, a steady tone
 /// or a burst leaves no false tone above -100 dB, but for one within 50 Hz of a tone at a quarter of
-/// the rate, at -96 dB, if it listens to peaks. The shorter its times are, the more it bends bass.
-/// These are the strongest harmonics of a tone from 40 Hz on, in *draft* as in *render*:
+/// the rate, below -90 dB, if it listens to peaks. The shorter its times are, the more it bends bass.
+/// These are the strongest harmonics of a tone from 40 Hz on, in *draft* as in *render*. Above 48 kHz
+/// they can be 3 dB stronger:
 ///
 /// | Attack | Release | Mean level | Peaks |
 /// |---|---|---|---|

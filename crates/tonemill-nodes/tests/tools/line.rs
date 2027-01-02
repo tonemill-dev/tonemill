@@ -2,7 +2,7 @@
 
 use std::f64::consts::TAU;
 
-use tonemill_core::{Line, math};
+use tonemill_core::{ControlStep, Line, math};
 use tonemill_nodes::tools::{DelayLine, Interpolator, Memory, Path};
 
 use crate::support::{STEP, db, noise, number, spectrum, step};
@@ -299,5 +299,55 @@ fn parts_of_different_types_end_and_forget_together() {
         let parts: &mut [&mut dyn Memory] = &mut [&mut line, &mut other];
         parts.reset();
         assert!(parts.end_step());
+    }
+}
+
+/// A delay that falls fast is read with a filter that reaches further than a short line is long.
+#[test]
+fn a_short_line_can_be_read_at_any_speed() {
+    let interpolator = Interpolator::<f64>::new();
+    for (longest, stretch) in [(0, 1), (28, 8), (28, 32), (20, 150), (64, 32), (200, 32)] {
+        let mut line = DelayLine::new(longest, stretch);
+        let length = ControlStep::new(stretch.next_power_of_two()).expect("a power of two");
+        // Seven samples fewer with each one, which asks for the widest filter.
+        let falls = Line::new(
+            number(longest),
+            number(longest) - 7.0 * number(length.samples()),
+            length,
+        );
+        let mut path = Path::new(longest, stretch);
+        let delays: Vec<_> = (0..=stretch)
+            .map(|place| number(longest) - 7.0 * number(place))
+            .collect();
+        path.follow(&interpolator, &delays);
+        let read = |line: &DelayLine<f64>| {
+            let (mut between, mut along) = (vec![0.0; stretch], vec![0.0; stretch]);
+            line.read_between(&interpolator, falls, 0, &mut between);
+            line.read_along(&path, 0, &mut along);
+            [between, along].concat()
+        };
+        let ones = vec![1.0; stretch];
+        for _ in 0..600_usize.div_ceil(stretch) {
+            line.write(&ones);
+            line.advance(stretch);
+            line.end_step();
+        }
+        line.write(&ones);
+        let heard = read(&line);
+        let is_one = heard.iter().all(|one| (one - 1.0).abs() < 0.001);
+        assert!(is_one, "{longest}, {stretch}: {heard:?}");
+        line.advance(stretch);
+        line.end_step();
+        // It is silent once nothing of this can be read any more, and not before.
+        let zeros = vec![0.0; stretch];
+        let mut is_silent = false;
+        for _ in 0..600_usize.div_ceil(stretch) {
+            line.write(&zeros);
+            let is_over = read(&line).iter().all(|one| *one == 0.0);
+            assert!(!is_silent || is_over, "{longest}, {stretch}");
+            line.advance(stretch);
+            is_silent = line.end_step();
+        }
+        assert!(is_silent, "{longest}, {stretch}");
     }
 }

@@ -304,6 +304,7 @@ impl<S: Sample> MakeNode<S> for Saturation {
             bent: [Bender::new(Curve::Soft); 2],
             latest: [S::ZERO; 2],
             constant: [0.0; 2],
+            rising: 0.0,
         };
         let still = Line::new(S::ZERO, S::ZERO, step);
         let buffer = vec![S::ZERO; raised].into_boxed_slice();
@@ -457,6 +458,9 @@ struct Channel<S> {
     /// The constant part that a bias adds, on its way through two low passes. With a single one,
     /// high harmonics that fold back here would be heard at -87 dB.
     constant: [f64; 2],
+    /// The sum of the latest raised samples, each with the weight that it has in the mean that the next sample
+    /// gives to these low passes.
+    rising: f64,
 }
 
 impl<S: Sample> Running<S> {
@@ -745,6 +749,7 @@ impl<S: Sample> Channel<S> {
             bent,
             latest,
             constant,
+            rising,
         } = self;
         oversampler.process(sound, |place, raised| {
             let part = place..place + raised.len();
@@ -795,14 +800,16 @@ impl<S: Sample> Channel<S> {
                 let replaced = replaced.chunks_exact(shared.factor);
                 for (samples, replaced) in raised.chunks_exact_mut(shared.factor).zip(replaced) {
                     // Of the bent sound alone. In the change is also the straight one, with its bass.
-                    let bent = samples.iter().zip(replaced);
-                    let sum = bent.fold(0.0, |sum, (change, replaced)| {
-                        sum + (*change + *replaced).into()
-                    });
+                    //
+                    // The weights rise through one sample and fall through the next. In an even mean over a
+                    // single one, the harmonics close to the rate would fold back loud enough to be heard.
                     #[expect(clippy::cast_precision_loss, reason = "at most 32")]
+                    let factor = shared.factor as f64;
+                    let [rises, falls] = rise_and_fall(samples, replaced, factor);
                     let mean = if holds {
-                        sum / shared.factor as f64
+                        (std::mem::replace(rising, rises) + falls) / factor
                     } else {
+                        *rising = 0.0;
                         0.0
                     };
                     let mut goal = mean;
@@ -825,6 +832,7 @@ impl<S: Sample> Memory for Channel<S> {
         self.bent.iter_mut().for_each(Bender::reset);
         self.latest = [S::ZERO; 2];
         self.constant = [0.0; 2];
+        self.rising = 0.0;
     }
 
     /// What was bent last does not as it follows from the latest samples.
@@ -833,6 +841,7 @@ impl<S: Sample> Memory for Channel<S> {
         self.oversampler.end_step()
             & settle(&mut self.latest, QUIETEST)
             & settle(&mut self.constant, QUIETEST)
+            & settle(std::slice::from_mut(&mut self.rising), QUIETEST)
     }
 }
 
@@ -903,6 +912,24 @@ impl Memory for Tilt {
     fn end_step(&mut self) -> bool {
         self.filter.end_step()
     }
+}
+
+/// The sum of some sound in two parts, with weights that rise evenly to 1, and with what is left of 1.
+/// Both parts of the sound have `factor` samples, which is even.
+#[inline]
+fn rise_and_fall<S: Sample>(one: &[S], other: &[S], factor: f64) -> [f64; 2] {
+    // Two at a time. A sum of the sums so far has each sample once for every later pair and its own.
+    let (mut sums, mut sums_of_sums) = ([0.0; 2], [0.0; 2]);
+    for (one, other) in one.chunks_exact(2).zip(other.chunks_exact(2)) {
+        for lane in 0..2 {
+            let sample: f64 = (one[lane] + other[lane]).into();
+            sums[lane] += sample;
+            sums_of_sums[lane] += sums[lane];
+        }
+    }
+    let sum = sums[0] + sums[1];
+    let falls = (2.0 * (sums_of_sums[0] + sums_of_sums[1]) - sum - sums[1]) / factor;
+    [sum - falls, falls]
 }
 
 /// Turns sound into what has to be added to bend it.
