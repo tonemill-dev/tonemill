@@ -1,5 +1,7 @@
 //! The compressor: its curve, its times, what it listens to, and false tones.
 
+use std::f64::consts::TAU;
+
 use tonemill_core::node::Session;
 use tonemill_core::profile::Profile;
 use tonemill_core::unit::{Decibels, Hertz, Plain, Ratio, Seconds};
@@ -486,6 +488,47 @@ fn false_tones_stay_below_100_db() {
             let heard = &alone(&rig, &[sound]).sound[0][4 * SAMPLES + latency..];
             let level = far_tones(&heard[..SAMPLES], HZ, bin(hertz / f64::from(HZ), SAMPLES));
             assert!(level < -100.0, "{detector:?}, {hertz} Hz: {level} dB");
+        }
+    }
+}
+
+/// At high rates the quarter of a cycle by which the level turns a bass is harder to find.
+#[test]
+fn a_bass_is_bent_as_little_at_high_rates() {
+    for hz in [48_000, 96_000, 192_000] {
+        let more = if hz > HZ { 3.0 } else { 0.1 };
+        for (detector, release, most) in [
+            (Detector::MeanLevel, 0.1, -115.0),
+            (Detector::MeanLevel, 0.01, -97.0),
+            (Detector::Peaks, 0.1, -94.0),
+            (Detector::Peaks, 0.01, -77.0),
+        ] {
+            let rig = Rig::<f64>::new::<Compressor>(hz, Layout::mono())
+                .set(compressor::DETECTOR, detector)
+                .with(compressor::RATIO, Plain(4.0))
+                .with(compressor::ATTACK, Seconds(0.001))
+                .with(compressor::RELEASE, Seconds(release));
+            // Half a second holds whole cycles of each tone and of all its harmonics.
+            let half = hz as usize / 2;
+            for hertz in [40.0, 50.0, 60.0] {
+                let wave = |place: usize, hertz: f64| {
+                    TAU * (hertz * number(place) / f64::from(hz)).fract()
+                };
+                let sound = (0..4 * half).map(|place| math::sin(wave(place, hertz)));
+                let heard = alone(&rig, &[sound.collect()]).sound.remove(0);
+                let level = |hertz: f64| {
+                    let (mut sine, mut cosine) = (0.0, 0.0);
+                    for (place, sample) in heard[3 * half..].iter().enumerate() {
+                        sine += sample * math::sin(wave(place, hertz));
+                        cosine += sample * math::cos(wave(place, hertz));
+                    }
+                    (sine * sine + cosine * cosine).sqrt()
+                };
+                let harmonics = (2..8).map(|harmonic| level(hertz * f64::from(harmonic)));
+                let harmonics = db(harmonics.fold(0.0, math::max) / level(hertz));
+                let what = format!("{detector:?} at {hz} Hz, {release} s, {hertz} Hz");
+                assert!(harmonics < most + more, "{what}: {harmonics} dB");
+            }
         }
     }
 }
