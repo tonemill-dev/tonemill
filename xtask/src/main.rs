@@ -5,6 +5,7 @@
 mod breaks;
 mod coverage;
 mod lists;
+mod may_release;
 mod names;
 mod parts;
 mod run;
@@ -24,6 +25,9 @@ const USAGE: &str = "\
 cargo xtask check                    all checks of a pull request
 cargo xtask check <part> …           only these
 cargo xtask check --at-once <count>  so many parts side by side, 1 for a small computer
+cargo xtask may-release              whether a release may go out: ends with 0 if so, 1 if not, 2 if
+                                     it could not find out
+cargo xtask may-release --report     the same, and opens issues for what somebody has to look at
 
 Parts:";
 
@@ -77,6 +81,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let words: Vec<_> = arguments.iter().map(String::as_str).collect();
+    if let ["may-release"] | ["may-release", "--report"] = words[..] {
+        return match may_release::run(root, words.len() > 1) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     match read(&arguments) {
         Ok(request) => {
             if run::run(root, &request.parts, request.at_once).is_empty() {

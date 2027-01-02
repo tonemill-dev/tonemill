@@ -240,11 +240,11 @@ impl Repository {
                 let unknown = names.find(|name| !is_known(name))?;
                 Some(format!("`cargo xtask check` has no part {unknown}"))
             }
+            // The second names crates of others.
+            ["cargo", "xtask", "may-release"] | ["cargo", "update", ..] => None,
             ["cargo", "xtask", rest @ ..] => {
                 Some(format!("there is no `cargo xtask {}`", rest.join(" ")))
             }
-            // It names crates of others.
-            ["cargo", "update", ..] => None,
             ["cargo", ..] => {
                 let mut within = Vec::new();
                 for name in after(&["-p", "--package"]) {
@@ -421,7 +421,7 @@ mod tests {
             "`review-sound`, the skill `review-<name>`, the reviewer `sound`",
             "`cargo test -p engine --test random -- --nocapture none.rs`, `cargo test --test nodes`",
             "`cargo test -p <crate>`, `cargo update -p other`, `cargo test -p engine -p kit --test kit`",
-            "`cargo xtask check --at-once 1 format tests`",
+            "`cargo xtask check --at-once 1 format tests`, `cargo xtask may-release`",
             "```sh\nA=1 npm --prefix docs run build\ncargo build \\\n  -p engine\n```",
             // No paths, and no commands of this repository.
             "`f32`, `kit.play()`, `target/debug/engine.rs`, `/// text`, `A | B`, someone@example",
