@@ -48,3 +48,5 @@ Give each to an agent of its own that has not seen your work, with the diff and 
 ## Commits and pull requests
 
 Every change goes through a pull request, which becomes one commit with the title as its subject and the description as its body. The title has a conventional prefix (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`), with a `!` when users have to change their code. *CI checks the prefix, and from version 0.1.0 on that the `!` is there when the interface or the sound changes.*
+
+Once a week, `.github/workflows/release.yml` opens a pull request that raises the version and writes the titles into the list of changes. It merges itself, and then the crates are published. Its settings are in `release-plz.toml`.

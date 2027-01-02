@@ -1,0 +1,45 @@
+# How `release-plz` prepares and publishes a release. `.github/workflows/release.yml` runs it.
+
+[workspace]
+# One tag, one list of changes and one release on GitHub for all crates, which have one version. They
+# are those of `tonemill`, below. The job `tag` of the workflow makes the tag and the release, so that
+# what uploads to crates.io cannot write to the repository.
+changelog_update = false
+git_tag_enable = false
+git_release_enable = false
+# It would build the crates with all their dependencies to compare the public interface. The check
+# `breaks` of each pull request does that, and asks for a `!` in the title, which counts here.
+semver_check = false
+# Only what a pull request of a release has merged is published, and no version raised by hand.
+release_always = false
+# The checks of that pull request have built each crate from what was packed. Nothing that others have
+# written runs beside the right to publish.
+publish_no_verify = true
+
+[[package]]
+name = "tonemill"
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = ["tonemill-core", "tonemill-nodes"]
+git_tag_name = "v{{ version }}"
+
+[changelog]
+header = """# Changes
+
+Each line is the title of a pull request. Before version 0.1.0, any release may change anything.
+"""
+# A graph may sound different in a small release if that corrects something, and the description of the
+# pull request says so. `xtask/src/breaks.rs` asks for that word.
+body = """
+## {{ version }}
+{% for commit in commits %}
+- {{ commit.raw_message | split(pat="\n") | first | trim }}
+{%- set message = commit.raw_message | lower %}{% if message is containing("correction") %} (a correction){% endif %}
+{%- endfor %}
+
+"""
+trim = false
+sort_commits = "oldest"
+commit_preprocessors = []
+# Every pull request counts, whatever its prefix.
+commit_parsers = [{ message = ".*", group = "all" }]

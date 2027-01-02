@@ -1,0 +1,241 @@
+name: Release
+
+# Once a week: asks whether a release may go out, publishes what an interrupted one has left, and opens
+# the pull request of the next one or brings it up to date. That merges itself when its checks pass.
+# Merging it starts this workflow again, which publishes the crates once CI has succeeded on `main`.
+#
+# crates.io knows this file by its name and the job `publish` by its environment. That environment
+# accepts only `main`, and holds the key of the GitHub App.
+#
+# A pull request from a copy of this repository can have any branch name and any title, so nothing here
+# goes by these alone. `release-plz` would, which is why it only writes files here.
+on:
+  schedule:
+    - cron: "11 9 * * 1"
+  push:
+    branches: [main]
+    # Only the pull request of a release changes it.
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: Only get the right to publish from crates.io, and upload nothing
+        type: boolean
+        default: false
+
+# One at a time, and what has begun to upload is finished.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "3"
+  # Both are in `xtask/src/may_release.rs` too. `release-plz` publishes only what comes from a branch with
+  # the beginning `release-plz-`.
+  RELEASE_BRANCH: release-plz-next
+  RELEASE_AUTHOR: tonemill-release[bot]
+
+permissions: {}
+
+jobs:
+  may-release:
+    name: Ask whether a release may go out
+    # Started by hand, it could take another branch.
+    if: github.ref == 'refs/heads/main' && !inputs.trial
+    runs-on: ubuntu-latest
+    # It waits for CI when a release has just been merged.
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    outputs:
+      may: ${{ steps.ask.outputs.may }}
+      # The release that is merged and not published, if there is one.
+      commit: ${{ steps.ask.outputs.commit }}
+      version: ${{ steps.ask.outputs.version }}
+    steps:
+      # Pinned by commit, like all that gets a right to write or to publish here. All commits and tags, to
+      # find the last release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Not with the action of other workflows: its version is a branch, which cannot be pinned.
+      - run: rustup default 1.100
+      - run: cargo build --package xtask --locked
+      - name: Open issues for what somebody has to look at, and decide
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # It ends with 1 if nothing may go out, and with 2 if it could not find out.
+        run: cargo xtask may-release --report || [ $? = 1 ]
+
+  hold:
+    name: Take back the release that waits
+    needs: may-release
+    if: needs.may-release.outputs.may == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      # A closed pull request cannot merge itself, and the next run opens another. If this fails, the
+      # release can still be merged, but before it is published the same is asked again.
+      - name: Close its pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          waiting=$(gh api "repos/$GH_REPO/pulls?state=open&base=main&head=${GH_REPO%/*}:$RELEASE_BRANCH" \
+            --jq '.[] | select(.head.repo.full_name == env.GH_REPO) | .number')
+          for number in $waiting; do
+            gh api --method PATCH "repos/$GH_REPO/pulls/$number" --field state=closed --jq .html_url
+          done
+
+  publish:
+    name: Publish
+    needs: may-release
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main'
+      && (inputs.trial || needs.may-release.outputs.commit != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+    steps:
+      # What was merged after the release belongs to the next one. For a trial, `main`.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.may-release.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup default 1.100
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: release-plz
+      - name: Get the right to publish
+        id: crates-io
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Upload the crates whose version is missing
+        if: ${{ !inputs.trial }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io.outputs.token }}
+          GIT_TOKEN: ${{ github.token }}
+        run: release-plz release --git-token "$GIT_TOKEN"
+
+  tag:
+    name: Tag
+    needs: [may-release, publish]
+    if: ${{ !inputs.trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.may-release.outputs.commit }}
+          persist-credentials: false
+      - name: Give the commit its tag and the release its page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.may-release.outputs.commit }}
+          VERSION: ${{ needs.may-release.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" --json url --jq .url; then
+            exit 0
+          fi
+          awk -v heading="## $VERSION" '/^## / { is_wanted = $0 == heading; next } is_wanted' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --target "$COMMIT" --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+
+  pull-request:
+    name: Prepare the next release
+    needs: [may-release, publish, tag]
+    if: >-
+      !cancelled() && github.event_name != 'push' && needs.may-release.outputs.may == 'true'
+      && contains(fromJSON('["success", "skipped"]'), needs.publish.result)
+      && contains(fromJSON('["success", "skipped"]'), needs.tag.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # For the key of the App.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup default 1.100
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
+        with:
+          tool: release-plz
+      - name: Write the next version and the notes
+        id: write
+        run: |
+          release-plz update
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing in the crates has changed."
+            exit 0
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          awk -v heading="## $version" '/^## / { is_wanted = $0 == heading; next } is_wanted' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          git switch --create "$RELEASE_BRANCH"
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git -c user.name="$RELEASE_AUTHOR" -c user.email="$RELEASE_AUTHOR@users.noreply.github.com" \
+            commit --message "chore: release $version"
+          # A release changes nothing else.
+          git status --porcelain
+          [ -z "$(git status --porcelain)" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Only from here on is there a right to write. A pull request that the workflow opened with its own
+      # right would start no checks.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        if: steps.write.outputs.version != ''
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open the pull request or bring it up to date, and let it merge itself
+        if: steps.write.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: "chore: release ${{ steps.write.outputs.version }}"
+        run: |
+          git -c credential.helper= -c credential.helper='!gh auth git-credential' \
+            push --force origin "HEAD:refs/heads/$RELEASE_BRANCH"
+          HEAD=$(git rev-parse HEAD)
+          export HEAD
+          find_own() {
+            gh api "repos/$GH_REPO/pulls?state=open&base=main&head=${GH_REPO%/*}:$RELEASE_BRANCH" \
+              --jq ".[] | select(.head.repo.full_name == env.GH_REPO and .user.login == env.RELEASE_AUTHOR$1) | .number"
+          }
+          number=$(find_own "")
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/notes.md"
+          else
+            gh pr create --base main --head "$RELEASE_BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/notes.md"
+          fi
+          # GitHub may take a moment to see the push.
+          for _ in 1 2 3 4 5 6; do
+            number=$(find_own " and .head.sha == env.HEAD")
+            [ -z "$number" ] || break
+            sleep 5
+          done
+          if [ -z "$number" ]; then
+            echo "::error::The pull request does not have the commit $HEAD."
+            exit 1
+          fi
+          gh pr merge "$number" --auto --squash --match-head-commit "$HEAD"

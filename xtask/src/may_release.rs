@@ -1,13 +1,15 @@
-//! Whether a release may go out, and which of the weekly checks somebody has to look at.
+//! Whether a release may go out, which of the weekly checks somebody has to look at, and which release
+//! still has to be published.
 //!
 //! The weekly checks cannot say this themselves: a run that is missing or was cut off tells nothing.
 //!
-//! Anybody can name a branch `main` in a copy of this repository, and run changed workflows on it by a
-//! pull request. So nothing here trusts the name of a branch alone.
+//! Anybody can name a branch `main` or like that of a release in a copy of this repository, and run
+//! changed workflows on it by a pull request. So nothing here trusts the name of a branch alone.
 
+use std::io::Write as _;
 use std::path::Path;
-use std::time::SystemTime;
-use std::{fs, io};
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, fs, io, thread};
 
 use crate::run::ask;
 
@@ -15,8 +17,15 @@ use crate::run::ask;
 type Ask<'a> = &'a dyn Fn(&str, &[&str]) -> io::Result<String>;
 
 const WORKFLOW: &str = "weekly.yml";
+/// The branch of the pull request of a release, and who opens it. Both are in
+/// `.github/workflows/release.yml` too.
+const BRANCH: &str = "release-plz-next";
+const AUTHOR: &str = "tonemill-release[bot]";
 /// The account of a workflow that has no other.
 const REPORTER: &str = "github-actions[bot]";
+/// How long CI may take on the commit of a release that has just been merged.
+const PATIENCE: Duration = Duration::from_secs(45 * 60);
+
 /// A job of the weekly workflow, by its name there.
 #[derive(Debug)]
 struct Check {
@@ -75,18 +84,40 @@ struct Issue {
     text: String,
 }
 
+/// The commit that raised the version to the one that `main` has.
+#[derive(Debug, Clone, PartialEq)]
+struct Release {
+    version: String,
+    commit: String,
+}
+
 /// Says what stands in the way, and with `report` opens issues for it. Gives whether a release may go
-/// out.
+/// out, and tells a workflow also which one is merged and not published.
 pub(crate) fn run(root: &Path, report: bool) -> io::Result<bool> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     let now = now.map_err(io::Error::other)?.as_secs();
     let ask: Ask<'_> = &|program, arguments| ask(root, program, arguments);
-    let may = decide(root, ask, now, report)?;
+    let patience = if report { PATIENCE } else { Duration::ZERO };
+    let (may, waiting) = decide(root, ask, now, report, patience)?;
     println!("A release {} go out.", if may { "may" } else { "may not" });
+    if let Some(path) = env::var_os("GITHUB_OUTPUT") {
+        let mut output = fs::OpenOptions::new().append(true).open(path)?;
+        writeln!(output, "may={may}")?;
+        if let Some(Release { version, commit }) = waiting.filter(|_| may) {
+            writeln!(output, "version={version}\ncommit={commit}")?;
+        }
+    }
     Ok(may)
 }
 
-fn decide(root: &Path, ask: Ask<'_>, now: u64, report: bool) -> io::Result<bool> {
+/// Gives whether a release may go out, and the one that is merged and not published.
+fn decide(
+    root: &Path,
+    ask: Ask<'_>,
+    now: u64,
+    report: bool,
+    patience: Duration,
+) -> io::Result<(bool, Option<Release>)> {
     let tell = |issue: &Issue| {
         println!("{}\n{}\n", issue.title, issue.text);
         if report { open(ask, issue) } else { Ok(()) }
@@ -101,21 +132,185 @@ fn decide(root: &Path, ask: Ask<'_>, now: u64, report: bool) -> io::Result<bool>
 
     let manifests = crates(root)?;
     reasons.extend(needs_unpublished(&manifests));
+    let release = last_release(root, ask)?;
+    // Which published crates have the version of the last release on crates.io.
+    let mut uploaded = Vec::new();
     for (name, _) in manifests.iter().filter(|(_, text)| is_published(text)) {
-        if index(ask, name)?.is_none() {
+        let Some(index) = index(ask, name)? else {
             reasons.push(format!(
                 "crates.io does not know the crate {name}, which needs a first version by hand"
             ));
+            continue;
+        };
+        if let Some(release) = &release {
+            uploaded.push((name.as_str(), has_version(&index, &release.version)));
+        }
+    }
+    let mut waiting = None;
+    if let Some(release) = release {
+        let tag = format!("v{}", release.version);
+        let has_tag = !ask("git", &["tag", "--list", &tag])?.is_empty();
+        if !has_tag || uploaded.iter().any(|(_, is_there)| !is_there) {
+            reasons.extend(foreign(ask, &release)?);
+            // Waiting is for nothing if something else stands in the way.
+            if reasons.is_empty() {
+                reasons.extend(unchecked(ask, &release, patience)?);
+            }
+            waiting = Some(release);
         }
     }
 
     if !reasons.is_empty() {
+        let left = waiting.as_ref();
+        let left = left.and_then(|release| unfinished(&release.version, &uploaded));
         tell(&Issue {
             title: "No release can go out".to_owned(),
-            text: format!("- {}", reasons.join("\n- ")),
+            text: format!("{}- {}", left.unwrap_or_default(), reasons.join("\n- ")),
         })?;
     }
-    Ok(reasons.is_empty())
+    Ok((reasons.is_empty(), waiting))
+}
+
+/// What crates.io lacks of a release that is merged.
+fn unfinished(version: &str, uploaded: &[(&str, bool)]) -> Option<String> {
+    let lacks: Vec<_> = uploaded.iter().filter(|(_, is_there)| !is_there).collect();
+    let names: Vec<_> = lacks.iter().map(|(name, _)| *name).collect();
+    let names = names.join(", ");
+    if lacks.is_empty() {
+        None
+    } else if lacks.len() < uploaded.len() {
+        Some(format!(
+            "**Version {version} is half published.** crates.io lacks {names}. As soon as nothing below is left, run the workflow `Release`, which uploads the rest.\n\n"
+        ))
+    } else {
+        Some(format!(
+            "Version {version} is merged, and nothing of it is published: {names}.\n\n"
+        ))
+    }
+}
+
+/// The last release, if the version that `main` has is from one.
+fn last_release(root: &Path, ask: Ask<'_>) -> io::Result<Option<Release>> {
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'));
+    let version = version.ok_or_else(|| io::Error::other("Cargo.toml has no version"))?;
+    let log = ask("git", &["log", "--first-parent", "--format=%H %s"])?;
+    Ok(release_in(&log, version))
+}
+
+/// A release whose pull request was reverted is none: the version went back too.
+fn release_in(log: &str, version: &str) -> Option<Release> {
+    let subject = format!("chore: release {version}");
+    let mut commits = log.lines().filter_map(|line| line.split_once(' '));
+    let (commit, _) = commits.find(|(_, found)| {
+        let rest = found.strip_prefix(&subject);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+    })?;
+    Some(Release {
+        version: version.to_owned(),
+        commit: commit.to_owned(),
+    })
+}
+
+/// A pull request that a commit of `main` is from.
+#[derive(Debug, Clone)]
+struct Pull {
+    /// The commit that merging it made.
+    merged: String,
+    base: String,
+    branch: String,
+    /// Whether that branch is in this repository, and not in a copy of somebody.
+    is_own: bool,
+    author: String,
+}
+
+/// Whether only the release workflow can have opened it.
+fn is_of_workflow(pull: &Pull, commit: &str) -> bool {
+    pull.is_own
+        && pull.merged == commit
+        && pull.base == "main"
+        && pull.branch == BRANCH
+        && pull.author == AUTHOR
+}
+
+/// Why a commit that looks like a release is none.
+fn foreign(ask: Ask<'_>, release: &Release) -> io::Result<Option<String>> {
+    let path = format!("repos/{{owner}}/{{repo}}/commits/{}/pulls", release.commit);
+    let fields = ".[] | select(.merged_at != null) | [.merge_commit_sha, .base.ref, .head.ref, .head.repo.full_name == .base.repo.full_name, .user.login] | @tsv";
+    for line in ask("gh", &["api", &path, "--jq", fields])?.lines() {
+        let [merged, base, branch, is_own, author] = cells(line)?.map(str::to_owned);
+        let pull = Pull {
+            merged,
+            base,
+            branch,
+            is_own: is_own == "true",
+            author,
+        };
+        if is_of_workflow(&pull, &release.commit) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(format!(
+        "version {} is not from a pull request of the release workflow: {}",
+        release.version, release.commit
+    )))
+}
+
+/// What CI says about a commit.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Succeeded,
+    /// It has not begun or not ended.
+    Waits,
+    Failed,
+}
+
+fn verdict(status: &str, conclusion: &str) -> Verdict {
+    match (status, conclusion) {
+        ("completed", "success") => Verdict::Succeeded,
+        ("completed", _) => Verdict::Failed,
+        _ => Verdict::Waits,
+    }
+}
+
+/// Why the commit of a release has not passed CI. The checks of its pull request may have run on another
+/// state of `main`.
+fn unchecked(ask: Ask<'_>, release: &Release, patience: Duration) -> io::Result<Option<String>> {
+    let Release { version, commit } = release;
+    let path = format!(
+        "repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={commit}"
+    );
+    let fields = ".workflow_runs[0] // empty | [.status, .conclusion, .html_url] | @tsv";
+    let began = Instant::now();
+    loop {
+        let found = ask("gh", &["api", &path, "--jq", fields])?;
+        let (found, page) = match found.lines().next() {
+            Some(line) => {
+                let [status, conclusion, page] = cells(line)?;
+                (verdict(status, conclusion), page)
+            }
+            None => (Verdict::Waits, commit.as_str()),
+        };
+        match found {
+            Verdict::Succeeded => return Ok(None),
+            Verdict::Failed => {
+                return Ok(Some(format!(
+                    "CI has not succeeded on the commit of version {version}: {page}. If that was chance, run it again, and then the workflow `Release`. Otherwise revert the pull request of this release, and the next run prepares another"
+                )));
+            }
+            Verdict::Waits if began.elapsed() >= patience => {
+                return Ok(Some(format!(
+                    "CI has not ended on the commit of version {version}: {page}. Run the workflow `Release` when it has"
+                )));
+            }
+            Verdict::Waits => {
+                println!("CI has not ended on {commit}.");
+                thread::sleep(Duration::from_secs(60));
+            }
+        }
+    }
 }
 
 /// An issue for each check that has not succeeded lately.
@@ -300,6 +495,10 @@ fn index(ask: Ask<'_>, name: &str) -> io::Result<Option<String>> {
     }
 }
 
+fn has_version(index: &str, version: &str) -> bool {
+    index.contains(&format!("\"vers\":\"{version}\""))
+}
+
 /// The index has a folder for the first two letters of a name, and in it one for the next two.
 fn index_path(name: &str) -> String {
     format!("{}/{}/{name}", &name[..2], &name[2..4])
@@ -464,6 +663,87 @@ mod tests {
     }
 
     #[test]
+    fn only_a_pull_request_of_the_release_workflow_is_a_release() {
+        let fine = Pull {
+            merged: "abc".to_owned(),
+            base: "main".to_owned(),
+            branch: BRANCH.to_owned(),
+            is_own: true,
+            author: AUTHOR.to_owned(),
+        };
+        assert!(is_of_workflow(&fine, "abc"));
+        assert!(!is_of_workflow(&fine, "abd"));
+        // The same branch in a copy of somebody.
+        let mut copy = fine.clone();
+        copy.is_own = false;
+        assert!(!is_of_workflow(&copy, "abc"));
+        let changes: [fn(&mut Pull, String); 3] = [
+            |pull, other| pull.base = other,
+            |pull, other| pull.branch = other,
+            |pull, other| pull.author = other,
+        ];
+        for change in changes {
+            let mut other = fine.clone();
+            change(&mut other, "release-plz-other".to_owned());
+            assert!(!is_of_workflow(&other, "abc"), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_workflow_opens_what_counts_as_a_release() {
+        let workflow = include_str!("../../.github/workflows/release.yml");
+        assert!(workflow.contains(&format!("  RELEASE_BRANCH: {BRANCH}\n")));
+        assert!(workflow.contains(&format!("  RELEASE_AUTHOR: {AUTHOR}\n")));
+    }
+
+    #[test]
+    fn no_checkout_of_the_release_workflow_keeps_a_token() {
+        let workflow = include_str!("../../.github/workflows/release.yml");
+        let count = |text| workflow.matches(text).count();
+        assert!(count("actions/checkout@") > 0);
+        assert_eq!(
+            count("actions/checkout@"),
+            count("persist-credentials: false")
+        );
+        // It would build the crates, and with them the build scripts of their dependencies.
+        let settings = include_str!("../../release-plz.toml");
+        assert!(settings.contains("\nsemver_check = false\n"));
+    }
+
+    #[test]
+    fn a_release_is_published_only_when_ci_has_succeeded() {
+        assert_eq!(verdict("completed", "success"), Verdict::Succeeded);
+        for conclusion in ["failure", "cancelled", "timed_out", "skipped", ""] {
+            assert_eq!(verdict("completed", conclusion), Verdict::Failed);
+        }
+        for status in ["queued", "in_progress", "waiting"] {
+            assert_eq!(verdict(status, ""), Verdict::Waits);
+        }
+    }
+
+    #[test]
+    fn the_last_release_is_the_one_whose_version_main_has() {
+        let log = "e revert: release 0.0.3 (#9)\nd chore: release 0.0.3 (#8)\nc fix: release 0.0.2\nb chore: release 0.0.2 (#5)\na chore: release 0.0.20 (#4)";
+        let commit = |version| release_in(log, version).map(|release| release.commit);
+        assert_eq!(commit("0.0.3").as_deref(), Some("d"));
+        assert_eq!(commit("0.0.2").as_deref(), Some("b"));
+        assert_eq!(commit("0.0.1"), None);
+    }
+
+    #[test]
+    fn what_a_release_lacks_on_crates_io_is_named() {
+        let index = "{\"name\":\"t\",\"vers\":\"0.0.1\"}\n{\"name\":\"t\",\"vers\":\"0.0.20\"}";
+        assert!(has_version(index, "0.0.1"));
+        assert!(!has_version(index, "0.0.2"));
+        assert_eq!(unfinished("1.2.3", &[("a", true), ("b", true)]), None);
+        let half = unfinished("1.2.3", &[("a", true), ("b", false), ("c", false)]);
+        let half = half.expect("it is half published");
+        assert!(half.contains("1.2.3 is half published") && half.contains("lacks b, c."));
+        let none = unfinished("1.2.3", &[("a", false)]).expect("it is not published");
+        assert!(none.contains("nothing of it is published"));
+    }
+
+    #[test]
     fn a_crate_is_found_in_the_index_by_its_first_letters() {
         assert_eq!(index_path("tonemill-core"), "to/ne/tonemill-core");
     }
@@ -518,6 +798,12 @@ mod tests {
         issues: RefCell<Vec<Said>>,
         /// The version that crates.io has of each crate, unless it does not answer.
         uploaded: Option<Vec<(&'static str, &'static str)>>,
+        log: &'static str,
+        tags: &'static str,
+        /// What is known of the pull request of a release.
+        pull: [&'static str; 5],
+        /// Event, branch, status and conclusion of what CI did on the commit of a release, the latest first.
+        ci: Vec<[&'static str; 4]>,
     }
 
     impl World {
@@ -527,6 +813,10 @@ mod tests {
                 weekly: vec![SCHEDULED],
                 issues: RefCell::default(),
                 uploaded: Some(vec![("t-core", "0.0.2"), ("t-nodes", "0.0.2")]),
+                log: "abc chore: release 0.0.2 (#5)\nab feat: start",
+                tags: "v0.0.2",
+                pull: ["abc", "main", BRANCH, "true", AUTHOR],
+                ci: vec![["push", "main", "completed", "success"]],
             }
         }
 
@@ -540,6 +830,9 @@ mod tests {
                     let is_there = *commit == "on-main";
                     is_there.then(String::new).ok_or_else(refused)
                 }
+                ("git", ["log", ..], _) => Ok(self.log.to_owned()),
+                ("git", ["tag", "--list", tag], _) if *tag == self.tags => Ok(format!("{tag}\n")),
+                ("git", ["tag", ..], _) => Ok(String::new()),
                 ("curl", [.., page], _) => {
                     let uploaded = self.uploaded.as_ref().ok_or_else(refused)?;
                     let name = page.rsplit('/').next().unwrap_or_default();
@@ -604,6 +897,17 @@ mod tests {
                     });
                     jobs.collect()
                 }
+                ["actions", "workflows", "ci.yml", "runs"] => {
+                    assert!(asks("head_sha", "abc"));
+                    let runs = self.ci.iter().filter(|[event, branch, ..]| {
+                        asks("event", event) && asks("branch", branch)
+                    });
+                    let line = |[_, _, status, conclusion]: &[&str; 4]| {
+                        format!("{status}\t{conclusion}\tpage of CI")
+                    };
+                    runs.take(1).map(line).collect()
+                }
+                ["commits", "abc", "pulls"] => vec![self.pull.join("\t")],
                 ["issues"] => {
                     let all = issues.iter().enumerate();
                     let meant = all.filter(|(_, issue)| {
@@ -625,11 +929,16 @@ mod tests {
             Some(lines.into_iter().flat_map(|line| [line, end()]).collect())
         }
 
-        /// Whether a release may go out, after issues were opened.
-        fn decide(&self) -> io::Result<bool> {
+        /// Whether a release may go out, after issues were opened, and the version that is to be published.
+        fn publishes(&self) -> io::Result<(bool, Option<String>)> {
             let folder = repository();
             let ask = |program: &str, arguments: &[&str]| self.answer(program, arguments);
-            decide(folder.path(), &ask, NOW, true)
+            let (may, release) = decide(folder.path(), &ask, NOW, true, Duration::ZERO)?;
+            Ok((may, release.map(|release| release.version)))
+        }
+
+        fn decide(&self) -> io::Result<bool> {
+            self.publishes().map(|(may, _)| may)
         }
 
         fn titles(&self) -> Vec<String> {
@@ -768,5 +1077,84 @@ mod tests {
 "
         )));
         assert!(workflow.contains(".user.login == env.REPORTER"));
+    }
+
+    /// A release that has just been merged.
+    fn merged() -> World {
+        let mut world = World::fine();
+        world.tags = "v0.0.1";
+        world.uploaded = Some(vec![("t-core", "0.0.1"), ("t-nodes", "0.0.1")]);
+        world
+    }
+
+    #[test]
+    fn a_merged_release_is_published_until_everything_is_there() {
+        let to_publish = (true, Some("0.0.2".to_owned()));
+        let mut world = merged();
+        assert_eq!(world.publishes().expect("everything answers"), to_publish);
+        world.uploaded = Some(vec![("t-core", "0.0.2"), ("t-nodes", "0.0.1")]);
+        assert_eq!(world.publishes().expect("everything answers"), to_publish);
+        // Only the tag is missing.
+        world.uploaded = World::fine().uploaded;
+        assert_eq!(world.publishes().expect("everything answers"), to_publish);
+        world.tags = "v0.0.2";
+        assert_eq!(world.publishes().expect("everything answers"), (true, None));
+        assert_eq!(world.titles(), [""; 0]);
+    }
+
+    #[test]
+    fn a_release_that_is_half_published_says_what_is_missing() {
+        let mut world = merged();
+        world.uploaded = Some(vec![("t-core", "0.0.2"), ("t-nodes", "0.0.1")]);
+        world.weekly[0].conclusion = Some("failure");
+        assert!(!world.decide().expect("everything answers"));
+        assert!(world.text().contains("half published"));
+        assert!(world.text().contains("lacks t-nodes."));
+    }
+
+    #[test]
+    fn a_pull_request_of_somebody_else_is_never_published() {
+        // Its branch is in a copy, or somebody else has opened it.
+        for (place, value) in [(3, "false"), (4, "somebody")] {
+            let mut world = merged();
+            world.pull[place] = value;
+            assert!(!world.decide().expect("everything answers"));
+            assert!(
+                world
+                    .text()
+                    .contains("is not from a pull request of the release workflow")
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_waits_for_ci_on_its_own_commit() {
+        let refusals = [
+            (vec![], "has not ended"),
+            (vec![["push", "main", "in_progress", ""]], "has not ended"),
+            (
+                vec![["push", "main", "completed", "failure"]],
+                "has not succeeded",
+            ),
+            (
+                vec![["push", "main", "completed", "cancelled"]],
+                "has not succeeded",
+            ),
+            // The branch `main` of a copy.
+            (
+                vec![["pull_request", "main", "completed", "success"]],
+                "has not ended",
+            ),
+            (
+                vec![["push", "trial", "completed", "success"]],
+                "has not ended",
+            ),
+        ];
+        for (ci, why) in refusals {
+            let mut world = merged();
+            world.ci = ci;
+            assert!(!world.decide().expect("everything answers"), "{why}");
+            assert!(world.text().contains(why), "{}", world.text());
+        }
     }
 }
