@@ -96,6 +96,16 @@ enum Way {
 }
 
 impl Response {
+    /// The band that it has before a sample of the control step, at the rate of a stage. None on a straight
+    /// way, whose filters in between belong to no band.
+    fn band(&self, sample: usize) -> Option<VoiceBand> {
+        match &self.way {
+            _ if self.has_arrived => Some(self.band),
+            Way::Straight(_) => None,
+            Way::Leap(leap) => Some(leap.band(sample)),
+        }
+    }
+
     /// Where it is before a sample of the control step, at the rate of a stage.
     fn at(&self, sample: usize) -> VoiceResponse {
         let sample = if self.has_arrived {
@@ -162,16 +172,22 @@ impl Leap {
     /// Where it is between two lines, or where it leaves.
     fn between(&self, sample: usize) -> VoiceResponse {
         if sample <= self.first {
-            return self.from;
+            self.from
+        } else {
+            self.band(sample).response(self.rate)
         }
+    }
+
+    /// The band on the way from the first one to the second one.
+    fn band(&self, sample: usize) -> VoiceBand {
         let [start, end] = self.bands;
-        let share = number(sample - self.first) / number(self.step.samples() - self.first);
-        let band = VoiceBand {
+        let passed = sample.saturating_sub(self.first);
+        let share = number(passed) / number(self.step.samples() - self.first);
+        VoiceBand {
             hertz: start.hertz * math::powf(end.hertz / start.hertz, share),
             resonance: start.resonance + (end.resonance - start.resonance) * share,
             ..end
-        };
-        band.response(self.rate)
+        }
     }
 
     /// The line that begins at a sample.
@@ -312,10 +328,24 @@ impl<S: Sample> Sound<S> {
         }
     }
 
+    /// The band of the filter before a sample of the control step, on the way that it takes.
+    fn band(
+        &self,
+        motion: &Motion,
+        shared: &Shared,
+        stage: &Rates,
+        sample: usize,
+    ) -> Option<VoiceBand> {
+        let response = self.response.as_ref();
+        let band = response.and_then(|response| response.band(sample * stage.factor.get()));
+        band.or_else(|| motion.band(shared, sample))
+    }
+
     /// Stands before a sample, where another part begins.
     pub(super) fn cut(&mut self, motion: &Motion, shared: &Shared, stage: &Rates, sample: usize) {
+        let band = self.band(motion, shared, stage, sample);
         self.hold(stage, sample);
-        if let (Some(response), Some(band)) = (&mut self.response, motion.band(shared, sample)) {
+        if let (Some(response), Some(band)) = (&mut self.response, band) {
             response.band = band;
         }
         self.arrive();
@@ -368,10 +398,7 @@ impl<S: Sample> Sound<S> {
             return;
         };
         let first = sample * stage.factor.get();
-        let start = match &self.response {
-            Some(response) if response.has_arrived => response.band,
-            _ => motion.band(shared, sample).unwrap_or(band),
-        };
+        let start = self.band(motion, shared, stage, sample).unwrap_or(band);
         let from = match &self.response {
             Some(response) => response.at(first),
             None => start.response(stage.rate),

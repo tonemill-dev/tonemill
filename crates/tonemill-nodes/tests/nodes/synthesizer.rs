@@ -2110,6 +2110,41 @@ fn a_slow_oscillator_follows_a_jump_gently() {
     assert_eq!(play(true, true), play(false, true));
 }
 
+/// A filter on its way to a cutoff far away stays on it when something happens to the note that does not
+/// concern the filter.
+#[test]
+fn a_change_of_the_note_leaves_the_filter_on_its_way() {
+    let hz = 48_000;
+    let input = [vec![0.0; 9_600]];
+    for (from, to) in [(20_000.0, 20.0), (20.0, 20_000.0)] {
+        let play = |is_pressed: bool| {
+            let press = (4_816, change(1, NoteChange::Pressure(Amount::ONE)));
+            let events = [(0, start(1, 60.0, 1.0))];
+            let rig = plain(hz)
+                .with(synth::FILTER, Filtering::Low)
+                .with(synth::RESONANCE, Ratio(1.0))
+                .with(synth::CUTOFF, Hertz(from))
+                .with(synth::KEY_TO_CUTOFF, Ratio(0.0))
+                .with(synth::ENVELOPE_TO_CUTOFF, Octaves(0.0))
+                .with(synth::PRESSURE_TO_LEVEL, Decibels(0.0))
+                .with(synth::PRESSURE_TO_CUTOFF, Octaves(0.0))
+                .play(events.into_iter().chain(is_pressed.then_some(press)));
+            let heard = rig.run_with(&[&input], |step, time, control| {
+                if step == 150 {
+                    control
+                        .send_value(NODE, synth::CUTOFF, time, Hertz(to))
+                        .expect("room");
+                }
+            });
+            heard.sound[0][4_800..].to_vec()
+        };
+        let (alone, pressed) = (play(false), play(true));
+        let away = alone.iter().zip(&pressed).map(|(one, other)| one - other);
+        let away = level(&away.collect::<Vec<_>>()) - level(&alone);
+        assert!(away < -40.0, "{from} to {to} Hz: {away}");
+    }
+}
+
 /// A filter that sounds by itself does so however fast it moves.
 #[test]
 fn the_tone_of_a_filter_outlives_any_movement() {
