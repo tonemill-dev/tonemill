@@ -854,8 +854,9 @@ impl<S: Sample> Stage<S> {
             }
         };
         let [from, to] = [pitch(0), pitch(1)];
-        // Such a line comes from anywhere, before the voice begins with it.
-        let from = if is_bent { to } else { from };
+        // Such a line comes from anywhere, before the voice begins with it. From above, it is right from there
+        // on. From below, it can come from no pitch at all, and the end has room for all that is before it.
+        let from = if is_bent { math::max(from, to) } else { from };
         self.choices[usize::from(is_ended)].follow(Line::new(from, to, self.rates.step))
     }
 
@@ -927,7 +928,7 @@ impl<S: Sample> Stage<S> {
                 phase.advance(line(pitches, step), first, phases);
             }
             let room = |of_width: f64| {
-                let pitches = pitches.map(|pitch| pitch.abs() + of_width);
+                let pitches = pitches.map(|pitch| math::max(pitch, 0.0) + of_width);
                 self.tables(pitches, swing, is_ended, motion.is_bent())
             };
             if let Some(shares) = shares {

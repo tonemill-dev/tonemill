@@ -682,6 +682,40 @@ fn a_bend_begins_at_its_sample() {
     assert!(away(24_028) > 0.1, "{}", away(24_028));
 }
 
+/// A pitch that falls fast folds nothing back, wherever in a control step it begins to fall.
+#[test]
+fn a_fall_is_clean_from_any_sample_on() {
+    const LONG: usize = 256;
+
+    let hz = 48_000;
+    let step = ControlStep::new(LONG).expect("a power of two");
+    let session = Session::new(rate(hz)).with_step(step);
+    for late in [0, 1, 30] {
+        let at = 20 * LONG + late;
+        // Within the rest of the step it falls by two octaves, so nothing of it is below 2 kHz.
+        let rig = bare(Rig::in_session::<Synthesizer>(
+            session.clone(),
+            Layout::mono(),
+        ))
+        .with(synth::MODE, VoiceMode::Legato)
+        .with(synth::GLIDE, Seconds(0.02))
+        .play([(0, start(1, 123.0, 1.0)), (at, start(2, 33.0, 1.0))]);
+        let sound = listen(&rig, 30 * LONG).swap_remove(0);
+        let fall = &sound[at..21 * LONG];
+        let samples = number(fall.len());
+        let windowed = fall.iter().enumerate().map(|(place, sample)| {
+            let turn = |times: f64| math::cos(times * TAU * (number(place) + 0.5) / samples);
+            sample * (0.42 - 0.5 * turn(1.0) + 0.08 * turn(2.0))
+        });
+        let mut windowed: Vec<_> = windowed.collect();
+        windowed.resize(4_096, 0.0);
+        let spectrum = spectrum(&windowed);
+        let loudest = |lines: &[f64]| lines.iter().copied().fold(0.0, math::max);
+        let wrong = db(loudest(&spectrum[..128]) / loudest(&spectrum));
+        assert!(wrong < -50.0, "{late} samples late: {wrong}");
+    }
+}
+
 /// What pressure did to a note does not leap back when another one takes over from it.
 #[test]
 fn pressure_does_not_leap_in_legato() {
