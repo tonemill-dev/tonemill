@@ -284,3 +284,25 @@ fn a_level_is_a_number_even_where_the_sound_is_none() {
         );
     }
 }
+
+#[test]
+fn the_loudest_sound_that_they_promise_to_measure_has_a_level() {
+    let rate = rate(48_000);
+    let constant = |loud: f64| {
+        let mut levels = [0.0; 960];
+        let sound = [loud; 960];
+        MeanLevel::new(1, rate, 0.005, 30.0).process([&sound[..]], &mut levels);
+        levels[959].sqrt() / loud
+    };
+    assert!((constant(1e153) - constant(1.0)).abs() < 1e-9);
+    let peak = |loud: f64| {
+        let mut levels = [0.0; 1_920];
+        PeakLevel::new(1, rate, Fidelity::Full).process([&[loud; 960][..]], &mut levels);
+        levels[1_919] / loud
+    };
+    assert!((peak(1e153) - peak(1.0)).abs() < 1e-9);
+    let mut levels = [0.0; 1_920];
+    let loud = 0.1 * f32::MAX;
+    PeakLevel::new(1, rate, Fidelity::Full).process([&[loud; 960][..]], &mut levels);
+    assert!((f64::from(levels[1_919] / loud) - peak(1.0)).abs() < 1e-5);
+}

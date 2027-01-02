@@ -166,6 +166,9 @@ fn turning_points(count: usize, edge: f64) -> impl Iterator<Item = f64> {
 /// | 8.4 | 6.5 | 9.1 | 5.4 |
 ///
 /// The last 1.9 dB of a bass come later: 60 Hz has 80% after 15 ms.
+///
+/// The squares are computed in `f64`. They have room for every `f32`, and for an `f64` up to 1e153.
+/// The level of louder sound means nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeanLevel {
     channels: usize,
@@ -307,6 +310,9 @@ impl Memory for MeanLevel {
 ///
 /// Whatever follows the peaks makes sharp corners, as they rise and fall at once. So the
 /// levels come at twice the rate, and what turns them into a gain should compute there as well.
+///
+/// As with a [`MeanLevel`], sound in `f64` has a level up to 1e153, and sound in `f32` up to a tenth of
+/// the largest number. That of louder sound means nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeakLevel<S> {
     raisers: Vec<Raiser<S>>,

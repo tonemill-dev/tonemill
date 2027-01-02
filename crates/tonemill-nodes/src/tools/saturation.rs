@@ -15,6 +15,9 @@ use super::memory::{Memory, QUIETEST, settle};
 /// Close to Nyquist, such means are a little too quiet, and the sound that is left beside them makes
 /// up for it. So a sine at full scale and 20 kHz comes out above the curve at 44.1 kHz: by 0.01 dB
 /// at 32 times the rate, 0.5 dB at four times and 1.4 dB at twice, and by less if it is driven.
+///
+/// The square of the driven sound has to fit into its type: up to 1e19 in an `f32`, and up to 1e154 in
+/// an `f64`. What is driven further comes out as silence, or as something that is no number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoftSaturation<S> {
     /// The sample before, as it came and after the drive.
