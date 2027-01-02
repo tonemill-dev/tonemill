@@ -707,7 +707,9 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> f
         if let Some(stroke) = &self.stroke {
             let key = self.instrument.key(self.key);
             let [onset, end] = key.lasts();
-            key.add_onset(stroke, self.passed, self.knock, struck);
+            // Where no tone would go on behind it, the onset is that of strings at another pitch.
+            let strings = if self.count > 0 { 1.0 } else { 0.0 };
+            key.add_onset(stroke, self.passed, [strings, self.knock], struck);
             rings_from = onset.saturating_sub(self.passed).min(struck.len());
             self.passed += struck.len();
             if self.passed >= end {

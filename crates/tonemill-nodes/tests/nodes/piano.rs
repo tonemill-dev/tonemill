@@ -481,6 +481,21 @@ fn the_knock_stays_with_the_note() {
     }
 }
 
+/// A key has no strings above the highest pitch of the piano. Then nothing is heard but the knock, and not how the strings
+/// of another pitch would begin.
+#[test]
+fn a_note_that_is_too_high_has_no_tone() {
+    let loudest = |rig: Rig<f64>| {
+        let rig = rig.with(piano::TUNING, Semitones(24.0));
+        let sound = ring(rig, 0.2, 108.0, 1.0);
+        sound
+            .iter()
+            .fold(0.0, |most, one| math::max(most, one.abs()))
+    };
+    assert_eq!(loudest(rig()), 0.0);
+    assert!(loudest(with_knock()) > 0.0);
+}
+
 /// What is left after a key is let go, against the same note held.
 #[test]
 fn dampers_stop_a_note_unless_the_pedal_is_down() {

@@ -448,8 +448,14 @@ impl<S: Sample> Key<S> {
         [self.rows[0].onset.len(), self.rows[0].knock.len()]
     }
 
-    /// Adds samples of the onset of a stroke from the one with this number on.
-    pub(super) fn add_onset(&self, stroke: &Stroke, from: usize, knock: f64, sound: &mut [S]) {
+    /// Adds samples of the onset of a stroke from the one with this number on, with gains for the strings and the knock.
+    pub(super) fn add_onset(
+        &self,
+        stroke: &Stroke,
+        from: usize,
+        [strings, knock]: [f64; 2],
+        sound: &mut [S],
+    ) {
         for (row, share) in self.rows[stroke.row..].iter().zip(stroke.shares) {
             let add = |sound: &mut [S], wave: &[S], gain: f64| {
                 let gain = S::from_f64(gain);
@@ -458,7 +464,7 @@ impl<S: Sample> Key<S> {
                     *sample += gain * *wave;
                 }
             };
-            add(sound, &row.onset, share);
+            add(sound, &row.onset, share * strings);
             add(sound, &row.knock, share * stroke.knock * knock);
         }
     }
