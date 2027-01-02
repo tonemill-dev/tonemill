@@ -40,7 +40,7 @@ An application wants to go back to a moment and play on from there, write a mix 
 | `crates/tonemill-core/src/bounce.rs` | Runs without a device, from a start to an end, in time with the sound |
 | `crates/tonemill/tests/graphs/` | A saved graph of each release from 0.1.0 on |
 | `crates/tonemill-files/src/wav.rs` | Audio files |
-| `crates/tonemill-files/src/midi.rs` | MIDI files, from notes and changes of the transport |
+| `crates/tonemill-files/src/midi.rs` | MIDI files, from notes, controllers and changes of the transport |
 
 ## Boundaries and contracts
 
@@ -97,6 +97,10 @@ From 0.1.0 on, each release adds one saved graph, written by that release, which
 
 **Fine pitches.** MIDI has whole semitones and bends for a channel. Notes with fractions or changes are spread over channels as MPE prescribes, up to 15 at once. When more sound at the same time, further ones share a channel with the note whose bend is nearest, and the writer counts them. Chords are not written.
 
+**Controllers.** The application can hand the writer changes of controllers for each track, such as the sustain pedal: a number, a time and a value. They are written as they are, at their time on the clock, and apply to all notes of the track, also where its notes are spread over channels.
+
+**Tracks.** A track can have a name and a program, and a file can have markers. A track can also be put on one channel, such as channel 10 for drums. Its notes are then not spread, and the writer counts those whose pitch it could not write exactly.
+
 **Time in MIDI.** The file follows the clock, so that notes lie over the audio. A moving tempo becomes many small steps, close enough that no note is off by a millisecond. While the transport stands still, the last tempo goes on, and jumps are laid end to end. MIDI knows only meters over a power of two, so others are left out. The writer reports those, and jumps after which the bars differ from those of the piece.
 
 **Failure.** Writing goes to anything that can be written to and moved in, and its errors come back unchanged. Finishing a file is a call of its own, which returns errors too. A file that was not finished is recognizable as such, because its head is written last.
@@ -135,7 +139,7 @@ Smaller choices: [decisions file](05-state-and-files.decisions.md).
 | `tap.rs` | Order and times; loss is counted; all three kinds | 95% |
 | `bounce.rs` | Beginning, end, ringing out, fade, stop | 95% |
 | `wav.rs` | Files read back by another library, for each format, rate and layout; a quiet tone in 16 bits has no overtones; the head of a file above 4 GB; an unfinished file | 90% |
-| `midi.rs` | Files read back; tempos that move, meters that MIDI lacks, standing still, jumps, fine pitches, more than 15 notes | 90% |
+| `midi.rs` | Files read back; tempos that move, meters that MIDI lacks, standing still, jumps, fine pitches, more than 15 notes, controllers of notes that are spread, a track on channel 10 | 90% |
 
 **Integration tests**
 
@@ -157,7 +161,7 @@ Nothing is faked. Real time runs on the computer that tests, so its time limits 
 1. Snapshots, with the first nodes of the graph, so that every later node is tested with them.
 2. Taps.
 3. Bounces.
-4. WAV, then MIDI.
+4. MIDI, which needs nothing of the steps before and can come first, then WAV.
 
 Steps 1 and 2 belong to step 1 of the overview, the others to its step 6.
 
