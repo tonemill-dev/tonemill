@@ -411,7 +411,9 @@ impl<S: Sample> Node<S> for Running<S> {
             band.ear
                 .listen(heard, first, step, &mut self.levels[..frames]);
         }
-        if !self.is_sound_silent || !stretch.is_silent(self.input) {
+        // An earlier stretch of this control step can have left something in the filters.
+        let is_silent = self.is_sound_silent && self.is_input_zero;
+        if !is_silent || !stretch.is_silent(self.input) {
             let input = stretch.input(self.input);
             self.is_input_zero &= is_zero(input);
             let mut output = stretch.output(self.output);
