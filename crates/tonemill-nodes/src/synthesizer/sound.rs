@@ -780,8 +780,9 @@ impl<S: Sample> Stage<S> {
             if !is_used(depths) {
                 return;
             }
-            if !swing.is_used() {
+            if !swing.is_used {
                 factors.fill(S::ONE);
+                swing.is_used = true;
             }
             add(factors, sound, line(depths, step), first, &mut scratch.line);
             for end in 0..2 {
@@ -910,7 +911,7 @@ impl<S: Sample> Stage<S> {
                 hertz * motion.unison[end][which].ratios[copy] / f64::from(self.rates.rate.hz())
             });
             let phase = &mut sound.phases[which][copy];
-            if swing.is_used() {
+            if swing.is_used {
                 let pitch = &mut scratch.line[..samples];
                 line(pitches, step).write(first, pitch);
                 for (pitch, factor) in pitch.iter_mut().zip(&scratch.factors) {
@@ -1342,16 +1343,13 @@ fn trim(waveform: Waveform) -> f64 {
 /// What sound does to the frequency of an oscillator, at both ends of a control step.
 #[derive(Debug, Default, Clone, Copy)]
 struct Swing {
+    /// Whether there is anything that swings it. What comes from outside can begin to do so before anything is
+    /// known of its level.
+    is_used: bool,
     /// By which share of itself the frequency goes up at most.
     depths: [f64; 2],
     /// How fast it swings, in cycles for each sample.
     pitches: [f64; 2],
-}
-
-impl Swing {
-    fn is_used(&self) -> bool {
-        is_used(self.depths)
-    }
 }
 
 /// Whether anything is left of a gain in a control step.

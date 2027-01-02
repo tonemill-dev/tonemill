@@ -314,6 +314,30 @@ fn a_sound_from_outside_modulates_all_voices() {
     assert!(false_tones(&draft, tone) < -70.0);
 }
 
+/// It does so from the first sample of a note on, though nothing was there before that could hear it. One that
+/// stands still at full level makes the note an octave higher.
+#[test]
+fn a_sound_from_outside_modulates_a_note_from_its_start() {
+    let hz = 48_000;
+    for (samples, late) in [(32, 0), (32, 17), (256, 0), (256, 100)] {
+        let at = 1_024 + late;
+        let run = |pitch: f64, input: f64| {
+            let step = ControlStep::new(samples).expect("a power of two");
+            let session = Session::new(rate(hz)).with_step(step);
+            let rig = bare(Rig::in_session::<Synthesizer>(session, Layout::mono()))
+                .with(synth::INPUT_MODULATION, Ratio(1.0))
+                .with(synth::WAVE, Waveform::Sine)
+                .play([(at, start(1, pitch, 1.0))]);
+            hear(&rig, 2_048, |_| input).swap_remove(0)
+        };
+        let (raised, higher) = (run(69.0, 1.0), run(81.0, 0.0));
+        let away = raised.iter().zip(&higher).map(|(one, other)| one - other);
+        // The filter that brings the modulating sound in takes some samples to rise.
+        let away = level(&away.collect::<Vec<_>>()[at..]) - level(&higher[at..]);
+        assert!(away < -15.0, "{late} samples late in {samples}: {away}");
+    }
+}
+
 /// Drive in every combination that the design wants measured.
 #[test]
 fn driven_voices_are_clean() {
