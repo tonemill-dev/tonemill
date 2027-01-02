@@ -13,7 +13,7 @@ The overview lists eleven principles. A principle that nobody checks is forgotte
 **Done when**
 
 - Every principle of the overview has a check that fails when somebody breaks it on purpose.
-- The checks of a pull request take less than five minutes.
+- The checks of a pull request take less than ten minutes.
 - A node type of somebody else goes through the same tests as the built-in ones, with one line of code.
 - A merged change reaches crates.io within a week without anyone doing anything, unless a check for faults on the audio side has not succeeded lately or a crate appears for the first time.
 
@@ -169,7 +169,7 @@ A pull request that the workflow opens with its own right would start no checks.
 | Six narrow reviewers | One general one | A narrow question gets a deeper answer, and can be tried on planted faults |
 | A forbidden list for nodes | Lints against every index and every sum | 822 hits in an engine of this kind, and no fault among them. Random input tests the same promise |
 | Coverage for each file | One number for all | A total hides the file without tests |
-| Speed is compared once a week | On every pull request | Shared runners are too uneven, and it would take most of the five minutes |
+| Speed is compared once a week | On every pull request | Shared runners are too uneven, and it would take most of the ten minutes |
 | A changed sound breaks | Only the interface counts | An update of a dependency must not change a finished mix |
 
 Smaller choices: [decisions file](01-practices.decisions.md).
