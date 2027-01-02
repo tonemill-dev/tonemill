@@ -188,7 +188,10 @@ pub(crate) static OTHERS: [Part; 4] = [
                 // The compiler moves small functions into other crates, where nothing counts them, unless it
                 // compiles in increments.
                 // Examples would be left out of the report without being named.
+                // Counting takes most of the time of the tests, so code that is hardly optimized is as fast, and
+                // it is built sooner.
                 &[
+                    ("CARGO_PROFILE_TEST_OPT_LEVEL", "1"),
                     ("PROPTEST_CASES", "32"),
                     ("PROPTEST_RNG_SEED", "1"),
                     ("CARGO_INCREMENTAL", "1"),

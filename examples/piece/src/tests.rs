@@ -187,6 +187,17 @@ fn meters_and_tempos_are_where_the_piece_says() {
     assert!(three_minutes.contains(&plan.end()));
 }
 
+#[test]
+fn the_graph_is_accepted() {
+    let second = How {
+        rate: LOW,
+        until: Some(Flicks::from_seconds(1)),
+        ..HOW
+    };
+    let heard = hear(&graph::build(), &second, graph::SPEAKERS);
+    assert_eq!(heard.len(), LOW as usize);
+}
+
 /// One test for all of it, as it takes long to play.
 #[test]
 fn the_whole_piece_plays_without_a_condition() {

@@ -79,11 +79,15 @@ crates/tonemill-nodes/src/stream/heard.rs 0
 
 # The program that measures for the reports. What only writes files for the pages and reads its
 # arguments runs in the part `reports`, which the tests do not count.
-crates/tonemill-reports/src/main.rs 10
-crates/tonemill-reports/src/measure.rs 85
-crates/tonemill-reports/src/report.rs 30
-crates/tonemill-reports/src/text.rs 85
-crates/tonemill-reports/src/equalizer/measure.rs 45
+# One test measures every number again that a text states, and nothing else runs what it measures with.
+# It takes up to eight minutes while lines are counted, so it is left out here. The part `tests` runs it.
+crates/tonemill-reports/src/main.rs 5
+crates/tonemill-reports/src/measure.rs 75
+crates/tonemill-reports/src/pages.rs 70
+crates/tonemill-reports/src/report.rs 25
+crates/tonemill-reports/src/text.rs 0
+crates/tonemill-reports/src/equalizer/facts.rs 0
+crates/tonemill-reports/src/equalizer/measure.rs 15
 
 # The constants of three pianos. A test that is left out here plays all of them.
 crates/tonemill-nodes/src/piano/numbers.rs 80
