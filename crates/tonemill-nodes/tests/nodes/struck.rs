@@ -1130,6 +1130,31 @@ fn no_part_leans_to_one_side() {
     }
 }
 
+/// The knock comes from where the note is, and not from that half of it which begins with the first partial.
+#[test]
+fn the_knock_lies_where_the_note_does() {
+    for material in materials() {
+        let leans = |pitch: f64| {
+            let events = [(0, start(1, pitch, 0.7))];
+            let wide = |rig: Rig<f64>| sides(rig.with(struck::WIDTH, Ratio(1.0)), 0.05, &events);
+            let with = wide(rig(material).with(struck::NOISE, Decibels(0.0)));
+            let without = wide(rig(material));
+            let [left, right] = [0, 1].map(|side: usize| {
+                let both = with[side].iter().zip(&without[side]);
+                mean(
+                    &both
+                        .map(|(with, without)| with - without)
+                        .collect::<Vec<_>>(),
+                )
+            });
+            right - left
+        };
+        let (low, high) = (leans(21.0), leans(132.0));
+        assert!(low < -0.5 && high > 0.5, "{material:?}: {low}, {high}");
+        assert!((low + high).abs() < 0.1, "{material:?}: {low}, {high}");
+    }
+}
+
 /// The knock is short, as loud as asked, and never the same twice.
 #[test]
 fn a_strike_makes_a_short_noise() {

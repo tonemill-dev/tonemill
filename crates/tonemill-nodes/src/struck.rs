@@ -865,8 +865,9 @@ struct Sound<S> {
     modes: Modes,
     /// Every other partial, so that they can spread between left and right.
     halves: [Partials<S>; 2],
-    /// Where these are, from -1 at the left to 1 at the right.
+    /// Where these are, from -1 at the left to 1 at the right, and where the note is.
     sides: [f64; 2],
+    place: f64,
     burst: Burst,
     push: Push,
     /// The note as it was when the partials last followed it, and whether more than that has changed.
@@ -893,6 +894,7 @@ impl<S: Sample> Sound<S> {
             modes: Modes::new(),
             halves: [(); 2].map(half),
             sides: [0.0; 2],
+            place: 0.0,
             burst: Burst::new(rate, step),
             push: Push::default(),
             note: None,
@@ -1019,7 +1021,8 @@ impl<S: Sample> Sound<S> {
             },
             band,
         );
-        self.sides = self.placed(key - recipe.middle, recipe.wide, now.decay);
+        self.place = recipe.wide * math::clamp((key - recipe.middle) / 36.0, -1.0, 1.0);
+        self.sides = self.placed(now.decay);
         self.is_stale = true;
     }
 
@@ -1055,17 +1058,15 @@ impl<S: Sample> Sound<S> {
         }
     }
 
-    /// Where the two halves of a note lie that is so many semitones above the middle of the keys, which are
-    /// so `wide`. The note rings `longer` than it does by itself.
+    /// Where the two halves of a note lie that rings `longer` than it does by itself.
     ///
     /// The half that sounds more is closer to the middle, so that a note leans to neither side by them.
-    fn placed(&self, semitones: f64, wide: f64, longer: f64) -> [f64; 2] {
+    fn placed(&self, longer: f64) -> [f64; 2] {
         /// How far the half that sounds less lies from the note. More makes each note wider.
         const HALVES: f64 = 0.5;
         /// Notes are seldom held for more seconds than this, so what rings longer counts no more.
         const LONG: f64 = 2.0;
 
-        let place = wide * math::clamp(semitones / 36.0, -1.0, 1.0);
         let mut energies = [0.0; 2];
         for (mode, half) in self.modes.get().iter().zip([0, 1].into_iter().cycle()) {
             let level = mode.middle() * self.motion.uncut(mode.ratio * self.motion.hertz);
@@ -1074,7 +1075,7 @@ impl<S: Sample> Sound<S> {
         }
         let most = math::max(energies[0], energies[1]);
         let [left, right] = energies.map(|energy| if most > 0.0 { energy / most } else { 0.0 });
-        [place - HALVES * right, place + HALVES * left]
+        [self.place - HALVES * right, self.place + HALVES * left]
     }
 
     /// What moves the partials at a sample.
@@ -1148,19 +1149,23 @@ impl<S: Sample> Strike<S> for Sound<S> {
     /// Adds the next samples to the middle, and to what the sides differ from it by.
     fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], memory: [&mut [S]; 3]) {
         let [part, ..] = memory;
-        let halves = self.halves.iter_mut().zip(self.sides);
-        for (half, (partials, place)) in halves.enumerate() {
-            part.fill(S::ZERO);
-            partials.add_to(part);
-            self.push.process(part);
-            if half == 0 {
-                self.burst.add_to(part);
-            }
+        let mut add = |part: &[S], place: f64| {
             let place = S::from_f64(place);
-            for ((middle, side), sample) in middle.iter_mut().zip(&mut *side).zip(&*part) {
+            for ((middle, side), sample) in middle.iter_mut().zip(&mut *side).zip(part) {
                 *middle += *sample;
                 *side += *sample * place;
             }
+        };
+        for (partials, place) in self.halves.iter_mut().zip(self.sides) {
+            part.fill(S::ZERO);
+            partials.add_to(part);
+            self.push.process(part);
+            add(part, place);
+        }
+        if !self.burst.is_over() {
+            part.fill(S::ZERO);
+            self.burst.add_to(part);
+            add(part, self.place);
         }
         self.push.passed = self.push.samples.min(self.push.passed + middle.len());
     }
