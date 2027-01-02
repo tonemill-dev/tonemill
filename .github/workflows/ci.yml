@@ -91,11 +91,40 @@ jobs:
       - run: cargo xtask check reports
       - run: cargo xtask check preset-browser
 
+  # Without a cache: what it builds for the lowest version takes less time than the cache.
+  features:
+    name: Features and dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: cargo-hack,cargo-deny
+      - run: cargo xtask check features
+      - run: cargo xtask check dependencies
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - run: cargo xtask check coverage
+
   # The one check that a pull request needs. It always runs, because a check that is skipped counts
   # as passed.
   ci:
     name: CI
-    needs: [check, wasm, arm, builds]
+    needs: [check, wasm, arm, builds, features, coverage]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

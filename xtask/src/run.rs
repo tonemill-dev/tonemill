@@ -1,7 +1,7 @@
 //! Runs parts side by side, and says at the end which failed.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 use std::sync::Mutex;
@@ -129,7 +129,8 @@ fn start(root: &Path, folder: &Path, command: &Command, output: &Output<'_>) -> 
         program => program,
     };
     let mut process = process::Command::new(program);
-    process.args(words).envs(command.variable).current_dir(root);
+    process.args(words).current_dir(root);
+    process.envs(command.variables.iter().copied());
     if command.is_apart {
         let apart = folder.join("apart");
         match fs::remove_dir_all(&apart) {
@@ -148,7 +149,20 @@ fn start(root: &Path, folder: &Path, command: &Command, output: &Output<'_>) -> 
             process.stdin(Stdio::null()).stdout(copy()?).stderr(copy()?);
         }
     }
-    match process.status() {
+    let mut without_test = asked_for(command.line);
+    let status = if without_test.is_empty() {
+        process.status()
+    } else {
+        passing_on(&mut process, output, |line| {
+            without_test.retain(|name| !has_passed(line, name));
+        })
+    };
+    match status {
+        Ok(status) if status.success() && !without_test.is_empty() => Err(format!(
+            "no test ran for {} in {}",
+            without_test.join(", "),
+            command.line
+        )),
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("{status} from {}", command.line)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -156,6 +170,64 @@ fn start(root: &Path, folder: &Path, command: &Command, output: &Output<'_>) -> 
         }
         Err(error) => Err(format!("{program}: {error}")),
     }
+}
+
+/// The names after `--` of `cargo test`, which runs the tests that have one of them. If there is none, it
+/// succeeds all the same.
+fn asked_for(line: &str) -> Vec<&str> {
+    match line.split_once(" -- ") {
+        Some((command, names)) if command.contains("cargo test") => {
+            names.split_whitespace().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a line of the output says that a test with this in its name has passed.
+fn has_passed(line: &str, name: &str) -> bool {
+    let test = line.strip_prefix("test ");
+    let test = test.and_then(|line| line.strip_suffix(" ... ok"));
+    test.is_some_and(|test| test.contains(name))
+}
+
+/// Runs a program, and looks at each line that it prints before that goes where it belongs.
+fn passing_on(
+    process: &mut process::Command,
+    output: &Output<'_>,
+    mut look: impl FnMut(&str),
+) -> io::Result<process::ExitStatus> {
+    let mut child = process.stdout(Stdio::piped()).spawn()?;
+    let printed = child.stdout.take().expect("it was asked for");
+    for line in BufReader::new(printed).split(b'\n') {
+        // Not every program writes text without a fault.
+        let line = line?;
+        let line = String::from_utf8_lossy(&line);
+        let line = line.trim_end_matches('\r');
+        look(line);
+        match output {
+            Output::Shown => println!("{line}"),
+            Output::Kept(file) => writeln!(&**file, "{line}")?,
+        }
+    }
+    child.wait()
+}
+
+/// What a program prints, which has to succeed.
+pub(crate) fn ask(folder: &Path, program: &str, arguments: &[&str]) -> io::Result<String> {
+    let output = process::Command::new(program)
+        .args(arguments)
+        .current_dir(folder)
+        .output()
+        .map_err(|error| io::Error::other(format!("{program}: {error}")))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let why = String::from_utf8_lossy(&output.stderr);
+    let first = arguments.first().unwrap_or(&"");
+    Err(io::Error::other(format!(
+        "{program} {first}: {}, {why}",
+        output.status
+    )))
 }
 
 /// A name that no folder had before.
@@ -168,6 +240,7 @@ fn now() -> String {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use crate::trial::Folder;
 
     const fn part(name: &'static str, steps: &'static [Step]) -> Part {
         Part {
@@ -180,7 +253,7 @@ mod tests {
     const fn command(line: &'static str) -> Step {
         Step::Run(Command {
             line,
-            variable: None,
+            variables: &[],
             is_apart: false,
         })
     }
@@ -218,5 +291,80 @@ mod tests {
             assert_eq!(failed, ["fails", "fault", "missing", "unread"]);
             assert_eq!(run(root, &[&FINE, &FINE], at_once), [""; 0]);
         }
+    }
+
+    // It succeeds without running a test, as when none has that name.
+    static NO_TEST: Part = part(
+        "no-test",
+        &[command("cargo --version cargo test -- random::")],
+    );
+
+    #[test]
+    fn a_test_that_is_asked_for_has_to_run() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = root.parent().expect("the folder of the repository");
+        assert_eq!(run(root, &[&NO_TEST], 1), ["no-test"]);
+        assert_eq!(run(root, &[&FINE, &NO_TEST], 1), ["no-test"]);
+    }
+
+    #[test]
+    fn each_line_is_looked_at_and_passed_on() {
+        let folder = Folder::new();
+        let log = folder.path().join("log");
+        let file = File::create(&log).expect("a file");
+        let mut process = process::Command::new("cargo");
+        let mut lines = Vec::new();
+        let look = |line: &str| lines.push(line.to_owned());
+        let status = passing_on(process.arg("--version"), &Output::Kept(&file), look);
+        assert!(status.expect("cargo runs").success());
+        assert!(lines[0].starts_with("cargo "), "{lines:?}");
+        let kept = fs::read_to_string(&log).expect("the file");
+        assert_eq!(kept, lines.join("\n") + "\n");
+    }
+
+    #[test]
+    fn only_a_test_that_has_passed_counts() {
+        let line = "cargo test -p a --test all --locked -- random:: loops::";
+        assert_eq!(asked_for(line), ["random::", "loops::"]);
+        for other in ["cargo test -p a --locked", "cargo clippy -- -D warnings"] {
+            assert_eq!(asked_for(other), [""; 0]);
+        }
+        assert!(has_passed("test random::edits ... ok", "random::"));
+        for line in [
+            "test random::edits ... ignored",
+            "test random::edits ... FAILED",
+            "test loops::edits ... ok",
+            "     Running random::edits ... ok",
+        ] {
+            assert!(!has_passed(line, "random::"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_asked_gives_what_it_prints_or_why_it_failed() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let version = ask(here, "cargo", &["--version"]).expect("it has one");
+        assert!(version.starts_with("cargo "));
+        let error = ask(here, "cargo", &["--no-such-option"]).expect_err("it has none");
+        assert!(error.to_string().contains("no-such-option"), "{error}");
+        let error = ask(here, "no-such-program", &[]).expect_err("it is not there");
+        assert!(error.to_string().contains("no-such-program"), "{error}");
+    }
+
+    #[test]
+    fn what_builds_apart_finds_nothing_of_the_last_time() {
+        static APART: Part = part(
+            "apart",
+            &[Step::Run(Command {
+                line: "cargo --version",
+                variables: &[],
+                is_apart: true,
+            })],
+        );
+        let folder = Folder::new();
+        folder.write("apart/1/left-over", "");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(work(root, folder.path(), &APART, &Output::Shown), Ok(()));
+        assert!(!folder.path().join("apart").exists());
     }
 }

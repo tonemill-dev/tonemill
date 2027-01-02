@@ -1,0 +1,23 @@
+# `cargo xtask check coverage` runs the tests with this. Everything else runs them with `cargo test`.
+
+[profile.coverage]
+# Counting lines makes the code that computes sound about ten times slower. These measure long stretches
+# of it, and run hardly a line that the others do not. A file that falls below its limit without one of
+# them needs it here.
+default-filter = """
+not (
+  package(tonemill-nodes) & binary(nodes) & test(/^(presets|piano|noise|stream|surf|tuned_noise|going_on)::/)
+  | package(tonemill-nodes) & test(/^every_(node|instrument)::(a_note_begins|cuts_and_rest|nothing_takes|every_instrument_works|every_platform)/)
+  | package(tonemill-nodes) & test(/^piano::strings::tests::every_stroke/)
+  | package(tonemill-nodes) & test(/^(additive|synthesizer|resonators|drums|delay|reverb)::.*(level|loud|rate|pitch|clean|repeats|room|mixture|leap|quieter|driven|modulate)/)
+  | package(tonemill-reports) & test(/^page::equalizer::has_the_stored/)
+  | package(piece) & test(/^tests::(how_far_ahead|the_whole_piece)/)
+  | package(preset-browser) & test(/^engine::tests::(a_change_of_pedal_that_takes_no_time_is_heard|a_damaged_file_plays|a_file_that_wants_too_much_gets_what_there_is|a_jump_goes_on_as_the_melody_does_there|a_pedal_that_trembles_ends_where_the_file_has_it|a_piano_has_the_pedal_where_the_melody_has_it|a_piano_is_heard_through_both_pairs|another_preset_goes_on_at_the_same_place|every_preset_is_heard_and_stays_below_the_guard|no_note_goes_on_after_changes_under_the_pedal|no_preset_without_notes_begins_in_a_lull|nothing_hangs_after_changes_under_the_pedal|the_page_hears_where_the_pedal_arrives|the_pedal_of_a_melody_is_no_value_of_the_sound|the_pedal_of_the_listener_stays_down_without_that_of_the_melody|what_begins_has_nothing_of_what_played_before)$/)
+  | package(preset-browser) & test(/^engine::with_effect::(an_effect_that_rings_hears_the_notes|both_can_be_equally_loud|every_effect_is_heard_and_stays_below_the_guard|no_note_of_a_piano_hangs_in_an_effect)$/)
+)
+"""
+
+# The longest one begins first, so that nothing waits for it alone.
+[[profile.coverage.overrides]]
+filter = "package(tonemill-reports) & test(/^page::equalizer::says_what/)"
+priority = 100

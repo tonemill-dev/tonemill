@@ -1,0 +1,114 @@
+# The share of its lines that the tests have to run, in percent, for each file with another limit
+# than 90.
+#
+# When a file is below its limit, `cargo llvm-cov report --open` shows the lines that no test has run.
+# Ask of each whether it has to be there. If so, test what it is for. A limit changes together with the
+# table "Unit tests" of the design that it is from.
+#
+# `left out` stands at a file of which nothing can be measured, with the reason above it.
+
+# docs/design/02-time-and-signals.md
+crates/tonemill-core/src/time.rs 100
+crates/tonemill-core/src/tempo.rs 100
+crates/tonemill-core/src/meter.rs 100
+crates/tonemill-core/src/transport.rs 95
+crates/tonemill-core/src/steps.rs 95
+crates/tonemill-core/src/layout.rs 95
+crates/tonemill-core/src/signal.rs 95
+crates/tonemill-core/src/note.rs 95
+
+# docs/design/01-practices.md
+crates/tonemill-core/src/math.rs 100
+
+# docs/design/03-graph.md
+crates/tonemill-core/src/graph.rs 95
+crates/tonemill-core/src/edit.rs 95
+crates/tonemill-core/src/difference.rs 95
+crates/tonemill-core/src/profile.rs 95
+crates/tonemill-core/src/schedule.rs 95
+crates/tonemill-core/src/crossing.rs 95
+crates/tonemill-core/src/exchange.rs 95
+crates/tonemill-core/src/fade.rs 95
+crates/tonemill-core/src/queue.rs 95
+crates/tonemill-core/src/condition.rs 95
+crates/tonemill-core/src/heard.rs 95
+crates/tonemill-core/src/nodes/loop_delay.rs 95
+crates/tonemill-core/src/nodes/sink.rs 95
+crates/tonemill-core/src/nodes/source.rs 95
+
+# docs/design/04-parameters-and-cv.md
+crates/tonemill-core/src/unit.rs 95
+crates/tonemill-core/src/parameter.rs 95
+crates/tonemill-core/src/curve.rs 95
+crates/tonemill-core/src/live.rs 95
+
+# docs/design/06-effects.md
+crates/tonemill-nodes/src/tools/oversampler.rs 95
+crates/tonemill-nodes/src/tools/filter.rs 95
+crates/tonemill-nodes/src/tools/line.rs 95
+crates/tonemill-nodes/src/tools/level.rs 95
+crates/tonemill-nodes/src/basic/combine.rs 95
+crates/tonemill-nodes/src/basic/convert.rs 95
+crates/tonemill-nodes/src/basic/gain.rs 95
+crates/tonemill-nodes/src/basic/meter.rs 95
+crates/tonemill-nodes/src/basic/mix.rs 95
+crates/tonemill-nodes/src/basic/multiply.rs 95
+crates/tonemill-nodes/src/basic/pan.rs 95
+crates/tonemill-nodes/src/basic/parts.rs 95
+crates/tonemill-nodes/src/basic/pure_delay.rs 95
+crates/tonemill-nodes/src/basic/split.rs 95
+crates/tonemill-nodes/src/basic/width.rs 95
+
+# docs/design/07-instruments.md
+crates/tonemill-nodes/src/tools/voices.rs 95
+crates/tonemill-nodes/src/tools/tables.rs 95
+crates/tonemill-nodes/src/tools/envelope.rs 95
+crates/tonemill-nodes/src/tools/noise.rs 95
+crates/tonemill-nodes/src/tools/partials.rs 95
+
+# What the compiler computes does not count as run: here, functions that are only for constants.
+crates/tonemill-nodes/src/struck/materials.rs 50
+crates/tonemill-reports/src/equalizer.rs 0
+xtask/src/parts.rs 80
+
+# What is compiled into another crate and never used in its own is not counted either.
+crates/tonemill-core/src/sample.rs 75
+
+# A part of the tests, most of which somebody runs by hand to find the numbers of `kind.rs`.
+crates/tonemill-nodes/src/stream/heard.rs 0
+
+# The program that measures for the reports. What only writes files for the pages and reads its
+# arguments runs in the part `reports`, which the tests do not count.
+crates/tonemill-reports/src/main.rs 10
+crates/tonemill-reports/src/measure.rs 85
+crates/tonemill-reports/src/report.rs 30
+crates/tonemill-reports/src/text.rs 85
+crates/tonemill-reports/src/equalizer/measure.rs 45
+
+# The constants of three pianos. A test that is left out here plays all of them.
+crates/tonemill-nodes/src/piano/numbers.rs 80
+
+# The page for listening (docs/design/01-practices.md). The tests of its engine that play for long are
+# left out here. The part `tests` runs them.
+examples/preset-browser/src/engine.rs 75
+examples/preset-browser/src/engine/with_effect.rs 65
+# It is used above all by the two files that follow.
+examples/preset-browser/src/json.rs 50
+# They answer the page. No test in Rust runs them, but those of the page do, in the part `preset-browser`.
+examples/preset-browser/src/main.rs 0
+examples/preset-browser/src/state.rs 0
+
+# What only reads files or calls other programs may stay below in the commands for this repository
+# (docs/design/01-practices.md). In `main.rs` it is `main` itself.
+xtask/src/lists.rs 50
+xtask/src/main.rs 75
+xtask/src/names.rs 85
+xtask/src/sizes.rs 60
+
+# No line of these runs: they name modules, and what of them is public.
+crates/tonemill/src/lib.rs left out
+crates/tonemill-core/src/lib.rs left out
+crates/tonemill-core/src/nodes/mod.rs left out
+crates/tonemill-nodes/src/basic/mod.rs left out
+crates/tonemill-nodes/src/control/mod.rs left out
+examples/piece/src/lib.rs left out

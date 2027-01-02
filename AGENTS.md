@@ -35,7 +35,7 @@ Each names what enforces it. The tests are in `crates/tonemill-core/tests` and `
 cargo xtask check
 ```
 
-It runs what CI runs and says at the end what failed. `cargo xtask check <part>` runs a single part, and `--at-once 1` one after the other, for a small computer. It needs Rust in the version that `.github/workflows/ci.yml` names, with the targets `wasm32-wasip1` and `wasm32-unknown-unknown`, and `wasmtime`, Node.js 22.18 or later, and `actionlint`. CI also tests on ARM, does not run `actionlint`, and runs all tests on every platform once a day when `main` has changed. `cargo xtask check all-wasm-tests` runs those of WASM.
+It runs what CI runs and says at the end what failed. `cargo xtask check <part>` runs a single part, and `--at-once 1` one after the other, for a small computer. It needs Rust in the version that `.github/workflows/ci.yml` names, with the targets `wasm32-wasip1` and `wasm32-unknown-unknown`, and `wasmtime`, `cargo-hack`, `cargo-deny`, Node.js 22.18 or later, and `actionlint`. CI does not run `actionlint`. It also tests on ARM, and runs all tests on every platform once a day when `main` has changed: `cargo xtask check all-wasm-tests` runs those of WASM. And it looks at two things that take long or need the title: how many lines of each file the tests run (`cargo xtask check coverage`, with `cargo-llvm-cov` and `cargo-nextest`), and from version 0.1.0 on whether the change breaks something although its title has no `!`.
 
 Then have the change reviewed. The reviewers are skills: `review-rust` for every change, and `review-real-time`, `review-sound`, `review-speed`, `review-tests` and `review-logging` when it touches their subject. The description at the top of each says when that is:
 
@@ -47,4 +47,4 @@ Give each to an agent of its own that has not seen your work, with the diff and 
 
 ## Commits and pull requests
 
-Every change goes through a pull request, which becomes one commit with the title as its subject and the description as its body. The title has a conventional prefix (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`), with a `!` when users have to change their code. *CI checks the prefix. The `!`: only care.*
+Every change goes through a pull request, which becomes one commit with the title as its subject and the description as its body. The title has a conventional prefix (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, `ci:`), with a `!` when users have to change their code. *CI checks the prefix, and from version 0.1.0 on that the `!` is there when the interface or the sound changes.*

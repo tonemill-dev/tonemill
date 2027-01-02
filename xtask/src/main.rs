@@ -2,11 +2,15 @@
 #![expect(clippy::print_stdout, reason = "it is there to print")]
 #![expect(clippy::print_stderr, reason = "it is there to print")]
 
+mod breaks;
+mod coverage;
 mod lists;
 mod names;
 mod parts;
 mod run;
 mod sizes;
+#[cfg(test)]
+mod trial;
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};

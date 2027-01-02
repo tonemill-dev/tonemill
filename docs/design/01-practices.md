@@ -107,7 +107,7 @@ They run on Sonnet. An agent moves to Opus when Sonnet misses planted faults tha
 
 Formatting; lints; all tests on x86, and on ARM and in WASM those that a platform could change; the lowest supported version of Rust; every combination of features; documentation; packing for crates.io, which leaves the examples out; licenses and known weaknesses of dependencies; coverage; whether READMEs, `AGENTS.md` and skills name only files, commands and skills that exist; the size of the WASM programs of the pages; and whether a change breaks users although its title does not say so.
 
-**Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there?
+**Coverage.** 90% of the lines of every file, unless its design says otherwise. A line that no test needs is a question to its author: does it have to be there? Files of `xtask` that only call other programs or read files may stay below. So may the engine of the preset browser, whose longest tests are left out while lines are counted, and the files in which it answers its page, which no test in Rust runs. A file of which nothing was measured fails as well, unless the list of limits leaves it out with a reason.
 
 **What runs where.** The engine has no code for a single platform, and all of its mathematics is in one module. So what could differ is what a compiler makes of it. On ARM and in WASM, a pull request runs the tests of the core, those of the tools, and `every_node.rs`, `every_instrument.rs` and `control.rs`, which compare digests of what every node computes. The digests hold samples in `f32` at one rate, and other rates and sample types go through the same code. So a compiler that treats them alike there will hardly treat them otherwise elsewhere, but nothing proves it.
 
@@ -122,7 +122,7 @@ Before a release, the sanitizer and the random tests must have succeeded on `mai
 ### Versions and releases
 
 - Before 0.1.0, every release raises only the last number and may change anything. From then until 1.0, the middle number rises when something breaks for users, and the last one with every other release. `release-plz` takes this from the titles of the merged pull requests, and compares the public interface with the last release as well. The manifest on `main` holds the version that was released last.
-- From 0.1.0 on, a change that breaks something has a `!` in its title. CI refuses it otherwise.
+- From 0.1.0 on, a change that breaks something has a `!` in its title. CI refuses it otherwise, with one gap: `cargo-semver-checks` does not notice an argument whose type has changed. Whoever changes one has to think of the `!`.
 - A graph that sounds different counts as broken, unless the change corrects something that a promise forbade. CI compares digests of samples with the last release. If they differ, it asks for a `!` or for the word "correction" in the description, which then appears in the notes.
 - Enums that may grow, such as units, shapes, note events, conditions and refusals, are `non_exhaustive`. What users build themselves has public fields that are final, or a constructor.
 - Types of other crates appear in the public interface only if those crates are at 1.0 or later.
