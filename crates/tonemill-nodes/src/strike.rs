@@ -81,11 +81,11 @@ pub(crate) struct Loudness {
 }
 
 impl Loudness {
-    /// That of a note which was struck at one pitch in hertz and is at another one, and which is raised
-    /// by `tilt` times 6 dB for each octave above its lowest partial.
+    /// That of a note which is raised by `tilt` times 6 dB for each octave above its lowest partial. The ear
+    /// hears so much of it where it was struck and where it is, by what its level at the strike followed from.
     pub(crate) fn new([struck, now]: [f64; 2], tilt: f64) -> Self {
         // A bend to where the ear hears more makes it no louder.
-        let gain = math::min(heard(struck) / heard(now), 1.0);
+        let gain = math::min(struck / now, 1.0);
         Self { tilt, gain }
     }
 

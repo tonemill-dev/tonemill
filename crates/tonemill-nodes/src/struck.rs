@@ -38,7 +38,7 @@ use crate::choices::names;
 pub use crate::common::{NOTES, OUT};
 use crate::common::{level, ratio, semitones};
 use crate::strike::{
-    Loudness, Strike, Strikes, USUAL, audible, heard, phase, pressed, seconds, spread, strength,
+    Loudness, Strike, Strikes, USUAL, audible, counted, phase, pressed, seconds, spread, strength,
 };
 use crate::tools::{
     Blow, Burst, Memory, Partial, Partials, Playing, Strokes, TIMES, Tone, VoiceAction, Voices,
@@ -786,8 +786,10 @@ impl Motion {
         if part.falls_faster {
             damped += 1.0 / (TIMES * mode.rise);
         }
+        // What others made up for at the strike does not come back in a bend, or the note would leap up.
+        let audible = math::min(audible(hertz), mode.most);
         Tone::new(hertz, seconds(mode.seconds * self.decay, damped))
-            .with_gain(self.loudness.of(mode.octaves) * audible(hertz) * self.uncut(hertz))
+            .with_gain(self.loudness.of(mode.octaves) * audible * self.uncut(hertz))
     }
 
     /// What the high cut leaves of a frequency, against the pitch of the note. So a high note stays as
@@ -863,8 +865,9 @@ struct Sound<S> {
     modes: Modes,
     /// Every other partial, so that they can spread between left and right.
     halves: [Partials<S>; 2],
-    /// Where these are, from -1 at the left to 1 at the right.
+    /// Where these are, from -1 at the left to 1 at the right, and where the note is.
     sides: [f64; 2],
+    place: f64,
     burst: Burst,
     push: Push,
     /// The note as it was when the partials last followed it, and whether more than that has changed.
@@ -891,6 +894,7 @@ impl<S: Sample> Sound<S> {
             modes: Modes::new(),
             halves: [(); 2].map(half),
             sides: [0.0; 2],
+            place: 0.0,
             burst: Burst::new(rate, step),
             push: Push::default(),
             note: None,
@@ -935,6 +939,8 @@ impl<S: Sample> Sound<S> {
         };
         // The parts of a partial add up at the strike.
         let mut partials = [0.0; ROOM];
+        // The most that is played of any partial.
+        let mut most = 0.0;
         let mut swell = Swell::default();
         for mode in self.modes.get_mut() {
             // A step is heard the more the nearer it is to 0, so the square makes those smaller.
@@ -947,24 +953,34 @@ impl<S: Sample> Sound<S> {
                 mode.level = 0.0;
                 continue;
             }
-            let heard = audible * heard(hertz);
+            let heard = audible * counted(hertz);
             mode.level *= excited(hertz, contact);
             if now.material == Material::Own {
                 // Its levels already are those of the usual mallet.
                 mode.level /= excited(hertz, usual);
             }
             let loud = mode.middle() * heard;
+            mode.most = audible;
+            if loud != 0.0 {
+                most = math::max(most, audible);
+            }
             // With what this mallet excites. A soft one leaves out the highs, so what builds up slowly is
             // little of the note, and there is little to make up for.
             swell.add(loud, mode, now.decay);
             partials[mode.partial] += loud;
         }
+        if most > 0.0 {
+            for mode in self.modes.get_mut() {
+                mode.most /= most;
+            }
+        }
         let power: f64 = partials.iter().map(|loud| loud * loud).sum();
-        // Whatever is struck, and wherever, a note is about as loud. What the high cut takes away is not made
+        // Whatever is struck, and wherever, a note is about as loud. The others make up for a partial that is
+        // too high to be heard, but a note fades if all of them are. What the high cut takes away is not made
         // up for, or the note would leap up when that opens.
         let level = LOUD * math::db_to_gain(recipe.level) * strength(velocity, now.velocity);
         let gain = if power > 0.0 {
-            level * swell.gain() * (2.0 / power).sqrt()
+            level * swell.gain() * most * (2.0 / power).sqrt()
         } else {
             0.0
         };
@@ -1005,7 +1021,8 @@ impl<S: Sample> Sound<S> {
             },
             band,
         );
-        self.sides = self.placed(key - recipe.middle, recipe.wide, now.decay);
+        self.place = recipe.wide * math::clamp((key - recipe.middle) / 36.0, -1.0, 1.0);
+        self.sides = self.placed(now.decay);
         self.is_stale = true;
     }
 
@@ -1041,17 +1058,15 @@ impl<S: Sample> Sound<S> {
         }
     }
 
-    /// Where the two halves of a note lie that is so many semitones above the middle of the keys, which are
-    /// so `wide`. The note rings `longer` than it does by itself.
+    /// Where the two halves of a note lie that rings `longer` than it does by itself.
     ///
     /// The half that sounds more is closer to the middle, so that a note leans to neither side by them.
-    fn placed(&self, semitones: f64, wide: f64, longer: f64) -> [f64; 2] {
+    fn placed(&self, longer: f64) -> [f64; 2] {
         /// How far the half that sounds less lies from the note. More makes each note wider.
         const HALVES: f64 = 0.5;
         /// Notes are seldom held for more seconds than this, so what rings longer counts no more.
         const LONG: f64 = 2.0;
 
-        let place = wide * math::clamp(semitones / 36.0, -1.0, 1.0);
         let mut energies = [0.0; 2];
         for (mode, half) in self.modes.get().iter().zip([0, 1].into_iter().cycle()) {
             let level = mode.middle() * self.motion.uncut(mode.ratio * self.motion.hertz);
@@ -1060,7 +1075,7 @@ impl<S: Sample> Sound<S> {
         }
         let most = math::max(energies[0], energies[1]);
         let [left, right] = energies.map(|energy| if most > 0.0 { energy / most } else { 0.0 });
-        [place - HALVES * right, place + HALVES * left]
+        [self.place - HALVES * right, self.place + HALVES * left]
     }
 
     /// What moves the partials at a sample.
@@ -1077,7 +1092,7 @@ impl<S: Sample> Sound<S> {
             decay: now.decay,
             damped: released + pressed(pressure),
             loudness: Loudness::new(
-                [self.struck, hertz],
+                [self.struck, hertz].map(counted),
                 now.timbre * 2.0 * (note.timbre(sample).get() - 0.5),
             ),
             high_cut: now.high_cut,
@@ -1134,19 +1149,23 @@ impl<S: Sample> Strike<S> for Sound<S> {
     /// Adds the next samples to the middle, and to what the sides differ from it by.
     fn add_rest(&mut self, [middle, side]: [&mut [S]; 2], memory: [&mut [S]; 3]) {
         let [part, ..] = memory;
-        let halves = self.halves.iter_mut().zip(self.sides);
-        for (half, (partials, place)) in halves.enumerate() {
-            part.fill(S::ZERO);
-            partials.add_to(part);
-            self.push.process(part);
-            if half == 0 {
-                self.burst.add_to(part);
-            }
+        let mut add = |part: &[S], place: f64| {
             let place = S::from_f64(place);
-            for ((middle, side), sample) in middle.iter_mut().zip(&mut *side).zip(&*part) {
+            for ((middle, side), sample) in middle.iter_mut().zip(&mut *side).zip(part) {
                 *middle += *sample;
                 *side += *sample * place;
             }
+        };
+        for (partials, place) in self.halves.iter_mut().zip(self.sides) {
+            part.fill(S::ZERO);
+            partials.add_to(part);
+            self.push.process(part);
+            add(part, place);
+        }
+        if !self.burst.is_over() {
+            part.fill(S::ZERO);
+            self.burst.add_to(part);
+            add(part, self.place);
         }
         self.push.passed = self.push.samples.min(self.push.passed + middle.len());
     }
