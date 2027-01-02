@@ -76,6 +76,8 @@ impl<S: Sample> Node<S> for Running {
     fn compute(&mut self, stretch: &mut Stretch<'_, S>) {
         let values = stretch.cvs(self.inputs);
         let sum = values.fold(0.0, |sum, (_, value)| sum + value.now);
+        // Levels so large that their sum is infinite still end at one that is silent.
+        let sum = if sum.is_nan() { f64::NEG_INFINITY } else { sum };
         units::give(stretch, self.output, self.unit, sum);
     }
 }
