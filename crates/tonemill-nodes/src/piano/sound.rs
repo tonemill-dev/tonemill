@@ -234,6 +234,17 @@ impl Gains {
         }
     }
 
+    /// Stays where it is by now.
+    fn hold(&mut self, rate: SampleRate) {
+        let behind = number(self.left) / f64::from(rate.hz());
+        for (goal, grows) in self.goals[..self.used].iter_mut().zip(&mut self.grows) {
+            *goal -= *grows * behind;
+            *grows = 0.0;
+        }
+        self.left = 0;
+        self.is_moving = false;
+    }
+
     /// Lets some samples pass.
     fn pass(&mut self, samples: usize) {
         self.left = self.left.saturating_sub(samples);
@@ -486,15 +497,35 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
         let to = is_other.then_some(&motion.loudness);
         self.gains.go(to, ahead, self.step, self.rate);
         self.motion = motion;
+        self.turn_tones();
+    }
+
+    /// Lets the tones turn from here on as the motion and the gains say.
+    fn turn_tones(&mut self) {
         self.settle();
         let parts = &self.instrument.key(self.key).parts;
         for (tone, part) in self.parts[..self.count].iter().enumerate() {
             let group = &mut self.groups[tone / LANES];
             if !group.is_silent {
                 let part = &parts[usize::from(*part)];
-                let turn = motion.turn(part, self.gains.grows[part.partial], self.rate);
+                let turn = self
+                    .motion
+                    .turn(part, self.gains.grows[part.partial], self.rate);
                 group.turn(tone % LANES, turn);
             }
+        }
+    }
+
+    /// Lets everything stay where it is by now, for a rest that is computed at once. Nothing tells the tones any more when
+    /// a way to other gains is over, and they would grow on.
+    pub(super) fn hold(&mut self) {
+        if self.gains.is_moving {
+            self.gains.hold(self.rate);
+            self.turn_tones();
+        }
+        let share = number(self.offset) / number(self.step);
+        for heard in self.heard.iter_mut().flatten() {
+            heard.hold(share);
         }
     }
 
@@ -624,6 +655,14 @@ impl Heard {
         self.levels_before = self.levels;
         self.delay.go(to, pace);
         self.levels = levels;
+    }
+
+    /// Stays where it is so far into the control step, from 0 to 1.
+    fn hold(&mut self, share: f64) {
+        if !self.is_steady() {
+            let (delay, levels) = self.at_share(share);
+            *self = Self::at(delay, levels);
+        }
     }
 
     fn is_steady(&self) -> bool {

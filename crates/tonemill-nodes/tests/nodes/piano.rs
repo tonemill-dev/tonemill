@@ -1213,6 +1213,39 @@ fn the_quietest_note_gives_way() {
     assert!(level(60.0) > level(67.0) + 25.0);
 }
 
+/// When there are too many notes, the end of the quietest one that fades is computed at once. Its timbre may be on its way
+/// then, and its partials must not grow beyond where that leads.
+#[test]
+fn a_note_that_is_cut_short_does_not_grow() {
+    // The timbre moves for some milliseconds from here on.
+    const MOVES: usize = 1_280;
+    const FLOOD: usize = MOVES + 160;
+    let loudest = |silent: usize| {
+        let timbre = |id, to| change(id, NoteChange::Timbre(amount(to)));
+        let low = (1..=5).flat_map(|id| {
+            [
+                (0, start(id, 21.0, 1.0)),
+                (0, timbre(id, 0.0)),
+                (MOVES, timbre(id, 1.0)),
+            ]
+        });
+        // They cannot be heard themselves. Five of them leave the others time to fade.
+        let silent =
+            (0..silent).map(|place| (FLOOD + place / 5, start(10 + place as u64, 12.0, 0.0)));
+        let mut notes: Vec<_> = low.chain(silent).collect();
+        notes.sort_by_key(|(sample, _)| *sample);
+        let rig = with_knock().set(piano::VOICES, 5).steps(60);
+        let heard = rig.play(notes).run(&[]);
+        let after = heard.sound[0][FLOOD..].iter();
+        after.fold(0.0, |most, one| math::max(most, one.abs()))
+    };
+    let [fading, flooded] = [5, 10].map(loudest);
+    assert!(
+        fading > 0.0 && flooded < 1.01 * fading,
+        "{fading}, {flooded}"
+    );
+}
+
 /// No key sticks out, and two full hands do not clip.
 #[test]
 fn keys_are_even_and_chords_leave_room() {

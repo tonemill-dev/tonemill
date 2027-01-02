@@ -1305,7 +1305,10 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Running<S, PAIRS, CHA
                 }
                 VoiceAction::Release { place, .. } => sounds.get(place).release(),
                 VoiceAction::Move { from, to } => sounds.give_way(from, to),
-                VoiceAction::Finish { place, .. } => sounds.finish(place),
+                VoiceAction::Finish { place, .. } => {
+                    sounds.get(place).hold();
+                    sounds.finish(place);
+                }
                 // There is no legato.
                 VoiceAction::Continue { .. } => {}
             },
