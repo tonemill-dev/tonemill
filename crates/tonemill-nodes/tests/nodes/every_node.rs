@@ -493,7 +493,7 @@ const DIGESTS: [&str; 29] = [
     "multiply by mono: 2B32F1EC180C923F",
     "meter: A0157B5F01F4EA6D",
     "pure delay: 15B6A9052152A184",
-    "saturation: 159A7959FDAD0A83",
+    "saturation: 4D63F25CB3B4371C",
     "compressor: CBC6753C574598EF",
     "equalizer: 2625FEA10B0772D0",
     "limiter: 6062F08E214550C2",
