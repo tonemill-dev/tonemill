@@ -7,6 +7,9 @@
 | `src/parts.rs` | The list of all checks. It is the only one: CI runs them by their names, and a test fails when it leaves one out |
 | `src/run.rs` | Running them. When there are several, their output goes into the folder `check` where Cargo builds, usually `target` |
 | `src/names.rs` | The part `instructions`: whether READMEs, `AGENTS.md`, skills and agents name only what exists |
+| `src/coverage.rs`, `coverage.txt` | The part `coverage`: how many lines of each file the tests have to run. `.config/nextest.toml` has the tests that it leaves out |
+| `src/breaks.rs` | The part `breaks`: whether a pull request breaks something for users although its title has no `!`. `.github/workflows/title.yml` runs it, also when only the title or the description changes |
+| `src/trial.rs` | For tests only: a folder that goes away, in which Git can commit |
 | `src/lists.rs` | The parts `forbidden` and `examples` |
 | `src/sizes.rs`, `sizes.txt` | How large the WASM programs of the pages may be, and what to do when one is larger |
 

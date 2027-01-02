@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use crate::{lists, names, sizes};
+use crate::{breaks, coverage, lists, names, sizes};
 
 /// One check. It can run alone, and beside all others.
 #[derive(Debug)]
@@ -25,21 +25,25 @@ pub(crate) enum Step {
 pub(crate) struct Command {
     /// The program and its arguments. None of them has a space in it.
     pub(crate) line: &'static str,
-    pub(crate) variable: Option<(&'static str, &'static str)>,
+    pub(crate) variables: &'static [(&'static str, &'static str)],
     /// Whether it builds in a folder of its own, which nothing was built in before.
     pub(crate) is_apart: bool,
 }
 
 const fn run(line: &'static str) -> Step {
+    run_with(&[], line)
+}
+
+const fn run_with(variables: &'static [(&'static str, &'static str)], line: &'static str) -> Step {
     Step::Run(Command {
         line,
-        variable: None,
+        variables,
         is_apart: false,
     })
 }
 
 /// The checks of a pull request.
-pub(crate) static PARTS: [Part; 13] = [
+pub(crate) static PARTS: [Part; 15] = [
     Part {
         name: "format",
         about: "Rust is formatted",
@@ -78,11 +82,10 @@ pub(crate) static PARTS: [Part; 13] = [
     Part {
         name: "docs",
         about: "the documentation, without warnings",
-        steps: &[Step::Run(Command {
-            line: "cargo doc --workspace --no-deps --locked",
-            variable: Some(("RUSTDOCFLAGS", "-D warnings")),
-            is_apart: false,
-        })],
+        steps: &[run_with(
+            &[("RUSTDOCFLAGS", "-D warnings")],
+            "cargo doc --workspace --no-deps --locked",
+        )],
     },
     // Without `--tests`, Cargo would build the examples too, which the part `lints` checks.
     Part {
@@ -113,6 +116,20 @@ pub(crate) static PARTS: [Part; 13] = [
             "cargo build --workspace --locked --target wasm32-unknown-unknown",
         )],
     },
+    // Each combination is built with the version of Rust that the manifests name. The tests are left
+    // out: what they use asks for a later one.
+    Part {
+        name: "features",
+        about: "every combination of features builds with the lowest supported version of Rust",
+        steps: &[run(
+            "cargo hack check --workspace --feature-powerset --rust-version --locked",
+        )],
+    },
+    Part {
+        name: "dependencies",
+        about: "licenses, sources and known weaknesses of dependencies, as in `deny.toml`",
+        steps: &[run("cargo deny --workspace --all-features --locked check")],
+    },
     // Builds the crates from what was packed, as a user of crates.io would. Examples and the crate for
     // the reports are not published. `tonemill` asks `tonemill-nodes` for a feature, and Cargo looks
     // for that crate on crates.io, as it is marked as not to be published. Once it is there with its
@@ -123,7 +140,7 @@ pub(crate) static PARTS: [Part; 13] = [
         about: "the crates can be packed for crates.io, and build from that",
         steps: &[Step::Run(Command {
             line: "cargo package --workspace --exclude piece --exclude preset-browser --exclude tonemill --exclude tonemill-reports --exclude xtask --locked --allow-dirty",
-            variable: None,
+            variables: &[],
             // Cargo takes packed crates for unchangeable, and would build with those of the last time.
             is_apart: true,
         })],
@@ -147,7 +164,7 @@ pub(crate) static PARTS: [Part; 13] = [
 ];
 
 /// What runs only when it is named.
-pub(crate) static OTHERS: [Part; 2] = [
+pub(crate) static OTHERS: [Part; 4] = [
     Part {
         name: "platform-tests",
         about: "the same as wasm-tests, on the processor of this computer",
@@ -158,6 +175,33 @@ pub(crate) static OTHERS: [Part; 2] = [
                 "cargo test -p tonemill-nodes --test nodes --locked -- every_node:: every_instrument:: control::",
             ),
         ],
+    },
+    // `.config/nextest.toml` says which tests it leaves out. Each runs as a program of its own, as the
+    // threads of one would wait for each other at every counter.
+    Part {
+        name: "coverage",
+        about: "how many lines of each file the tests run",
+        steps: &[
+            run_with(
+                // Random tests reach all their lines with few cases. Those are the same each time, so that a
+                // file cannot fall below its limit by chance.
+                // The compiler moves small functions into other crates, where nothing counts them, unless it
+                // compiles in increments.
+                // Examples would be left out of the report without being named.
+                &[
+                    ("PROPTEST_CASES", "32"),
+                    ("PROPTEST_RNG_SEED", "1"),
+                    ("CARGO_INCREMENTAL", "1"),
+                ],
+                "cargo llvm-cov nextest --workspace --no-default-ignore-filename-regex --locked --profile coverage --lcov --output-path target/coverage.lcov",
+            ),
+            Step::Look(coverage::check),
+        ],
+    },
+    Part {
+        name: "breaks",
+        about: "a pull request whose title is in TITLE says so if it breaks something for users",
+        steps: &[Step::Look(breaks::check)],
     },
     Part {
         name: "all-wasm-tests",
@@ -190,13 +234,19 @@ mod tests {
     }
 
     #[test]
-    fn ci_runs_every_part_and_some_tests_on_another_processor() {
+    fn ci_runs_every_part_and_what_is_only_for_it() {
         let mut expected: Vec<_> = PARTS.iter().map(|part| part.name).collect();
         expected.retain(|name| *name != NOT_IN_CI);
-        expected.push("platform-tests");
+        expected.extend(["coverage", "platform-tests"]);
         expected.sort_unstable();
         let workflow = include_str!("../../.github/workflows/ci.yml");
         assert_eq!(in_workflow(workflow), expected);
+    }
+
+    #[test]
+    fn every_pull_request_is_asked_whether_it_breaks_something() {
+        let workflow = include_str!("../../.github/workflows/title.yml");
+        assert_eq!(in_workflow(workflow), ["breaks"]);
     }
 
     #[test]

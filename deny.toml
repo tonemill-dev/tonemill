@@ -1,0 +1,15 @@
+# What `cargo deny` accepts of the crates that this repository depends on.
+
+[licenses]
+# An application with Tonemill in it has to keep to these too. Another one is the decision of a maintainer.
+allow = ["Apache-2.0", "MIT", "Unlicense"]
+
+[bans]
+# Two versions of one crate are no fault, only larger.
+multiple-versions = "allow"
+# A crate from a folder has a version as well, as crates.io needs one.
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

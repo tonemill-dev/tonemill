@@ -1,7 +1,8 @@
 name: Title
 
 # The title of a pull request becomes the subject of its commit on `main`. The prefix decides the
-# version of the next release, and the rest appears in the release notes.
+# version of the next release, and the rest appears in the release notes. A `!` after it says that the
+# change breaks something for users, and is asked for when it does.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -16,7 +17,9 @@ jobs:
   title:
     name: Title
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - env:
           TITLE: ${{ github.event.pull_request.title }}
@@ -26,3 +29,17 @@ jobs:
             echo "::error::The title has to start with feat:, fix:, docs:, test:, refactor:, chore: or ci:."
             exit 1
           fi
+      # All commits and tags, to compare with the last release.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: taiki-e/install-action@v2.91.10
+        with:
+          tool: cargo-semver-checks
+      - run: cargo xtask check breaks
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+          # What is checked out is the change merged into the branch that it is for.
+          BASE: HEAD^1
