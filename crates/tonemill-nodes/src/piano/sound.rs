@@ -6,7 +6,7 @@ use tonemill_core::{ControlStep, Note, Sample, SampleRate, math};
 
 use super::Now;
 use super::board::{highest, turn};
-use super::four::{BLOCK, Four, LANES, Lanes};
+use super::four::{BLOCK, Four, LANES, Lanes, Points};
 use super::microphones::{Delay, Microphones, Pace, Past};
 use super::numbers;
 use super::strings::{Instrument, Key, PARTIALS, Part, QUIET, Shared, Stroke, TONES, hertz, wider};
@@ -605,6 +605,13 @@ impl<S: Sample, const PAIRS: usize> Sound<S, PAIRS> {
         self.offset += force.len();
     }
 
+    /// All numbers that its tones hold.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> impl Iterator<Item = f64> {
+        let places = self.groups.iter().flat_map(|group| group.places.0);
+        places.flat_map(|places| places.each().map(|place| [place.across, place.up]).concat())
+    }
+
     /// Whether it has to follow a note.
     pub(super) fn is_behind(&self, note: &Note) -> bool {
         self.is_stale || self.note.as_ref() != Some(note)
@@ -741,6 +748,7 @@ impl<S: Sample, const PAIRS: usize, const CHANNELS: usize> Strike<S, CHANNELS> f
             if group.is_silent || group.places.power() < OVER * OVER {
                 *group = Group::SILENT;
             } else {
+                group.places.0.iter_mut().for_each(Points::settle);
                 used = number;
             }
         }

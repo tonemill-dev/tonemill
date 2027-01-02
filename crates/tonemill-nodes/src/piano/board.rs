@@ -10,7 +10,7 @@ use super::four::{BLOCK, FOURS, Four, LANES, Lanes, Points};
 use super::microphones::{LOUD, Microphones, Placed};
 use super::numbers::Body;
 use super::{Microphone, numbers, uneven};
-use crate::tools::{Memory, Point, number};
+use crate::tools::{Memory, Point, QUIETEST, number, settle};
 
 /// The level at which nobody hears tones any more: -120 dB.
 const OVER: f64 = 1e-6;
@@ -123,6 +123,14 @@ impl<S: Sample, const INPUTS: usize> Bank<S, INPUTS> {
         }
     }
 
+    /// All numbers that it holds.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> impl Iterator<Item = f64> {
+        let fours = self.groups.iter().flat_map(|group| &group.fours);
+        let places = fours.flat_map(|tones| tones.places);
+        places.flat_map(|places| places.each().map(|place| [place.across, place.up]).concat())
+    }
+
     /// Adds something to the loss of all of them from now on.
     pub(super) fn damp(&mut self, loss: f64, rate: SampleRate) {
         let kept = math::exp(-loss / f64::from(rate.hz()));
@@ -228,6 +236,13 @@ impl<S: Sample, const INPUTS: usize> Memory for Bank<S, INPUTS> {
         if !self.is_silent && self.groups.iter().all(is_over) {
             self.reset();
         }
+        if !self.is_silent {
+            // High tones are gone long before the low ones, and would stay next to nothing.
+            let fours = self.groups.iter_mut().flat_map(|group| &mut group.fours);
+            fours
+                .flat_map(|tones| &mut tones.places)
+                .for_each(Points::settle);
+        }
         self.is_silent
     }
 }
@@ -277,6 +292,13 @@ impl Crossing {
         }
     }
 
+    /// All numbers that it holds.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> impl Iterator<Item = f64> {
+        let parts = self.parts.as_flattened().as_flattened();
+        parts.as_flattened().iter().copied()
+    }
+
     pub(super) fn process<S: Sample>(&mut self, [one, other]: [&mut [S]; 2]) {
         let holds = self.holds;
         for parts in &mut self.parts {
@@ -294,6 +316,12 @@ impl Crossing {
             }
             *parts = now;
         }
+    }
+
+    /// Ends a control step. What is next to nothing would go round in it forever, and keep the soundboard awake.
+    pub(super) fn end_step(&mut self) {
+        let parts = self.parts.as_flattened_mut().as_flattened_mut();
+        settle(parts.as_flattened_mut(), QUIETEST);
     }
 
     /// Forgets what is left.
@@ -487,5 +515,38 @@ impl Board {
             gains: tone.gains,
         });
         Bank::new(&tones.collect::<Vec<_>>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// High tones of the soundboard are gone long before the lowest ones.
+    #[test]
+    fn a_quick_tone_beside_a_slow_one_fades_to_nothing() {
+        let rate = SampleRate::new(48_000).expect("a valid rate");
+        let tones = [[50.0, 1.0], [5_000.0, 500.0]].map(|[hertz, loss]| Tone {
+            turn: turn(hertz, loss, rate),
+            gains: [1.0; 2],
+        });
+        let mut bank = Bank::<f32, 1>::new(&tones);
+        let mut sound = [1.0; 32];
+        for step in 0..1_500 {
+            let mut heard = [[0.0; 32]; 2];
+            bank.add(
+                [&sound],
+                |_| 1.0,
+                heard.each_mut().map(|side| &mut side[..]),
+            );
+            sound = [0.0; 32];
+            assert!(!bank.end_step(), "the slow one rings");
+            let least = f64::from(f32::MIN_POSITIVE);
+            let mut held = bank.held();
+            assert!(
+                held.all(|held| held == 0.0 || held.abs() >= least),
+                "{step}"
+            );
+        }
     }
 }

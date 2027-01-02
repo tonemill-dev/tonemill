@@ -5,7 +5,7 @@ use std::ops::{Add, AddAssign, Mul, Sub};
 
 use tonemill_core::Sample;
 
-use crate::tools::Point;
+use crate::tools::{Point, QUIETEST, settle};
 
 /// Tones that are computed side by side, in fours. With fewer the processor waits for the last sample of
 /// each.
@@ -91,6 +91,12 @@ impl<S: Sample> Points<S> {
     pub(super) fn set(&mut self, lane: usize, point: Point) {
         self.across.0[lane] = S::from_f64(point.across);
         self.up.0[lane] = S::from_f64(point.up);
+    }
+
+    /// Sets what is next to nothing to 0, as processors take long for it.
+    pub(super) fn settle(&mut self) {
+        settle(&mut self.across.0, QUIETEST);
+        settle(&mut self.up.0, QUIETEST);
     }
 
     /// Them one by one.
